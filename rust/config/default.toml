@@ -1,0 +1,5 @@
+model_path = "models/mistral.gguf"
+context_length = 16384
+temperature = 0.7
+system_prompt = "You are Piertanova, an AI assistant."
+data_dir = "data"

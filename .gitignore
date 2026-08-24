@@ -1,0 +1,22 @@
+# User data — never committed
+data/
+
+# Rust build artifacts
+rust/target/
+
+# Flutter build artifacts
+flutter/build/
+flutter/.dart_tool/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Model files
+*.gguf
