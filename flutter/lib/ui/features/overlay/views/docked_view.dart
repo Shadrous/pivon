@@ -339,10 +339,16 @@ class _DockedViewState extends State<DockedView> {
               ],
             ),
             const SizedBox(height: 8),
-            SelectableText(
-              content,
-              style: AppTypography.bodyRegular,
-            ),
+            if (isUser)
+              SelectableText(
+                content,
+                style: AppTypography.bodyRegular,
+              )
+            else
+              ThrottledMarkdownRenderer(
+                rawContent: content,
+                isStreaming: false,
+              ),
           ],
         ),
       ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 
@@ -84,16 +85,46 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
   }
 
   Widget _buildParsedContent(String text) {
-    // Simple block splitter for code snippets vs text
+    // Split on code fences to provide dedicated syntax header and copy button
     final parts = text.split('```');
     final widgets = <Widget>[];
+
+    final styleSheet = MarkdownStyleSheet(
+      p: AppTypography.bodyRegular.copyWith(height: 1.45),
+      h1: AppTypography.titleLarge.copyWith(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
+      h2: AppTypography.titleMedium.copyWith(fontSize: 15.5, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
+      h3: AppTypography.titleMedium.copyWith(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+      h4: AppTypography.bodyRegular.copyWith(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
+      strong: AppTypography.bodyRegular.copyWith(fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+      em: AppTypography.bodyRegular.copyWith(fontStyle: FontStyle.italic, color: AppColors.textPrimary),
+      code: AppTypography.mono.copyWith(
+        fontSize: 11.5,
+        backgroundColor: AppColors.surfaceElevated,
+        color: AppColors.primary,
+      ),
+      codeblockDecoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.border),
+      ),
+      codeblockPadding: const EdgeInsets.all(12),
+      blockquote: AppTypography.bodyRegular.copyWith(color: AppColors.textSecondary, fontStyle: FontStyle.italic),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(left: BorderSide(color: AppColors.primary.withValues(alpha: 0.6), width: 3)),
+      ),
+      blockquotePadding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
+      listBullet: AppTypography.bodyRegular.copyWith(color: AppColors.primary),
+      horizontalRuleDecoration: const BoxDecoration(
+        border: Border(top: BorderSide(color: AppColors.divider)),
+      ),
+    );
 
     for (var i = 0; i < parts.length; i++) {
       final part = parts[i];
       if (part.isEmpty) continue;
 
       if (i % 2 == 1) {
-        // Code Block
+        // Multi-line Code Block with Copy Button Header
         final lines = part.split('\n');
         final lang = lines.first.trim();
         final code = lines.skip(1).join('\n');
@@ -111,7 +142,7 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
               children: [
                 // Code block header
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: const BoxDecoration(
                     border: Border(bottom: BorderSide(color: AppColors.divider)),
                   ),
@@ -126,7 +157,10 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
                         onTap: () {
                           Clipboard.setData(ClipboardData(text: code));
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Copied code to clipboard')),
+                            const SnackBar(
+                              content: Text('Copied code to clipboard'),
+                              duration: Duration(seconds: 2),
+                            ),
                           );
                         },
                         child: Row(
@@ -152,11 +186,12 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
           ),
         );
       } else {
-        // Regular Markdown / Text
+        // Full Rich Markdown Text
         widgets.add(
-          SelectableText(
-            part,
-            style: AppTypography.bodyRegular,
+          MarkdownBody(
+            data: part,
+            selectable: true,
+            styleSheet: styleSheet,
           ),
         );
       }
