@@ -368,6 +368,10 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             toolEvents: _toolEvents,
             messages: _messages,
             config: _config,
+            onConfigChanged: (c) {
+              setState(() => _config = c);
+              _settingsRepo.saveConfig(c);
+            },
             onStop: _handleStop,
             onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
             onMinimizeToInput: () => _handleModeChanged(OverlayMode.inputBar),
@@ -400,6 +404,10 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             contextStats: _contextStats,
             skills: _skills,
             config: _config,
+            onConfigChanged: (c) {
+              setState(() => _config = c);
+              _settingsRepo.saveConfig(c);
+            },
             hardwareProfile: _hardwareProfile,
             onSubmitPrompt: _handlePromptSubmit,
             onStop: _handleStop,

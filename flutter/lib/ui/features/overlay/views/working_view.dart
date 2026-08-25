@@ -21,6 +21,8 @@ class WorkingView extends StatefulWidget {
   final VoidCallback? onMinimizeToInput;
   final ValueChanged<String>? onFollowUpSubmit;
 
+  final ValueChanged<PiertanovaConfig>? onConfigChanged;
+
   const WorkingView({
     super.key,
     required this.activePrompt,
@@ -31,6 +33,7 @@ class WorkingView extends StatefulWidget {
     required this.toolEvents,
     this.messages = const [],
     required this.config,
+    this.onConfigChanged,
     required this.onStop,
     required this.onExpandToDocked,
     this.onMinimizeToInput,
@@ -207,33 +210,151 @@ class _WorkingViewState extends State<WorkingView> {
                   color: AppColors.surfaceElevated,
                   border: Border(top: BorderSide(color: AppColors.divider)),
                 ),
-                child: Row(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _followUpController,
-                        style: AppTypography.bodyRegular.copyWith(fontSize: 12),
-                        decoration: const InputDecoration(
-                          hintText: 'Type follow-up... (Enter to send)',
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          filled: false,
+                    if (widget.onConfigChanged != null) ...[
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Row(
+                          children: [
+                            // Thinking Toggle
+                            InkWell(
+                              onTap: () {
+                                widget.onConfigChanged!(
+                                  widget.config.copyWith(
+                                    disableThinking: !widget.config.disableThinking,
+                                  ),
+                                );
+                              },
+                              borderRadius: BorderRadius.circular(4),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: !widget.config.disableThinking
+                                      ? AppColors.warning.withValues(alpha: 0.15)
+                                      : AppColors.surfaceHover,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(
+                                    color: !widget.config.disableThinking
+                                        ? AppColors.warning.withValues(alpha: 0.4)
+                                        : AppColors.border,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.psychology,
+                                      size: 11,
+                                      color: !widget.config.disableThinking
+                                          ? AppColors.warning
+                                          : AppColors.textMuted,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      !widget.config.disableThinking ? 'Thinking: ON' : 'Thinking: OFF',
+                                      style: AppTypography.monoSmall.copyWith(
+                                        fontSize: 9.5,
+                                        color: !widget.config.disableThinking
+                                            ? AppColors.warning
+                                            : AppColors.textMuted,
+                                        fontWeight: !widget.config.disableThinking
+                                            ? FontWeight.w600
+                                            : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+
+                            // Web Search Toggle
+                            InkWell(
+                              onTap: () {
+                                widget.onConfigChanged!(
+                                  widget.config.copyWith(
+                                    internetEnabled: !widget.config.internetEnabled,
+                                  ),
+                                );
+                              },
+                              borderRadius: BorderRadius.circular(4),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: widget.config.internetEnabled
+                                      ? AppColors.primaryGlow
+                                      : AppColors.surfaceHover,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(
+                                    color: widget.config.internetEnabled
+                                        ? AppColors.primary.withValues(alpha: 0.4)
+                                        : AppColors.border,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      widget.config.internetEnabled
+                                          ? Icons.language
+                                          : Icons.language_outlined,
+                                      size: 11,
+                                      color: widget.config.internetEnabled
+                                          ? AppColors.primary
+                                          : AppColors.textMuted,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      widget.config.internetEnabled ? 'Web: Active' : 'Web: Offline',
+                                      style: AppTypography.monoSmall.copyWith(
+                                        fontSize: 9.5,
+                                        color: widget.config.internetEnabled
+                                            ? AppColors.primary
+                                            : AppColors.textMuted,
+                                        fontWeight: widget.config.internetEnabled
+                                            ? FontWeight.w600
+                                            : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                        onSubmitted: (_) => _submitFollowUp(),
                       ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.arrow_upward_rounded, size: 16),
-                      onPressed: _submitFollowUp,
-                      style: IconButton.styleFrom(
-                        backgroundColor: AppColors.primary,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size(28, 28),
-                        padding: EdgeInsets.zero,
-                      ),
+                    ],
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _followUpController,
+                            style: AppTypography.bodyRegular.copyWith(fontSize: 12),
+                            decoration: const InputDecoration(
+                              hintText: 'Type follow-up... (Enter to send)',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              filled: false,
+                            ),
+                            onSubmitted: (_) => _submitFollowUp(),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                          onPressed: _submitFollowUp,
+                          style: IconButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(28, 28),
+                            padding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),

@@ -31,6 +31,7 @@ class DockedView extends StatefulWidget {
   final VoidCallback onStop;
   final VoidCallback onOpenSettings;
   final ValueChanged<SkillManifest> onInstallSkill;
+  final ValueChanged<PiertanovaConfig>? onConfigChanged;
 
   const DockedView({
     super.key,
@@ -53,6 +54,7 @@ class DockedView extends StatefulWidget {
     required this.onStop,
     required this.onOpenSettings,
     required this.onInstallSkill,
+    this.onConfigChanged,
   });
 
   @override
@@ -223,28 +225,146 @@ class _DockedViewState extends State<DockedView> {
                     color: AppColors.surface,
                     border: Border(top: BorderSide(color: AppColors.divider)),
                   ),
-                  child: Row(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _promptController,
-                          style: AppTypography.bodyRegular,
-                          decoration: InputDecoration(
-                            hintText: 'Message Piertanova...',
-                            isDense: true,
-                            suffixIcon: IconButton(
-                              icon: const Icon(Icons.arrow_upward_rounded, size: 16),
-                              onPressed: _handleSend,
-                              style: IconButton.styleFrom(
-                                backgroundColor: AppColors.primary,
-                                foregroundColor: Colors.white,
-                                minimumSize: const Size(28, 28),
-                                padding: EdgeInsets.zero,
+                      if (widget.onConfigChanged != null) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(
+                            children: [
+                              // Thinking Toggle
+                              InkWell(
+                                onTap: () {
+                                  widget.onConfigChanged!(
+                                    widget.config.copyWith(
+                                      disableThinking: !widget.config.disableThinking,
+                                    ),
+                                  );
+                                },
+                                borderRadius: BorderRadius.circular(6),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: !widget.config.disableThinking
+                                        ? AppColors.warning.withValues(alpha: 0.15)
+                                        : AppColors.surfaceHover,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: !widget.config.disableThinking
+                                          ? AppColors.warning.withValues(alpha: 0.4)
+                                          : AppColors.border,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.psychology,
+                                        size: 13,
+                                        color: !widget.config.disableThinking
+                                            ? AppColors.warning
+                                            : AppColors.textMuted,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        !widget.config.disableThinking ? 'Thinking: ON' : 'Thinking: OFF',
+                                        style: AppTypography.monoSmall.copyWith(
+                                          fontSize: 10,
+                                          color: !widget.config.disableThinking
+                                              ? AppColors.warning
+                                              : AppColors.textMuted,
+                                          fontWeight: !widget.config.disableThinking
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
+                              const SizedBox(width: 8),
+
+                              // Web Search Toggle
+                              InkWell(
+                                onTap: () {
+                                  widget.onConfigChanged!(
+                                    widget.config.copyWith(
+                                      internetEnabled: !widget.config.internetEnabled,
+                                    ),
+                                  );
+                                },
+                                borderRadius: BorderRadius.circular(6),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: widget.config.internetEnabled
+                                        ? AppColors.primaryGlow
+                                        : AppColors.surfaceHover,
+                                    borderRadius: BorderRadius.circular(6),
+                                    border: Border.all(
+                                      color: widget.config.internetEnabled
+                                          ? AppColors.primary.withValues(alpha: 0.4)
+                                          : AppColors.border,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        widget.config.internetEnabled
+                                            ? Icons.language
+                                            : Icons.language_outlined,
+                                        size: 13,
+                                        color: widget.config.internetEnabled
+                                            ? AppColors.primary
+                                            : AppColors.textMuted,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        widget.config.internetEnabled ? 'Web: Active' : 'Web: Offline',
+                                        style: AppTypography.monoSmall.copyWith(
+                                          fontSize: 10,
+                                          color: widget.config.internetEnabled
+                                              ? AppColors.primary
+                                              : AppColors.textMuted,
+                                          fontWeight: widget.config.internetEnabled
+                                              ? FontWeight.w600
+                                              : FontWeight.normal,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _promptController,
+                              style: AppTypography.bodyRegular,
+                              decoration: InputDecoration(
+                                hintText: 'Message Piertanova...',
+                                isDense: true,
+                                suffixIcon: IconButton(
+                                  icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                                  onPressed: _handleSend,
+                                  style: IconButton.styleFrom(
+                                    backgroundColor: AppColors.primary,
+                                    foregroundColor: Colors.white,
+                                    minimumSize: const Size(28, 28),
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                ),
+                              ),
+                              onSubmitted: (_) => _handleSend(),
                             ),
                           ),
-                          onSubmitted: (_) => _handleSend(),
-                        ),
+                        ],
                       ),
                     ],
                   ),
