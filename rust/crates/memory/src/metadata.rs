@@ -41,6 +41,52 @@ pub struct Chunk {
     pub token_count: usize,
 }
 
+/// A conversation session record stored in SQLite.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub id: String,
+    pub parent_session_id: Option<String>,
+    pub title: String,
+    pub is_summarizing: bool,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+/// A conversation message node stored in SQLite with parent pointer for branching.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MessageRecord {
+    pub id: String,
+    pub session_id: String,
+    pub parent_message_id: Option<String>,
+    pub role: String,
+    pub content: Option<String>,
+    pub name: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub tool_calls_json: Option<String>,
+    pub token_count: usize,
+    pub created_at: u64,
+}
+
+/// A hierarchical summary record stored in SQLite.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SummaryRecord {
+    pub id: String,
+    pub session_id: String,
+    pub level: usize,
+    pub start_message_id: Option<String>,
+    pub end_message_id: Option<String>,
+    pub summary_text: String,
+    pub token_count: usize,
+    pub created_at: u64,
+}
+
+/// A recursive node for displaying and traversing conversation session trees.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionTreeNode {
+    pub message: MessageRecord,
+    pub children: Vec<SessionTreeNode>,
+}
+
 /// Thread-safe SQLite metadata and document chunk store.
 #[derive(Clone)]
 pub struct MetadataStore {
@@ -113,20 +159,47 @@ impl MetadataStore {
 
             CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
 
-            -- Core SQLite Tables per Technical Contract
+            -- Session Trees & Message Graphs per Technical Contract (M4)
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
+                parent_session_id TEXT,
+                title TEXT NOT NULL,
+                is_summarizing INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
-                title TEXT
+                updated_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS messages (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
+                parent_message_id TEXT,
                 role TEXT NOT NULL,
                 content TEXT,
-                created_at INTEGER NOT NULL
+                name TEXT,
+                tool_call_id TEXT,
+                tool_calls_json TEXT,
+                token_count INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id);
+            CREATE INDEX IF NOT EXISTS idx_messages_parent_id ON messages(parent_message_id);
+
+            -- Hierarchical Summaries (Level 1 & Level 2)
+            CREATE TABLE IF NOT EXISTS summaries (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                level INTEGER NOT NULL,
+                start_message_id TEXT,
+                end_message_id TEXT,
+                summary_text TEXT NOT NULL,
+                token_count INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_summaries_session_id ON summaries(session_id);
 
             CREATE TABLE IF NOT EXISTS source_trust (
                 domain TEXT PRIMARY KEY,
@@ -316,6 +389,404 @@ impl MetadataStore {
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
         Ok(count as usize)
     }
+
+    // ==========================================
+    // Session Management & Persistence (M4)
+    // ==========================================
+
+    /// Create a new session record in SQLite.
+    pub fn create_session(
+        &self,
+        id: &str,
+        parent_session_id: Option<&str>,
+        title: &str,
+    ) -> Result<SessionRecord> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let now = Self::now_secs();
+        conn.execute(
+            "INSERT INTO sessions (id, parent_session_id, title, is_summarizing, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![id, parent_session_id, title, now as i64, now as i64],
+        )?;
+
+        Ok(SessionRecord {
+            id: id.to_string(),
+            parent_session_id: parent_session_id.map(|s| s.to_string()),
+            title: title.to_string(),
+            is_summarizing: false,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    /// Retrieve a session record by ID.
+    pub fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
+             FROM sessions WHERE id = ?1",
+        )?;
+
+        let mut rows = stmt.query(params![session_id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(SessionRecord {
+                id: row.get(0)?,
+                parent_session_id: row.get(1)?,
+                title: row.get(2)?,
+                is_summarizing: row.get::<_, i64>(3)? != 0,
+                created_at: row.get::<_, i64>(4)? as u64,
+                updated_at: row.get::<_, i64>(5)? as u64,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// List all sessions sorted by updated_at descending.
+    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
+             FROM sessions ORDER BY updated_at DESC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            Ok(SessionRecord {
+                id: row.get(0)?,
+                parent_session_id: row.get(1)?,
+                title: row.get(2)?,
+                is_summarizing: row.get::<_, i64>(3)? != 0,
+                created_at: row.get::<_, i64>(4)? as u64,
+                updated_at: row.get::<_, i64>(5)? as u64,
+            })
+        })?;
+
+        let mut sessions = Vec::new();
+        for r in rows {
+            sessions.push(r?);
+        }
+        Ok(sessions)
+    }
+
+    /// Update a session's title.
+    pub fn update_session_title(&self, session_id: &str, title: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let now = Self::now_secs();
+        conn.execute(
+            "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, now as i64, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Set or unset the `is_summarizing` background state flag on a session.
+    pub fn set_session_summarizing(&self, session_id: &str, is_summarizing: bool) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let flag_val = if is_summarizing { 1 } else { 0 };
+        conn.execute(
+            "UPDATE sessions SET is_summarizing = ?1 WHERE id = ?2",
+            params![flag_val, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Delete a session and all its cascading messages and summaries.
+    pub fn delete_session(&self, session_id: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        conn.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
+        Ok(())
+    }
+
+    // ==========================================
+    // Message Tree & Branch Operations (M4)
+    // ==========================================
+
+    /// Add a message node to the session message tree.
+    pub fn add_session_message(&self, message: &MessageRecord) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        conn.execute(
+            "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, token_count, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                &message.id,
+                &message.session_id,
+                &message.parent_message_id,
+                &message.role,
+                &message.content,
+                &message.name,
+                &message.tool_call_id,
+                &message.tool_calls_json,
+                message.token_count as i64,
+                message.created_at as i64,
+            ],
+        )?;
+
+        // Touch session updated_at
+        let now = Self::now_secs();
+        conn.execute(
+            "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+            params![now as i64, &message.session_id],
+        )?;
+
+        Ok(())
+    }
+
+    /// Retrieve all messages stored in a session ordered by creation time.
+    pub fn get_session_messages(&self, session_id: &str) -> Result<Vec<MessageRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, token_count, created_at
+             FROM messages WHERE session_id = ?1 ORDER BY created_at ASC",
+        )?;
+
+        let rows = stmt.query_map(params![session_id], |row| {
+            Ok(MessageRecord {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                parent_message_id: row.get(2)?,
+                role: row.get(3)?,
+                content: row.get(4)?,
+                name: row.get(5)?,
+                tool_call_id: row.get(6)?,
+                tool_calls_json: row.get(7)?,
+                token_count: row.get::<_, i64>(8)? as usize,
+                created_at: row.get::<_, i64>(9)? as u64,
+            })
+        })?;
+
+        let mut messages = Vec::new();
+        for r in rows {
+            messages.push(r?);
+        }
+        Ok(messages)
+    }
+
+    /// Reconstruct the linear active branch from root to the specified leaf message (or latest message).
+    pub fn get_branch_messages(
+        &self,
+        session_id: &str,
+        leaf_message_id: Option<&str>,
+    ) -> Result<Vec<MessageRecord>> {
+        let all_messages = self.get_session_messages(session_id)?;
+        if all_messages.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let map: std::collections::HashMap<String, MessageRecord> = all_messages
+            .into_iter()
+            .map(|m| (m.id.clone(), m))
+            .collect();
+
+        // Determine starting leaf message
+        let leaf_id = match leaf_message_id {
+            Some(id) => id.to_string(),
+            None => {
+                // Find message with latest created_at
+                map.values()
+                    .max_by_key(|m| m.created_at)
+                    .map(|m| m.id.clone())
+                    .unwrap_or_default()
+            }
+        };
+
+        let mut branch = Vec::new();
+        let mut curr_id = Some(leaf_id);
+
+        while let Some(id) = curr_id {
+            if let Some(msg) = map.get(&id) {
+                branch.push(msg.clone());
+                curr_id = msg.parent_message_id.clone();
+            } else {
+                break;
+            }
+        }
+
+        branch.reverse();
+        Ok(branch)
+    }
+
+    /// Reconstruct the full tree representation of messages for a session.
+    pub fn get_session_tree(&self, session_id: &str) -> Result<Vec<SessionTreeNode>> {
+        let messages = self.get_session_messages(session_id)?;
+        if messages.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut by_parent: std::collections::HashMap<Option<String>, Vec<MessageRecord>> =
+            std::collections::HashMap::new();
+        for msg in messages {
+            by_parent
+                .entry(msg.parent_message_id.clone())
+                .or_default()
+                .push(msg);
+        }
+
+        fn build_subtree(
+            parent_id: Option<String>,
+            by_parent: &std::collections::HashMap<Option<String>, Vec<MessageRecord>>,
+        ) -> Vec<SessionTreeNode> {
+            let mut nodes = Vec::new();
+            if let Some(children) = by_parent.get(&parent_id) {
+                for child in children {
+                    let child_tree = build_subtree(Some(child.id.clone()), by_parent);
+                    nodes.push(SessionTreeNode {
+                        message: child.clone(),
+                        children: child_tree,
+                    });
+                }
+            }
+            nodes
+        }
+
+        Ok(build_subtree(None, &by_parent))
+    }
+
+    // ==========================================
+    // Hierarchical Summary Storage (M4)
+    // ==========================================
+
+    /// Save a hierarchical summary (Level 1 or Level 2) into SQLite.
+    pub fn save_summary(&self, summary: &SummaryRecord) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        conn.execute(
+            "INSERT INTO summaries (id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                &summary.id,
+                &summary.session_id,
+                summary.level as i64,
+                &summary.start_message_id,
+                &summary.end_message_id,
+                &summary.summary_text,
+                summary.token_count as i64,
+                summary.created_at as i64,
+            ],
+        )?;
+
+        Ok(())
+    }
+
+    /// Retrieve summaries for a session, optionally filtered by level.
+    pub fn get_summaries(
+        &self,
+        session_id: &str,
+        level: Option<usize>,
+    ) -> Result<Vec<SummaryRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut results = Vec::new();
+        if let Some(lvl) = level {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at
+                 FROM summaries WHERE session_id = ?1 AND level = ?2 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id, lvl as i64], |row| {
+                Ok(SummaryRecord {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    level: row.get::<_, i64>(2)? as usize,
+                    start_message_id: row.get(3)?,
+                    end_message_id: row.get(4)?,
+                    summary_text: row.get(5)?,
+                    token_count: row.get::<_, i64>(6)? as usize,
+                    created_at: row.get::<_, i64>(7)? as u64,
+                })
+            })?;
+            for r in rows {
+                results.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at
+                 FROM summaries WHERE session_id = ?1 ORDER BY level ASC, created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                Ok(SummaryRecord {
+                    id: row.get(0)?,
+                    session_id: row.get(1)?,
+                    level: row.get::<_, i64>(2)? as usize,
+                    start_message_id: row.get(3)?,
+                    end_message_id: row.get(4)?,
+                    summary_text: row.get(5)?,
+                    token_count: row.get::<_, i64>(6)? as usize,
+                    created_at: row.get::<_, i64>(7)? as u64,
+                })
+            })?;
+            for r in rows {
+                results.push(r?);
+            }
+        }
+
+        Ok(results)
+    }
+
+    /// Retrieve the highest-level or most recent summary for a session.
+    pub fn get_latest_summary(&self, session_id: &str) -> Result<Option<SummaryRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at
+             FROM summaries WHERE session_id = ?1 ORDER BY level DESC, created_at DESC LIMIT 1",
+        )?;
+
+        let mut rows = stmt.query(params![session_id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(SummaryRecord {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                level: row.get::<_, i64>(2)? as usize,
+                start_message_id: row.get(3)?,
+                end_message_id: row.get(4)?,
+                summary_text: row.get(5)?,
+                token_count: row.get::<_, i64>(6)? as usize,
+                created_at: row.get::<_, i64>(7)? as u64,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -379,5 +850,168 @@ mod tests {
         assert_eq!(deleted_ids.len(), 2);
         assert_eq!(store.count_documents().unwrap(), 0);
         assert_eq!(store.count_chunks().unwrap(), 0);
+    }
+
+    #[test]
+    fn test_session_crud_and_summarizing_flag() {
+        let store = MetadataStore::open_in_memory().unwrap();
+
+        let s1 = store
+            .create_session("sess_1", None, "First Session")
+            .unwrap();
+        assert_eq!(s1.id, "sess_1");
+        assert_eq!(s1.title, "First Session");
+        assert!(!s1.is_summarizing);
+
+        // Toggle summarizing flag
+        store.set_session_summarizing("sess_1", true).unwrap();
+        let fetched = store.get_session("sess_1").unwrap().unwrap();
+        assert!(fetched.is_summarizing);
+
+        store.set_session_summarizing("sess_1", false).unwrap();
+        let fetched2 = store.get_session("sess_1").unwrap().unwrap();
+        assert!(!fetched2.is_summarizing);
+
+        // Update title
+        store
+            .update_session_title("sess_1", "Updated Title")
+            .unwrap();
+        let fetched3 = store.get_session("sess_1").unwrap().unwrap();
+        assert_eq!(fetched3.title, "Updated Title");
+
+        // List sessions
+        let list = store.list_sessions().unwrap();
+        assert_eq!(list.len(), 1);
+
+        // Delete session
+        store.delete_session("sess_1").unwrap();
+        assert!(store.get_session("sess_1").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_message_tree_branching_and_reconstruction() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("sess_tree", None, "Tree Test")
+            .unwrap();
+
+        // 1. Root message (m1: user)
+        let m1 = MessageRecord {
+            id: "m1".to_string(),
+            session_id: "sess_tree".to_string(),
+            parent_message_id: None,
+            role: "user".to_string(),
+            content: Some("Hello".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            token_count: 5,
+            created_at: 100,
+        };
+        store.add_session_message(&m1).unwrap();
+
+        // 2. Main branch (m2: assistant)
+        let m2 = MessageRecord {
+            id: "m2".to_string(),
+            session_id: "sess_tree".to_string(),
+            parent_message_id: Some("m1".to_string()),
+            role: "assistant".to_string(),
+            content: Some("Hi there!".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            token_count: 8,
+            created_at: 200,
+        };
+        store.add_session_message(&m2).unwrap();
+
+        // 3. Main branch continue (m3: user)
+        let m3 = MessageRecord {
+            id: "m3".to_string(),
+            session_id: "sess_tree".to_string(),
+            parent_message_id: Some("m2".to_string()),
+            role: "user".to_string(),
+            content: Some("How is the weather?".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            token_count: 10,
+            created_at: 300,
+        };
+        store.add_session_message(&m3).unwrap();
+
+        // 4. Fork/Branch from m1 (m4: alternative user turn)
+        let m4 = MessageRecord {
+            id: "m4".to_string(),
+            session_id: "sess_tree".to_string(),
+            parent_message_id: Some("m1".to_string()),
+            role: "user".to_string(),
+            content: Some("Tell me a joke instead".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            token_count: 12,
+            created_at: 400,
+        };
+        store.add_session_message(&m4).unwrap();
+
+        // Check active branch ending at m3
+        let branch_m3 = store.get_branch_messages("sess_tree", Some("m3")).unwrap();
+        assert_eq!(branch_m3.len(), 3);
+        assert_eq!(branch_m3[0].id, "m1");
+        assert_eq!(branch_m3[1].id, "m2");
+        assert_eq!(branch_m3[2].id, "m3");
+
+        // Check active branch ending at m4 (forked branch)
+        let branch_m4 = store.get_branch_messages("sess_tree", Some("m4")).unwrap();
+        assert_eq!(branch_m4.len(), 2);
+        assert_eq!(branch_m4[0].id, "m1");
+        assert_eq!(branch_m4[1].id, "m4");
+
+        // Check session tree structure
+        let tree = store.get_session_tree("sess_tree").unwrap();
+        assert_eq!(tree.len(), 1); // 1 root node (m1)
+        assert_eq!(tree[0].message.id, "m1");
+        assert_eq!(tree[0].children.len(), 2); // 2 children: m2 and m4
+    }
+
+    #[test]
+    fn test_hierarchical_summary_persistence() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("sess_sum", None, "Summary Test")
+            .unwrap();
+
+        let s1 = SummaryRecord {
+            id: "sum_1".to_string(),
+            session_id: "sess_sum".to_string(),
+            level: 1,
+            start_message_id: Some("m1".to_string()),
+            end_message_id: Some("m5".to_string()),
+            summary_text: "User asked about codebase architecture.".to_string(),
+            token_count: 25,
+            created_at: 1000,
+        };
+        store.save_summary(&s1).unwrap();
+
+        let s2 = SummaryRecord {
+            id: "sum_2".to_string(),
+            session_id: "sess_sum".to_string(),
+            level: 2,
+            start_message_id: None,
+            end_message_id: None,
+            summary_text: "Executive session summary: Full project overview discussed.".to_string(),
+            token_count: 50,
+            created_at: 2000,
+        };
+        store.save_summary(&s2).unwrap();
+
+        let l1_sums = store.get_summaries("sess_sum", Some(1)).unwrap();
+        assert_eq!(l1_sums.len(), 1);
+        assert_eq!(l1_sums[0].summary_text, s1.summary_text);
+
+        let latest = store.get_latest_summary("sess_sum").unwrap().unwrap();
+        assert_eq!(latest.level, 2);
+        assert_eq!(latest.summary_text, s2.summary_text);
     }
 }

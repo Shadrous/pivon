@@ -1098,6 +1098,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "piertanova-core",
+ "piertanova-memory",
  "serde",
  "tokio",
 ]
@@ -1113,6 +1114,7 @@ dependencies = [
  "futures-core",
  "futures-util",
  "piertanova-mcp-client",
+ "piertanova-memory",
  "piertanova-tools",
  "reqwest",
  "serde",

@@ -1,0 +1,447 @@
+use crate::config::PiertanovaConfig;
+use crate::context::budget::ContextBudget;
+use crate::context::injected_memory::{InjectedChunk, InjectedMemory};
+use crate::context::sliding_window::{AssembledContext, SlidingWindow};
+use crate::context::summarizer::HierarchicalSummarizer;
+use crate::context::token_counter::TokenCounter;
+use crate::engine::ToolCall;
+use anyhow::Result;
+use piertanova_memory::{
+    MessageRecord, MetadataStore, SessionRecord, SessionTreeNode, SummaryRecord,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Real-time statistics and budget utilization for a conversation session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContextStats {
+    pub session_id: String,
+    pub session_title: String,
+    pub is_summarizing: bool,
+    pub total_context: usize,
+    pub generation_reserve: usize,
+    pub total_branch_messages: usize,
+    pub assembled_tokens: usize,
+    pub injected_memory_chunks: usize,
+    pub summary_count: usize,
+}
+
+/// Central Context Manager coordinating SQLite persistence, branching trees,
+/// 16K sliding token window, non-blocking background summarization, and RAG injection.
+pub struct ContextManager {
+    metadata_store: MetadataStore,
+    token_counter: TokenCounter,
+    budget: ContextBudget,
+    summarizer: Arc<HierarchicalSummarizer>,
+    injected_memory: Mutex<InjectedMemory>,
+    active_session_id: Mutex<Option<String>>,
+    active_leaf_id: Mutex<Option<String>>,
+    system_prompt: String,
+}
+
+impl ContextManager {
+    /// Initialize the ContextManager with SQLite storage and configuration.
+    pub fn new(metadata_store: MetadataStore, config: &PiertanovaConfig) -> Self {
+        let token_counter = TokenCounter::new(&config.server_host, config.server_port);
+        let budget = ContextBudget::from_config(config);
+        let summarizer = Arc::new(HierarchicalSummarizer::new(
+            token_counter.clone(),
+            &config.server_host,
+            config.server_port,
+            &config.model_file,
+        ));
+
+        Self {
+            metadata_store,
+            token_counter,
+            budget,
+            summarizer,
+            injected_memory: Mutex::new(InjectedMemory::new()),
+            active_session_id: Mutex::new(None),
+            active_leaf_id: Mutex::new(None),
+            system_prompt: config.system_prompt.clone(),
+        }
+    }
+
+    /// Create a new session and set it as active.
+    pub fn create_session(
+        &self,
+        title: Option<&str>,
+        parent_session_id: Option<&str>,
+    ) -> Result<SessionRecord> {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let session_id = format!("sess_{}", now);
+        let session_title = title.unwrap_or("New Conversation");
+
+        let record =
+            self.metadata_store
+                .create_session(&session_id, parent_session_id, session_title)?;
+
+        *self.active_session_id.lock().unwrap() = Some(session_id);
+        *self.active_leaf_id.lock().unwrap() = None;
+
+        Ok(record)
+    }
+
+    /// Switch active session by ID.
+    pub fn switch_session(&self, session_id: &str) -> Result<SessionRecord> {
+        let session = self
+            .metadata_store
+            .get_session(session_id)?
+            .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
+
+        *self.active_session_id.lock().unwrap() = Some(session_id.to_string());
+        *self.active_leaf_id.lock().unwrap() = None; // Defaults to latest branch leaf
+
+        Ok(session)
+    }
+
+    /// Ensure an active session exists (loads latest or creates default).
+    pub fn ensure_active_session(&self) -> Result<SessionRecord> {
+        let current = self.active_session_id.lock().unwrap().clone();
+        if let Some(ref id) = current {
+            if let Some(rec) = self.metadata_store.get_session(id)? {
+                return Ok(rec);
+            }
+        }
+
+        let existing = self.metadata_store.list_sessions()?;
+        if let Some(latest) = existing.into_iter().next() {
+            *self.active_session_id.lock().unwrap() = Some(latest.id.clone());
+            Ok(latest)
+        } else {
+            self.create_session(Some("Default Session"), None)
+        }
+    }
+
+    /// Retrieve active session ID.
+    pub fn active_session_id(&self) -> Option<String> {
+        self.active_session_id.lock().unwrap().clone()
+    }
+
+    /// Retrieve active leaf message ID.
+    pub fn get_active_leaf(&self) -> Option<String> {
+        self.active_leaf_id.lock().unwrap().clone()
+    }
+
+    /// Set active leaf message ID.
+    pub fn set_active_leaf(&self, leaf_id: Option<String>) {
+        *self.active_leaf_id.lock().unwrap() = leaf_id;
+    }
+
+    /// List all conversation sessions.
+    pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
+        self.metadata_store.list_sessions()
+    }
+
+    /// Add an ephemeral or pinned knowledge chunk into working RAG memory.
+    pub fn inject_knowledge(&self, chunk: InjectedChunk) {
+        let mut mem = self.injected_memory.lock().unwrap();
+        mem.add(chunk);
+    }
+
+    /// Clear ephemeral RAG knowledge after a turn.
+    pub fn clear_ephemeral_knowledge(&self) {
+        let mut mem = self.injected_memory.lock().unwrap();
+        mem.clear_ephemeral();
+    }
+
+    /// Record a user message to the active session tree.
+    pub fn record_user_message(&self, content: &str) -> Result<MessageRecord> {
+        let session = self.ensure_active_session()?;
+        let parent_id = self.active_leaf_id.lock().unwrap().clone();
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let msg_id = format!("msg_{}_{}", now, fastrand());
+        let token_count = self.token_counter.estimate_text(content) + 4;
+
+        let record = MessageRecord {
+            id: msg_id.clone(),
+            session_id: session.id,
+            parent_message_id: parent_id,
+            role: "user".to_string(),
+            content: Some(content.to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            token_count,
+            created_at: now,
+        };
+
+        self.metadata_store.add_session_message(&record)?;
+        *self.active_leaf_id.lock().unwrap() = Some(msg_id);
+
+        Ok(record)
+    }
+
+    /// Record an assistant response (with optional tool calls) to the active session tree.
+    pub fn record_assistant_message(
+        &self,
+        content: Option<&str>,
+        tool_calls: Option<&[ToolCall]>,
+    ) -> Result<MessageRecord> {
+        let session = self.ensure_active_session()?;
+        let parent_id = self.active_leaf_id.lock().unwrap().clone();
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let msg_id = format!("msg_{}_{}", now, fastrand());
+        let tool_calls_json =
+            tool_calls.map(|calls| serde_json::to_string(calls).unwrap_or_default());
+
+        let mut token_count = 4;
+        if let Some(c) = content {
+            token_count += self.token_counter.estimate_text(c);
+        }
+        if let Some(calls) = tool_calls {
+            for call in calls {
+                token_count += self.token_counter.estimate_text(&call.function.arguments) + 16;
+            }
+        }
+
+        let record = MessageRecord {
+            id: msg_id.clone(),
+            session_id: session.id,
+            parent_message_id: parent_id,
+            role: "assistant".to_string(),
+            content: content.map(|s| s.to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json,
+            token_count,
+            created_at: now,
+        };
+
+        self.metadata_store.add_session_message(&record)?;
+        *self.active_leaf_id.lock().unwrap() = Some(msg_id);
+
+        Ok(record)
+    }
+
+    /// Record a tool execution output to the active session tree.
+    pub fn record_tool_message(
+        &self,
+        content: &str,
+        tool_call_id: &str,
+        name: &str,
+    ) -> Result<MessageRecord> {
+        let session = self.ensure_active_session()?;
+        let parent_id = self.active_leaf_id.lock().unwrap().clone();
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let msg_id = format!("msg_{}_{}", now, fastrand());
+        let token_count = self.token_counter.estimate_text(content) + 8;
+
+        let record = MessageRecord {
+            id: msg_id.clone(),
+            session_id: session.id,
+            parent_message_id: parent_id,
+            role: "tool".to_string(),
+            content: Some(content.to_string()),
+            name: Some(name.to_string()),
+            tool_call_id: Some(tool_call_id.to_string()),
+            tool_calls_json: None,
+            token_count,
+            created_at: now,
+        };
+
+        self.metadata_store.add_session_message(&record)?;
+        *self.active_leaf_id.lock().unwrap() = Some(msg_id);
+
+        Ok(record)
+    }
+
+    /// Fork a conversation from a specific message node into a new session branch.
+    pub fn branch_from_message(
+        &self,
+        message_id: &str,
+        new_title: Option<&str>,
+    ) -> Result<SessionRecord> {
+        let session = self.ensure_active_session()?;
+        let branch_msgs = self
+            .metadata_store
+            .get_branch_messages(&session.id, Some(message_id))?;
+
+        if branch_msgs.is_empty() {
+            anyhow::bail!("Cannot branch: Message '{}' not found", message_id);
+        }
+
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        let new_session_id = format!("sess_{}_fork", now);
+        let title = new_title.unwrap_or("Forked Conversation");
+
+        let forked_session =
+            self.metadata_store
+                .create_session(&new_session_id, Some(&session.id), title)?;
+
+        // Duplicate ancestral branch messages into the new session
+        let mut prev_new_id: Option<String> = None;
+        for orig_msg in &branch_msgs {
+            let new_msg_id = format!("msg_fork_{}_{}", now, fastrand());
+            let forked_msg = MessageRecord {
+                id: new_msg_id.clone(),
+                session_id: new_session_id.clone(),
+                parent_message_id: prev_new_id,
+                role: orig_msg.role.clone(),
+                content: orig_msg.content.clone(),
+                name: orig_msg.name.clone(),
+                tool_call_id: orig_msg.tool_call_id.clone(),
+                tool_calls_json: orig_msg.tool_calls_json.clone(),
+                token_count: orig_msg.token_count,
+                created_at: orig_msg.created_at,
+            };
+            self.metadata_store.add_session_message(&forked_msg)?;
+            prev_new_id = Some(new_msg_id);
+        }
+
+        *self.active_session_id.lock().unwrap() = Some(new_session_id);
+        *self.active_leaf_id.lock().unwrap() = prev_new_id;
+
+        Ok(forked_session)
+    }
+
+    /// Assemble the active conversation context for model inference,
+    /// triggering non-blocking background summarization if compaction threshold is reached.
+    pub fn assemble_context(&self, tools_token_overhead: usize) -> Result<AssembledContext> {
+        let session = self.ensure_active_session()?;
+        let leaf_id = self.active_leaf_id.lock().unwrap().clone();
+
+        let branch_messages = self
+            .metadata_store
+            .get_branch_messages(&session.id, leaf_id.as_deref())?;
+
+        let summaries = self.metadata_store.get_summaries(&session.id, None)?;
+        let injected_mem = self.injected_memory.lock().unwrap().clone();
+
+        let assembled = SlidingWindow::assemble(
+            &self.system_prompt,
+            &injected_mem,
+            &summaries,
+            &branch_messages,
+            &self.budget,
+            &self.token_counter,
+            tools_token_overhead,
+        );
+
+        // If compaction is needed and messages are outside the window, spawn background consolidation
+        if assembled.needs_compaction
+            && !assembled.messages_to_compact.is_empty()
+            && !session.is_summarizing
+        {
+            self.summarizer.clone().spawn_background_compaction(
+                self.metadata_store.clone(),
+                session.id.clone(),
+                assembled.messages_to_compact.clone(),
+            );
+        }
+
+        Ok(assembled)
+    }
+
+    /// Retrieve the full message tree for the active session.
+    pub fn get_session_tree(&self, session_id: &str) -> Result<Vec<SessionTreeNode>> {
+        self.metadata_store.get_session_tree(session_id)
+    }
+
+    /// Retrieve all summaries for the active session.
+    pub fn get_session_summaries(&self, session_id: &str) -> Result<Vec<SummaryRecord>> {
+        self.metadata_store.get_summaries(session_id, None)
+    }
+
+    /// Get real-time stats and budget breakdown for the active session.
+    pub fn get_context_stats(&self) -> Result<ContextStats> {
+        let session = self.ensure_active_session()?;
+        let leaf_id = self.active_leaf_id.lock().unwrap().clone();
+        let branch = self
+            .metadata_store
+            .get_branch_messages(&session.id, leaf_id.as_deref())?;
+        let summaries = self.metadata_store.get_summaries(&session.id, None)?;
+        let injected_count = self.injected_memory.lock().unwrap().len();
+
+        let assembled = self.assemble_context(0)?;
+
+        Ok(ContextStats {
+            session_id: session.id,
+            session_title: session.title,
+            is_summarizing: session.is_summarizing,
+            total_context: self.budget.total_context,
+            generation_reserve: self.budget.generation_reserve,
+            total_branch_messages: branch.len(),
+            assembled_tokens: assembled.total_tokens,
+            injected_memory_chunks: injected_count,
+            summary_count: summaries.len(),
+        })
+    }
+}
+
+/// Simple fast random number helper for unique IDs.
+fn fastrand() -> u32 {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    now ^ 0x5deece66
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_context_manager_full_lifecycle() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let config = PiertanovaConfig::default();
+
+        let manager = ContextManager::new(store, &config);
+
+        // 1. Create session
+        let s = manager
+            .create_session(Some("Test Lifecycle"), None)
+            .unwrap();
+        assert_eq!(s.title, "Test Lifecycle");
+
+        // 2. Record turns
+        manager.record_user_message("Hello, assistant!").unwrap();
+        manager
+            .record_assistant_message(Some("Hello! How can I help?"), None)
+            .unwrap();
+
+        // 3. Assemble context
+        let ctx = manager.assemble_context(0).unwrap();
+        assert_eq!(ctx.messages.len(), 3); // System + User + Assistant
+
+        // 4. Check stats
+        let stats = manager.get_context_stats().unwrap();
+        assert_eq!(stats.total_branch_messages, 2);
+        assert_eq!(stats.summary_count, 0);
+
+        // 5. Branch session
+        let branch = manager
+            .branch_from_message(
+                &manager.get_active_leaf().unwrap_or_default(),
+                Some("Forked Branch"),
+            )
+            .unwrap();
+        assert_eq!(branch.title, "Forked Branch");
+    }
+}

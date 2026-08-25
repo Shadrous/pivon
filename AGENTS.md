@@ -44,8 +44,9 @@ If vendored dependencies or models are missing:
   *Verification:* 100% passing tests in `piertanova-tools`, `piertanova-mcp-client`, `piertanova-core`, and automated CLI multi-turn tool calling loop.
 - **✅ M3: RAG Pipeline** — `TurboVec` (2-4 bit scalar-quantized vector index with asymmetric dot product and binary disk persistence) + SQLite/Lance metadata store with SHA-256 incremental document hashing + `nomic-embed-text-v2` CPU embedder (0 bytes GPU VRAM used) + recursive code/markdown chunker + native `rag_search` and `index_folder` agent tools with CLI integration (`/index`, `/rag`).  
   *Verification:* 100% passing unit & end-to-end tests in `piertanova-memory` and `piertanova-tools`.
-- **⏳ M4: Context Manager [UP NEXT]** — 16K sliding token window, hierarchical summarization, SQLite session trees.
-- **⏳ M5: Flutter GUI** — Three-state overlay (`InputBar` → `Working` → `Docked`), FRB v2, acrylic blur, 1-click skill install buttons, dark tech theme (`#0A0A0A`, accent `#4A9EFF`).
+- **✅ M4: Context Manager** — Model-agnostic 16K sliding token window with VRAM-safe budget scaling, asynchronous non-blocking background hierarchical summarization (`tokio::spawn` driving `is_summarizing` pulse state), SQLite branching session trees with parent-pointer message graphs, semantic smart tool truncation (`ripgrep`, `read_file`, `shell_exec`), ephemeral `InjectedMemory` for clean RAG grounding, and persistent CLI chat (`/session`).  
+  *Verification:* 100% passing unit & integration tests across `piertanova-memory`, `piertanova-core`, and `piertanova-api`.
+- **⏳ M5: Flutter GUI [UP NEXT]** — Three-state overlay (`InputBar` → `Working` → `Docked`), FRB v2, acrylic blur, 1-click skill install buttons, dark tech theme (`#0A0A0A`, accent `#4A9EFF`).
 - **⏳ M6: Daemon & Resource Monitor** — System tray + `nvml` GPU polling + automated Sleep/Wake transitions.
 - **⏳ M7: Search & Trust Graph** — Atomic query decomposition, parallel fan-out, source trust scoring (1–10).
 - **⏳ M8: Polish & Packaging** — Settings panel, data export, MSIX installer.
@@ -88,9 +89,10 @@ impl ToolDispatcher {
 // 4. Core SQLite Schema (data/db/piertanova.db)
 CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, path TEXT UNIQUE, sha256_hash TEXT, chunk_count INTEGER, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, doc_id TEXT, chunk_index INTEGER, content TEXT, start_line INTEGER, end_line INTEGER, token_count INTEGER, created_at INTEGER);
-CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, created_at INTEGER, title TEXT);
-CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
-CREATE TABLE IF NOT EXISTS source_trust (domain TEXT PRIMARY KEY, trust_score REAL, total_ratings INTEGER);
+CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT NOT NULL, is_summarizing INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_message_id TEXT, role TEXT NOT NULL, content TEXT, name TEXT, tool_call_id TEXT, tool_calls_json TEXT, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL, FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS summaries (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, level INTEGER NOT NULL, start_message_id TEXT, end_message_id TEXT, summary_text TEXT NOT NULL, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL, FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS source_trust (domain TEXT PRIMARY KEY, trust_score REAL NOT NULL, total_ratings INTEGER NOT NULL);
 
 // 5. TurboVec & RAG Pipeline Contracts (rust/crates/memory/)
 pub struct TurboVecIndex {
@@ -104,10 +106,19 @@ impl TurboVecIndex {
     pub fn load_from_disk(path: &std::path::Path) -> anyhow::Result<Self>;
 }
 
-pub struct RagPipeline { ... }
-impl RagPipeline {
-    pub async fn index_directory(&self, dir_path: &std::path::Path) -> anyhow::Result<IngestionStats>;
-    pub async fn search(&self, query: &str, top_k: usize, min_score: f32) -> anyhow::Result<Vec<SearchResult>>;
+// 6. Context Manager & Sliding Window Contracts (rust/crates/core/src/context/)
+pub struct ContextManager { ... }
+impl ContextManager {
+    pub fn create_session(&self, title: Option<&str>, parent_session_id: Option<&str>) -> anyhow::Result<SessionRecord>;
+    pub fn switch_session(&self, session_id: &str) -> anyhow::Result<SessionRecord>;
+    pub fn branch_from_message(&self, message_id: &str, new_title: Option<&str>) -> anyhow::Result<SessionRecord>;
+    pub fn record_user_message(&self, content: &str) -> anyhow::Result<MessageRecord>;
+    pub fn record_assistant_message(&self, content: Option<&str>, tool_calls: Option<&[ToolCall]>) -> anyhow::Result<MessageRecord>;
+    pub fn record_tool_message(&self, content: &str, tool_call_id: &str, name: &str) -> anyhow::Result<MessageRecord>;
+    pub fn inject_knowledge(&self, chunk: InjectedChunk);
+    pub fn assemble_context(&self, tools_token_overhead: usize) -> anyhow::Result<AssembledContext>;
+    pub fn get_session_tree(&self, session_id: &str) -> anyhow::Result<Vec<SessionTreeNode>>;
+    pub fn get_context_stats(&self) -> anyhow::Result<ContextStats>;
 }
 ```
 
