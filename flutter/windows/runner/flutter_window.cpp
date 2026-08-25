@@ -43,7 +43,11 @@ bool FlutterWindow::OnCreate() {
       return;
     }
 
-    if (call.method_name() == "minimize") {
+    if (call.method_name() == "startDrag") {
+      ReleaseCapture();
+      SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+      result->Success();
+    } else if (call.method_name() == "minimize") {
       ShowWindow(hwnd, SW_MINIMIZE);
       result->Success();
     } else if (call.method_name() == "maximize") {
@@ -54,7 +58,8 @@ bool FlutterWindow::OnCreate() {
       }
       result->Success();
     } else if (call.method_name() == "close") {
-      PostMessage(hwnd, WM_CLOSE, 0, 0);
+      DestroyWindow(hwnd);
+      PostQuitMessage(0);
       result->Success();
     } else if (call.method_name() == "isMaximized") {
       result->Success(flutter::EncodableValue(IsZoomed(hwnd) != 0));

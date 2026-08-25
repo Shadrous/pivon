@@ -144,6 +144,14 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  // Extend DWM frame into client area to keep Aero shadow and remove standard titlebar
+  MARGINS margins = {1, 1, 1, 1};
+  DwmExtendFrameIntoClientArea(window, &margins);
+
+  // Force Windows to recompute non-client area using WM_NCCALCSIZE immediately
+  SetWindowPos(window, nullptr, 0, 0, 0, 0,
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+
   UpdateTheme(window);
 
   return OnCreate();

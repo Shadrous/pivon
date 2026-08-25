@@ -249,7 +249,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                     currentMode: mode,
                     onModeChanged: _windowService.setMode,
                     onOpenSettings: _openSettings,
-                    onClose: () => _windowService.setMode(OverlayMode.inputBar),
+                    onClose: () => _windowService.close(),
                   ),
 
                   // Overlay Mode Transition Body

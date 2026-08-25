@@ -21,40 +21,48 @@ class WindowTitleBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 36,
-      padding: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        border: Border(bottom: BorderSide(color: AppColors.divider, width: 1)),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          // Logo + Title
-          Row(
-            children: [
-              const PiertanovaLogo(size: 16),
-              const SizedBox(width: 8),
-              Text(
-                'PIERTANOVA',
-                style: AppTypography.caption.copyWith(
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.2,
-                  color: AppColors.textPrimary,
-                ),
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onPanStart: (_) => WindowService().startDrag(),
+      onDoubleTap: () => WindowService().maximizeOrRestore(),
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          border: Border(bottom: BorderSide(color: AppColors.divider, width: 1)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            // Logo + Title
+            GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onPanStart: (_) => WindowService().startDrag(),
+              child: Row(
+                children: [
+                  const PiertanovaLogo(size: 16),
+                  const SizedBox(width: 8),
+                  Text(
+                    'PIERTANOVA',
+                    style: AppTypography.caption.copyWith(
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: 1.2,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryGlow,
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                    child: Text('LOCAL', style: AppTypography.monoSmall.copyWith(fontSize: 9, color: AppColors.primary)),
+                  ),
+                ],
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryGlow,
-                  borderRadius: BorderRadius.circular(3),
-                ),
-                child: Text('LOCAL', style: AppTypography.monoSmall.copyWith(fontSize: 9, color: AppColors.primary)),
-              ),
-            ],
-          ),
+            ),
 
           // Center Mode Switcher Tabs
           Container(
@@ -129,8 +137,9 @@ class WindowTitleBar extends StatelessWidget {
           ),
         ],
       ),
-    );
-  }
+    ),
+  );
+}
 }
 
 class _ModeTab extends StatelessWidget {
