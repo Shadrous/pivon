@@ -93,22 +93,38 @@ class WindowTitleBar extends StatelessWidget {
           Row(
             children: [
               IconButton(
-                icon: const Icon(Icons.settings_outlined, size: 16),
+                icon: const Icon(Icons.settings_outlined, size: 15),
                 tooltip: 'Settings',
                 onPressed: onOpenSettings,
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
                 color: AppColors.textMuted,
               ),
-              if (onClose != null)
-                IconButton(
-                  icon: const Icon(Icons.close, size: 16),
-                  tooltip: 'Dismiss Overlay',
-                  onPressed: onClose,
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  color: AppColors.textMuted,
-                ),
+              const SizedBox(width: 4),
+              IconButton(
+                icon: const Icon(Icons.remove, size: 15),
+                tooltip: 'Minimize',
+                onPressed: () => WindowService().minimize(),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                color: AppColors.textMuted,
+              ),
+              IconButton(
+                icon: const Icon(Icons.crop_square, size: 13),
+                tooltip: 'Maximize / Restore',
+                onPressed: () => WindowService().maximizeOrRestore(),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                color: AppColors.textMuted,
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 15),
+                tooltip: 'Close',
+                onPressed: onClose ?? () => WindowService().close(),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                color: AppColors.textMuted,
+              ),
             ],
           ),
         ],

@@ -152,8 +152,8 @@ class _DockedViewState extends State<DockedView> {
                         const SizedBox(height: 12),
                       ],
 
-                      // Active turn
-                      if (widget.activePrompt.isNotEmpty) ...[
+                      // Active turn (only rendered during generation)
+                      if (widget.isGenerating && widget.activePrompt.isNotEmpty) ...[
                         _buildMessageBubble({
                           'role': 'user',
                           'content': widget.activePrompt,

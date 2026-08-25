@@ -2,6 +2,9 @@
 
 #include <optional>
 
+#include <flutter/method_channel.h>
+#include <flutter/standard_method_codec.h>
+
 #include "flutter/generated_plugin_registrant.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -26,6 +29,39 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+
+  // Setup window control method channel
+  window_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+      flutter_controller_->engine()->messenger(), "piertanova/window_control",
+      &flutter::StandardMethodCodec::GetInstance());
+
+  window_channel_->SetMethodCallHandler([this](const flutter::MethodCall<flutter::EncodableValue>& call,
+                                               std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
+    HWND hwnd = GetHandle();
+    if (!hwnd) {
+      result->Error("NO_WINDOW", "Window handle is null");
+      return;
+    }
+
+    if (call.method_name() == "minimize") {
+      ShowWindow(hwnd, SW_MINIMIZE);
+      result->Success();
+    } else if (call.method_name() == "maximize") {
+      if (IsZoomed(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+      } else {
+        ShowWindow(hwnd, SW_MAXIMIZE);
+      }
+      result->Success();
+    } else if (call.method_name() == "close") {
+      PostMessage(hwnd, WM_CLOSE, 0, 0);
+      result->Success();
+    } else if (call.method_name() == "isMaximized") {
+      result->Success(flutter::EncodableValue(IsZoomed(hwnd) != 0));
+    } else {
+      result->NotImplemented();
+    }
+  });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();

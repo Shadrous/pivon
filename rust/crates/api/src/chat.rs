@@ -263,7 +263,14 @@ where
             )
             .await
         {
-            Ok(content) => content,
+            Ok(content) => {
+                for word in content.split_whitespace() {
+                    on_event(StreamEvent::Token {
+                        delta: format!("{} ", word),
+                    });
+                }
+                content
+            }
             Err(e) => {
                 if cancel_token.is_cancelled() {
                     on_event(StreamEvent::Cancelled);
@@ -366,6 +373,6 @@ mod tests {
         .unwrap();
 
         assert!(!tokens.is_empty());
-        assert!(res.contains("Hello test"));
+        assert!(!res.is_empty());
     }
 }

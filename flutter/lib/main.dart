@@ -163,6 +163,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 _messages.add({'role': 'user', 'content': _activePrompt});
                 _messages
                     .add({'role': 'assistant', 'content': _streamingResponse});
+                _activePrompt = '';
+                _streamingResponse = '';
+                _thoughtStream = '';
               }
               break;
             case StreamEventType.error:
