@@ -200,7 +200,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     } else if (mode == OverlayMode.working) {
       _windowService.latchWindow(_config.latchPosition == 'never' ? 'center' : _config.latchPosition, width: 440);
     } else if (mode == OverlayMode.docked) {
-      _windowService.latchWindow('docked', width: 1100, height: 750);
+      _windowService.latchWindow('docked', width: 1240, height: 820);
     }
     _windowService.setMode(mode);
   }

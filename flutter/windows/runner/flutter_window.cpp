@@ -116,8 +116,8 @@ bool FlutterWindow::OnCreate() {
             target_x = info.rcWork.left + (screen_w - target_w) / 2;
             target_y = info.rcWork.top + (screen_h - target_h) / 3;
           } else if (position == "docked") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 1100;
-            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 750;
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 1240;
+            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 820;
             target_x = info.rcWork.left + (screen_w - target_w) / 2;
             target_y = info.rcWork.top + (screen_h - target_h) / 2;
           }
