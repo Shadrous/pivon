@@ -80,7 +80,7 @@ class WindowTitleBar extends StatelessWidget {
                 ),
               ),
 
-              // 3. Center Mode Switcher Tabs (Direct interactive, zero latency)
+              // 3. Center Mode Switcher Tabs (Work / Dock)
               Container(
                 height: 24,
                 decoration: BoxDecoration(
@@ -92,21 +92,14 @@ class WindowTitleBar extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _ModeTab(
-                      label: isCompact ? 'Bar' : 'Bar',
-                      icon: Icons.horizontal_rule,
-                      isSelected: currentMode == OverlayMode.inputBar,
-                      onTap: () => onModeChanged(OverlayMode.inputBar),
-                      compact: isCompact,
-                    ),
-                    _ModeTab(
-                      label: isCompact ? 'Side' : 'Work',
+                      label: isCompact ? 'Work' : 'Work (Side)',
                       icon: Icons.chat_bubble_outline,
                       isSelected: currentMode == OverlayMode.working,
                       onTap: () => onModeChanged(OverlayMode.working),
                       compact: isCompact,
                     ),
                     _ModeTab(
-                      label: isCompact ? 'Dock' : 'Dock',
+                      label: isCompact ? 'Dock' : 'Dock (Full)',
                       icon: Icons.dock,
                       isSelected: currentMode == OverlayMode.docked,
                       onTap: () => onModeChanged(OverlayMode.docked),

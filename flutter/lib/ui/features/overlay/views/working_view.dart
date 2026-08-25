@@ -18,7 +18,7 @@ class WorkingView extends StatefulWidget {
   final PiertanovaConfig config;
   final VoidCallback onStop;
   final VoidCallback onExpandToDocked;
-  final VoidCallback onMinimizeToInput;
+  final VoidCallback? onMinimizeToInput;
   final ValueChanged<String>? onFollowUpSubmit;
 
   const WorkingView({
@@ -33,7 +33,7 @@ class WorkingView extends StatefulWidget {
     required this.config,
     required this.onStop,
     required this.onExpandToDocked,
-    required this.onMinimizeToInput,
+    this.onMinimizeToInput,
     this.onFollowUpSubmit,
   });
 
@@ -84,58 +84,6 @@ class _WorkingViewState extends State<WorkingView> {
           ),
           child: Column(
             children: [
-              // Header Bar
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: const BoxDecoration(
-                  border: Border(bottom: BorderSide(color: AppColors.divider)),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Row(
-                      children: [
-                        PiertanovaLogo(
-                          size: 18,
-                          isThinking: widget.isThinking || widget.isGenerating,
-                          glowColor: widget.isThinking ? AppColors.warning : AppColors.primary,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          widget.isThinking
-                              ? 'Pondering...'
-                              : (widget.isGenerating ? 'Generating response...' : 'Piertanova Companion'),
-                          style: AppTypography.titleMedium.copyWith(
-                            fontSize: 13,
-                            color: widget.isThinking ? AppColors.warning : AppColors.textPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Row(
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.open_in_full, size: 14),
-                          tooltip: 'Expand to Workspace',
-                          onPressed: widget.onExpandToDocked,
-                          color: AppColors.textMuted,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close, size: 15),
-                          tooltip: 'Close to Bar',
-                          onPressed: widget.onMinimizeToInput,
-                          color: AppColors.textMuted,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-
               // Scrollable Conversation Area
               Expanded(
                 child: SingleChildScrollView(

@@ -25,8 +25,23 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  Win32Window::Point origin(10, 10);
-  Win32Window::Size size(1280, 720);
+  
+  // Center initial Bar overlay cleanly on primary monitor
+  int win_w = 680;
+  int win_h = 100;
+  int win_x = 100;
+  int win_y = 100;
+  HMONITOR primary_monitor = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+  MONITORINFO mon_info{};
+  mon_info.cbSize = sizeof(MONITORINFO);
+  if (GetMonitorInfo(primary_monitor, &mon_info)) {
+    int screen_w = mon_info.rcWork.right - mon_info.rcWork.left;
+    int screen_h = mon_info.rcWork.bottom - mon_info.rcWork.top;
+    win_x = mon_info.rcWork.left + (screen_w - win_w) / 2;
+    win_y = mon_info.rcWork.top + (screen_h - win_h) / 3;
+  }
+  Win32Window::Point origin(win_x, win_y);
+  Win32Window::Size size(win_w, win_h);
   if (!window.Create(L"piertanova", origin, size)) {
     return EXIT_FAILURE;
   }
