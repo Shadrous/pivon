@@ -124,6 +124,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
         .streamChat(
       prompt,
       sessionId: _activeSessionId,
+      history: _messages,
       enableThinking: !_config.disableThinking,
       thinkingLevel: _config.thinkingLevel,
       enableInternet: _config.internetEnabled,
