@@ -605,19 +605,31 @@ impl MetadataStore {
         }
 
         let map: std::collections::HashMap<String, MessageRecord> = all_messages
-            .into_iter()
-            .map(|m| (m.id.clone(), m))
+            .iter()
+            .map(|m| (m.id.clone(), m.clone()))
             .collect();
 
         // Determine starting leaf message
         let leaf_id = match leaf_message_id {
             Some(id) => id.to_string(),
             None => {
-                // Find message with latest created_at
-                map.values()
-                    .max_by_key(|m| m.created_at)
+                // Find true leaf messages (messages not referenced as parent by any other message)
+                let parent_ids: std::collections::HashSet<String> = all_messages
+                    .iter()
+                    .filter_map(|m| m.parent_message_id.clone())
+                    .collect();
+
+                all_messages
+                    .iter()
+                    .filter(|m| !parent_ids.contains(&m.id))
+                    .last()
                     .map(|m| m.id.clone())
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| {
+                        all_messages
+                            .last()
+                            .map(|m| m.id.clone())
+                            .unwrap_or_default()
+                    })
             }
         };
 

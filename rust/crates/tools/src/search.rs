@@ -52,7 +52,8 @@ impl Tool for RipgrepTool {
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
         let pattern = args["pattern"]
             .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Missing 'pattern' parameter"))?;
+            .or_else(|| args["query"].as_str())
+            .ok_or_else(|| anyhow::anyhow!("Missing 'pattern' (or 'query') parameter"))?;
 
         let search_path_str = args["path"].as_str().unwrap_or(".");
         let search_path = Path::new(search_path_str);
