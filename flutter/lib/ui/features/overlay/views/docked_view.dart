@@ -83,118 +83,25 @@ class _DockedViewState extends State<DockedView> {
       color: AppColors.background,
       child: Row(
         children: [
-          // 1. Left Pane: Collapsible Session Tree & History
+          // 1. Left Pane: Collapsible Session Tree & History (Glitch-free drawer animation)
           AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
+            duration: const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
             width: _isSidebarCollapsed ? 56 : 240,
             decoration: const BoxDecoration(
               color: AppColors.surface,
               border: Border(right: BorderSide(color: AppColors.divider)),
             ),
-            child: _isSidebarCollapsed
-                ? Column(
-                    children: [
-                      const SizedBox(height: 8),
-                      IconButton(
-                        icon: const Icon(Icons.view_sidebar_outlined, size: 18),
-                        tooltip: 'Expand Sessions',
-                        onPressed: () => setState(() => _isSidebarCollapsed = false),
-                        color: AppColors.textMuted,
-                      ),
-                      const SizedBox(height: 4),
-                      IconButton(
-                        icon: const Icon(Icons.add_comment_outlined, size: 18),
-                        tooltip: 'New Session',
-                        onPressed: widget.onNewSession,
-                        color: AppColors.primary,
-                      ),
-                      const Divider(color: AppColors.divider, height: 16),
-                      Expanded(
-                        child: ListView.builder(
-                          itemCount: widget.sessions.length,
-                          itemBuilder: (context, idx) {
-                            final sess = widget.sessions[idx];
-                            final isSelected = sess.id == widget.activeSessionId;
-                            return Tooltip(
-                              message: sess.title,
-                              child: IconButton(
-                                icon: Icon(
-                                  Icons.chat_bubble_outline,
-                                  size: 16,
-                                  color: isSelected ? AppColors.primary : AppColors.textMuted,
-                                ),
-                                onPressed: () => widget.onSelectSession(sess.id),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  )
-                : Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.all(10),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: ElevatedButton.icon(
-                                onPressed: widget.onNewSession,
-                                icon: const Icon(Icons.add, size: 15),
-                                label: const Text('New Session', style: TextStyle(fontSize: 12)),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppColors.primary,
-                                  foregroundColor: Colors.white,
-                                  minimumSize: const Size(0, 34),
-                                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            IconButton(
-                              icon: const Icon(Icons.view_sidebar_outlined, size: 17),
-                              tooltip: 'Collapse Sidebar',
-                              onPressed: () => setState(() => _isSidebarCollapsed = true),
-                              color: AppColors.textMuted,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Divider(color: AppColors.divider, height: 1),
-                      Expanded(
-                        child: ListView.builder(
-                          itemCount: widget.sessions.length,
-                          itemBuilder: (context, idx) {
-                            final sess = widget.sessions[idx];
-                            final isSelected = sess.id == widget.activeSessionId;
-                            return ListTile(
-                              dense: true,
-                              selected: isSelected,
-                              selectedTileColor: AppColors.surfaceElevated,
-                              leading: Icon(
-                                Icons.chat_bubble_outline,
-                                size: 14,
-                                color: isSelected ? AppColors.primary : AppColors.textMuted,
-                              ),
-                              title: Text(
-                                sess.title,
-                                style: AppTypography.bodySmall.copyWith(
-                                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-                                  color: isSelected ? AppColors.textPrimary : AppColors.textSecondary,
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              onTap: () => widget.onSelectSession(sess.id),
-                            );
-                          },
-                        ),
-                      ),
-                    ],
-                  ),
+            child: ClipRect(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                child: _isSidebarCollapsed
+                    ? _buildCollapsedSidebar()
+                    : _buildExpandedSidebar(),
+              ),
+            ),
           ),
 
           // 2. Center Pane: Conversation Area (Expanded)
@@ -435,6 +342,127 @@ class _DockedViewState extends State<DockedView> {
             SelectableText(
               content,
               style: AppTypography.bodyRegular,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCollapsedSidebar() {
+    return SizedBox(
+      key: const ValueKey('CollapsedSidebar'),
+      width: 56,
+      child: Column(
+        children: [
+          const SizedBox(height: 8),
+          IconButton(
+            icon: const Icon(Icons.view_sidebar_outlined, size: 18),
+            tooltip: 'Expand Sessions',
+            onPressed: () => setState(() => _isSidebarCollapsed = false),
+            color: AppColors.textMuted,
+          ),
+          const SizedBox(height: 4),
+          IconButton(
+            icon: const Icon(Icons.add_comment_outlined, size: 18),
+            tooltip: 'New Session',
+            onPressed: widget.onNewSession,
+            color: AppColors.primary,
+          ),
+          const Divider(color: AppColors.divider, height: 16),
+          Expanded(
+            child: ListView.builder(
+              itemCount: widget.sessions.length,
+              itemBuilder: (context, idx) {
+                final sess = widget.sessions[idx];
+                final isSelected = sess.id == widget.activeSessionId;
+                return Tooltip(
+                  message: sess.title,
+                  child: IconButton(
+                    icon: Icon(
+                      Icons.chat_bubble_outline,
+                      size: 16,
+                      color: isSelected ? AppColors.primary : AppColors.textMuted,
+                    ),
+                    onPressed: () => widget.onSelectSession(sess.id),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildExpandedSidebar() {
+    return OverflowBox(
+      key: const ValueKey('ExpandedSidebar'),
+      alignment: Alignment.topLeft,
+      minWidth: 240,
+      maxWidth: 240,
+      child: SizedBox(
+        width: 240,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: ElevatedButton.icon(
+                      onPressed: widget.onNewSession,
+                      icon: const Icon(Icons.add, size: 15),
+                      label: const Text('New Session', style: TextStyle(fontSize: 12)),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 34),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    icon: const Icon(Icons.view_sidebar_outlined, size: 17),
+                    tooltip: 'Collapse Sidebar',
+                    onPressed: () => setState(() => _isSidebarCollapsed = true),
+                    color: AppColors.textMuted,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(color: AppColors.divider, height: 1),
+            Expanded(
+              child: ListView.builder(
+                itemCount: widget.sessions.length,
+                itemBuilder: (context, idx) {
+                  final sess = widget.sessions[idx];
+                  final isSelected = sess.id == widget.activeSessionId;
+                  return ListTile(
+                    dense: true,
+                    selected: isSelected,
+                    selectedTileColor: AppColors.surfaceElevated,
+                    leading: Icon(
+                      Icons.chat_bubble_outline,
+                      size: 14,
+                      color: isSelected ? AppColors.primary : AppColors.textMuted,
+                    ),
+                    title: Text(
+                      sess.title,
+                      style: AppTypography.bodySmall.copyWith(
+                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                        color: isSelected ? AppColors.textPrimary : AppColors.textSecondary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => widget.onSelectSession(sess.id),
+                  );
+                },
+              ),
             ),
           ],
         ),

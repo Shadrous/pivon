@@ -284,8 +284,8 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                         Expanded(
                           child: Center(
                             child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 300),
-                              reverseDuration: const Duration(milliseconds: 200),
+                              duration: const Duration(milliseconds: 340),
+                              reverseDuration: const Duration(milliseconds: 240),
                               switchInCurve: Curves.easeOutCubic,
                               switchOutCurve: Curves.easeInCubic,
                               transitionBuilder: (Widget child, Animation<double> animation) {
@@ -293,10 +293,10 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                                 final isInputBar = child.key == const ValueKey('InputBarView');
 
                                 final offsetTween = isWorking
-                                    ? Tween<Offset>(begin: const Offset(0.25, 0.0), end: Offset.zero)
+                                    ? Tween<Offset>(begin: const Offset(0.2, 0.0), end: Offset.zero)
                                     : (isInputBar
-                                        ? Tween<Offset>(begin: const Offset(0.0, -0.15), end: Offset.zero)
-                                        : Tween<Offset>(begin: const Offset(0.0, 0.06), end: Offset.zero));
+                                        ? Tween<Offset>(begin: const Offset(0.0, -0.1), end: Offset.zero)
+                                        : Tween<Offset>(begin: const Offset(0.0, 0.04), end: Offset.zero));
 
                                 final curvedAnim = CurvedAnimation(
                                   parent: animation,
@@ -309,10 +309,10 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                                   child: FadeTransition(
                                     opacity: CurvedAnimation(
                                       parent: animation,
-                                      curve: const Interval(0.0, 0.9, curve: Curves.easeOut),
+                                      curve: const Interval(0.0, 0.85, curve: Curves.easeOut),
                                     ),
                                     child: ScaleTransition(
-                                      scale: Tween<double>(begin: 0.96, end: 1.0).animate(curvedAnim),
+                                      scale: Tween<double>(begin: 0.97, end: 1.0).animate(curvedAnim),
                                       child: child,
                                     ),
                                   ),
