@@ -1,48 +1,700 @@
 use crate::config::PiertanovaConfig;
-use anyhow::Result;
-use futures_core::Stream;
+use crate::tool_dispatch::ToolDispatcher;
+use anyhow::{Context, Result};
+use eventsource_stream::Eventsource;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+use tracing::{info, warn};
 
-// Note: Requires mistralrs in real implementation. Stubs for compiling.
-
-#[derive(Debug, Clone)]
+/// Role of a message in the conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum MessageRole {
     System,
     User,
     Assistant,
+    Tool,
 }
 
-#[derive(Debug, Clone)]
+/// Tool call requested by the model.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type", default = "default_function_type")]
+    pub call_type: String,
+    pub function: FunctionCall,
+}
+
+fn default_function_type() -> String {
+    "function".to_string()
+}
+
+/// Function name and JSON string arguments in a tool call.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FunctionCall {
+    pub name: String,
+    pub arguments: String,
+}
+
+/// A single message in a conversation, with optional tool call support.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: MessageRole,
-    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
 }
 
-pub struct InferenceEngine {
-    // _model: Arc<MistralRs>,
+impl ChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::System,
+            content: Some(content.into()),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            content: Some(content.into()),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::Assistant,
+            content: Some(content.into()),
+            name: None,
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    pub fn tool(
+        content: impl Into<String>,
+        tool_call_id: impl Into<String>,
+        name: impl Into<String>,
+    ) -> Self {
+        Self {
+            role: MessageRole::Tool,
+            content: Some(content.into()),
+            name: Some(name.into()),
+            tool_call_id: Some(tool_call_id.into()),
+            tool_calls: None,
+        }
+    }
 }
 
-impl InferenceEngine {
-    pub async fn load(config: &PiertanovaConfig) -> Result<Self> {
-        todo!("Load GGUF model via mistralrs: {:?}", config)
-    }
+#[derive(Serialize)]
+struct ChatCompletionRequest<'a> {
+    model: &'a str,
+    messages: &'a [ChatMessage],
+    temperature: f32,
+    max_tokens: usize,
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_choice: Option<&'a str>,
+}
 
-    pub async fn chat(&self, _messages: Vec<ChatMessage>) -> Result<String> {
-        todo!("Implement single chat completion")
-    }
+#[derive(Deserialize)]
+struct ChatCompletionResponse {
+    choices: Vec<ChatChoice>,
+}
 
-    pub async fn chat_stream(&self, _messages: Vec<ChatMessage>) -> Result<impl Stream<Item = String>> {
-        todo!("Implement streaming chat completion");
-        #[allow(unreachable_code)]
-        Ok(async_stream::stream! {
-            yield String::new();
+#[derive(Deserialize)]
+struct ChatChoice {
+    message: ChatResponseMessage,
+}
+
+#[derive(Deserialize)]
+struct ChatResponseMessage {
+    content: Option<String>,
+    tool_calls: Option<Vec<ToolCall>>,
+}
+
+#[derive(Deserialize)]
+struct ChatStreamChunk {
+    choices: Vec<ChatStreamChoice>,
+}
+
+#[derive(Deserialize)]
+struct ChatStreamChoice {
+    delta: ChatStreamDelta,
+}
+
+#[derive(Deserialize)]
+struct ChatStreamDelta {
+    content: Option<String>,
+}
+
+/// Events emitted during multi-turn tool calling.
+pub enum ToolEngineEvent<'a> {
+    CallingTool {
+        name: &'a str,
+        arguments: &'a Value,
+    },
+    ToolResult {
+        name: &'a str,
+        output: &'a str,
+        success: bool,
+    },
+}
+
+/// Managed llama-server child process.
+pub struct LlamaServerProcess {
+    child: Option<Child>,
+    is_alive: Arc<AtomicBool>,
+}
+
+impl LlamaServerProcess {
+    /// Launch llama-server.exe as a managed background child process.
+    pub async fn spawn(config: &PiertanovaConfig) -> Result<Self> {
+        let model_full_path = if config.model_path.is_absolute() {
+            config.model_path.join(&config.model_file)
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(&config.model_path)
+                .join(&config.model_file)
+        };
+
+        if !model_full_path.exists() {
+            anyhow::bail!("Model file not found at: {}", model_full_path.display());
+        }
+
+        let server_exe = if config.server_path.is_absolute() {
+            config.server_path.clone()
+        } else {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(&config.server_path)
+        };
+
+        if !server_exe.exists() {
+            anyhow::bail!(
+                "llama-server executable not found at: {}",
+                server_exe.display()
+            );
+        }
+
+        info!(
+            "Spawning llama-server: {} -m {} -ngl {} -c {} --host {} --port {}",
+            server_exe.display(),
+            model_full_path.display(),
+            config.gpu_layers,
+            config.context_length,
+            config.server_host,
+            config.server_port
+        );
+
+        let mut cmd = Command::new(&server_exe);
+        cmd.arg("-m")
+            .arg(&model_full_path)
+            .arg("-ngl")
+            .arg(config.gpu_layers.to_string())
+            .arg("-c")
+            .arg(config.context_length.to_string())
+            .arg("--host")
+            .arg(&config.server_host)
+            .arg("--port")
+            .arg(config.server_port.to_string())
+            .arg("--no-warmup")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn llama-server: {}", server_exe.display()))?;
+
+        let is_alive = Arc::new(AtomicBool::new(true));
+
+        Ok(Self {
+            child: Some(child),
+            is_alive,
         })
     }
 
-    pub fn unload(&mut self) {
-        todo!("Unload model")
+    /// Kill the server child process to immediately free all GPU VRAM.
+    pub async fn kill(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            info!("Stopping llama-server process to free VRAM...");
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            self.is_alive.store(false, Ordering::SeqCst);
+            info!("llama-server stopped. VRAM freed.");
+        }
+    }
+}
+
+impl Drop for LlamaServerProcess {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+/// The core inference engine, managing llama-server and streaming completions.
+pub struct InferenceEngine {
+    client: reqwest::Client,
+    config: PiertanovaConfig,
+    server: Arc<Mutex<Option<LlamaServerProcess>>>,
+    model_name: String,
+    is_loaded: Arc<AtomicBool>,
+}
+
+impl InferenceEngine {
+    /// Initialize the inference engine and ensure llama-server is healthy.
+    pub async fn load(config: &PiertanovaConfig) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()?;
+
+        let health_url = format!(
+            "http://{}:{}/health",
+            config.server_host, config.server_port
+        );
+
+        let mut server_process = None;
+
+        // Check if a server is already running on the configured port
+        let already_running = match client.get(&health_url).send().await {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        };
+
+        if !already_running {
+            info!("No running llama-server found. Spawning local instance...");
+            let process = LlamaServerProcess::spawn(config).await?;
+            server_process = Some(process);
+
+            // Poll /health until server is ready (up to 45 seconds)
+            info!("Waiting for llama-server to initialize model...");
+            let mut ready = false;
+            for _ in 0..90 {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if let Ok(resp) = client.get(&health_url).send().await {
+                    if resp.status().is_success() {
+                        ready = true;
+                        break;
+                    }
+                }
+            }
+
+            if !ready {
+                if let Some(mut p) = server_process.take() {
+                    p.kill().await;
+                }
+                anyhow::bail!("llama-server failed to become ready within timeout");
+            }
+        } else {
+            info!("Found existing llama-server running at {}", health_url);
+        }
+
+        info!("llama-server is online and ready for inference.");
+
+        Ok(Self {
+            client,
+            config: config.clone(),
+            server: Arc::new(Mutex::new(server_process)),
+            model_name: config.model_file.clone(),
+            is_loaded: Arc::new(AtomicBool::new(true)),
+        })
     }
 
+    /// Display name of the loaded model.
+    pub fn model_name(&self) -> &str {
+        &self.model_name
+    }
+
+    /// Check if the engine is loaded and active.
     pub fn is_loaded(&self) -> bool {
-        todo!("Check if model is loaded")
+        self.is_loaded.load(Ordering::SeqCst)
+    }
+
+    /// Unload the model and terminate llama-server, freeing 100% of GPU VRAM.
+    pub fn unload(&mut self) {
+        self.is_loaded.store(false, Ordering::SeqCst);
+        let server_arc = self.server.clone();
+        tokio::spawn(async move {
+            let mut lock = server_arc.lock().await;
+            if let Some(mut process) = lock.take() {
+                process.kill().await;
+            }
+        });
+    }
+
+    /// Prepare chat messages, optionally injecting thinking-suppression prompt.
+    fn prepare_messages(&self, messages: &[ChatMessage]) -> Vec<ChatMessage> {
+        let mut prepared = messages.to_vec();
+        if self.config.disable_thinking {
+            if let Some(first) = prepared.first_mut() {
+                if first.role == MessageRole::System {
+                    if let Some(ref mut content) = first.content {
+                        if !content.contains("Do not use <thought>") {
+                            content.push_str(
+                                " Respond directly and concisely. Do not use <thought> tags.",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        prepared
+    }
+
+    /// Send a single-shot chat completion request.
+    pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String> {
+        let url = format!(
+            "http://{}:{}/v1/chat/completions",
+            self.config.server_host, self.config.server_port
+        );
+
+        let prepared_messages = self.prepare_messages(messages);
+
+        let req_body = ChatCompletionRequest {
+            model: &self.config.model_file,
+            messages: &prepared_messages,
+            temperature: self.config.temperature,
+            max_tokens: self.config.max_tokens,
+            stream: false,
+            tools: None,
+            tool_choice: None,
+        };
+
+        let resp = self
+            .client
+            .post(&url)
+            .json(&req_body)
+            .send()
+            .await
+            .context("Failed to send chat completion request to llama-server")?;
+
+        if !resp.status().is_success() {
+            let err_text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("llama-server error: {}", err_text);
+        }
+
+        let parsed: ChatCompletionResponse = resp
+            .json()
+            .await
+            .context("Failed to parse chat response from llama-server")?;
+
+        let mut content = parsed
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|c| c.message.content)
+            .unwrap_or_default();
+
+        if self.config.disable_thinking {
+            content = strip_thought_tags(&content);
+        }
+
+        Ok(content)
+    }
+
+    /// Send a streaming chat completion request and yield tokens in real time.
+    pub async fn chat_stream<F>(&self, messages: &[ChatMessage], mut on_token: F) -> Result<String>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let url = format!(
+            "http://{}:{}/v1/chat/completions",
+            self.config.server_host, self.config.server_port
+        );
+
+        let prepared_messages = self.prepare_messages(messages);
+
+        let req_body = ChatCompletionRequest {
+            model: &self.config.model_file,
+            messages: &prepared_messages,
+            temperature: self.config.temperature,
+            max_tokens: self.config.max_tokens,
+            stream: true,
+            tools: None,
+            tool_choice: None,
+        };
+
+        let resp = self
+            .client
+            .post(&url)
+            .json(&req_body)
+            .send()
+            .await
+            .context("Failed to send streaming request to llama-server")?;
+
+        if !resp.status().is_success() {
+            let err_text = resp.text().await.unwrap_or_default();
+            anyhow::bail!("llama-server streaming error: {}", err_text);
+        }
+
+        let mut stream = resp.bytes_stream().eventsource();
+        let mut full_response = String::new();
+        let mut in_thought_block = false;
+
+        while let Some(event_res) = stream.next().await {
+            match event_res {
+                Ok(event) => {
+                    if event.data == "[DONE]" {
+                        break;
+                    }
+
+                    if let Ok(chunk) = serde_json::from_str::<ChatStreamChunk>(&event.data) {
+                        for choice in chunk.choices {
+                            if let Some(delta) = choice.delta.content {
+                                if !delta.is_empty() {
+                                    if self.config.disable_thinking {
+                                        if delta.contains("<thought>") {
+                                            in_thought_block = true;
+                                            continue;
+                                        }
+                                        if delta.contains("</thought>") {
+                                            in_thought_block = false;
+                                            continue;
+                                        }
+                                        if in_thought_block {
+                                            continue;
+                                        }
+                                    }
+
+                                    on_token(&delta);
+                                    full_response.push_str(&delta);
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    warn!("Error in event stream: {}", e);
+                    break;
+                }
+            }
+        }
+
+        Ok(full_response)
+    }
+
+    /// Multi-turn tool execution loop with permission gating and turn threshold.
+    pub async fn chat_with_tools<A, E>(
+        &self,
+        messages: &mut Vec<ChatMessage>,
+        dispatcher: &ToolDispatcher,
+        should_approve: A,
+        mut on_event: E,
+    ) -> Result<String>
+    where
+        A: Fn(&str, &Value) -> bool + Send + Sync,
+        E: FnMut(ToolEngineEvent) + Send,
+    {
+        let url = format!(
+            "http://{}:{}/v1/chat/completions",
+            self.config.server_host, self.config.server_port
+        );
+
+        let tools_schema = if !dispatcher.is_empty() {
+            Some(dispatcher.openai_tools_definitions())
+        } else {
+            None
+        };
+
+        for turn in 0..self.config.max_tool_turns {
+            info!("Inference turn {}/{}", turn + 1, self.config.max_tool_turns);
+
+            let prepared_messages = self.prepare_messages(messages);
+
+            let req_body = ChatCompletionRequest {
+                model: &self.config.model_file,
+                messages: &prepared_messages,
+                temperature: self.config.temperature,
+                max_tokens: self.config.max_tokens,
+                stream: false,
+                tools: tools_schema.clone(),
+                tool_choice: if tools_schema.is_some() {
+                    Some("auto")
+                } else {
+                    None
+                },
+            };
+
+            let resp = self
+                .client
+                .post(&url)
+                .json(&req_body)
+                .send()
+                .await
+                .context("Failed to send chat completion request to llama-server")?;
+
+            if !resp.status().is_success() {
+                let err_text = resp.text().await.unwrap_or_default();
+                anyhow::bail!("llama-server error: {}", err_text);
+            }
+
+            let parsed: ChatCompletionResponse = resp
+                .json()
+                .await
+                .context("Failed to parse chat completion response from llama-server")?;
+
+            let choice = parsed
+                .choices
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("Received empty choices from llama-server"))?;
+
+            // If the model called tools
+            if let Some(tool_calls) = choice.message.tool_calls {
+                if !tool_calls.is_empty() {
+                    // Record assistant message with tool calls
+                    messages.push(ChatMessage {
+                        role: MessageRole::Assistant,
+                        content: choice.message.content.clone(),
+                        name: None,
+                        tool_call_id: None,
+                        tool_calls: Some(tool_calls.clone()),
+                    });
+
+                    for call in tool_calls {
+                        let tool_name = call.function.name;
+                        let args_val: Value = serde_json::from_str(&call.function.arguments)
+                            .unwrap_or(json!({ "raw": call.function.arguments }));
+
+                        on_event(ToolEngineEvent::CallingTool {
+                            name: &tool_name,
+                            arguments: &args_val,
+                        });
+
+                        // Permission & safety check
+                        let is_mutating = dispatcher.is_mutating(&tool_name);
+                        let output = if self.config.safe_mode && is_mutating {
+                            info!("Safe mode active: skipped mutating tool '{}'", tool_name);
+                            "[Safe Mode Active] Mutating tool execution skipped.".to_string()
+                        } else if self.config.require_tool_confirmation
+                            && is_mutating
+                            && !should_approve(&tool_name, &args_val)
+                        {
+                            info!("User rejected execution of tool '{}'", tool_name);
+                            "Tool execution rejected by user.".to_string()
+                        } else {
+                            match dispatcher.dispatch(&tool_name, args_val).await {
+                                Ok(out) => out,
+                                Err(err) => {
+                                    format!("Error executing tool '{}': {}", tool_name, err)
+                                }
+                            }
+                        };
+
+                        let success = !output.starts_with("Error executing tool");
+                        on_event(ToolEngineEvent::ToolResult {
+                            name: &tool_name,
+                            output: &output,
+                            success,
+                        });
+
+                        // Append tool message to conversation
+                        messages.push(ChatMessage::tool(output, call.id, tool_name));
+                    }
+
+                    // Continue loop to give model the tool results
+                    continue;
+                }
+            }
+
+            // Normal text response
+            let mut final_content = choice.message.content.unwrap_or_default();
+            if self.config.disable_thinking {
+                final_content = strip_thought_tags(&final_content);
+            }
+
+            messages.push(ChatMessage::assistant(&final_content));
+            return Ok(final_content);
+        }
+
+        anyhow::bail!(
+            "Tool loop reached maximum allowed turns ({}) without concluding.",
+            self.config.max_tool_turns
+        )
+    }
+}
+
+/// Strip any <thought>...</thought> blocks from model output.
+fn strip_thought_tags(input: &str) -> String {
+    let mut result = String::new();
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if c == '<' && chars.clone().take(8).collect::<String>() == "thought>" {
+            // Skip until closing </thought>
+            let mut closed = false;
+            while let Some(inner) = chars.next() {
+                if inner == '<' && chars.clone().take(9).collect::<String>() == "/thought>" {
+                    for _ in 0..9 {
+                        chars.next();
+                    }
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                break;
+            }
+        } else {
+            result.push(c);
+        }
+    }
+
+    result.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_strip_thought_tags() {
+        let text = "<thought>\nI will answer directly.\n</thought>Hello world!";
+        assert_eq!(strip_thought_tags(text), "Hello world!");
+    }
+
+    #[test]
+    fn test_strip_thought_tags_clean() {
+        let text = "Hello world!";
+        assert_eq!(strip_thought_tags(text), "Hello world!");
+    }
+
+    #[test]
+    fn test_chat_message_constructors() {
+        let sys = ChatMessage::system("System prompt");
+        assert_eq!(sys.role, MessageRole::System);
+        assert_eq!(sys.content.as_deref(), Some("System prompt"));
+
+        let user = ChatMessage::user("Hello");
+        assert_eq!(user.role, MessageRole::User);
+        assert_eq!(user.content.as_deref(), Some("Hello"));
+
+        let tool_msg = ChatMessage::tool("tool output", "call_123", "read_file");
+        assert_eq!(tool_msg.role, MessageRole::Tool);
+        assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call_123"));
+        assert_eq!(tool_msg.name.as_deref(), Some("read_file"));
     }
 }

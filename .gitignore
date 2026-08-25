@@ -1,5 +1,13 @@
-# User data — never committed
+# User data & databases — never committed
 data/
+*.tvec
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Vendored external binaries & runtime DLLs
+bin/
 
 # Rust build artifacts
 rust/target/
@@ -7,6 +15,11 @@ rust/target/
 # Flutter build artifacts
 flutter/build/
 flutter/.dart_tool/
+
+# Logs & temporary runtime outputs
+*.log
+err.log
+out.log
 
 # IDE
 .idea/
@@ -20,3 +33,4 @@ desktop.ini
 
 # Model files
 *.gguf
+

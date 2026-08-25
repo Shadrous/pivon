@@ -1,0 +1,148 @@
+# AGENTS.md — Piertanova Developer & Agent Guide
+
+> **Single Source of Truth** for architecture, active milestone state, technical contracts, and coding standards.  
+> **Agent Maintenance Rule:** When completing milestones or altering architecture, you MUST update this file's status, contracts, and metrics.
+
+---
+
+## 1. Project Mission & Hardware Constraints
+
+**Piertanova** is a 100% local, privacy-first AI assistant with an interactive hotkey Flutter overlay, conversation-driven learning, and sub-10ms VRAM recovery (Sleep mode terminates `llama-server.exe` to free 100% GPU VRAM for gaming/heavy tasks; wakes in <1s).
+
+- **Target Rig:** 6 GB VRAM GPU (RTX 3060 Mobile), 16 GB RAM. Active VRAM budget: **<3.5 GB** (model ~2.6 GB + 16K KV cache).
+- **Inference:** Subprocess `bin/llama/llama-server.exe` (CUDA 13.3) via OpenAI-compatible SSE streaming (`127.0.0.1:8080`).
+- **Primary Model:** `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` (2.62 GB, text-only, thinking disabled for deterministic tool calling).
+- **Embeddings:** `nomic-embed-text-v2` (~80 MB GGUF) run strictly on **CPU** (zero VRAM footprint).
+
+---
+
+## 2. Repository Layout & Path Policies
+
+| Category | Paths | Policy |
+|---|---|---|
+| **Authoritative** | `rust/crates/*/src`, `rust/config/`, `flutter/lib/` | Primary hand-written source code. |
+| **External/Vendored** | `bin/llama/` | `llama-server.exe` + CUDA runtime DLLs (b10615). Do not edit. |
+| **Runtime/Protected** | `data/` (`models/`, `vectors/`, `lance/`, `db/`, `logs/`) | User data & model weights. Never commit or wipe in tests. |
+| **Generated** | `rust/target/`, `flutter/lib/bridge/generated/` | Auto-generated. Do not commit or manually edit. |
+
+---
+
+## 3. Environment Bootstrap
+
+If vendored dependencies or models are missing:
+- **`bin/llama/`**: Extract `llama-b10615-bin-win-cuda-13.3-x64.zip` + `cudart-llama-bin-win-cuda-13.3-x64.zip` from [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases).
+- **Model (`data/models/`)**: Download `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` from `https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF`.
+- **Embeddings (`data/models/`)**: Download `nomic-embed-text-v2-moe.Q4_K_M.gguf` from HuggingFace.
+
+---
+
+## 4. Milestone Roadmap & Technical Contracts
+
+- **✅ M1: Core Inference Loop** — Managed `LlamaServerProcess`, SSE streaming, thinking suppression, CLI chat (`piertanova-cli`).  
+  *Benchmarks on RTX 3060:* 1,084 prompt tok/s, 115 gen tok/s, 2.6 GB VRAM active, sub-10ms unload.
+- **✅ M2: Tool System** — Unified `Tool` trait, Native tools (`read_file`, `write_file`, `shell_exec`, `ripgrep_search`), Skills reader & finder (`~/.agents/skills/` primary + workspace fallback), MCP stdio client (`rmcp` v3.1.4 SDK, `mcp_servers.json`), human-in-the-loop permission gate, and multi-turn `ToolDispatcher` in `piertanova-core`.  
+  *Verification:* 100% passing tests in `piertanova-tools`, `piertanova-mcp-client`, `piertanova-core`, and automated CLI multi-turn tool calling loop.
+- **✅ M3: RAG Pipeline** — `TurboVec` (2-4 bit scalar-quantized vector index with asymmetric dot product and binary disk persistence) + SQLite/Lance metadata store with SHA-256 incremental document hashing + `nomic-embed-text-v2` CPU embedder (0 bytes GPU VRAM used) + recursive code/markdown chunker + native `rag_search` and `index_folder` agent tools with CLI integration (`/index`, `/rag`).  
+  *Verification:* 100% passing unit & end-to-end tests in `piertanova-memory` and `piertanova-tools`.
+- **⏳ M4: Context Manager [UP NEXT]** — 16K sliding token window, hierarchical summarization, SQLite session trees.
+- **⏳ M5: Flutter GUI** — Three-state overlay (`InputBar` → `Working` → `Docked`), FRB v2, acrylic blur, 1-click skill install buttons, dark tech theme (`#0A0A0A`, accent `#4A9EFF`).
+- **⏳ M6: Daemon & Resource Monitor** — System tray + `nvml` GPU polling + automated Sleep/Wake transitions.
+- **⏳ M7: Search & Trust Graph** — Atomic query decomposition, parallel fan-out, source trust scoring (1–10).
+- **⏳ M8: Polish & Packaging** — Settings panel, data export, MSIX installer.
+
+### Technical Code Contracts
+
+```rust
+// 1. Unified Tool Trait (rust/crates/tools/src/lib.rs)
+#[async_trait]
+pub trait Tool: Send + Sync {
+    fn name(&self) -> &str;
+    fn description(&self) -> &str;
+    fn parameters_schema(&self) -> serde_json::Value; // JSON Schema for OpenAI tools API
+    fn is_mutating(&self) -> bool { false }           // Safety gate tag
+    async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String>;
+}
+
+// 2. Tool Dispatcher Contract (rust/crates/core/src/tool_dispatch.rs)
+pub struct ToolDispatcher {
+    tools: std::collections::HashMap<String, std::sync::Arc<dyn Tool>>,
+}
+impl ToolDispatcher {
+    pub fn register(&mut self, tool: std::sync::Arc<dyn Tool>);
+    pub fn openai_tools_definitions(&self) -> serde_json::Value;
+    pub async fn dispatch(&self, name: &str, args: serde_json::Value) -> anyhow::Result<String>;
+}
+```
+
+```json
+// 3. MCP Server Configuration (rust/config/mcp_servers.json)
+{
+  "mcpServers": {
+    "git": { "command": "uvx", "args": ["mcp-server-git", "--repository", "."] },
+    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] }
+  }
+}
+```
+
+```sql
+// 4. Core SQLite Schema (data/db/piertanova.db)
+CREATE TABLE IF NOT EXISTS documents (id TEXT PRIMARY KEY, path TEXT UNIQUE, sha256_hash TEXT, chunk_count INTEGER, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, doc_id TEXT, chunk_index INTEGER, content TEXT, start_line INTEGER, end_line INTEGER, token_count INTEGER, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, created_at INTEGER, title TEXT);
+CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+CREATE TABLE IF NOT EXISTS source_trust (domain TEXT PRIMARY KEY, trust_score REAL, total_ratings INTEGER);
+
+// 5. TurboVec & RAG Pipeline Contracts (rust/crates/memory/)
+pub struct TurboVecIndex {
+    dimension: usize,
+    quant_level: QuantizationLevel, // SQ4 (4-bit) / SQ2 (2-bit)
+}
+impl TurboVecIndex {
+    pub fn add(&mut self, id: impl Into<String>, vector: &[f32]) -> anyhow::Result<()>;
+    pub fn search(&self, query: &[f32], top_k: usize, min_score: f32) -> Vec<(String, f32)>;
+    pub fn save_to_disk(&self, path: &std::path::Path) -> anyhow::Result<()>;
+    pub fn load_from_disk(path: &std::path::Path) -> anyhow::Result<Self>;
+}
+
+pub struct RagPipeline { ... }
+impl RagPipeline {
+    pub async fn index_directory(&self, dir_path: &std::path::Path) -> anyhow::Result<IngestionStats>;
+    pub async fn search(&self, query: &str, top_k: usize, min_score: f32) -> anyhow::Result<Vec<SearchResult>>;
+}
+```
+
+---
+
+## 5. Coding Standards & Git Workflow
+
+- **Rust:** Edition 2021/2024. Run `cargo fmt` and `cargo clippy --workspace -- -D warnings`. Use `anyhow` in CLI/apps; explicit typed errors in library crates.
+- **Flutter / Dart:** Follow Effective Dart. Run `dart analyze` and `flutter test`. Use `flutter_rust_bridge_codegen generate` for bindings.
+- **Git Commits:** Conventional Commits: `<type>(<scope>): <subject>` (e.g. `feat(tools): implement ripgrep tool`, `fix(core): process kill timeout`). Types: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`.
+- **Branching:** `feat/m<number>-<name>` (e.g. `feat/m2-tool-system`).
+
+---
+
+## 6. Build, Test & Run Commands
+
+```powershell
+# Build & Test Rust Workspace
+cargo build --manifest-path rust/Cargo.toml --workspace
+cargo test --manifest-path rust/Cargo.toml --workspace
+cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings
+
+# Run Interactive CLI Chat
+cargo run --manifest-path rust/Cargo.toml -p piertanova-core --bin piertanova-cli
+
+# Run Flutter Frontend (M5+)
+flutter_rust_bridge_codegen generate
+cd flutter && flutter run -d windows
+```
+
+---
+
+## 7. Rules of Engagement for Agents
+
+1. **Keep AGENTS.md Current:** Update milestone checkboxes (`✅`/`⏳`), benchmarks, and contracts when completing a phase.
+2. **Retire Superseded Artifacts:** When replacing components, delete dead code, stale configs, and unreferenced tests completely.
+3. **Protect Hardware Limits:** Never exceed 3.5 GB VRAM; keep embeddings strictly on CPU; preserve sub-10ms unload.
+4. **Commit Working Builds:** Always commit your verified, tested, and formatted changes to Git upon completing milestones or major tasks (`git add`, conventional commits) to ensure the repository working tree remains clean, reproducible, and milestone-tracked.

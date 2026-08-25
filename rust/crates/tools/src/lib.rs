@@ -1,16 +1,51 @@
+pub mod code_analysis;
 pub mod file_ops;
+pub mod rag;
+pub mod search;
 pub mod shell;
 pub mod skills;
-pub mod code_analysis;
-pub mod search;
-pub mod rag;
 
 use async_trait::async_trait;
+use std::sync::Arc;
 
+pub use file_ops::{FileReadTool, FileWriteTool};
+pub use rag::{default_rag_pipeline, IndexFolderTool, RagSearchTool};
+pub use search::RipgrepTool;
+pub use shell::ShellExecTool;
+pub use skills::{SkillFinderTool, SkillInstallTool, SkillsReaderTool};
+
+/// Unified Tool Trait for all native and MCP tools.
 #[async_trait]
 pub trait Tool: Send + Sync {
+    /// Unique identifier for the tool (e.g. "read_file", "shell_exec").
     fn name(&self) -> &str;
+
+    /// Human-readable explanation of what the tool does and when to call it.
     fn description(&self) -> &str;
+
+    /// JSON Schema for parameters required by OpenAI function calling format.
     fn parameters_schema(&self) -> serde_json::Value;
+
+    /// Whether this tool mutates state or executes shell commands (used for safety gates).
+    fn is_mutating(&self) -> bool {
+        false
+    }
+
+    /// Execute the tool with JSON arguments and return string output.
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String>;
+}
+
+/// Returns a default list of all built-in native tools.
+pub fn default_native_tools() -> Vec<Arc<dyn Tool>> {
+    vec![
+        Arc::new(FileReadTool),
+        Arc::new(FileWriteTool),
+        Arc::new(ShellExecTool::default()),
+        Arc::new(RipgrepTool),
+        Arc::new(SkillsReaderTool::default()),
+        Arc::new(SkillFinderTool::default()),
+        Arc::new(SkillInstallTool::default()),
+        Arc::new(RagSearchTool::default()),
+        Arc::new(IndexFolderTool::default()),
+    ]
 }

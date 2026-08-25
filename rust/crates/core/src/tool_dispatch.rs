@@ -1,29 +1,165 @@
-use serde_json::Value;
+use piertanova_tools::Tool;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tracing::{debug, info};
 
-pub struct ToolCall {
-    pub name: String,
-    pub arguments: Value,
+/// Multi-tool registry and dispatcher for native and MCP tools.
+#[derive(Default, Clone)]
+pub struct ToolDispatcher {
+    tools: HashMap<String, Arc<dyn Tool>>,
 }
 
-pub struct ToolResult {
-    pub name: String,
-    pub output: String,
-    pub success: bool,
-}
-
-pub struct ToolRegistry {
-}
-
-impl ToolRegistry {
+impl ToolDispatcher {
+    /// Create a new empty ToolDispatcher.
     pub fn new() -> Self {
-        Self {}
+        Self {
+            tools: HashMap::new(),
+        }
     }
-    
-    pub fn register(&mut self) {
-        todo!("Register tool")
+
+    /// Register a single tool with the dispatcher.
+    pub fn register(&mut self, tool: Arc<dyn Tool>) {
+        info!("Registering tool '{}' into dispatcher", tool.name());
+        self.tools.insert(tool.name().to_string(), tool);
     }
-    
-    pub fn get(&self) {
-        todo!("Get tool")
+
+    /// Register multiple tools into the dispatcher.
+    pub fn register_all(&mut self, tools: Vec<Arc<dyn Tool>>) {
+        for tool in tools {
+            self.register(tool);
+        }
+    }
+
+    /// Retrieve a tool by name.
+    pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.tools.get(name).cloned()
+    }
+
+    /// Check if a tool by name performs mutating or shell operations.
+    pub fn is_mutating(&self, name: &str) -> bool {
+        self.tools
+            .get(name)
+            .map(|t| t.is_mutating())
+            .unwrap_or(false)
+    }
+
+    /// List all registered tool names.
+    pub fn list_tools(&self) -> Vec<String> {
+        self.tools.keys().cloned().collect()
+    }
+
+    /// Number of registered tools.
+    pub fn len(&self) -> usize {
+        self.tools.len()
+    }
+
+    /// Whether any tools are registered.
+    pub fn is_empty(&self) -> bool {
+        self.tools.is_empty()
+    }
+
+    /// Produce OpenAI-compatible tool definitions JSON schema array.
+    pub fn openai_tools_definitions(&self) -> Value {
+        let mut defs = Vec::new();
+
+        for tool in self.tools.values() {
+            defs.push(json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name(),
+                    "description": tool.description(),
+                    "parameters": tool.parameters_schema(),
+                }
+            }));
+        }
+
+        json!(defs)
+    }
+
+    /// Dispatch a tool call by name with JSON arguments.
+    pub async fn dispatch(&self, name: &str, args: Value) -> anyhow::Result<String> {
+        let tool = self
+            .tools
+            .get(name)
+            .ok_or_else(|| anyhow::anyhow!("Unknown tool '{}'", name))?;
+
+        debug!("Dispatching tool '{}' with arguments: {}", name, args);
+        tool.execute(args).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+
+    struct DummyTool {
+        name: String,
+        mutating: bool,
+    }
+
+    #[async_trait]
+    impl Tool for DummyTool {
+        fn name(&self) -> &str {
+            &self.name
+        }
+        fn description(&self) -> &str {
+            "A dummy tool for testing"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({
+                "type": "object",
+                "properties": {
+                    "msg": { "type": "string" }
+                }
+            })
+        }
+        fn is_mutating(&self) -> bool {
+            self.mutating
+        }
+        async fn execute(&self, args: Value) -> anyhow::Result<String> {
+            let msg = args["msg"].as_str().unwrap_or("default");
+            Ok(format!("dummy-output: {}", msg))
+        }
+    }
+
+    #[tokio::test]
+    async fn test_tool_dispatcher_registration_and_dispatch() {
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(DummyTool {
+            name: "test_dummy".to_string(),
+            mutating: true,
+        }));
+
+        assert_eq!(dispatcher.len(), 1);
+        assert!(!dispatcher.is_empty());
+        assert!(dispatcher.is_mutating("test_dummy"));
+
+        let output = dispatcher
+            .dispatch("test_dummy", json!({ "msg": "hello dispatcher" }))
+            .await
+            .unwrap();
+        assert_eq!(output, "dummy-output: hello dispatcher");
+
+        // OpenAI tools schema verification
+        let openai_defs = dispatcher.openai_tools_definitions();
+        assert!(openai_defs.is_array());
+        let defs_array = openai_defs.as_array().unwrap();
+        assert_eq!(defs_array.len(), 1);
+        assert_eq!(defs_array[0]["type"], "function");
+        assert_eq!(defs_array[0]["function"]["name"], "test_dummy");
+        assert_eq!(
+            defs_array[0]["function"]["description"],
+            "A dummy tool for testing"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_tool_dispatcher_unknown_tool_fails() {
+        let dispatcher = ToolDispatcher::new();
+        let res = dispatcher.dispatch("non_existent_tool", json!({})).await;
+        assert!(res.is_err());
+        assert!(res.unwrap_err().to_string().contains("Unknown tool"));
     }
 }

@@ -1,1 +1,275 @@
-pub struct StdioTransport {}
+use crate::protocol::{JsonRpcRequest, JsonRpcResponse};
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{oneshot, Mutex};
+use tracing::{debug, info};
+
+/// Trait defining communication with an MCP server.
+#[async_trait]
+pub trait McpTransport: Send + Sync {
+    /// Send a JSON-RPC request and await its response.
+    async fn request(&self, method: &str, params: Option<Value>) -> Result<Value>;
+
+    /// Send a JSON-RPC notification (no response expected).
+    async fn notify(&self, method: &str, params: Option<Value>) -> Result<()>;
+}
+
+/// Real Stdio Process Transport launching an external CLI command.
+pub struct StdioProcessTransport {
+    _child: Arc<Mutex<Option<Child>>>,
+    stdin: Arc<Mutex<tokio::process::ChildStdin>>,
+    pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    next_id: AtomicU64,
+}
+
+impl StdioProcessTransport {
+    /// Spawn a child process and initialize stdio readers and writers.
+    pub async fn spawn(command: &str, args: &[String], cwd: Option<&Path>) -> Result<Self> {
+        info!("Spawning MCP server: {} {:?}", command, args);
+
+        let mut cmd = Command::new(command);
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn MCP server '{}'", command))?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Failed to open stdin for MCP server"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Failed to open stdout for MCP server"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("Failed to open stderr for MCP server"))?;
+
+        let pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+
+        // Spawn stderr logger
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                debug!("[MCP STDERR] {}", line);
+            }
+        });
+
+        // Spawn stdout reader loop
+        let pending_clone = pending_requests.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                if let Ok(resp) = serde_json::from_str::<JsonRpcResponse>(trimmed) {
+                    if let Some(id_val) = resp.id {
+                        if let Some(id) = id_val.as_u64() {
+                            let mut lock = pending_clone.lock().await;
+                            if let Some(sender) = lock.remove(&id) {
+                                if let Some(err) = resp.error {
+                                    let _ = sender.send(Err(anyhow::anyhow!(
+                                        "JSON-RPC Error {}: {}",
+                                        err.code,
+                                        err.message
+                                    )));
+                                } else {
+                                    let result = resp.result.unwrap_or(Value::Null);
+                                    let _ = sender.send(Ok(result));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            _child: Arc::new(Mutex::new(Some(child))),
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending_requests,
+            next_id: AtomicU64::new(1),
+        })
+    }
+}
+
+#[async_trait]
+impl McpTransport for StdioProcessTransport {
+    async fn request(&self, method: &str, params: Option<Value>) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let req = JsonRpcRequest::new(id, method, params);
+        let serialized = serde_json::to_string(&req)? + "\n";
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut lock = self.pending_requests.lock().await;
+            lock.insert(id, tx);
+        }
+
+        {
+            let mut stdin = self.stdin.lock().await;
+            stdin
+                .write_all(serialized.as_bytes())
+                .await
+                .context("Failed to write request to MCP server stdin")?;
+            stdin
+                .flush()
+                .await
+                .context("Failed to flush MCP server stdin")?;
+        }
+
+        // Wait with 30s timeout
+        match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => {
+                anyhow::bail!("MCP server closed response channel unexpectedly")
+            }
+            Err(_) => {
+                let mut lock = self.pending_requests.lock().await;
+                lock.remove(&id);
+                anyhow::bail!("MCP request '{}' timed out after 30s", method)
+            }
+        }
+    }
+
+    async fn notify(&self, method: &str, params: Option<Value>) -> Result<()> {
+        let req = JsonRpcRequest::notification(method, params);
+        let serialized = serde_json::to_string(&req)? + "\n";
+
+        let mut stdin = self.stdin.lock().await;
+        stdin
+            .write_all(serialized.as_bytes())
+            .await
+            .context("Failed to write notification to MCP server stdin")?;
+        stdin
+            .flush()
+            .await
+            .context("Failed to flush MCP server stdin")?;
+        Ok(())
+    }
+}
+
+/// In-memory Mock Transport for fast, isolated, and deterministic unit testing.
+pub struct MockMcpTransport {
+    responses: Arc<Mutex<HashMap<String, Result<Value, String>>>>,
+    received_notifications: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockMcpTransport {
+    pub fn new() -> Self {
+        Self {
+            responses: Arc::new(Mutex::new(HashMap::new())),
+            received_notifications: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    pub async fn set_response(&self, method: &str, response: Value) {
+        let mut lock = self.responses.lock().await;
+        lock.insert(method.to_string(), Ok(response));
+    }
+
+    pub async fn set_error(&self, method: &str, error_msg: &str) {
+        let mut lock = self.responses.lock().await;
+        lock.insert(method.to_string(), Err(error_msg.to_string()));
+    }
+
+    pub async fn get_received_notifications(&self) -> Vec<String> {
+        let lock = self.received_notifications.lock().await;
+        lock.clone()
+    }
+}
+
+impl Default for MockMcpTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl McpTransport for MockMcpTransport {
+    async fn request(&self, method: &str, _params: Option<Value>) -> Result<Value> {
+        let lock = self.responses.lock().await;
+        if let Some(res) = lock.get(method) {
+            match res {
+                Ok(val) => Ok(val.clone()),
+                Err(err) => Err(anyhow::anyhow!("{}", err)),
+            }
+        } else {
+            Err(anyhow::anyhow!(
+                "Mock response not configured for '{}'",
+                method
+            ))
+        }
+    }
+
+    async fn notify(&self, method: &str, _params: Option<Value>) -> Result<()> {
+        let mut lock = self.received_notifications.lock().await;
+        lock.push(method.to_string());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_mock_transport_request_and_notify() {
+        let mock = MockMcpTransport::new();
+        mock.set_response(
+            "tools/list",
+            json!({
+                "tools": [{
+                    "name": "mock_tool",
+                    "description": "A mock tool",
+                    "inputSchema": { "type": "object" }
+                }]
+            }),
+        )
+        .await;
+
+        let res = mock.request("tools/list", None).await.unwrap();
+        assert_eq!(res["tools"][0]["name"], "mock_tool");
+
+        mock.notify("notifications/initialized", None)
+            .await
+            .unwrap();
+        let notifs = mock.get_received_notifications().await;
+        assert_eq!(notifs, vec!["notifications/initialized"]);
+    }
+
+    #[tokio::test]
+    async fn test_mock_transport_error() {
+        let mock = MockMcpTransport::new();
+        mock.set_error("tools/call", "Tool execution failed").await;
+
+        let res = mock.request("tools/call", None).await;
+        assert!(res.is_err());
+        assert!(res
+            .unwrap_err()
+            .to_string()
+            .contains("Tool execution failed"));
+    }
+}
