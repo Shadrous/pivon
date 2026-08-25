@@ -164,13 +164,18 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             case StreamEventType.cancelled:
               _isGenerating = false;
               _isThinking = false;
-              if (_activePrompt.isNotEmpty && _streamingResponse.isNotEmpty) {
+              if (_activePrompt.isNotEmpty) {
                 _messages.add({'role': 'user', 'content': _activePrompt});
-                _messages
-                    .add({'role': 'assistant', 'content': _streamingResponse});
+                final responseContent = _streamingResponse.trim().isNotEmpty
+                    ? _streamingResponse.trim()
+                    : (_thoughtStream.trim().isNotEmpty
+                        ? _thoughtStream.trim()
+                        : 'Done.');
+                _messages.add({'role': 'assistant', 'content': responseContent});
                 _activePrompt = '';
                 _streamingResponse = '';
                 _thoughtStream = '';
+                _toolEvents.clear();
               }
               break;
             case StreamEventType.error:

@@ -62,6 +62,7 @@ class DockedView extends StatefulWidget {
 class _DockedViewState extends State<DockedView> {
   final TextEditingController _promptController = TextEditingController();
   bool _isSidebarCollapsed = false;
+  bool _isInspectorCollapsed = false;
 
   void _handleSend() {
     final text = _promptController.text.trim();
@@ -108,6 +109,49 @@ class _DockedViewState extends State<DockedView> {
           Expanded(
             child: Column(
               children: [
+                // Center Pane Top Header with Collapsible Toggles
+                Container(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: const BoxDecoration(
+                    color: AppColors.surface,
+                    border: Border(bottom: BorderSide(color: AppColors.divider)),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              _isSidebarCollapsed ? Icons.menu_open_rounded : Icons.menu_rounded,
+                              size: 16,
+                              color: AppColors.textSecondary,
+                            ),
+                            tooltip: _isSidebarCollapsed ? 'Expand Sessions' : 'Collapse Sessions',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
+                          ),
+                          const SizedBox(width: 8),
+                          Text('Conversation', style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600)),
+                        ],
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          _isInspectorCollapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar_rounded,
+                          size: 16,
+                          color: _isInspectorCollapsed ? AppColors.textMuted : AppColors.primary,
+                        ),
+                        tooltip: _isInspectorCollapsed ? 'Show Inspector (Context & Skills)' : 'Hide Inspector',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                        onPressed: () => setState(() => _isInspectorCollapsed = !_isInspectorCollapsed),
+                      ),
+                    ],
+                  ),
+                ),
+
                 // Message List
                 Expanded(
                   child: ListView(
@@ -209,93 +253,102 @@ class _DockedViewState extends State<DockedView> {
             ),
           ),
 
-          // 3. Right Pane: Context Meter & Skills Catalog (300px)
-          Container(
-            width: 300,
+          // 3. Right Pane: Collapsible Context Meter & Skills Catalog (300px)
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            width: _isInspectorCollapsed ? 0 : 300,
             decoration: const BoxDecoration(
               color: AppColors.surface,
               border: Border(left: BorderSide(color: AppColors.divider)),
             ),
-            child: ListView(
-              padding: const EdgeInsets.all(14),
-              children: [
-                // Context Meter
-                ContextMeter(stats: widget.contextStats),
-                const SizedBox(height: 16),
-                const Divider(color: AppColors.divider),
-                const SizedBox(height: 12),
-
-                // Skills Store Section
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            child: ClipRect(
+              child: OverflowBox(
+                minWidth: 300,
+                maxWidth: 300,
+                alignment: Alignment.topLeft,
+                child: ListView(
+                  padding: const EdgeInsets.all(14),
                   children: [
-                    Row(
-                      children: [
-                        const Icon(Icons.extension_outlined, size: 15, color: AppColors.primary),
-                        const SizedBox(width: 6),
-                        Text('SKILLS STORE', style: AppTypography.caption),
-                      ],
-                    ),
-                    Text('${widget.skills.length} available', style: AppTypography.monoSmall),
-                  ],
-                ),
-                const SizedBox(height: 10),
+                    // Context Meter
+                    ContextMeter(stats: widget.contextStats),
+                    const SizedBox(height: 16),
+                    const Divider(color: AppColors.divider),
+                    const SizedBox(height: 12),
 
-                for (final skill in widget.skills) ...[
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: AppColors.surfaceElevated,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: AppColors.border),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                    // Skills Store Section
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(skill.name, style: AppTypography.titleMedium.copyWith(fontSize: 12.5)),
-                            InkWell(
-                              onTap: () {
-                                showDialog(
-                                  context: context,
-                                  builder: (ctx) => SkillManifestDialog(
-                                    skill: skill,
-                                    onInstall: () => widget.onInstallSkill(skill),
+                            const Icon(Icons.extension_outlined, size: 15, color: AppColors.primary),
+                            const SizedBox(width: 6),
+                            Text('SKILLS STORE', style: AppTypography.caption),
+                          ],
+                        ),
+                        Text('${widget.skills.length} available', style: AppTypography.monoSmall),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+
+                    for (final skill in widget.skills) ...[
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceElevated,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(skill.name, style: AppTypography.titleMedium.copyWith(fontSize: 12.5)),
+                                InkWell(
+                                  onTap: () {
+                                    showDialog(
+                                      context: context,
+                                      builder: (ctx) => SkillManifestDialog(
+                                        skill: skill,
+                                        onInstall: () => widget.onInstallSkill(skill),
+                                      ),
+                                    );
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: skill.isInstalled ? AppColors.surfaceHover : AppColors.primaryGlow,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      skill.isInstalled ? 'Installed' : 'Install',
+                                      style: AppTypography.monoSmall.copyWith(
+                                        fontSize: 9.5,
+                                        color: skill.isInstalled ? AppColors.textMuted : AppColors.primary,
+                                      ),
+                                    ),
                                   ),
-                                );
-                              },
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                decoration: BoxDecoration(
-                                  color: skill.isInstalled ? AppColors.surfaceHover : AppColors.primaryGlow,
-                                  borderRadius: BorderRadius.circular(4),
                                 ),
-                                child: Text(
-                                  skill.isInstalled ? 'Installed' : 'Install',
-                                  style: AppTypography.monoSmall.copyWith(
-                                    fontSize: 9.5,
-                                    color: skill.isInstalled ? AppColors.textMuted : AppColors.primary,
-                                  ),
-                                ),
-                              ),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              skill.description,
+                              style: AppTypography.caption.copyWith(fontSize: 11),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          skill.description,
-                          style: AppTypography.caption.copyWith(fontSize: 11),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
         ],
