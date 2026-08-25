@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:piertanova/data/models/config_model.dart';
 import 'package:piertanova/data/models/hardware_model.dart';
+import 'package:piertanova/data/services/rust_bridge_service.dart';
 import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/safe_slider.dart';
@@ -26,12 +27,26 @@ class _SettingsDialogState extends State<SettingsDialog>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
   late PiertanovaConfig _draftConfig;
+  List<String> _availableModels = [];
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 4, vsync: this);
     _draftConfig = widget.config;
+    _loadModels();
+  }
+
+  Future<void> _loadModels() async {
+    final models = await RustBridgeService().scanAvailableModels();
+    if (mounted) {
+      setState(() {
+        _availableModels = models;
+        if (!_availableModels.contains(_draftConfig.modelFile) && _availableModels.isNotEmpty) {
+          _draftConfig = _draftConfig.copyWith(modelFile: _availableModels.first);
+        }
+      });
+    }
   }
 
   @override
@@ -50,7 +65,7 @@ class _SettingsDialogState extends State<SettingsDialog>
       ),
       child: Container(
         width: 680,
-        height: 560,
+        height: 580,
         padding: const EdgeInsets.all(20),
         child: Column(
           children: [
@@ -133,10 +148,22 @@ class _SettingsDialogState extends State<SettingsDialog>
     return ListView(
       children: [
         SwitchListTile(
+          title: const Text('Start with Windows (Minimized)', style: AppTypography.bodyRegular),
+          subtitle: const Text('Automatically launch Piertanova in the system tray when Windows starts', style: AppTypography.caption),
+          value: _draftConfig.startWithWindows,
+          activeThumbColor: AppColors.primary,
+          onChanged: (val) {
+            setState(() {
+              _draftConfig = _draftConfig.copyWith(startWithWindows: val);
+            });
+          },
+        ),
+        const SizedBox(height: 10),
+        SwitchListTile(
           title: const Text('Thinking / Reasoning Mode', style: AppTypography.bodyRegular),
           subtitle: const Text('Allow model to plan and ponder before generating code', style: AppTypography.caption),
           value: !_draftConfig.disableThinking,
-          activeColor: AppColors.primary,
+          activeThumbColor: AppColors.primary,
           onChanged: (val) {
             setState(() {
               _draftConfig = _draftConfig.copyWith(disableThinking: !val);
@@ -148,7 +175,7 @@ class _SettingsDialogState extends State<SettingsDialog>
           title: const Text('Internet / Web Search Tools', style: AppTypography.bodyRegular),
           subtitle: const Text('Enable web research and remote documentation querying', style: AppTypography.caption),
           value: _draftConfig.internetEnabled,
-          activeColor: AppColors.primary,
+          activeThumbColor: AppColors.primary,
           onChanged: (val) {
             setState(() {
               _draftConfig = _draftConfig.copyWith(internetEnabled: val);
@@ -160,7 +187,7 @@ class _SettingsDialogState extends State<SettingsDialog>
           title: const Text('Human-in-the-Loop Confirmation', style: AppTypography.bodyRegular),
           subtitle: const Text('Require confirmation before executing mutating file/shell tools', style: AppTypography.caption),
           value: _draftConfig.requireToolConfirmation,
-          activeColor: AppColors.primary,
+          activeThumbColor: AppColors.primary,
           onChanged: (val) {
             setState(() {
               _draftConfig = _draftConfig.copyWith(requireToolConfirmation: val);
@@ -177,6 +204,86 @@ class _SettingsDialogState extends State<SettingsDialog>
       children: [
         Text('GPU: ${widget.hardwareProfile.gpuName}', style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
         const SizedBox(height: 16),
+
+        // Model Selector & Directory Opener
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: AppColors.background,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('ACTIVE INFERENCE MODEL (.GGUF)', style: AppTypography.caption.copyWith(fontWeight: FontWeight.bold, color: AppColors.primary)),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: AppColors.divider),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _availableModels.contains(_draftConfig.modelFile)
+                              ? _draftConfig.modelFile
+                              : (_availableModels.isNotEmpty ? _availableModels.first : null),
+                          isExpanded: true,
+                          dropdownColor: AppColors.surfaceElevated,
+                          style: AppTypography.monoSmall.copyWith(color: AppColors.textPrimary, fontSize: 11),
+                          items: _availableModels.map((m) {
+                            return DropdownMenuItem<String>(
+                              value: m,
+                              child: Text(m, maxLines: 1, overflow: TextOverflow.ellipsis),
+                            );
+                          }).toList(),
+                          onChanged: (val) {
+                            if (val != null) {
+                              setState(() {
+                                _draftConfig = _draftConfig.copyWith(modelFile: val);
+                              });
+                            }
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    icon: const Icon(Icons.refresh, size: 16),
+                    tooltip: 'Rescan Models Folder',
+                    onPressed: _loadModels,
+                    color: AppColors.textMuted,
+                  ),
+                  const SizedBox(width: 4),
+                  ElevatedButton.icon(
+                    onPressed: () => RustBridgeService().openModelsDirectory(),
+                    icon: const Icon(Icons.folder_open, size: 14),
+                    label: const Text('Open Folder', style: TextStyle(fontSize: 11)),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.surfaceElevated,
+                      foregroundColor: AppColors.textPrimary,
+                      side: const BorderSide(color: AppColors.divider),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Drop .gguf models directly into data/models/. Multimodal vision projectors (mmproj) can be dropped into data/models/ or data/models/mmproj/.',
+                style: AppTypography.caption.copyWith(fontSize: 10, color: AppColors.textMuted),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
         SafeSlider(
           value: _draftConfig.contextLength,
           hardwareProfile: widget.hardwareProfile,
@@ -248,9 +355,9 @@ class _SettingsDialogState extends State<SettingsDialog>
         Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            color: AppColors.danger.withOpacity(0.12),
+            color: AppColors.danger.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: AppColors.danger.withOpacity(0.5)),
+            border: Border.all(color: AppColors.danger.withValues(alpha: 0.5)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -275,7 +382,7 @@ class _SettingsDialogState extends State<SettingsDialog>
           title: const Text('Unlock Experimental Context Limits (>32K)', style: AppTypography.bodyRegular),
           subtitle: const Text('Permits selecting 64K and 128K context sizes', style: AppTypography.caption),
           value: _draftConfig.allowExperimentalOverride,
-          activeColor: AppColors.danger,
+          activeThumbColor: AppColors.danger,
           onChanged: (val) {
             setState(() {
               _draftConfig = _draftConfig.copyWith(allowExperimentalOverride: val);

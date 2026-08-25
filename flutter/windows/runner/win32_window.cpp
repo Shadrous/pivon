@@ -193,6 +193,32 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       break;
     }
+    case WM_NCHITTEST: {
+      if (IsZoomed(hwnd)) {
+        break;
+      }
+      POINT pt = { static_cast<LONG>(static_cast<short>(LOWORD(lparam))),
+                   static_cast<LONG>(static_cast<short>(HIWORD(lparam))) };
+      RECT win_rect;
+      GetWindowRect(hwnd, &win_rect);
+
+      const int border = 8;
+      bool on_left = pt.x >= win_rect.left && pt.x < win_rect.left + border;
+      bool on_right = pt.x < win_rect.right && pt.x >= win_rect.right - border;
+      bool on_top = pt.y >= win_rect.top && pt.y < win_rect.top + border;
+      bool on_bottom = pt.y < win_rect.bottom && pt.y >= win_rect.bottom - border;
+
+      if (on_top && on_left) return HTTOPLEFT;
+      if (on_top && on_right) return HTTOPRIGHT;
+      if (on_bottom && on_left) return HTBOTTOMLEFT;
+      if (on_bottom && on_right) return HTBOTTOMRIGHT;
+      if (on_left) return HTLEFT;
+      if (on_right) return HTRIGHT;
+      if (on_top) return HTTOP;
+      if (on_bottom) return HTBOTTOM;
+
+      break;
+    }
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();

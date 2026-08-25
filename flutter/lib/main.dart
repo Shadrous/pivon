@@ -112,7 +112,6 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
       _isGenerating = true;
       _isThinking = !_config.disableThinking;
       _toolEvents.clear();
-      _windowService.setMode(OverlayMode.working);
     });
 
     _chatRepo
@@ -240,7 +239,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
           child: Scaffold(
             backgroundColor: mode == OverlayMode.docked
                 ? AppColors.background
-                : Colors.black.withOpacity(0.4),
+                : Colors.transparent,
             body: SafeArea(
               child: Column(
                 children: [

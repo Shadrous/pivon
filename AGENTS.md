@@ -48,9 +48,9 @@ If vendored dependencies or models are missing:
   *Verification:* 100% passing unit & integration tests across `piertanova-memory`, `piertanova-core`, and `piertanova-api`.
 - **✅ M5: Flutter GUI** — Three-state overlay (`InputBar` → `Working` → `Docked`), Dark Tech aesthetic (`#0A0A0A` obsidian with `#4A9EFF` cyan/blue accent), bespoke vector Piertanova logo with animated particle orbit, interactive expandable action badges ("Pondering...", "Tinkering..."), 100ms-throttled Markdown token streaming maintaining 60 FPS, hardware-aware Safe Context Slider (4K, 8K, 16K [default], 32K [safe limit for 6 GB RTX 3060]), non-blocking FFI tool approval (`tokio::sync::oneshot`), stream cancellation (`CancellationToken`), visual Context Budget Meter with proportional partitioning, Skills Store with manifest security inspection preview, and Layered Settings (General, Hardware, Advanced, Experimental).  
   *Verification:* 100% passing tests across all 6 crates in `rust` workspace and full Flutter GUI architecture.
-- **⏳ M6: Daemon & Resource Monitor [UP NEXT]** — System tray + `nvml` GPU polling + automated Sleep/Wake transitions.
+- **⏳ M6: Daemon & Resource Monitor [UP NEXT]** — System tray (`Shell_NotifyIcon`) + Windows startup service (`HKCU\...\Run` autostart minimized) + `nvml` GPU VRAM polling + sub-10ms automated Sleep/Wake transitions (terminates `llama-server` during inactivity or GPU-intensive games).
 - **⏳ M7: Search & Trust Graph** — Atomic query decomposition, parallel fan-out, source trust scoring (1–10).
-- **⏳ M8: Polish & Packaging** — Settings panel, data export, MSIX installer.
+- **⏳ M8: Polish & Packaging** — Settings panel, data export, Windows background service installer, MSIX packaging.
 
 ### Technical Code Contracts
 
