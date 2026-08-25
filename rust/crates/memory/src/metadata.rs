@@ -621,8 +621,7 @@ impl MetadataStore {
 
                 all_messages
                     .iter()
-                    .filter(|m| !parent_ids.contains(&m.id))
-                    .last()
+                    .rfind(|m| !parent_ids.contains(&m.id))
                     .map(|m| m.id.clone())
                     .unwrap_or_else(|| {
                         all_messages

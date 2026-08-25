@@ -1,0 +1,349 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'data/models/config_model.dart';
+import 'data/models/hardware_model.dart';
+import 'data/models/session_model.dart';
+import 'data/models/skill_model.dart';
+import 'data/models/stream_event.dart';
+import 'data/repositories/chat_repository.dart';
+import 'data/repositories/settings_repository.dart';
+import 'data/repositories/skills_repository.dart';
+import 'data/services/hotkey_service.dart';
+import 'data/services/window_service.dart';
+import 'ui/core/theme/app_colors.dart';
+import 'ui/core/theme/app_theme.dart';
+import 'ui/core/widgets/window_title_bar.dart';
+import 'ui/features/overlay/views/docked_view.dart';
+import 'ui/features/overlay/views/input_bar_view.dart';
+import 'ui/features/overlay/views/working_view.dart';
+import 'ui/features/settings/views/settings_dialog.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const PiertanovaApp());
+}
+
+/// Root Application Widget for Piertanova GUI.
+class PiertanovaApp extends StatelessWidget {
+  const PiertanovaApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Piertanova',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.darkTheme(),
+      home: const PiertanovaOverlayContainer(),
+    );
+  }
+}
+
+/// Master Three-State Overlay Container managing InputBar, Working, and Docked states.
+class PiertanovaOverlayContainer extends StatefulWidget {
+  const PiertanovaOverlayContainer({super.key});
+
+  @override
+  State<PiertanovaOverlayContainer> createState() =>
+      _PiertanovaOverlayContainerState();
+}
+
+class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer> {
+  final WindowService _windowService = WindowService();
+  final HotkeyService _hotkeyService = HotkeyService();
+  final ChatRepository _chatRepo = ChatRepository();
+  final SettingsRepository _settingsRepo = SettingsRepository();
+  final SkillsRepository _skillsRepo = SkillsRepository();
+
+  PiertanovaConfig _config = const PiertanovaConfig();
+  HardwareProfile _hardwareProfile = const HardwareProfile(
+    gpuName: 'NVIDIA GeForce RTX 3060 Laptop GPU (6 GB)',
+    vramTotalMb: 6144,
+    modelWeightMb: 2680,
+    safeContextSteps: [4096, 8192, 16384, 32768],
+    safeLimit: 32768,
+    defaultContext: 16384,
+  );
+
+  List<SessionRecord> _sessions = [];
+  String _activeSessionId = 'sess_default_main';
+  final List<Map<String, dynamic>> _messages = [];
+
+  String _activePrompt = '';
+  String _streamingResponse = '';
+  String _thoughtStream = '';
+  bool _isGenerating = false;
+  bool _isThinking = false;
+  final List<Map<String, dynamic>> _toolEvents = [];
+  ContextStats _contextStats = const ContextStats(
+    sessionId: 'sess_default_main',
+    sessionTitle: 'Main Conversation',
+    isSummarizing: false,
+    totalContext: 16384,
+    generationReserve: 4096,
+    totalBranchMessages: 0,
+    assembledTokens: 350,
+    injectedMemoryChunks: 0,
+    summaryCount: 0,
+  );
+  List<SkillManifest> _skills = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadInitialData();
+  }
+
+  Future<void> _loadInitialData() async {
+    _config = _settingsRepo.getConfig();
+    _hardwareProfile = await _settingsRepo.getHardwareProfile();
+    _sessions = await _chatRepo.listSessions();
+    if (_sessions.isNotEmpty) {
+      _activeSessionId = _sessions.first.id;
+    }
+    _contextStats = await _chatRepo.getContextStats();
+    _skills = await _skillsRepo.scanSkills();
+    setState(() {});
+  }
+
+  void _handlePromptSubmit(String prompt) {
+    setState(() {
+      _activePrompt = prompt;
+      _streamingResponse = '';
+      _thoughtStream = '';
+      _isGenerating = true;
+      _isThinking = !_config.disableThinking;
+      _toolEvents.clear();
+      _windowService.setMode(OverlayMode.working);
+    });
+
+    _chatRepo
+        .streamChat(
+      prompt,
+      sessionId: _activeSessionId,
+      enableThinking: !_config.disableThinking,
+      thinkingLevel: _config.thinkingLevel,
+      enableInternet: _config.internetEnabled,
+    )
+        .listen(
+      (event) {
+        if (!mounted) return;
+        setState(() {
+          switch (event.type) {
+            case StreamEventType.token:
+              _isThinking = false;
+              _streamingResponse += event.delta ?? '';
+              break;
+            case StreamEventType.thoughtDelta:
+              _isThinking = true;
+              _thoughtStream += event.delta ?? '';
+              break;
+            case StreamEventType.toolStarted:
+              _toolEvents.add({
+                'tool_name': event.toolName,
+                'arguments': event.arguments,
+                'output': null,
+              });
+              break;
+            case StreamEventType.toolFinished:
+              final idx = _toolEvents
+                  .lastIndexWhere((e) => e['tool_name'] == event.toolName);
+              if (idx != -1) {
+                _toolEvents[idx]['output'] = event.output;
+              }
+              break;
+            case StreamEventType.contextUpdate:
+              if (event.stats != null) {
+                _contextStats = event.stats!;
+              }
+              break;
+            case StreamEventType.completed:
+            case StreamEventType.cancelled:
+              _isGenerating = false;
+              _isThinking = false;
+              if (_activePrompt.isNotEmpty && _streamingResponse.isNotEmpty) {
+                _messages.add({'role': 'user', 'content': _activePrompt});
+                _messages
+                    .add({'role': 'assistant', 'content': _streamingResponse});
+              }
+              break;
+            case StreamEventType.error:
+              _isGenerating = false;
+              _isThinking = false;
+              _streamingResponse += '\n\n[Error: ${event.errorMessage}]';
+              break;
+            default:
+              break;
+          }
+        });
+      },
+      onError: (err) {
+        if (!mounted) return;
+        setState(() {
+          _isGenerating = false;
+          _isThinking = false;
+          _streamingResponse += '\n\n[Stream Error: $err]';
+        });
+      },
+    );
+  }
+
+  void _handleStop() {
+    _chatRepo.cancelStream(1);
+    setState(() {
+      _isGenerating = false;
+      _isThinking = false;
+    });
+  }
+
+  void _openSettings() {
+    showDialog(
+      context: context,
+      builder: (ctx) => SettingsDialog(
+        config: _config,
+        hardwareProfile: _hardwareProfile,
+        onSave: (newConfig) {
+          setState(() {
+            _config = newConfig;
+          });
+          _settingsRepo.saveConfig(newConfig);
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_windowService, _hotkeyService]),
+      builder: (context, _) {
+        final mode = _windowService.currentMode;
+
+        return Focus(
+          autofocus: true,
+          onKeyEvent: (node, event) {
+            if (_hotkeyService.isSummonShortcut(event)) {
+              _windowService.setMode(OverlayMode.inputBar);
+              return KeyEventResult.handled;
+            } else if (_hotkeyService.isDockShortcut(event)) {
+              _windowService.toggleDocked();
+              return KeyEventResult.handled;
+            } else if (_hotkeyService.isEscapeShortcut(event)) {
+              if (mode != OverlayMode.docked) {
+                _windowService.setMode(OverlayMode.inputBar);
+              }
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: Scaffold(
+            backgroundColor: mode == OverlayMode.docked
+                ? AppColors.background
+                : Colors.black.withOpacity(0.4),
+            body: SafeArea(
+              child: Column(
+                children: [
+                  // Draggable Title Bar
+                  WindowTitleBar(
+                    currentMode: mode,
+                    onModeChanged: _windowService.setMode,
+                    onOpenSettings: _openSettings,
+                    onClose: () => _windowService.setMode(OverlayMode.inputBar),
+                  ),
+
+                  // Overlay Mode Transition Body
+                  Expanded(
+                    child: Center(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 250),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        child: _buildActiveOverlayView(mode),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildActiveOverlayView(OverlayMode mode) {
+    switch (mode) {
+      case OverlayMode.inputBar:
+        return KeyedSubtree(
+          key: const ValueKey('InputBarView'),
+          child: Container(
+            width: 640,
+            alignment: Alignment.center,
+            child: InputBarView(
+              onSubmit: _handlePromptSubmit,
+              config: _config,
+              onConfigChanged: (c) {
+                setState(() => _config = c);
+                _settingsRepo.saveConfig(c);
+              },
+              onExpandToDocked: () => _windowService.setMode(OverlayMode.docked),
+            ),
+          ),
+        );
+
+      case OverlayMode.working:
+        return KeyedSubtree(
+          key: const ValueKey('WorkingView'),
+          child: WorkingView(
+            activePrompt: _activePrompt,
+            streamingResponse: _streamingResponse,
+            thoughtStream: _thoughtStream,
+            isGenerating: _isGenerating,
+            isThinking: _isThinking,
+            toolEvents: _toolEvents,
+            config: _config,
+            onStop: _handleStop,
+            onExpandToDocked: () => _windowService.setMode(OverlayMode.docked),
+            onMinimizeToInput: () => _windowService.setMode(OverlayMode.inputBar),
+          ),
+        );
+
+      case OverlayMode.docked:
+        return KeyedSubtree(
+          key: const ValueKey('DockedView'),
+          child: DockedView(
+            sessions: _sessions,
+            activeSessionId: _activeSessionId,
+            onSelectSession: (id) => setState(() => _activeSessionId = id),
+            onNewSession: () async {
+              final newSess = await _chatRepo.createSession();
+              setState(() {
+                _sessions.insert(0, newSess);
+                _activeSessionId = newSess.id;
+                _messages.clear();
+              });
+            },
+            messages: _messages,
+            activePrompt: _activePrompt,
+            streamingResponse: _streamingResponse,
+            thoughtStream: _thoughtStream,
+            isGenerating: _isGenerating,
+            isThinking: _isThinking,
+            toolEvents: _toolEvents,
+            contextStats: _contextStats,
+            skills: _skills,
+            config: _config,
+            hardwareProfile: _hardwareProfile,
+            onSubmitPrompt: _handlePromptSubmit,
+            onStop: _handleStop,
+            onOpenSettings: _openSettings,
+            onInstallSkill: (skill) async {
+              await _skillsRepo.installSkill(skill);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text('Installed skill ${skill.name}')),
+              );
+            },
+          ),
+        );
+    }
+  }
+}

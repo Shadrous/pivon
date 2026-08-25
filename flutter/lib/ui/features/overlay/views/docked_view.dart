@@ -1,0 +1,386 @@
+import 'package:flutter/material.dart';
+import '../../../../data/models/config_model.dart';
+import '../../../../data/models/hardware_model.dart';
+import '../../../../data/models/session_model.dart';
+import '../../../../data/models/skill_model.dart';
+import '../../../core/theme/app_colors.dart';
+import '../../../core/theme/app_typography.dart';
+import '../../../core/widgets/action_badge_accordion.dart';
+import '../../../core/widgets/context_meter.dart';
+import '../../../core/widgets/piertanova_logo.dart';
+import '../../../core/widgets/throttled_markdown_renderer.dart';
+import '../../skills/widgets/skill_manifest_dialog.dart';
+
+/// State 3 — Full Three-Pane Desktop Assistant Workspace.
+class DockedView extends StatefulWidget {
+  final List<SessionRecord> sessions;
+  final String activeSessionId;
+  final ValueChanged<String> onSelectSession;
+  final VoidCallback onNewSession;
+  final List<Map<String, dynamic>> messages;
+  final String activePrompt;
+  final String streamingResponse;
+  final String thoughtStream;
+  final bool isGenerating;
+  final bool isThinking;
+  final List<Map<String, dynamic>> toolEvents;
+  final ContextStats contextStats;
+  final List<SkillManifest> skills;
+  final PiertanovaConfig config;
+  final HardwareProfile hardwareProfile;
+  final ValueChanged<String> onSubmitPrompt;
+  final VoidCallback onStop;
+  final VoidCallback onOpenSettings;
+  final ValueChanged<SkillManifest> onInstallSkill;
+
+  const DockedView({
+    super.key,
+    required this.sessions,
+    required this.activeSessionId,
+    required this.onSelectSession,
+    required this.onNewSession,
+    required this.messages,
+    required this.activePrompt,
+    required this.streamingResponse,
+    required this.thoughtStream,
+    required this.isGenerating,
+    required this.isThinking,
+    required this.toolEvents,
+    required this.contextStats,
+    required this.skills,
+    required this.config,
+    required this.hardwareProfile,
+    required this.onSubmitPrompt,
+    required this.onStop,
+    required this.onOpenSettings,
+    required this.onInstallSkill,
+  });
+
+  @override
+  State<DockedView> createState() => _DockedViewState();
+}
+
+class _DockedViewState extends State<DockedView> {
+  final TextEditingController _promptController = TextEditingController();
+
+  void _handleSend() {
+    final text = _promptController.text.trim();
+    if (text.isNotEmpty) {
+      widget.onSubmitPrompt(text);
+      _promptController.clear();
+    }
+  }
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: AppColors.background,
+      child: Row(
+        children: [
+          // 1. Left Pane: Session Tree & History (240px)
+          Container(
+            width: 240,
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              border: Border(right: BorderSide(color: AppColors.divider)),
+            ),
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: ElevatedButton.icon(
+                    onPressed: widget.onNewSession,
+                    icon: const Icon(Icons.add, size: 16),
+                    label: const Text('New Session'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(double.infinity, 36),
+                    ),
+                  ),
+                ),
+                const Divider(color: AppColors.divider, height: 1),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: widget.sessions.length,
+                    itemBuilder: (context, idx) {
+                      final sess = widget.sessions[idx];
+                      final isSelected = sess.id == widget.activeSessionId;
+                      return ListTile(
+                        dense: true,
+                        selected: isSelected,
+                        selectedTileColor: AppColors.surfaceElevated,
+                        leading: Icon(
+                          Icons.chat_bubble_outline,
+                          size: 14,
+                          color: isSelected ? AppColors.primary : AppColors.textMuted,
+                        ),
+                        title: Text(
+                          sess.title,
+                          style: AppTypography.bodySmall.copyWith(
+                            fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                            color: isSelected ? AppColors.textPrimary : AppColors.textSecondary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onTap: () => widget.onSelectSession(sess.id),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 2. Center Pane: Conversation Area (Expanded)
+          Expanded(
+            child: Column(
+              children: [
+                // Message List
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      for (final msg in widget.messages) ...[
+                        _buildMessageBubble(msg),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // Active turn
+                      if (widget.activePrompt.isNotEmpty) ...[
+                        _buildMessageBubble({
+                          'role': 'user',
+                          'content': widget.activePrompt,
+                        }),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // Thinking & Tool Badges
+                      if (widget.thoughtStream.isNotEmpty || widget.isThinking) ...[
+                        ActionBadgeAccordion(
+                          title: widget.isThinking ? 'Pondering & Planning...' : 'Thought Process (Completed)',
+                          thoughtStream: widget.thoughtStream,
+                          isRunning: widget.isThinking,
+                          badgeColor: AppColors.warning,
+                          icon: Icons.psychology,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+
+                      for (final evt in widget.toolEvents) ...[
+                        ActionBadgeAccordion(
+                          title: 'Tool: ${evt['tool_name'] ?? 'Operation'}',
+                          toolArguments: evt['arguments'] as Map<String, dynamic>?,
+                          toolOutput: evt['output'] as String?,
+                          isRunning: evt['output'] == null,
+                          badgeColor: AppColors.toolAccent,
+                          icon: Icons.build_circle_outlined,
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+
+                      if (widget.streamingResponse.isNotEmpty || widget.isGenerating) ...[
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.surface,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: ThrottledMarkdownRenderer(
+                            rawContent: widget.streamingResponse.isNotEmpty
+                                ? widget.streamingResponse
+                                : 'Thinking...',
+                            isStreaming: widget.isGenerating,
+                            onStop: widget.onStop,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+
+                // Prompt Input Box
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: const BoxDecoration(
+                    color: AppColors.surface,
+                    border: Border(top: BorderSide(color: AppColors.divider)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _promptController,
+                          style: AppTypography.bodyRegular,
+                          decoration: InputDecoration(
+                            hintText: 'Message Piertanova...',
+                            isDense: true,
+                            suffixIcon: IconButton(
+                              icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                              onPressed: _handleSend,
+                              style: IconButton.styleFrom(
+                                backgroundColor: AppColors.primary,
+                                foregroundColor: Colors.white,
+                                minimumSize: const Size(28, 28),
+                                padding: EdgeInsets.zero,
+                              ),
+                            ),
+                          ),
+                          onSubmitted: (_) => _handleSend(),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // 3. Right Pane: Context Meter & Skills Catalog (300px)
+          Container(
+            width: 300,
+            decoration: const BoxDecoration(
+              color: AppColors.surface,
+              border: Border(left: BorderSide(color: AppColors.divider)),
+            ),
+            child: ListView(
+              padding: const EdgeInsets.all(14),
+              children: [
+                // Context Meter
+                ContextMeter(stats: widget.contextStats),
+                const SizedBox(height: 16),
+                const Divider(color: AppColors.divider),
+                const SizedBox(height: 12),
+
+                // Skills Store Section
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.extension_outlined, size: 15, color: AppColors.primary),
+                        const SizedBox(width: 6),
+                        Text('SKILLS STORE', style: AppTypography.caption),
+                      ],
+                    ),
+                    Text('${widget.skills.length} available', style: AppTypography.monoSmall),
+                  ],
+                ),
+                const SizedBox(height: 10),
+
+                for (final skill in widget.skills) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(skill.name, style: AppTypography.titleMedium.copyWith(fontSize: 12.5)),
+                            InkWell(
+                              onTap: () {
+                                showDialog(
+                                  context: context,
+                                  builder: (ctx) => SkillManifestDialog(
+                                    skill: skill,
+                                    onInstall: () => widget.onInstallSkill(skill),
+                                  ),
+                                );
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: skill.isInstalled ? AppColors.surfaceHover : AppColors.primaryGlow,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  skill.isInstalled ? 'Installed' : 'Install',
+                                  style: AppTypography.monoSmall.copyWith(
+                                    fontSize: 9.5,
+                                    color: skill.isInstalled ? AppColors.textMuted : AppColors.primary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          skill.description,
+                          style: AppTypography.caption.copyWith(fontSize: 11),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessageBubble(Map<String, dynamic> msg) {
+    final isUser = msg['role'] == 'user';
+    final content = msg['content'] as String? ?? '';
+
+    return Align(
+      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      child: Container(
+        constraints: const BoxConstraints(maxWidth: 680),
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: isUser ? AppColors.surfaceElevated : AppColors.surface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: isUser ? AppColors.border : AppColors.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isUser ? Icons.person : Icons.auto_awesome,
+                  size: 13,
+                  color: isUser ? AppColors.primary : AppColors.textSecondary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  isUser ? 'You' : 'Piertanova',
+                  style: AppTypography.caption.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: isUser ? AppColors.primary : AppColors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            SelectableText(
+              content,
+              style: AppTypography.bodyRegular,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

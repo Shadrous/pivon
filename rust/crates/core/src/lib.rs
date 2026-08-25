@@ -7,3 +7,8 @@ pub use context::{
     AssembledContext, ContextBudget, ContextManager, ContextStats, HierarchicalSummarizer,
     InjectedChunk, InjectedMemory, SlidingWindow, SmartTruncator, TokenCounter,
 };
+pub use engine::{
+    ChatMessage, FunctionCall, InferenceEngine, MessageRole, StreamChunkEvent, ToolCall,
+    ToolEngineEvent,
+};
+pub use tool_dispatch::ToolDispatcher;

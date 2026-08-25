@@ -1,0 +1,66 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:piertanova/data/models/config_model.dart';
+import 'package:piertanova/data/models/stream_event.dart';
+import 'package:piertanova/data/services/rust_bridge_service.dart';
+
+void main() {
+  group('RustBridgeService Integration Tests', () {
+    late RustBridgeService bridge;
+
+    setUp(() {
+      bridge = RustBridgeService();
+    });
+
+    test('Initializes default session list', () async {
+      await bridge.initialize();
+      final sessions = await bridge.listSessions();
+      expect(sessions, isNotEmpty);
+      expect(sessions.first.id, 'sess_default_main');
+    });
+
+    test('Hardware profile returns safe bounds for 6GB card', () async {
+      final profile = await bridge.getHardwareProfile();
+      expect(profile.vramTotalMb, 6144);
+      expect(profile.safeLimit, 32768);
+      expect(profile.defaultContext, 16384);
+      expect(profile.safeContextSteps, [4096, 8192, 16384, 32768]);
+    });
+
+    test('Static VRAM estimation calculates accurately', () {
+      final vram16kFp16 = bridge.estimateVramUsage(16384, 'fp16');
+      final vram32kFp16 = bridge.estimateVramUsage(32768, 'fp16');
+      final vram32kQ4 = bridge.estimateVramUsage(32768, 'q4_0');
+
+      expect(vram16kFp16, lessThan(vram32kFp16));
+      expect(vram32kQ4, lessThan(vram32kFp16));
+      expect(vram16kFp16, lessThan(4000)); // Fits comfortably within 6GB budget
+    });
+
+    test('Session lifecycle (create, switch, branch)', () async {
+      final newSess = await bridge.createSession('Test Session 1');
+      expect(newSess.title, 'Test Session 1');
+
+      final branched = await bridge.branchSession('msg_999', 'Branch Title');
+      expect(branched.title, 'Branch Title');
+    });
+
+    test('Skill catalog scanning and verification', () async {
+      final skills = await bridge.scanSkills();
+      expect(skills, isNotEmpty);
+      expect(skills.any((s) => s.name == 'git-commit-helper'), isTrue);
+    });
+
+    test('Streaming tokens and thought separation', () async {
+      final stream = bridge.sendMessageStream(
+        'Hello Piertanova',
+        enableThinking: true,
+      );
+
+      final events = await stream.toList();
+      expect(events, isNotEmpty);
+      expect(events.any((e) => e.type == StreamEventType.thoughtDelta), isTrue);
+      expect(events.any((e) => e.type == StreamEventType.token), isTrue);
+      expect(events.any((e) => e.type == StreamEventType.completed), isTrue);
+    });
+  });
+}

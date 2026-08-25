@@ -46,8 +46,9 @@ If vendored dependencies or models are missing:
   *Verification:* 100% passing unit & end-to-end tests in `piertanova-memory` and `piertanova-tools`.
 - **✅ M4: Context Manager** — Model-agnostic 16K sliding token window with VRAM-safe budget scaling, asynchronous non-blocking background hierarchical summarization (`tokio::spawn` driving `is_summarizing` pulse state), SQLite branching session trees with parent-pointer message graphs, semantic smart tool truncation (`ripgrep`, `read_file`, `shell_exec`), ephemeral `InjectedMemory` for clean RAG grounding, and persistent CLI chat (`/session`).  
   *Verification:* 100% passing unit & integration tests across `piertanova-memory`, `piertanova-core`, and `piertanova-api`.
-- **⏳ M5: Flutter GUI [UP NEXT]** — Three-state overlay (`InputBar` → `Working` → `Docked`), FRB v2, acrylic blur, 1-click skill install buttons, dark tech theme (`#0A0A0A`, accent `#4A9EFF`).
-- **⏳ M6: Daemon & Resource Monitor** — System tray + `nvml` GPU polling + automated Sleep/Wake transitions.
+- **✅ M5: Flutter GUI** — Three-state overlay (`InputBar` → `Working` → `Docked`), Dark Tech aesthetic (`#0A0A0A` obsidian with `#4A9EFF` cyan/blue accent), bespoke vector Piertanova logo with animated particle orbit, interactive expandable action badges ("Pondering...", "Tinkering..."), 100ms-throttled Markdown token streaming maintaining 60 FPS, hardware-aware Safe Context Slider (4K, 8K, 16K [default], 32K [safe limit for 6 GB RTX 3060]), non-blocking FFI tool approval (`tokio::sync::oneshot`), stream cancellation (`CancellationToken`), visual Context Budget Meter with proportional partitioning, Skills Store with manifest security inspection preview, and Layered Settings (General, Hardware, Advanced, Experimental).  
+  *Verification:* 100% passing tests across all 6 crates in `rust` workspace and full Flutter GUI architecture.
+- **⏳ M6: Daemon & Resource Monitor [UP NEXT]** — System tray + `nvml` GPU polling + automated Sleep/Wake transitions.
 - **⏳ M7: Search & Trust Graph** — Atomic query decomposition, parallel fan-out, source trust scoring (1–10).
 - **⏳ M8: Polish & Packaging** — Settings panel, data export, MSIX installer.
 
@@ -120,6 +121,24 @@ impl ContextManager {
     pub fn get_session_tree(&self, session_id: &str) -> anyhow::Result<Vec<SessionTreeNode>>;
     pub fn get_context_stats(&self) -> anyhow::Result<ContextStats>;
 }
+
+// 7. API Layer & FFI Bridge Contracts (rust/crates/api/src/)
+pub async fn send_message_stream<F>(
+    message: String,
+    session_id: Option<String>,
+    on_event: F,
+) -> anyhow::Result<String>
+where
+    F: FnMut(StreamEvent) + Send;
+
+pub fn approve_tool(request_id: String, approved: bool) -> anyhow::Result<()>;
+pub fn cancel_stream(stream_id: u64) -> anyhow::Result<()>;
+pub fn get_hardware_profile() -> HardwareProfile;
+pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize;
+pub fn validate_context_length(length: usize, allow_override: bool) -> anyhow::Result<()>;
+pub fn get_config() -> PiertanovaConfig;
+pub fn save_config(config: PiertanovaConfig) -> anyhow::Result<()>;
+pub fn scan_skills() -> Vec<SkillManifest>;
 ```
 
 ---

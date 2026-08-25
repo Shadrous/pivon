@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 /// Role of a message in the conversation.
@@ -255,6 +256,13 @@ impl Drop for LlamaServerProcess {
     }
 }
 
+/// Event emitted during detailed streaming inference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamChunkEvent {
+    Thought(String),
+    Content(String),
+}
+
 /// The core inference engine, managing llama-server and streaming completions.
 pub struct InferenceEngine {
     client: reqwest::Client,
@@ -420,6 +428,28 @@ impl InferenceEngine {
     where
         F: FnMut(&str) + Send,
     {
+        self.chat_stream_detailed(
+            messages,
+            |event| {
+                if let StreamChunkEvent::Content(delta) = event {
+                    on_token(&delta);
+                }
+            },
+            None,
+        )
+        .await
+    }
+
+    /// Send a streaming chat completion request yielding structured thought and content tokens, with cancellation support.
+    pub async fn chat_stream_detailed<F>(
+        &self,
+        messages: &[ChatMessage],
+        mut on_chunk: F,
+        cancel_token: Option<CancellationToken>,
+    ) -> Result<String>
+    where
+        F: FnMut(StreamChunkEvent) + Send,
+    {
         let url = format!(
             "http://{}:{}/v1/chat/completions",
             self.config.server_host, self.config.server_port
@@ -437,13 +467,22 @@ impl InferenceEngine {
             tool_choice: None,
         };
 
-        let resp = self
-            .client
-            .post(&url)
-            .json(&req_body)
-            .send()
-            .await
-            .context("Failed to send streaming request to llama-server")?;
+        let req_future = self.client.post(&url).json(&req_body).send();
+
+        let resp = if let Some(ref token) = cancel_token {
+            tokio::select! {
+                res = req_future => {
+                    res.context("Failed to send streaming request to llama-server")?
+                }
+                _ = token.cancelled() => {
+                    anyhow::bail!("Streaming cancelled by user.");
+                }
+            }
+        } else {
+            req_future
+                .await
+                .context("Failed to send streaming request to llama-server")?
+        };
 
         if !resp.status().is_success() {
             let err_text = resp.text().await.unwrap_or_default();
@@ -454,7 +493,23 @@ impl InferenceEngine {
         let mut full_response = String::new();
         let mut in_thought_block = false;
 
-        while let Some(event_res) = stream.next().await {
+        loop {
+            let next_item = if let Some(ref token) = cancel_token {
+                tokio::select! {
+                    item = stream.next() => item,
+                    _ = token.cancelled() => {
+                        anyhow::bail!("Streaming cancelled by user.");
+                    }
+                }
+            } else {
+                stream.next().await
+            };
+
+            let event_res = match next_item {
+                Some(res) => res,
+                None => break,
+            };
+
             match event_res {
                 Ok(event) => {
                     if event.data == "[DONE]" {
@@ -465,22 +520,46 @@ impl InferenceEngine {
                         for choice in chunk.choices {
                             if let Some(delta) = choice.delta.content {
                                 if !delta.is_empty() {
-                                    if self.config.disable_thinking {
-                                        if delta.contains("<thought>") {
-                                            in_thought_block = true;
-                                            continue;
+                                    if delta.contains("<thought>") {
+                                        in_thought_block = true;
+                                        let parts: Vec<&str> = delta.split("<thought>").collect();
+                                        if !parts[0].is_empty() {
+                                            on_chunk(StreamChunkEvent::Content(
+                                                parts[0].to_string(),
+                                            ));
+                                            full_response.push_str(parts[0]);
                                         }
-                                        if delta.contains("</thought>") {
-                                            in_thought_block = false;
-                                            continue;
+                                        if parts.len() > 1
+                                            && !parts[1].is_empty()
+                                            && !self.config.disable_thinking
+                                        {
+                                            on_chunk(StreamChunkEvent::Thought(
+                                                parts[1].to_string(),
+                                            ));
                                         }
-                                        if in_thought_block {
-                                            continue;
-                                        }
+                                        continue;
                                     }
 
-                                    on_token(&delta);
-                                    full_response.push_str(&delta);
+                                    if delta.contains("</thought>") {
+                                        in_thought_block = false;
+                                        let parts: Vec<&str> = delta.split("</thought>").collect();
+                                        if parts.len() > 1 && !parts[1].is_empty() {
+                                            on_chunk(StreamChunkEvent::Content(
+                                                parts[1].to_string(),
+                                            ));
+                                            full_response.push_str(parts[1]);
+                                        }
+                                        continue;
+                                    }
+
+                                    if in_thought_block {
+                                        if !self.config.disable_thinking {
+                                            on_chunk(StreamChunkEvent::Thought(delta.clone()));
+                                        }
+                                    } else {
+                                        on_chunk(StreamChunkEvent::Content(delta.clone()));
+                                        full_response.push_str(&delta);
+                                    }
                                 }
                             }
                         }
@@ -496,16 +575,43 @@ impl InferenceEngine {
         Ok(full_response)
     }
 
-    /// Multi-turn tool execution loop with permission gating and turn threshold.
+    /// Multi-turn tool execution loop with synchronous permission gating.
     pub async fn chat_with_tools<A, E>(
         &self,
         messages: &mut Vec<ChatMessage>,
         dispatcher: &ToolDispatcher,
         should_approve: A,
-        mut on_event: E,
+        on_event: E,
     ) -> Result<String>
     where
         A: Fn(&str, &Value) -> bool + Send + Sync,
+        E: FnMut(ToolEngineEvent) + Send,
+    {
+        self.chat_with_tools_async_approval(
+            messages,
+            dispatcher,
+            |tool, args| {
+                let approved = should_approve(&tool, &args);
+                async move { approved }
+            },
+            on_event,
+            None,
+        )
+        .await
+    }
+
+    /// Multi-turn tool execution loop with asynchronous permission gating and cancellation support.
+    pub async fn chat_with_tools_async_approval<F, Fut, E>(
+        &self,
+        messages: &mut Vec<ChatMessage>,
+        dispatcher: &ToolDispatcher,
+        should_approve: F,
+        mut on_event: E,
+        cancel_token: Option<CancellationToken>,
+    ) -> Result<String>
+    where
+        F: Fn(String, Value) -> Fut + Send + Sync,
+        Fut: std::future::Future<Output = bool> + Send,
         E: FnMut(ToolEngineEvent) + Send,
     {
         let url = format!(
@@ -520,6 +626,12 @@ impl InferenceEngine {
         };
 
         for turn in 0..self.config.max_tool_turns {
+            if let Some(ref token) = cancel_token {
+                if token.is_cancelled() {
+                    anyhow::bail!("Inference cancelled by user.");
+                }
+            }
+
             info!("Inference turn {}/{}", turn + 1, self.config.max_tool_turns);
 
             let prepared_messages = self.prepare_messages(messages);
@@ -538,13 +650,22 @@ impl InferenceEngine {
                 },
             };
 
-            let resp = self
-                .client
-                .post(&url)
-                .json(&req_body)
-                .send()
-                .await
-                .context("Failed to send chat completion request to llama-server")?;
+            let req_future = self.client.post(&url).json(&req_body).send();
+
+            let resp = if let Some(ref token) = cancel_token {
+                tokio::select! {
+                    res = req_future => {
+                        res.context("Failed to send chat completion request to llama-server")?
+                    }
+                    _ = token.cancelled() => {
+                        anyhow::bail!("Inference cancelled by user.");
+                    }
+                }
+            } else {
+                req_future
+                    .await
+                    .context("Failed to send chat completion request to llama-server")?
+            };
 
             if !resp.status().is_success() {
                 let err_text = resp.text().await.unwrap_or_default();
@@ -575,6 +696,12 @@ impl InferenceEngine {
                     });
 
                     for call in tool_calls {
+                        if let Some(ref token) = cancel_token {
+                            if token.is_cancelled() {
+                                anyhow::bail!("Inference cancelled by user.");
+                            }
+                        }
+
                         let tool_name = call.function.name;
                         let args_val: Value = serde_json::from_str(&call.function.arguments)
                             .unwrap_or(json!({ "raw": call.function.arguments }));
@@ -589,12 +716,29 @@ impl InferenceEngine {
                         let output = if self.config.safe_mode && is_mutating {
                             info!("Safe mode active: skipped mutating tool '{}'", tool_name);
                             "[Safe Mode Active] Mutating tool execution skipped.".to_string()
-                        } else if self.config.require_tool_confirmation
-                            && is_mutating
-                            && !should_approve(&tool_name, &args_val)
-                        {
-                            info!("User rejected execution of tool '{}'", tool_name);
-                            "Tool execution rejected by user.".to_string()
+                        } else if self.config.require_tool_confirmation && is_mutating {
+                            let approved = if let Some(ref token) = cancel_token {
+                                tokio::select! {
+                                    app = should_approve(tool_name.clone(), args_val.clone()) => app,
+                                    _ = token.cancelled() => {
+                                        anyhow::bail!("Inference cancelled by user while awaiting tool approval.");
+                                    }
+                                }
+                            } else {
+                                should_approve(tool_name.clone(), args_val.clone()).await
+                            };
+
+                            if !approved {
+                                info!("User rejected execution of tool '{}'", tool_name);
+                                "Tool execution rejected by user.".to_string()
+                            } else {
+                                match dispatcher.dispatch(&tool_name, args_val).await {
+                                    Ok(out) => out,
+                                    Err(err) => {
+                                        format!("Error executing tool '{}': {}", tool_name, err)
+                                    }
+                                }
+                            }
                         } else {
                             match dispatcher.dispatch(&tool_name, args_val).await {
                                 Ok(out) => out,

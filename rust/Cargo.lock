@@ -1097,10 +1097,19 @@ name = "piertanova-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dirs 5.0.1",
  "piertanova-core",
+ "piertanova-mcp-client",
  "piertanova-memory",
+ "piertanova-tools",
+ "reqwest",
  "serde",
+ "serde_json",
  "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -1120,6 +1129,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-util",
  "toml",
  "tracing",
  "tracing-subscriber",

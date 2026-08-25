@@ -90,10 +90,13 @@ impl ContextBudget {
 
     /// Algorithm to compute a safe out-of-the-box context limit based on hardware VRAM and model weights.
     pub fn calculate_safe_vram_context_limit(vram_bytes: u64, model_weight_bytes: u64) -> usize {
-        let available_for_kv = vram_bytes.saturating_sub(model_weight_bytes);
+        // Reserve 800 MB for CUDA context, Windows DWM compositor, and inference scratchpad
+        let system_reserve_bytes = 800 * 1024 * 1024;
+        let overhead = model_weight_bytes.saturating_add(system_reserve_bytes);
+        let available_for_kv = vram_bytes.saturating_sub(overhead);
 
-        // Approximate KV cache per 1K tokens for 3B-4B models (~50 MB per 1K tokens in FP16, ~25 MB in Q8)
-        let bytes_per_1k_tokens = 50 * 1024 * 1024; // 50 MB
+        // Realistic KV cache footprint: ~80 MB per 1K tokens for 26-layer model in FP16 with batch buffers
+        let bytes_per_1k_tokens = 80 * 1024 * 1024; // 80 MB
         let estimated_k_tokens = available_for_kv / bytes_per_1k_tokens;
 
         let calculated_context = (estimated_k_tokens as usize * 1024).clamp(4096, 131072);
@@ -155,6 +158,6 @@ mod tests {
         let model = (2.62 * 1024.0 * 1024.0 * 1024.0) as u64;
 
         let safe_limit = ContextBudget::calculate_safe_vram_context_limit(vram, model);
-        assert!(safe_limit >= 16384 && safe_limit <= 65536);
+        assert_eq!(safe_limit, 32768);
     }
 }
