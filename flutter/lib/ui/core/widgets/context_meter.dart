@@ -42,33 +42,47 @@ class ContextMeter extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Row(
-                children: [
-                  const Icon(Icons.memory, size: 14, color: AppColors.primary),
-                  const SizedBox(width: 6),
-                  Text('CONTEXT BUDGET', style: AppTypography.caption),
-                  if (stats.isSummarizing) ...[
-                    const SizedBox(width: 8),
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: const BoxDecoration(
-                        color: AppColors.warning,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      'Compacting...',
-                      style: AppTypography.monoSmall.copyWith(color: AppColors.warning),
-                    ),
-                  ],
-                ],
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.memory, size: 14, color: AppColors.primary),
+                      const SizedBox(width: 6),
+                      Text('CONTEXT BUDGET', style: AppTypography.caption),
+                      if (stats.isSummarizing) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: const BoxDecoration(
+                            color: AppColors.warning,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Compacting...',
+                          style: AppTypography.monoSmall.copyWith(color: AppColors.warning),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               ),
-              Text(
-                '$used / ${total ~/ 1024}K tokens (${(usedRatio * 100).toStringAsFixed(1)}%)',
-                style: AppTypography.monoSmall.copyWith(
-                  color: usedRatio > 0.85 ? AppColors.danger : AppColors.textSecondary,
+              const SizedBox(width: 8),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '$used / ${total ~/ 1024}K tokens (${(usedRatio * 100).toStringAsFixed(1)}%)',
+                    style: AppTypography.monoSmall.copyWith(
+                      color: usedRatio > 0.85 ? AppColors.danger : AppColors.textSecondary,
+                    ),
+                  ),
                 ),
               ),
             ],

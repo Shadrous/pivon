@@ -159,6 +159,38 @@ class _SettingsDialogState extends State<SettingsDialog>
           },
         ),
         const SizedBox(height: 10),
+        ListTile(
+          title: const Text('Sidebar Auto-Latch Position', style: AppTypography.bodyRegular),
+          subtitle: const Text('When sending a prompt in Bar mode, smoothly latch the companion to your screen edge', style: AppTypography.caption),
+          trailing: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: AppColors.background,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: _draftConfig.latchPosition,
+                dropdownColor: AppColors.surfaceElevated,
+                style: AppTypography.caption.copyWith(color: AppColors.textPrimary, fontWeight: FontWeight.bold),
+                items: const [
+                  DropdownMenuItem(value: 'right', child: Text('Right Edge (Default)')),
+                  DropdownMenuItem(value: 'left', child: Text('Left Edge')),
+                  DropdownMenuItem(value: 'never', child: Text('Never (Centered Floating)')),
+                ],
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() {
+                      _draftConfig = _draftConfig.copyWith(latchPosition: val);
+                    });
+                  }
+                },
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
         SwitchListTile(
           title: const Text('Thinking / Reasoning Mode', style: AppTypography.bodyRegular),
           subtitle: const Text('Allow model to plan and ponder before generating code', style: AppTypography.caption),

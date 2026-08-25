@@ -181,6 +181,31 @@ LRESULT CALLBACK Win32Window::WndProc(HWND const window,
   return DefWindowProc(window, message, wparam, lparam);
 }
 
+static WNDPROC g_child_wndproc = nullptr;
+
+static LRESULT CALLBACK FlutterChildWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+  if (msg == WM_NCHITTEST) {
+    HWND parent = GetParent(hwnd);
+    if (parent && !IsZoomed(parent)) {
+      POINT pt = { static_cast<LONG>(static_cast<short>(LOWORD(lparam))),
+                   static_cast<LONG>(static_cast<short>(HIWORD(lparam))) };
+      RECT win_rect;
+      GetWindowRect(parent, &win_rect);
+
+      const int border = 8;
+      bool on_left = pt.x >= win_rect.left && pt.x < win_rect.left + border;
+      bool on_right = pt.x < win_rect.right && pt.x >= win_rect.right - border;
+      bool on_top = pt.y >= win_rect.top && pt.y < win_rect.top + border;
+      bool on_bottom = pt.y < win_rect.bottom && pt.y >= win_rect.bottom - border;
+
+      if (on_left || on_right || on_top || on_bottom) {
+        return HTTRANSPARENT;
+      }
+    }
+  }
+  return CallWindowProc(g_child_wndproc, hwnd, msg, wparam, lparam);
+}
+
 LRESULT
 Win32Window::MessageHandler(HWND hwnd,
                             UINT const message,
@@ -189,6 +214,17 @@ Win32Window::MessageHandler(HWND hwnd,
   switch (message) {
     case WM_NCCALCSIZE: {
       if (wparam == TRUE) {
+        if (IsZoomed(hwnd)) {
+          auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+          HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+          if (monitor) {
+            MONITORINFO monitor_info{};
+            monitor_info.cbSize = sizeof(MONITORINFO);
+            if (GetMonitorInfo(monitor, &monitor_info)) {
+              params->rgrc[0] = monitor_info.rcWork;
+            }
+          }
+        }
         return 0;
       }
       break;
@@ -281,6 +317,13 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
+
+  if (content && !g_child_wndproc) {
+    g_child_wndproc = reinterpret_cast<WNDPROC>(
+        SetWindowLongPtr(content, GWLP_USERDATA ? GWLP_WNDPROC : GWLP_WNDPROC,
+                         reinterpret_cast<LONG_PTR>(FlutterChildWndProc)));
+  }
+
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,

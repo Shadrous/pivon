@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'data/models/config_model.dart';
 import 'data/models/hardware_model.dart';
 import 'data/models/session_model.dart';
@@ -48,7 +49,6 @@ class PiertanovaOverlayContainer extends StatefulWidget {
 
 class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer> {
   final WindowService _windowService = WindowService();
-  final HotkeyService _hotkeyService = HotkeyService();
   final ChatRepository _chatRepo = ChatRepository();
   final SettingsRepository _settingsRepo = SettingsRepository();
   final SkillsRepository _skillsRepo = SkillsRepository();
@@ -112,6 +112,12 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
       _isGenerating = true;
       _isThinking = !_config.disableThinking;
       _toolEvents.clear();
+      if (_windowService.currentMode == OverlayMode.inputBar) {
+        if (_config.latchPosition != 'never') {
+          _windowService.latchWindow(_config.latchPosition, width: 460);
+        }
+        _windowService.setMode(OverlayMode.working);
+      }
     });
 
     _chatRepo
@@ -188,6 +194,21 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     );
   }
 
+  void _handleModeChanged(OverlayMode mode) {
+    if (mode == OverlayMode.inputBar) {
+      if (_config.latchPosition != 'never') {
+        _windowService.latchWindow('center', width: 720, height: 140);
+      }
+    } else if (mode == OverlayMode.working) {
+      if (_config.latchPosition != 'never') {
+        _windowService.latchWindow(_config.latchPosition, width: 460);
+      }
+    } else if (mode == OverlayMode.docked) {
+      _windowService.latchWindow('docked', width: 1100, height: 750);
+    }
+    _windowService.setMode(mode);
+  }
+
   void _handleStop() {
     _chatRepo.cancelStream(1);
     setState(() {
@@ -202,11 +223,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
       builder: (ctx) => SettingsDialog(
         config: _config,
         hardwareProfile: _hardwareProfile,
-        onSave: (newConfig) {
-          setState(() {
-            _config = newConfig;
-          });
-          _settingsRepo.saveConfig(newConfig);
+        onSave: (newCfg) {
+          setState(() => _config = newCfg);
+          _settingsRepo.saveConfig(newCfg);
         },
       ),
     );
@@ -215,22 +234,23 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_windowService, _hotkeyService]),
+      listenable: _windowService,
       builder: (context, _) {
         final mode = _windowService.currentMode;
 
         return Focus(
           autofocus: true,
           onKeyEvent: (node, event) {
-            if (_hotkeyService.isSummonShortcut(event)) {
-              _windowService.setMode(OverlayMode.inputBar);
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.keyD &&
+                HardwareKeyboard.instance.isControlPressed) {
+              _handleModeChanged(mode == OverlayMode.docked ? OverlayMode.inputBar : OverlayMode.docked);
               return KeyEventResult.handled;
-            } else if (_hotkeyService.isDockShortcut(event)) {
-              _windowService.toggleDocked();
-              return KeyEventResult.handled;
-            } else if (_hotkeyService.isEscapeShortcut(event)) {
-              if (mode != OverlayMode.docked) {
-                _windowService.setMode(OverlayMode.inputBar);
+            }
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.escape) {
+              if (mode != OverlayMode.inputBar) {
+                _handleModeChanged(OverlayMode.inputBar);
               }
               return KeyEventResult.handled;
             }
@@ -246,7 +266,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                   // Draggable Title Bar
                   WindowTitleBar(
                     currentMode: mode,
-                    onModeChanged: _windowService.setMode,
+                    onModeChanged: _handleModeChanged,
                     onOpenSettings: _openSettings,
                     onClose: () => _windowService.close(),
                   ),
@@ -286,7 +306,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 setState(() => _config = c);
                 _settingsRepo.saveConfig(c);
               },
-              onExpandToDocked: () => _windowService.setMode(OverlayMode.docked),
+              onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
             ),
           ),
         );
@@ -301,10 +321,12 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             isGenerating: _isGenerating,
             isThinking: _isThinking,
             toolEvents: _toolEvents,
+            messages: _messages,
             config: _config,
             onStop: _handleStop,
-            onExpandToDocked: () => _windowService.setMode(OverlayMode.docked),
-            onMinimizeToInput: () => _windowService.setMode(OverlayMode.inputBar),
+            onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
+            onMinimizeToInput: () => _handleModeChanged(OverlayMode.inputBar),
+            onFollowUpSubmit: _handlePromptSubmit,
           ),
         );
 

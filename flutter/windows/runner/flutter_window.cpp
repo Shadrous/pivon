@@ -63,6 +63,65 @@ bool FlutterWindow::OnCreate() {
       result->Success();
     } else if (call.method_name() == "isMaximized") {
       result->Success(flutter::EncodableValue(IsZoomed(hwnd) != 0));
+    } else if (call.method_name() == "latchWindow") {
+      std::string position = "right";
+      int target_w = 460;
+      int target_h = 0;
+
+      if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+        const auto& args = std::get<flutter::EncodableMap>(*call.arguments());
+        auto pos_it = args.find(flutter::EncodableValue("position"));
+        if (pos_it != args.end() && std::holds_alternative<std::string>(pos_it->second)) {
+          position = std::get<std::string>(pos_it->second);
+        }
+        auto w_it = args.find(flutter::EncodableValue("width"));
+        if (w_it != args.end() && std::holds_alternative<int>(w_it->second)) {
+          target_w = std::get<int>(w_it->second);
+        }
+        auto h_it = args.find(flutter::EncodableValue("height"));
+        if (h_it != args.end() && std::holds_alternative<int>(h_it->second)) {
+          target_h = std::get<int>(h_it->second);
+        }
+      }
+
+      HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      if (monitor) {
+        MONITORINFO info{};
+        info.cbSize = sizeof(MONITORINFO);
+        if (GetMonitorInfo(monitor, &info)) {
+          int screen_w = info.rcWork.right - info.rcWork.left;
+          int screen_h = info.rcWork.bottom - info.rcWork.top;
+          int x = info.rcWork.left;
+          int y = info.rcWork.top;
+          int w = target_w > 0 ? target_w : 460;
+          int h = (target_h > 0 && target_h < screen_h) ? target_h : screen_h;
+
+          if (position == "right") {
+            x = info.rcWork.right - w;
+            y = info.rcWork.top;
+            h = screen_h;
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+          } else if (position == "left") {
+            x = info.rcWork.left;
+            y = info.rcWork.top;
+            h = screen_h;
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+          } else if (position == "center") {
+            w = target_w > 0 ? target_w : 720;
+            h = target_h > 0 ? target_h : 140;
+            x = info.rcWork.left + (screen_w - w) / 2;
+            y = info.rcWork.top + (screen_h - h) / 3;
+            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+          } else if (position == "docked") {
+            w = target_w > 0 ? target_w : 1080;
+            h = target_h > 0 ? target_h : 720;
+            x = info.rcWork.left + (screen_w - w) / 2;
+            y = info.rcWork.top + (screen_h - h) / 2;
+            SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+          }
+        }
+      }
+      result->Success();
     } else {
       result->NotImplemented();
     }
