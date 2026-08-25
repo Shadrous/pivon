@@ -79,6 +79,13 @@ pub enum StreamEvent {
     },
 }
 
+/// Single Source of Truth: Return full list of OpenAI-compatible tool definitions from the Rust ToolDispatcher.
+pub fn get_all_tool_definitions() -> Value {
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register_all(default_native_tools());
+    dispatcher.openai_tools_definitions()
+}
+
 /// Create a new session via API.
 pub fn create_session(title: Option<String>) -> Result<SessionRecord> {
     let mgr = get_context_manager()?.lock().unwrap();

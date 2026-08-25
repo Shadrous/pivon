@@ -681,7 +681,10 @@ impl InferenceEngine {
                         tool_calls: Some(tool_calls.clone()),
                     });
 
-                    for call in tool_calls {
+                    // 1. First pass: Emit CallingTool events and process permissions
+                    let mut runnable_calls = Vec::new();
+
+                    for (idx, call) in tool_calls.into_iter().enumerate() {
                         if let Some(ref token) = cancel_token {
                             if token.is_cancelled() {
                                 anyhow::bail!("Inference cancelled by user.");
@@ -699,9 +702,11 @@ impl InferenceEngine {
 
                         // Permission & safety check
                         let is_mutating = dispatcher.is_mutating(&tool_name);
-                        let output = if self.config.safe_mode && is_mutating {
+                        let is_safe_mode = self.config.safe_mode && is_mutating;
+                        let mut rejected = false;
+
+                        if is_safe_mode {
                             info!("Safe mode active: skipped mutating tool '{}'", tool_name);
-                            "[Safe Mode Active] Mutating tool execution skipped.".to_string()
                         } else if self.config.require_tool_confirmation && is_mutating {
                             let approved = if let Some(ref token) = cancel_token {
                                 tokio::select! {
@@ -716,36 +721,63 @@ impl InferenceEngine {
 
                             if !approved {
                                 info!("User rejected execution of tool '{}'", tool_name);
-                                "Tool execution rejected by user.".to_string()
+                                rejected = true;
+                            }
+                        }
+
+                        runnable_calls.push((idx, call.id, tool_name, args_val, is_safe_mode, rejected));
+                    }
+
+                    // 2. Second pass: Execute in parallel with JoinSet
+                    let mut join_set = tokio::task::JoinSet::new();
+                    let internet_enabled = self.config.internet_enabled;
+
+                    for (idx, call_id, tool_name, args_val, is_safe_mode, rejected) in runnable_calls {
+                        let disp = dispatcher.clone();
+
+                        join_set.spawn(async move {
+                            if is_safe_mode {
+                                (idx, call_id, tool_name, "[Safe Mode Active] Mutating tool execution skipped.".to_string(), false)
+                            } else if rejected {
+                                (idx, call_id, tool_name, "Tool execution rejected by user.".to_string(), false)
+                            } else if tool_name == "web_search" && !internet_enabled {
+                                (idx, call_id, tool_name, "Web search is disabled by the user in settings.".to_string(), false)
                             } else {
-                                match dispatcher.dispatch(&tool_name, args_val).await {
-                                    Ok(out) => out,
+                                match disp.dispatch(&tool_name, args_val).await {
+                                    Ok(out) => (idx, call_id, tool_name, out, true),
                                     Err(err) => {
-                                        format!("Error executing tool '{}': {}", tool_name, err)
+                                        let err_msg = format!("Error executing tool '{}': {}", tool_name, err);
+                                        (idx, call_id, tool_name, err_msg, false)
                                     }
                                 }
                             }
-                        } else {
-                            match dispatcher.dispatch(&tool_name, args_val).await {
-                                Ok(out) => out,
-                                Err(err) => {
-                                    format!("Error executing tool '{}': {}", tool_name, err)
-                                }
-                            }
-                        };
+                        });
+                    }
 
-                        let success = !output.starts_with("Error executing tool");
+                    // 3. Third pass: Aggregate all outputs preserving index order
+                    let mut results = Vec::new();
+                    while let Some(res) = join_set.join_next().await {
+                        match res {
+                            Ok(tool_res) => results.push(tool_res),
+                            Err(join_err) => {
+                                results.push((usize::MAX, "".to_string(), "unknown".to_string(), format!("Tool panic/join error: {}", join_err), false));
+                            }
+                        }
+                    }
+
+                    results.sort_by_key(|(idx, _, _, _, _)| *idx);
+
+                    for (_idx, call_id, tool_name, output, success) in results {
                         on_event(ToolEngineEvent::ToolResult {
                             name: &tool_name,
                             output: &output,
                             success,
                         });
 
-                        // Append tool message to conversation
-                        messages.push(ChatMessage::tool(output, call.id, tool_name));
+                        messages.push(ChatMessage::tool(output, call_id, tool_name));
                     }
 
-                    // Continue loop to give model the tool results
+                    // Continue multi-turn loop
                     continue;
                 }
             }

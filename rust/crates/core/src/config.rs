@@ -80,6 +80,10 @@ pub struct PiertanovaConfig {
     /// Chunk overlap character length for RAG indexing.
     #[serde(default = "default_overlap_chars")]
     pub chunk_overlap_chars: usize,
+
+    /// Whether internet access and live web search are enabled.
+    #[serde(default = "default_false")]
+    pub internet_enabled: bool,
 }
 
 fn default_server_path() -> PathBuf {
@@ -155,6 +159,7 @@ impl Default for PiertanovaConfig {
             embedding_model_file: default_embedding_model(),
             chunk_size_chars: default_chunk_chars(),
             chunk_overlap_chars: default_overlap_chars(),
+            internet_enabled: false,
         }
     }
 }

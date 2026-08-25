@@ -5,8 +5,9 @@ pub mod skills;
 pub mod system;
 
 pub use chat::{
-    approve_tool, branch_session, cancel_stream, create_session, get_context_stats,
-    get_session_tree, list_sessions, send_message_stream, switch_session, StreamEvent,
+    approve_tool, branch_session, cancel_stream, create_session, get_all_tool_definitions,
+    get_context_stats, get_session_tree, list_sessions, send_message_stream, switch_session,
+    StreamEvent,
 };
 pub use search::{index_folder, search_knowledge_base};
 pub use settings::{
