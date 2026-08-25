@@ -196,7 +196,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
 
   void _handleModeChanged(OverlayMode mode) {
     if (mode == OverlayMode.inputBar) {
-      _windowService.latchWindow('center', width: 680, height: 110);
+      _windowService.latchWindow('center', width: 660, height: 82);
     } else if (mode == OverlayMode.working) {
       _windowService.latchWindow(_config.latchPosition == 'never' ? 'center' : _config.latchPosition, width: 440);
     } else if (mode == OverlayMode.docked) {
@@ -305,9 +305,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
       case OverlayMode.inputBar:
         return KeyedSubtree(
           key: const ValueKey('InputBarView'),
-          child: Container(
-            width: 660,
-            alignment: Alignment.center,
+          child: SizedBox.expand(
             child: InputBarView(
               onSubmit: _handlePromptSubmit,
               config: _config,

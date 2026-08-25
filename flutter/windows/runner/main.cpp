@@ -27,8 +27,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   
   // Center initial Bar overlay cleanly on primary monitor
-  int win_w = 680;
-  int win_h = 100;
+  int win_w = 660;
+  int win_h = 82;
   int win_x = 100;
   int win_y = 100;
   HMONITOR primary_monitor = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);

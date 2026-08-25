@@ -148,6 +148,17 @@ bool Win32Window::Create(const std::wstring& title,
   MARGINS margins = {1, 1, 1, 1};
   DwmExtendFrameIntoClientArea(window, &margins);
 
+  // Apply native Windows 11 rounded corners to frameless window
+  enum DWM_WINDOW_CORNER_PREFERENCE {
+    DWMWCP_DEFAULT = 0,
+    DWMWCP_DONOTROUND = 1,
+    DWMWCP_ROUND = 2,
+    DWMWCP_ROUNDSMALL = 3
+  };
+  const DWORD kDwmwaWindowCornerPreference = 33;
+  DWM_WINDOW_CORNER_PREFERENCE corner_pref = DWMWCP_ROUND;
+  DwmSetWindowAttribute(window, kDwmwaWindowCornerPreference, &corner_pref, sizeof(corner_pref));
+
   // Force Windows to recompute non-client area using WM_NCCALCSIZE immediately
   SetWindowPos(window, nullptr, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
