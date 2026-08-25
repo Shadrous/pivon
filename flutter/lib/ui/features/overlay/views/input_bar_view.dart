@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:piertanova/data/models/config_model.dart';
+import 'package:piertanova/data/services/window_service.dart';
 import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/piertanova_logo.dart';
@@ -10,6 +11,8 @@ class InputBarView extends StatefulWidget {
   final PiertanovaConfig config;
   final ValueChanged<PiertanovaConfig> onConfigChanged;
   final VoidCallback onExpandToDocked;
+  final VoidCallback? onOpenSettings;
+  final VoidCallback? onClose;
 
   const InputBarView({
     super.key,
@@ -17,6 +20,8 @@ class InputBarView extends StatefulWidget {
     required this.config,
     required this.onConfigChanged,
     required this.onExpandToDocked,
+    this.onOpenSettings,
+    this.onClose,
   });
 
   @override
@@ -58,7 +63,7 @@ class _InputBarViewState extends State<InputBarView> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-        color: AppColors.surface.withOpacity(0.95),
+        color: AppColors.surface.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppColors.border, width: 1.2),
         boxShadow: const [
@@ -75,7 +80,14 @@ class _InputBarViewState extends State<InputBarView> {
           // Top Input Row
           Row(
             children: [
-              const PiertanovaLogo(size: 22),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (_) => WindowService().startDrag(),
+                child: const MouseRegion(
+                  cursor: SystemMouseCursors.move,
+                  child: PiertanovaLogo(size: 22),
+                ),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: TextField(
@@ -100,7 +112,7 @@ class _InputBarViewState extends State<InputBarView> {
                 style: IconButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   foregroundColor: Colors.white,
-                  minimumSize: const Size(32, 32),
+                  minimumSize: const Size(30, 30),
                   padding: EdgeInsets.zero,
                 ),
               ),
@@ -128,10 +140,10 @@ class _InputBarViewState extends State<InputBarView> {
                     child: Container(
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: hasThinking ? AppColors.warning.withOpacity(0.15) : AppColors.surfaceHover,
+                        color: hasThinking ? AppColors.warning.withValues(alpha: 0.15) : AppColors.surfaceHover,
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(
-                          color: hasThinking ? AppColors.warning.withOpacity(0.4) : AppColors.border,
+                          color: hasThinking ? AppColors.warning.withValues(alpha: 0.4) : AppColors.border,
                         ),
                       ),
                       child: Row(
@@ -144,7 +156,7 @@ class _InputBarViewState extends State<InputBarView> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            hasThinking ? 'Thinking: ON (L${widget.config.thinkingLevel})' : 'Thinking: OFF',
+                            hasThinking ? 'Thinking: ON' : 'Thinking: OFF',
                             style: AppTypography.monoSmall.copyWith(
                               fontSize: 10,
                               color: hasThinking ? AppColors.warning : AppColors.textMuted,
@@ -173,7 +185,7 @@ class _InputBarViewState extends State<InputBarView> {
                         color: hasInternet ? AppColors.primaryGlow : AppColors.surfaceHover,
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(
-                          color: hasInternet ? AppColors.primary.withOpacity(0.4) : AppColors.border,
+                          color: hasInternet ? AppColors.primary.withValues(alpha: 0.4) : AppColors.border,
                         ),
                       ),
                       child: Row(
@@ -200,7 +212,7 @@ class _InputBarViewState extends State<InputBarView> {
                 ],
               ),
 
-              // Right: Model badge + Expand to Docked Button
+              // Right: Controls
               Row(
                 children: [
                   Container(
@@ -216,14 +228,43 @@ class _InputBarViewState extends State<InputBarView> {
                     ),
                   ),
                   const SizedBox(width: 6),
-                  InkWell(
-                    onTap: widget.onExpandToDocked,
-                    borderRadius: BorderRadius.circular(4),
-                    child: const Padding(
-                      padding: EdgeInsets.all(4),
-                      child: Icon(Icons.open_in_full, size: 14, color: AppColors.textMuted),
+                  Tooltip(
+                    message: 'Expand to Full Workspace',
+                    child: InkWell(
+                      onTap: widget.onExpandToDocked,
+                      borderRadius: BorderRadius.circular(4),
+                      child: const Padding(
+                        padding: EdgeInsets.all(4),
+                        child: Icon(Icons.open_in_full, size: 14, color: AppColors.textMuted),
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 4),
+                  if (widget.onOpenSettings != null)
+                    Tooltip(
+                      message: 'Settings',
+                      child: InkWell(
+                        onTap: widget.onOpenSettings,
+                        borderRadius: BorderRadius.circular(4),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.settings_outlined, size: 14, color: AppColors.textMuted),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  if (widget.onClose != null)
+                    Tooltip(
+                      message: 'Close',
+                      child: InkWell(
+                        onTap: widget.onClose,
+                        borderRadius: BorderRadius.circular(4),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(Icons.close, size: 14, color: AppColors.textMuted),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ],

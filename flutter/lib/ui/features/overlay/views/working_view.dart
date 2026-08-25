@@ -280,31 +280,34 @@ class _WorkingViewState extends State<WorkingView> {
           ),
         ),
 
-        // Center Edge Arrow Toggle Button
+        // Center Edge Arrow Toggle Button (Integrated Inside Window Bounds)
         Positioned(
-          left: isLeft ? null : -14,
-          right: isLeft ? -14 : null,
+          left: isLeft ? null : 6,
+          right: isLeft ? 6 : null,
           top: 0,
           bottom: 0,
           child: Center(
-            child: InkWell(
-              onTap: widget.onExpandToDocked,
-              borderRadius: BorderRadius.circular(14),
-              child: Container(
-                width: 24,
-                height: 48,
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceElevated,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: AppColors.primary.withValues(alpha: 0.6)),
-                  boxShadow: const [
-                    BoxShadow(color: Color(0x66000000), blurRadius: 8, offset: Offset(0, 2)),
-                  ],
-                ),
-                child: Icon(
-                  isLeft ? Icons.chevron_right : Icons.chevron_left,
-                  size: 16,
-                  color: AppColors.primary,
+            child: Tooltip(
+              message: 'Expand to Workspace',
+              child: InkWell(
+                onTap: widget.onExpandToDocked,
+                borderRadius: BorderRadius.circular(12),
+                child: Container(
+                  width: 22,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceElevated.withValues(alpha: 0.95),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.6), width: 1.2),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x88000000), blurRadius: 10, offset: Offset(0, 2)),
+                    ],
+                  ),
+                  child: Icon(
+                    isLeft ? Icons.chevron_right : Icons.chevron_left,
+                    size: 16,
+                    color: AppColors.primary,
+                  ),
                 ),
               ),
             ),

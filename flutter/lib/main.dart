@@ -196,13 +196,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
 
   void _handleModeChanged(OverlayMode mode) {
     if (mode == OverlayMode.inputBar) {
-      if (_config.latchPosition != 'never') {
-        _windowService.latchWindow('center', width: 720, height: 140);
-      }
+      _windowService.latchWindow('center', width: 680, height: 110);
     } else if (mode == OverlayMode.working) {
-      if (_config.latchPosition != 'never') {
-        _windowService.latchWindow(_config.latchPosition, width: 460);
-      }
+      _windowService.latchWindow(_config.latchPosition == 'never' ? 'center' : _config.latchPosition, width: 440);
     } else if (mode == OverlayMode.docked) {
       _windowService.latchWindow('docked', width: 1100, height: 750);
     }
@@ -217,9 +213,15 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     });
   }
 
-  void _openSettings() {
-    showDialog(
+  Future<void> _openSettings() async {
+    final prevMode = _windowService.currentMode;
+    if (prevMode != OverlayMode.docked) {
+      await _windowService.latchWindow('center', width: 780, height: 620);
+    }
+    if (!mounted) return;
+    await showDialog(
       context: context,
+      barrierDismissible: true,
       builder: (ctx) => SettingsDialog(
         config: _config,
         hardwareProfile: _hardwareProfile,
@@ -229,6 +231,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
         },
       ),
     );
+    if (mounted && prevMode != OverlayMode.docked) {
+      _handleModeChanged(prevMode);
+    }
   }
 
   @override
@@ -261,29 +266,33 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 ? AppColors.background
                 : Colors.transparent,
             body: SafeArea(
-              child: Column(
-                children: [
-                  // Draggable Title Bar
-                  WindowTitleBar(
-                    currentMode: mode,
-                    onModeChanged: _handleModeChanged,
-                    onOpenSettings: _openSettings,
-                    onClose: () => _windowService.close(),
-                  ),
+              child: mode == OverlayMode.inputBar
+                  ? Center(
+                      child: _buildActiveOverlayView(mode),
+                    )
+                  : Column(
+                      children: [
+                        // Draggable Title Bar (Hidden in InputBar mode for pure floating pill look)
+                        WindowTitleBar(
+                          currentMode: mode,
+                          onModeChanged: _handleModeChanged,
+                          onOpenSettings: _openSettings,
+                          onClose: () => _windowService.close(),
+                        ),
 
-                  // Overlay Mode Transition Body
-                  Expanded(
-                    child: Center(
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 250),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        child: _buildActiveOverlayView(mode),
-                      ),
+                        // Overlay Mode Transition Body
+                        Expanded(
+                          child: Center(
+                            child: AnimatedSwitcher(
+                              duration: const Duration(milliseconds: 250),
+                              switchInCurve: Curves.easeOutCubic,
+                              switchOutCurve: Curves.easeInCubic,
+                              child: _buildActiveOverlayView(mode),
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                ],
-              ),
             ),
           ),
         );
@@ -297,7 +306,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
         return KeyedSubtree(
           key: const ValueKey('InputBarView'),
           child: Container(
-            width: 640,
+            width: 660,
             alignment: Alignment.center,
             child: InputBarView(
               onSubmit: _handlePromptSubmit,
@@ -307,6 +316,8 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 _settingsRepo.saveConfig(c);
               },
               onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
+              onOpenSettings: _openSettings,
+              onClose: () => _windowService.close(),
             ),
           ),
         );

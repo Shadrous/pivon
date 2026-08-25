@@ -1,6 +1,10 @@
 #include "flutter_window.h"
 
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <optional>
+#include <thread>
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -65,8 +69,8 @@ bool FlutterWindow::OnCreate() {
       result->Success(flutter::EncodableValue(IsZoomed(hwnd) != 0));
     } else if (call.method_name() == "latchWindow") {
       std::string position = "right";
-      int target_w = 460;
-      int target_h = 0;
+      int target_w_arg = 0;
+      int target_h_arg = 0;
 
       if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
         const auto& args = std::get<flutter::EncodableMap>(*call.arguments());
@@ -76,11 +80,11 @@ bool FlutterWindow::OnCreate() {
         }
         auto w_it = args.find(flutter::EncodableValue("width"));
         if (w_it != args.end() && std::holds_alternative<int>(w_it->second)) {
-          target_w = std::get<int>(w_it->second);
+          target_w_arg = std::get<int>(w_it->second);
         }
         auto h_it = args.find(flutter::EncodableValue("height"));
         if (h_it != args.end() && std::holds_alternative<int>(h_it->second)) {
-          target_h = std::get<int>(h_it->second);
+          target_h_arg = std::get<int>(h_it->second);
         }
       }
 
@@ -91,34 +95,68 @@ bool FlutterWindow::OnCreate() {
         if (GetMonitorInfo(monitor, &info)) {
           int screen_w = info.rcWork.right - info.rcWork.left;
           int screen_h = info.rcWork.bottom - info.rcWork.top;
-          int x = info.rcWork.left;
-          int y = info.rcWork.top;
-          int w = target_w > 0 ? target_w : 460;
-          int h = (target_h > 0 && target_h < screen_h) ? target_h : screen_h;
+          int target_x = info.rcWork.left;
+          int target_y = info.rcWork.top;
+          int target_w = target_w_arg > 0 ? target_w_arg : 460;
+          int target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : screen_h;
 
           if (position == "right") {
-            x = info.rcWork.right - w;
-            y = info.rcWork.top;
-            h = screen_h;
-            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 460;
+            target_h = screen_h;
+            target_x = info.rcWork.right - target_w;
+            target_y = info.rcWork.top;
           } else if (position == "left") {
-            x = info.rcWork.left;
-            y = info.rcWork.top;
-            h = screen_h;
-            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 460;
+            target_h = screen_h;
+            target_x = info.rcWork.left;
+            target_y = info.rcWork.top;
           } else if (position == "center") {
-            w = target_w > 0 ? target_w : 720;
-            h = target_h > 0 ? target_h : 140;
-            x = info.rcWork.left + (screen_w - w) / 2;
-            y = info.rcWork.top + (screen_h - h) / 3;
-            SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 680;
+            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 110;
+            target_x = info.rcWork.left + (screen_w - target_w) / 2;
+            target_y = info.rcWork.top + (screen_h - target_h) / 3;
           } else if (position == "docked") {
-            w = target_w > 0 ? target_w : 1080;
-            h = target_h > 0 ? target_h : 720;
-            x = info.rcWork.left + (screen_w - w) / 2;
-            y = info.rcWork.top + (screen_h - h) / 2;
-            SetWindowPos(hwnd, HWND_NOTOPMOST, x, y, w, h, SWP_SHOWWINDOW | SWP_FRAMECHANGED);
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 1100;
+            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 750;
+            target_x = info.rcWork.left + (screen_w - target_w) / 2;
+            target_y = info.rcWork.top + (screen_h - target_h) / 2;
           }
+
+          RECT start_rect;
+          GetWindowRect(hwnd, &start_rect);
+          int start_x = start_rect.left;
+          int start_y = start_rect.top;
+          int start_w = start_rect.right - start_rect.left;
+          int start_h = start_rect.bottom - start_rect.top;
+
+          // Snappy 160ms 60 FPS ease-out cubic slide animation
+          const int duration_ms = 160;
+          const int steps = 14;
+          auto start_time = std::chrono::steady_clock::now();
+
+          for (int i = 1; i <= steps; ++i) {
+            auto now = std::chrono::steady_clock::now();
+            double elapsed = static_cast<double>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time).count());
+            double progress = (std::min)(1.0, elapsed / duration_ms);
+            double ease = 1.0 - std::pow(1.0 - progress, 3);
+
+            int cur_x = static_cast<int>(start_x + (target_x - start_x) * ease);
+            int cur_y = static_cast<int>(start_y + (target_y - start_y) * ease);
+            int cur_w = static_cast<int>(start_w + (target_w - start_w) * ease);
+            int cur_h = static_cast<int>(start_h + (target_h - start_h) * ease);
+
+            SetWindowPos(hwnd, position == "docked" ? HWND_NOTOPMOST : HWND_TOPMOST,
+                         cur_x, cur_y, cur_w, cur_h,
+                         SWP_NOACTIVATE | SWP_NOZORDER);
+
+            if (progress >= 1.0) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(duration_ms / steps));
+          }
+
+          SetWindowPos(hwnd, position == "docked" ? HWND_NOTOPMOST : HWND_TOPMOST,
+                       target_x, target_y, target_w, target_h,
+                       SWP_SHOWWINDOW | SWP_FRAMECHANGED);
         }
       }
       result->Success();
