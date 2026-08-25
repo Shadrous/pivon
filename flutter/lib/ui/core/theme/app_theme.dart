@@ -19,7 +19,7 @@ class AppTheme {
         onPrimary: Colors.white,
         onSurface: AppColors.textPrimary,
       ),
-      cardTheme: CardTheme(
+      cardTheme: CardThemeData(
         color: AppColors.surface,
         elevation: 0,
         shape: RoundedRectangleBorder(
@@ -46,9 +46,9 @@ class AppTheme {
         hintStyle: AppTypography.bodySmall,
       ),
       scrollbarTheme: ScrollbarThemeData(
-        thumbColor: MaterialStateProperty.all(AppColors.border),
+        thumbColor: WidgetStateProperty.all(AppColors.border),
         radius: const Radius.circular(4),
-        thickness: MaterialStateProperty.all(5),
+        thickness: WidgetStateProperty.all(5),
       ),
     );
   }

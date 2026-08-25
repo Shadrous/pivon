@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:piertanova/data/models/config_model.dart';
 import 'package:piertanova/data/models/stream_event.dart';
 import 'package:piertanova/data/services/rust_bridge_service.dart';
 

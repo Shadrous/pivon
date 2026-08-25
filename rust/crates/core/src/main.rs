@@ -56,15 +56,22 @@ async fn main() -> Result<()> {
         }
     }
 
-    if !config_path.exists() && PathBuf::from("rust/config/default.toml").exists() {
-        config_path = PathBuf::from("rust/config/default.toml");
+    if !config_path.exists() {
+        let rust_config = PathBuf::from("rust/config/default.toml");
+        if rust_config.exists() {
+            config_path = rust_config;
+        }
     }
 
     let mut config = PiertanovaConfig::load_or_default(&config_path);
     info!("Configuration loaded from {}", config_path.display());
 
     // 1. Initialize SQLite MetadataStore & ContextManager
-    let db_path = config.data_dir.join("db").join("piertanova.db");
+    let data_dir = config.resolve_data_dir();
+    let db_dir = data_dir.join("db");
+    let _ = std::fs::create_dir_all(&db_dir);
+    let db_path = db_dir.join("piertanova.db");
+
     let metadata_store = match MetadataStore::open(&db_path) {
         Ok(store) => store,
         Err(e) => {
@@ -85,10 +92,11 @@ async fn main() -> Result<()> {
     dispatcher.register_all(default_native_tools());
 
     // 3. Load MCP Servers from Config
-    let mcp_config_path = if Path::new("rust/config/mcp_servers.json").exists() {
-        PathBuf::from("rust/config/mcp_servers.json")
+    let mcp_candidate_1 = config.resolve_path(Path::new("rust/config/mcp_servers.json"));
+    let mcp_config_path = if mcp_candidate_1.exists() {
+        mcp_candidate_1
     } else {
-        PathBuf::from("config/mcp_servers.json")
+        config.resolve_path(Path::new("config/mcp_servers.json"))
     };
 
     if let Ok(mcp_registry) = McpRegistry::init_from_config_file(&mcp_config_path).await {

@@ -5,7 +5,6 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -171,26 +170,13 @@ pub struct LlamaServerProcess {
 impl LlamaServerProcess {
     /// Launch llama-server.exe as a managed background child process.
     pub async fn spawn(config: &PiertanovaConfig) -> Result<Self> {
-        let model_full_path = if config.model_path.is_absolute() {
-            config.model_path.join(&config.model_file)
-        } else {
-            std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join(&config.model_path)
-                .join(&config.model_file)
-        };
+        let model_full_path = config.resolve_model_path();
 
         if !model_full_path.exists() {
             anyhow::bail!("Model file not found at: {}", model_full_path.display());
         }
 
-        let server_exe = if config.server_path.is_absolute() {
-            config.server_path.clone()
-        } else {
-            std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join(&config.server_path)
-        };
+        let server_exe = config.resolve_server_path();
 
         if !server_exe.exists() {
             anyhow::bail!(

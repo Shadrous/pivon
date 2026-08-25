@@ -171,17 +171,83 @@ impl PiertanovaConfig {
     /// Load from file, falling back to defaults if the file is missing
     /// or contains errors.
     pub fn load_or_default(path: &Path) -> Self {
-        match Self::load(path) {
+        let resolved_path = if path.exists() {
+            path.to_path_buf()
+        } else {
+            // Check parent dirs from executable
+            let mut found = path.to_path_buf();
+            if let Ok(exe) = std::env::current_exe() {
+                let mut cur = exe.parent();
+                while let Some(parent) = cur {
+                    let candidate = parent.join(path);
+                    if candidate.exists() {
+                        found = candidate;
+                        break;
+                    }
+                    cur = parent.parent();
+                }
+            }
+            found
+        };
+
+        match Self::load(&resolved_path) {
             Ok(config) => config,
             Err(e) => {
                 warn!(
                     "Could not load config from {}: {}. Using defaults.",
-                    path.display(),
+                    resolved_path.display(),
                     e
                 );
                 Self::default()
             }
         }
+    }
+
+    /// Resolve a relative path against current directory or repository root.
+    pub fn resolve_path(&self, relative_or_abs: &Path) -> PathBuf {
+        if relative_or_abs.is_absolute() {
+            return relative_or_abs.to_path_buf();
+        }
+
+        // 1. Try relative to current working directory
+        if let Ok(cwd) = std::env::current_dir() {
+            let candidate = cwd.join(relative_or_abs);
+            if candidate.exists() {
+                return candidate;
+            }
+        }
+
+        // 2. Try walking up from current executable
+        if let Ok(exe) = std::env::current_exe() {
+            let mut cur = exe.parent();
+            while let Some(parent) = cur {
+                let candidate = parent.join(relative_or_abs);
+                if candidate.exists() {
+                    return candidate;
+                }
+                cur = parent.parent();
+            }
+        }
+
+        // 3. Fallback to current directory join
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(relative_or_abs)
+    }
+
+    /// Resolve model file full path.
+    pub fn resolve_model_path(&self) -> PathBuf {
+        self.resolve_path(&self.model_path.join(&self.model_file))
+    }
+
+    /// Resolve llama-server executable path.
+    pub fn resolve_server_path(&self) -> PathBuf {
+        self.resolve_path(&self.server_path)
+    }
+
+    /// Resolve data directory path.
+    pub fn resolve_data_dir(&self) -> PathBuf {
+        self.resolve_path(&self.data_dir)
     }
 }
 

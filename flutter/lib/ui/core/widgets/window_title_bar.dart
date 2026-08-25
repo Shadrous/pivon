@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../../data/services/window_service.dart';
+import 'package:piertanova/data/services/window_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'piertanova_logo.dart';

@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import '../../../../data/models/config_model.dart';
-import '../../../../data/models/hardware_model.dart';
-import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_typography.dart';
-import '../../../core/widgets/safe_slider.dart';
+import 'package:piertanova/data/models/config_model.dart';
+import 'package:piertanova/data/models/hardware_model.dart';
+import 'package:piertanova/ui/core/theme/app_colors.dart';
+import 'package:piertanova/ui/core/theme/app_typography.dart';
+import 'package:piertanova/ui/core/widgets/safe_slider.dart';
 
 /// Layered Settings Dialog with General, Hardware, Advanced, and Experimental tabs.
 class SettingsDialog extends StatefulWidget {

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import '../../../../data/models/skill_model.dart';
-import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_typography.dart';
+import 'package:piertanova/data/models/skill_model.dart';
+import 'package:piertanova/ui/core/theme/app_colors.dart';
+import 'package:piertanova/ui/core/theme/app_typography.dart';
 
 /// Security inspection preview dialog prior to 1-click installing a community/local skill.
 class SkillManifestDialog extends StatelessWidget {

@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../../data/models/session_model.dart';
+import 'package:piertanova/data/models/session_model.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 

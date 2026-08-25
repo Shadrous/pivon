@@ -1,15 +1,14 @@
 import 'package:flutter/material.dart';
-import '../../../../data/models/config_model.dart';
-import '../../../../data/models/hardware_model.dart';
-import '../../../../data/models/session_model.dart';
-import '../../../../data/models/skill_model.dart';
-import '../../../core/theme/app_colors.dart';
-import '../../../core/theme/app_typography.dart';
-import '../../../core/widgets/action_badge_accordion.dart';
-import '../../../core/widgets/context_meter.dart';
-import '../../../core/widgets/piertanova_logo.dart';
-import '../../../core/widgets/throttled_markdown_renderer.dart';
-import '../../skills/widgets/skill_manifest_dialog.dart';
+import 'package:piertanova/data/models/config_model.dart';
+import 'package:piertanova/data/models/hardware_model.dart';
+import 'package:piertanova/data/models/session_model.dart';
+import 'package:piertanova/data/models/skill_model.dart';
+import 'package:piertanova/ui/core/theme/app_colors.dart';
+import 'package:piertanova/ui/core/theme/app_typography.dart';
+import 'package:piertanova/ui/core/widgets/action_badge_accordion.dart';
+import 'package:piertanova/ui/core/widgets/context_meter.dart';
+import 'package:piertanova/ui/core/widgets/throttled_markdown_renderer.dart';
+import 'package:piertanova/ui/features/skills/widgets/skill_manifest_dialog.dart';
 
 /// State 3 — Full Three-Pane Desktop Assistant Workspace.
 class DockedView extends StatefulWidget {

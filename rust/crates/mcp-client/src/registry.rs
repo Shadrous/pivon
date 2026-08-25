@@ -98,16 +98,21 @@ impl McpRegistry {
 
         for (name, entry) in config.mcp_servers {
             info!("Connecting to configured MCP server '{}'...", name);
-            match McpClient::connect_stdio(&name, &entry.command, &entry.args, entry.cwd.as_deref())
-                .await
-            {
-                Ok(client) => {
+            let connect_fut = McpClient::connect_stdio(&name, &entry.command, &entry.args, entry.cwd.as_deref());
+            match tokio::time::timeout(std::time::Duration::from_secs(3), connect_fut).await {
+                Ok(Ok(client)) => {
                     registry.register_client(&name, Arc::new(client));
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     warn!(
                         "Could not connect to MCP server '{}' (command: '{}'): {}. Skipping.",
                         name, entry.command, e
+                    );
+                }
+                Err(_) => {
+                    warn!(
+                        "Connection to MCP server '{}' timed out after 3s. Skipping.",
+                        name
                     );
                 }
             }
