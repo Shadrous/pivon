@@ -122,27 +122,41 @@ class _WorkingViewState extends State<WorkingView> {
                           ),
                       ],
 
-                      // Active User Prompt Bubble
+                      // Active User Prompt Bubble with smooth animated reveal
                       if (widget.activePrompt.isNotEmpty) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceElevated,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: AppColors.border),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(Icons.person, size: 14, color: AppColors.primary),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  widget.activePrompt,
-                                  style: AppTypography.bodyRegular.copyWith(fontSize: 12, fontWeight: FontWeight.w500),
-                                ),
+                        TweenAnimationBuilder<double>(
+                          tween: Tween<double>(begin: 0.0, end: 1.0),
+                          duration: const Duration(milliseconds: 250),
+                          curve: Curves.easeOutCubic,
+                          builder: (context, val, child) {
+                            return Opacity(
+                              opacity: val,
+                              child: Transform.translate(
+                                offset: Offset(0, 8 * (1 - val)),
+                                child: child,
                               ),
-                            ],
+                            );
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceElevated,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(color: AppColors.border),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.person, size: 14, color: AppColors.primary),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    widget.activePrompt,
+                                    style: AppTypography.bodyRegular.copyWith(fontSize: 12, fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                         const SizedBox(height: 10),
@@ -228,7 +242,7 @@ class _WorkingViewState extends State<WorkingView> {
           ),
         ),
 
-        // Center Edge Arrow Toggle Button (Integrated Inside Window Bounds)
+        // Center Edge Animated Arrow Toggle Button
         Positioned(
           left: isLeft ? null : 6,
           right: isLeft ? 6 : null,
@@ -237,31 +251,68 @@ class _WorkingViewState extends State<WorkingView> {
           child: Center(
             child: Tooltip(
               message: 'Expand to Workspace',
-              child: InkWell(
+              child: _AnimatedToggleArrow(
+                isLeft: isLeft,
                 onTap: widget.onExpandToDocked,
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  width: 22,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceElevated.withValues(alpha: 0.95),
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: AppColors.primary.withValues(alpha: 0.6), width: 1.2),
-                    boxShadow: const [
-                      BoxShadow(color: Color(0x88000000), blurRadius: 10, offset: Offset(0, 2)),
-                    ],
-                  ),
-                  child: Icon(
-                    isLeft ? Icons.chevron_right : Icons.chevron_left,
-                    size: 16,
-                    color: AppColors.primary,
-                  ),
-                ),
               ),
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+class _AnimatedToggleArrow extends StatefulWidget {
+  final bool isLeft;
+  final VoidCallback onTap;
+
+  const _AnimatedToggleArrow({required this.isLeft, required this.onTap});
+
+  @override
+  State<_AnimatedToggleArrow> createState() => _AnimatedToggleArrowState();
+}
+
+class _AnimatedToggleArrowState extends State<_AnimatedToggleArrow> {
+  bool _isHovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _isHovered = true),
+      onExit: (_) => setState(() => _isHovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          width: _isHovered ? 24 : 20,
+          height: _isHovered ? 52 : 46,
+          decoration: BoxDecoration(
+            color: _isHovered
+                ? AppColors.primary.withValues(alpha: 0.25)
+                : AppColors.surfaceElevated.withValues(alpha: 0.95),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: _isHovered ? AppColors.primary : AppColors.primary.withValues(alpha: 0.5),
+              width: _isHovered ? 1.5 : 1.2,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: _isHovered ? AppColors.primaryGlow : const Color(0x66000000),
+                blurRadius: _isHovered ? 14 : 8,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Icon(
+            widget.isLeft ? Icons.chevron_right : Icons.chevron_left,
+            size: 16,
+            color: _isHovered ? Colors.white : AppColors.primary,
+          ),
+        ),
+      ),
     );
   }
 }

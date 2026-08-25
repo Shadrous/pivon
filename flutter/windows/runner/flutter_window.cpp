@@ -101,12 +101,12 @@ bool FlutterWindow::OnCreate() {
           int target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : screen_h;
 
           if (position == "right") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 460;
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 440;
             target_h = screen_h;
             target_x = info.rcWork.right - target_w;
             target_y = info.rcWork.top;
           } else if (position == "left") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 460;
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 440;
             target_h = screen_h;
             target_x = info.rcWork.left;
             target_y = info.rcWork.top;
@@ -120,38 +120,6 @@ bool FlutterWindow::OnCreate() {
             target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 820;
             target_x = info.rcWork.left + (screen_w - target_w) / 2;
             target_y = info.rcWork.top + (screen_h - target_h) / 2;
-          }
-
-          RECT start_rect;
-          GetWindowRect(hwnd, &start_rect);
-          int start_x = start_rect.left;
-          int start_y = start_rect.top;
-          int start_w = start_rect.right - start_rect.left;
-          int start_h = start_rect.bottom - start_rect.top;
-
-          // Snappy 160ms 60 FPS ease-out cubic slide animation
-          const int duration_ms = 160;
-          const int steps = 14;
-          auto start_time = std::chrono::steady_clock::now();
-
-          for (int i = 1; i <= steps; ++i) {
-            auto now = std::chrono::steady_clock::now();
-            double elapsed = static_cast<double>(
-                std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time).count());
-            double progress = (std::min)(1.0, elapsed / duration_ms);
-            double ease = 1.0 - std::pow(1.0 - progress, 3);
-
-            int cur_x = static_cast<int>(start_x + (target_x - start_x) * ease);
-            int cur_y = static_cast<int>(start_y + (target_y - start_y) * ease);
-            int cur_w = static_cast<int>(start_w + (target_w - start_w) * ease);
-            int cur_h = static_cast<int>(start_h + (target_h - start_h) * ease);
-
-            SetWindowPos(hwnd, position == "docked" ? HWND_NOTOPMOST : HWND_TOPMOST,
-                         cur_x, cur_y, cur_w, cur_h,
-                         SWP_NOACTIVATE | SWP_NOZORDER);
-
-            if (progress >= 1.0) break;
-            std::this_thread::sleep_for(std::chrono::milliseconds(duration_ms / steps));
           }
 
           SetWindowPos(hwnd, position == "docked" ? HWND_NOTOPMOST : HWND_TOPMOST,

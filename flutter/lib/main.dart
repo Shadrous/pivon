@@ -280,13 +280,44 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                           onClose: () => _windowService.close(),
                         ),
 
-                        // Overlay Mode Transition Body
+                        // Overlay Mode Transition Body with 60 FPS Curves
                         Expanded(
                           child: Center(
                             child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 250),
+                              duration: const Duration(milliseconds: 300),
+                              reverseDuration: const Duration(milliseconds: 200),
                               switchInCurve: Curves.easeOutCubic,
                               switchOutCurve: Curves.easeInCubic,
+                              transitionBuilder: (Widget child, Animation<double> animation) {
+                                final isWorking = child.key == const ValueKey('WorkingView');
+                                final isInputBar = child.key == const ValueKey('InputBarView');
+
+                                final offsetTween = isWorking
+                                    ? Tween<Offset>(begin: const Offset(0.25, 0.0), end: Offset.zero)
+                                    : (isInputBar
+                                        ? Tween<Offset>(begin: const Offset(0.0, -0.15), end: Offset.zero)
+                                        : Tween<Offset>(begin: const Offset(0.0, 0.06), end: Offset.zero));
+
+                                final curvedAnim = CurvedAnimation(
+                                  parent: animation,
+                                  curve: Curves.easeOutCubic,
+                                  reverseCurve: Curves.easeInCubic,
+                                );
+
+                                return SlideTransition(
+                                  position: offsetTween.animate(curvedAnim),
+                                  child: FadeTransition(
+                                    opacity: CurvedAnimation(
+                                      parent: animation,
+                                      curve: const Interval(0.0, 0.9, curve: Curves.easeOut),
+                                    ),
+                                    child: ScaleTransition(
+                                      scale: Tween<double>(begin: 0.96, end: 1.0).animate(curvedAnim),
+                                      child: child,
+                                    ),
+                                  ),
+                                );
+                              },
                               child: _buildActiveOverlayView(mode),
                             ),
                           ),
