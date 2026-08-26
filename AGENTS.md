@@ -139,6 +139,41 @@ pub fn validate_context_length(length: usize, allow_override: bool) -> anyhow::R
 pub fn get_config() -> PiertanovaConfig;
 pub fn save_config(config: PiertanovaConfig) -> anyhow::Result<()>;
 pub fn scan_skills() -> Vec<SkillManifest>;
+
+// 8. Daemon, NVML Resource Monitor & Sleep/Wake Contracts (rust/crates/daemon/)
+pub struct VramSnapshot {
+    pub total_mb: u64,
+    pub used_mb: u64,
+    pub free_mb: u64,
+    pub gpu_utilization_pct: u32,
+}
+
+pub struct ResourceMonitor {
+    poll_interval: std::time::Duration,
+    vram_pressure_threshold_mb: u64,
+}
+impl ResourceMonitor {
+    pub fn new(poll_interval_ms: u64, vram_pressure_threshold_mb: u64) -> Self;
+    pub fn poll_gpu_vram(&self) -> anyhow::Result<VramSnapshot>;
+    pub fn is_gaming_or_heavy_load(&self) -> bool;
+}
+
+pub struct SleepWakeController {
+    server_process: std::sync::Arc<tokio::sync::Mutex<Option<piertanova_core::process::LlamaServerProcess>>>,
+    inactivity_timeout: std::time::Duration,
+    last_activity: std::sync::Arc<std::sync::atomic::AtomicI64>,
+}
+impl SleepWakeController {
+    pub async fn sleep(&self) -> anyhow::Result<()>; // Terminates llama-server.exe in <10ms, freeing 100% VRAM
+    pub async fn wake(&self) -> anyhow::Result<()>;  // Spawns llama-server.exe in <1s
+    pub fn record_activity(&self);
+    pub fn is_sleeping(&self) -> bool;
+}
+
+// 9. Windows Startup & Tray Contracts (rust/crates/daemon/src/windows.rs)
+pub fn set_autostart_registry(enabled: bool, start_minimized: bool) -> anyhow::Result<()>;
+pub fn is_autostart_enabled() -> bool;
+
 ```
 
 ---
