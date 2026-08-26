@@ -7,8 +7,8 @@ pub mod vector_store;
 
 pub use embedder::{CpuEmbedder, EmbedderConfig, DEFAULT_EMBEDDING_DIMENSION};
 pub use metadata::{
-    Chunk, ChunkMetadata, DocumentMetadata, MessageRecord, MetadataStore, ScheduledTaskRecord,
-    SessionRecord, SessionTreeNode, SummaryRecord,
+    Chunk, ChunkMetadata, DocumentMetadata, FullBackupPayload, MessageRecord, MetadataStore,
+    ScheduledTaskRecord, SessionRecord, SessionTreeNode, StorageStats, SummaryRecord,
 };
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use search_graph::{

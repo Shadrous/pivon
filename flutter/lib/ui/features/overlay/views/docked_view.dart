@@ -3,6 +3,7 @@ import 'package:piertanova/data/models/config_model.dart';
 import 'package:piertanova/data/models/hardware_model.dart';
 import 'package:piertanova/data/models/session_model.dart';
 import 'package:piertanova/data/models/skill_model.dart';
+import 'package:piertanova/data/services/rust_bridge_service.dart';
 import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/action_badge_accordion.dart';
@@ -75,6 +76,52 @@ class _DockedViewState extends State<DockedView> {
     }
   }
 
+  Future<void> _exportDesktopDebugLog() async {
+    try {
+      final path = await RustBridgeService().exportDebugLogToDesktop(
+        sessionId: widget.activeSessionId,
+        messages: widget.messages,
+        activeThought: widget.thoughtStream,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Row(
+              children: [
+                const Icon(Icons.check_circle_outline, color: AppColors.success, size: 16),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Debug log (.md) with thoughts written to Desktop: $path',
+                    style: AppTypography.monoSmall.copyWith(fontSize: 11),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            backgroundColor: const Color(0xFF1E293B),
+            duration: const Duration(seconds: 5),
+            behavior: SnackBarBehavior.floating,
+            action: SnackBarAction(
+              label: 'OPEN',
+              textColor: AppColors.primary,
+              onPressed: () => RustBridgeService().openDesktopDirectory(),
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Failed to export debug log: $e'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    }
+  }
+
   @override
   void dispose() {
     _promptController.dispose();
@@ -140,16 +187,33 @@ class _DockedViewState extends State<DockedView> {
                           Text('Conversation', style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600)),
                         ],
                       ),
-                      IconButton(
-                        icon: Icon(
-                          _isInspectorCollapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar_rounded,
-                          size: 16,
-                          color: _isInspectorCollapsed ? AppColors.textMuted : AppColors.primary,
-                        ),
-                        tooltip: _isInspectorCollapsed ? 'Show Inspector (Context & Skills)' : 'Hide Inspector',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                        onPressed: () => setState(() => _isInspectorCollapsed = !_isInspectorCollapsed),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            icon: const Icon(
+                              Icons.bug_report_outlined,
+                              size: 16,
+                              color: AppColors.textMuted,
+                            ),
+                            tooltip: 'Export Session Debug Log with Thoughts (.md) to Desktop',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            onPressed: _exportDesktopDebugLog,
+                          ),
+                          const SizedBox(width: 4),
+                          IconButton(
+                            icon: Icon(
+                              _isInspectorCollapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar_rounded,
+                              size: 16,
+                              color: _isInspectorCollapsed ? AppColors.textMuted : AppColors.primary,
+                            ),
+                            tooltip: _isInspectorCollapsed ? 'Show Inspector (Context & Skills)' : 'Hide Inspector',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            onPressed: () => setState(() => _isInspectorCollapsed = !_isInspectorCollapsed),
+                          ),
+                        ],
                       ),
                     ],
                   ),

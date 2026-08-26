@@ -578,6 +578,81 @@ async fn main() -> Result<()> {
             continue;
         }
 
+        if input.starts_with("/export") {
+            let args = input.strip_prefix("/export").unwrap_or("").trim();
+            let active_id = context_manager.active_session_id().unwrap_or_default();
+            if args == "json" {
+                match metadata_store.export_session_json(&active_id) {
+                    Ok(json_str) => {
+                        let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
+                        let out_path = desktop.join(format!("piertanova_session_{}.json", active_id));
+                        let _ = std::fs::write(&out_path, &json_str);
+                        println!("📁 Exported session JSON to: \x1b[32m{}\x1b[0m\n", out_path.display());
+                    }
+                    Err(e) => println!("\x1b[31m❌ Export failed: {}\x1b[0m\n", e),
+                }
+            } else {
+                match metadata_store.export_session_markdown(&active_id) {
+                    Ok(md_str) => {
+                        let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
+                        let out_path = desktop.join(format!("piertanova_session_{}.md", active_id));
+                        let _ = std::fs::write(&out_path, &md_str);
+                        println!("📄 Exported session Markdown to: \x1b[32m{}\x1b[0m\n", out_path.display());
+                    }
+                    Err(e) => println!("\x1b[31m❌ Export failed: {}\x1b[0m\n", e),
+                }
+            }
+            continue;
+        }
+
+        if input.starts_with("/backup") {
+            match metadata_store.export_full_backup_json() {
+                Ok(backup_json) => {
+                    let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
+                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                    let out_path = desktop.join(format!("piertanova_full_backup_{}.json", ts));
+                    let _ = std::fs::write(&out_path, &backup_json);
+                    println!("💾 Full database backup exported to: \x1b[32m{}\x1b[0m\n", out_path.display());
+                }
+                Err(e) => println!("\x1b[31m❌ Backup failed: {}\x1b[0m\n", e),
+            }
+            continue;
+        }
+
+        if input == "/debuglog" {
+            let active_id = context_manager.active_session_id().unwrap_or_default();
+            match metadata_store.export_session_markdown(&active_id) {
+                Ok(md_content) => {
+                    let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
+                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                    let out_path = desktop.join(format!("piertanova_debug_session_{}_{}.md", active_id, ts));
+                    let _ = std::fs::write(&out_path, &md_content);
+                    println!("🪵 Exported complete debug log to Desktop: \x1b[32m{}\x1b[0m\n", out_path.display());
+                }
+                Err(e) => println!("\x1b[31m❌ Debug log export failed: {}\x1b[0m\n", e),
+            }
+            continue;
+        }
+
+        if input == "/storage" {
+            match metadata_store.get_storage_stats() {
+                Ok(stats) => {
+                    println!("\n💾 \x1b[1mPiertanova Database & Storage Statistics:\x1b[0m");
+                    println!("  - Sessions:          {}", stats.session_count);
+                    println!("  - Messages:          {}", stats.message_count);
+                    println!("  - Summaries:         {}", stats.summary_count);
+                    println!("  - Indexed Documents: {}", stats.document_count);
+                    println!("  - Indexed Chunks:    {}", stats.chunk_count);
+                    println!("  - Trust Domains:     {}", stats.trust_domain_count);
+                    println!("  - Scheduled Tasks:   {}", stats.scheduled_task_count);
+                    println!("  - SQLite DB Size:    {:.2} KB", stats.database_size_bytes as f64 / 1024.0);
+                    println!();
+                }
+                Err(e) => println!("\x1b[31m❌ Failed to query storage stats: {}\x1b[0m\n", e),
+            }
+            continue;
+        }
+
         // ==========================================
         // Normal Conversation Turn with Context Manager
         // ==========================================

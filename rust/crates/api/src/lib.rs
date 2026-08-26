@@ -1,4 +1,5 @@
 pub mod chat;
+pub mod export;
 pub mod search;
 pub mod settings;
 pub mod skills;
@@ -8,6 +9,10 @@ pub use chat::{
     approve_tool, branch_session, cancel_stream, create_session, get_all_tool_definitions,
     get_context_stats, get_session_tree, list_sessions, send_message_stream, switch_session,
     StreamEvent,
+};
+pub use export::{
+    clear_all_conversations, export_debug_log_to_desktop, export_full_backup_to_file,
+    get_storage_stats, reset_trust_scores, resolve_desktop_dir, wipe_vector_cache,
 };
 pub use search::{
     delete_trusted_domain, execute_deep_search, get_domain_trust, index_folder,

@@ -105,6 +105,31 @@ pub struct ScheduledTaskRecord {
     pub max_runs: Option<usize>, // 1 for one-shot, None for recurring
 }
 
+/// Live database storage metrics snapshot for UI presentation and health checks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorageStats {
+    pub document_count: usize,
+    pub chunk_count: usize,
+    pub session_count: usize,
+    pub message_count: usize,
+    pub summary_count: usize,
+    pub trust_domain_count: usize,
+    pub scheduled_task_count: usize,
+    pub database_size_bytes: u64,
+}
+
+/// Unified portable full backup payload container.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FullBackupPayload {
+    pub export_timestamp: u64,
+    pub version: String,
+    pub sessions: Vec<SessionRecord>,
+    pub messages: Vec<MessageRecord>,
+    pub summaries: Vec<SummaryRecord>,
+    pub source_trust: Vec<crate::trust::TrustRecord>,
+    pub scheduled_tasks: Vec<ScheduledTaskRecord>,
+}
+
 /// Thread-safe SQLite metadata and document chunk store.
 #[derive(Clone)]
 pub struct MetadataStore {
@@ -1075,6 +1100,229 @@ impl MetadataStore {
 
         Ok(rows > 0)
     }
+
+    // ==========================================
+    // Storage Metrics & Data Portability (M8)
+    // ==========================================
+
+    /// Retrieve live database storage metrics across all tables.
+    pub fn get_storage_stats(&self) -> Result<StorageStats> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let document_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))
+            .unwrap_or(0);
+        let chunk_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))
+            .unwrap_or(0);
+        let session_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap_or(0);
+        let message_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .unwrap_or(0);
+        let summary_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM summaries", [], |r| r.get(0))
+            .unwrap_or(0);
+        let trust_domain_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM source_trust", [], |r| r.get(0))
+            .unwrap_or(0);
+        let scheduled_task_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM scheduled_tasks", [], |r| r.get(0))
+            .unwrap_or(0);
+
+        let page_count: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .unwrap_or(4096);
+        let database_size_bytes = (page_count * page_size).max(0) as u64;
+
+        Ok(StorageStats {
+            document_count: document_count as usize,
+            chunk_count: chunk_count as usize,
+            session_count: session_count as usize,
+            message_count: message_count as usize,
+            summary_count: summary_count as usize,
+            trust_domain_count: trust_domain_count as usize,
+            scheduled_task_count: scheduled_task_count as usize,
+            database_size_bytes,
+        })
+    }
+
+    /// Export a single conversation session as formatted GitHub-Flavored Markdown.
+    pub fn export_session_markdown(&self, session_id: &str) -> Result<String> {
+        let session = self
+            .get_session(session_id)?
+            .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
+
+        let messages = self.get_branch_messages(session_id, None)?;
+        let summaries = self.get_summaries(session_id, None)?;
+
+        let mut md = String::new();
+        md.push_str(&format!("# Conversation Log: {}\n\n", session.title));
+        md.push_str(&format!(
+            "- **Session ID:** `{}`\n- **Created:** {}\n- **Messages:** {}\n\n---\n\n",
+            session.id, session.created_at, messages.len()
+        ));
+
+        if !summaries.is_empty() {
+            md.push_str("## Consolidated Memory Summaries\n\n");
+            for s in &summaries {
+                let lvl = if s.level == 2 { "Executive Synopsis" } else { "Block Summary" };
+                md.push_str(&format!("> **Level {} ({})** ({} tokens):\n>\n", s.level, lvl, s.token_count));
+                for line in s.summary_text.lines() {
+                    md.push_str(&format!("> {}\n", line));
+                }
+                md.push('\n');
+            }
+            md.push_str("---\n\n## Conversation Transcript\n\n");
+        }
+
+        for msg in &messages {
+            let role_name = match msg.role.as_str() {
+                "user" => "👤 User",
+                "assistant" => "🤖 Piertanova",
+                "tool" => "🔧 Tool Output",
+                "system" => "⚙️ System",
+                _ => &msg.role,
+            };
+
+            md.push_str(&format!("### {}\n\n", role_name));
+
+            if let Some(ref content) = msg.content {
+                md.push_str(content);
+                md.push_str("\n\n");
+            }
+
+            if let Some(ref tool_calls) = msg.tool_calls_json {
+                md.push_str("<details>\n<summary><b>🛠️ Tool Invocations</b></summary>\n\n```json\n");
+                md.push_str(tool_calls);
+                md.push_str("\n```\n</details>\n\n");
+            }
+
+            if msg.role == "tool" {
+                if let Some(ref name) = msg.name {
+                    md.push_str(&format!("*Tool Name: `{}`*\n\n", name));
+                }
+            }
+
+            md.push_str("---\n\n");
+        }
+
+        Ok(md)
+    }
+
+    /// Export a single conversation session as JSON.
+    pub fn export_session_json(&self, session_id: &str) -> Result<String> {
+        let session = self
+            .get_session(session_id)?
+            .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
+
+        let messages = self.get_session_messages(session_id)?;
+        let summaries = self.get_summaries(session_id, None)?;
+
+        let payload = serde_json::json!({
+            "session": session,
+            "messages": messages,
+            "summaries": summaries,
+            "exported_at": Self::now_secs(),
+        });
+
+        serde_json::to_string_pretty(&payload)
+            .context("Failed to serialize session export JSON")
+    }
+
+    /// Export complete SQLite state to a portable JSON backup archive.
+    pub fn export_full_backup_json(&self) -> Result<String> {
+        let sessions = self.list_sessions()?;
+        let mut all_messages = Vec::new();
+        let mut all_summaries = Vec::new();
+
+        for s in &sessions {
+            all_messages.extend(self.get_session_messages(&s.id)?);
+            all_summaries.extend(self.get_summaries(&s.id, None)?);
+        }
+
+        let scheduled_tasks = self.list_scheduled_tasks(false)?;
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT domain, trust_score, total_ratings FROM source_trust ORDER BY trust_score DESC",
+        )?;
+        let trust_rows = stmt.query_map([], |row| {
+            let score: f64 = row.get(1)?;
+            Ok(crate::trust::TrustRecord::new(row.get(0)?, score, row.get(2)?))
+        })?;
+
+        let mut trust_records = Vec::new();
+        for r in trust_rows {
+            trust_records.push(r?);
+        }
+
+        let backup = FullBackupPayload {
+            export_timestamp: Self::now_secs(),
+            version: "0.5.0".to_string(),
+            sessions,
+            messages: all_messages,
+            summaries: all_summaries,
+            source_trust: trust_records,
+            scheduled_tasks,
+        };
+
+        serde_json::to_string_pretty(&backup)
+            .context("Failed to serialize full backup JSON")
+    }
+
+    /// Clear all conversation sessions, messages, and summaries.
+    pub fn clear_session_history(&self) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        conn.execute_batch(
+            "DELETE FROM summaries;
+             DELETE FROM messages;
+             DELETE FROM sessions;",
+        )?;
+
+        Ok(())
+    }
+
+    /// Reset source trust scores to curated authoritative seeds.
+    pub fn reset_trust_scores_to_curated(&self) -> Result<usize> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM source_trust", [])?;
+
+        let seeds = crate::trust::seeds::get_curated_seed_domains();
+        let count = seeds.len();
+
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO source_trust (domain, trust_score, total_ratings) VALUES (?1, ?2, ?3)",
+            )?;
+            for (domain, score, ratings) in seeds {
+                stmt.execute(params![domain, score, ratings])?;
+            }
+        }
+
+        tx.commit()?;
+        Ok(count)
+    }
 }
 
 #[cfg(test)]
@@ -1377,5 +1625,97 @@ mod tests {
         // Delete task
         assert!(store.delete_scheduled_task("task_shutdown").unwrap());
         assert_eq!(store.list_scheduled_tasks(false).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_storage_stats_and_data_export_flow() {
+        let store = MetadataStore::open_in_memory().unwrap();
+
+        // 1. Initial empty storage stats
+        let stats_empty = store.get_storage_stats().unwrap();
+        assert_eq!(stats_empty.session_count, 0);
+        assert_eq!(stats_empty.message_count, 0);
+
+        // 2. Populate session, messages, summaries, and seeds
+        store
+            .create_session("sess_export", None, "Rust Architecture Discussion")
+            .unwrap();
+
+        let m1 = MessageRecord {
+            id: "m_u1".to_string(),
+            session_id: "sess_export".to_string(),
+            parent_message_id: None,
+            role: "user".to_string(),
+            content: Some("Explain Piertanova RAG memory.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            token_count: 6,
+            created_at: 100,
+        };
+        let m2 = MessageRecord {
+            id: "m_a1".to_string(),
+            session_id: "sess_export".to_string(),
+            parent_message_id: Some("m_u1".to_string()),
+            role: "assistant".to_string(),
+            content: Some("TurboVec provides 4-bit scalar quantization with zero VRAM CPU embeddings.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: Some(r#"[{"name":"rag_search","arguments":"{\"query\":\"TurboVec\"}"}]"#.to_string()),
+            token_count: 14,
+            created_at: 200,
+        };
+        store.add_session_message(&m1).unwrap();
+        store.add_session_message(&m2).unwrap();
+
+        let s1 = SummaryRecord {
+            id: "sum_exp".to_string(),
+            session_id: "sess_export".to_string(),
+            level: 1,
+            start_message_id: Some("m_u1".to_string()),
+            end_message_id: Some("m_a1".to_string()),
+            summary_text: "Discussed TurboVec SQ4 architecture.".to_string(),
+            token_count: 10,
+            created_at: 300,
+        };
+        store.save_summary(&s1).unwrap();
+
+        // Re-seed trust scores
+        let seed_count = store.reset_trust_scores_to_curated().unwrap();
+        assert!(seed_count > 30);
+
+        // 3. Test updated stats
+        let stats = store.get_storage_stats().unwrap();
+        assert_eq!(stats.session_count, 1);
+        assert_eq!(stats.message_count, 2);
+        assert_eq!(stats.summary_count, 1);
+        assert_eq!(stats.trust_domain_count, seed_count);
+
+        // 4. Test Session Markdown Export
+        let md = store.export_session_markdown("sess_export").unwrap();
+        assert!(md.contains("# Conversation Log: Rust Architecture Discussion"));
+        assert!(md.contains("Explain Piertanova RAG memory."));
+        assert!(md.contains("TurboVec provides 4-bit scalar quantization"));
+        assert!(md.contains("🛠️ Tool Invocations"));
+
+        // 5. Test Session JSON Export
+        let json_str = store.export_session_json("sess_export").unwrap();
+        assert!(json_str.contains("sess_export"));
+        assert!(json_str.contains("m_u1"));
+
+        // 6. Test Full Backup JSON
+        let backup_json = store.export_full_backup_json().unwrap();
+        assert!(backup_json.contains("\"version\": \"0.5.0\""));
+        assert!(backup_json.contains("sess_export"));
+        assert!(backup_json.contains("doc.rust-lang.org"));
+
+        // 7. Test Clear Session History
+        store.clear_session_history().unwrap();
+        let stats_after_clear = store.get_storage_stats().unwrap();
+        assert_eq!(stats_after_clear.session_count, 0);
+        assert_eq!(stats_after_clear.message_count, 0);
+        assert_eq!(stats_after_clear.summary_count, 0);
+        // Trust domains should still be retained after session history clear
+        assert_eq!(stats_after_clear.trust_domain_count, seed_count);
     }
 }
