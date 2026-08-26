@@ -207,7 +207,13 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                     : (_thoughtStream.trim().isNotEmpty
                         ? _thoughtStream.trim()
                         : 'Done.');
-                _messages.add({'role': 'assistant', 'content': responseContent});
+                final thoughtContent = _thoughtStream.trim();
+                _messages.add({
+                  'role': 'assistant',
+                  'content': responseContent,
+                  if (thoughtContent.isNotEmpty) 'thought': thoughtContent,
+                  if (_toolEvents.isNotEmpty) 'tools': List<Map<String, dynamic>>.from(_toolEvents),
+                });
                 _activePrompt = '';
                 _streamingResponse = '';
                 _thoughtStream = '';

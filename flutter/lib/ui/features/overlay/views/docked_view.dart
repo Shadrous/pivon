@@ -7,6 +7,7 @@ import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/action_badge_accordion.dart';
 import 'package:piertanova/ui/core/widgets/context_meter.dart';
+import 'package:piertanova/ui/core/widgets/thought_process_button.dart';
 import 'package:piertanova/ui/core/widgets/throttled_markdown_renderer.dart';
 import 'package:piertanova/ui/features/skills/widgets/skill_manifest_dialog.dart';
 
@@ -173,14 +174,11 @@ class _DockedViewState extends State<DockedView> {
                         const SizedBox(height: 12),
                       ],
 
-                      // Thinking & Tool Badges
+                      // Active Turn Thinking Dropdown & Tool Badges
                       if (widget.thoughtStream.isNotEmpty || widget.isThinking) ...[
-                        ActionBadgeAccordion(
-                          title: widget.isThinking ? 'Pondering & Planning...' : 'Thought Process (Completed)',
-                          thoughtStream: widget.thoughtStream,
-                          isRunning: widget.isThinking,
-                          badgeColor: AppColors.warning,
-                          icon: Icons.psychology,
+                        ThoughtProcessButton(
+                          thought: widget.thoughtStream,
+                          isThinking: widget.isThinking,
                         ),
                         const SizedBox(height: 8),
                       ],
@@ -517,11 +515,19 @@ class _DockedViewState extends State<DockedView> {
                 content,
                 style: AppTypography.bodyRegular,
               )
-            else
+            else ...[
+              if (msg.containsKey('thought') && (msg['thought'] as String).isNotEmpty) ...[
+                ThoughtProcessButton(
+                  thought: msg['thought'] as String,
+                  initialExpanded: false,
+                ),
+                const SizedBox(height: 6),
+              ],
               ThrottledMarkdownRenderer(
                 rawContent: content,
                 isStreaming: false,
               ),
+            ],
           ],
         ),
       ),

@@ -3,6 +3,7 @@ import 'package:piertanova/data/models/config_model.dart';
 import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/action_badge_accordion.dart';
+import 'package:piertanova/ui/core/widgets/thought_process_button.dart';
 import 'package:piertanova/ui/core/widgets/throttled_markdown_renderer.dart';
 
 /// State 2 — Active Reasoning, Streaming, and Latched Sidebar Companion.
@@ -119,7 +120,12 @@ class _WorkingViewState extends State<WorkingView> {
                               ],
                             ),
                           )
-                        else
+                        else ...[
+                          if (msg.containsKey('thought') && (msg['thought'] as String).isNotEmpty)
+                            ThoughtProcessButton(
+                              thought: msg['thought'] as String,
+                              initialExpanded: false,
+                            ),
                           Padding(
                             padding: const EdgeInsets.only(bottom: 12),
                             child: ThrottledMarkdownRenderer(
@@ -127,6 +133,7 @@ class _WorkingViewState extends State<WorkingView> {
                               isStreaming: false,
                             ),
                           ),
+                        ],
                       ],
 
                       // Active User Prompt Bubble with smooth animated reveal
@@ -169,14 +176,11 @@ class _WorkingViewState extends State<WorkingView> {
                         const SizedBox(height: 10),
                       ],
 
-                      // Collapsible Thinking Accordion Badge
+                      // Active Turn Thought Process Button
                       if (widget.thoughtStream.isNotEmpty || widget.isThinking)
-                        ActionBadgeAccordion(
-                          title: widget.isThinking ? 'Pondering & Planning...' : 'Thought Process (Completed)',
-                          thoughtStream: widget.thoughtStream,
-                          isRunning: widget.isThinking,
-                          badgeColor: AppColors.warning,
-                          icon: Icons.psychology,
+                        ThoughtProcessButton(
+                          thought: widget.thoughtStream,
+                          isThinking: widget.isThinking,
                         ),
 
                       // Tool Event Badges
