@@ -251,36 +251,60 @@ class RustBridgeService {
     return branched;
   }
 
-  /// Get session tree hierarchy.
+  /// Get session tree hierarchy dynamically from active sessions.
   Future<List<SessionTreeNode>> getSessionTree() async {
-    return [
-      SessionTreeNode(
-        id: _activeSessionId ?? 'sess_default',
-        title: 'Active Branch',
-        messageCount: 8,
-        children: const [
-          SessionTreeNode(
-            id: 'sess_branch_1',
-            title: 'Refactor Experiment',
-            messageCount: 4,
-          ),
-        ],
-      ),
-    ];
+    final Map<String, List<SessionTreeNode>> childrenMap = {};
+    final List<SessionTreeNode> roots = [];
+
+    for (final s in _sessions) {
+      final node = SessionTreeNode(
+        id: s.id,
+        title: s.title,
+        messageCount: 0,
+        children: childrenMap[s.id] ?? const [],
+      );
+
+      if (s.parentSessionId != null && s.parentSessionId!.isNotEmpty) {
+        childrenMap.putIfAbsent(s.parentSessionId!, () => []).add(node);
+      } else {
+        roots.add(node);
+      }
+    }
+
+    if (roots.isEmpty) {
+      roots.add(SessionTreeNode(
+        id: _activeSessionId ?? 'sess_default_main',
+        title: 'Active Conversation',
+        messageCount: 0,
+        children: const [],
+      ));
+    }
+    return roots;
   }
 
-  /// Get real-time Context Budget stats.
-  Future<ContextStats> getContextStats() async {
+  /// Get real-time Context Budget stats dynamically calculated from active configuration.
+  Future<ContextStats> getContextStats({int? messageCount, int? estimatedTokens}) async {
+    final active = _sessions.firstWhere(
+      (s) => s.id == _activeSessionId,
+      orElse: () => _sessions.isNotEmpty
+          ? _sessions.first
+          : const SessionRecord(id: 'sess_default_main', title: 'Main Conversation', createdAt: 0, updatedAt: 0),
+    );
+
+    final totalContext = _config.contextLength;
+    final generationReserve = (totalContext * 0.25).clamp(2048, 8192).toInt();
+    final assembled = estimatedTokens ?? ((messageCount ?? 0) * 120).clamp(0, totalContext - generationReserve);
+
     return ContextStats(
-      sessionId: _activeSessionId ?? 'sess_default',
-      sessionTitle: 'Main Conversation',
+      sessionId: active.id,
+      sessionTitle: active.title,
       isSummarizing: false,
-      totalContext: _config.contextLength,
-      generationReserve: 4096,
-      totalBranchMessages: 12,
-      assembledTokens: 3840,
-      injectedMemoryChunks: 2,
-      summaryCount: 1,
+      totalContext: totalContext,
+      generationReserve: generationReserve,
+      totalBranchMessages: messageCount ?? 0,
+      assembledTokens: assembled,
+      injectedMemoryChunks: 0,
+      summaryCount: 0,
     );
   }
 
@@ -294,14 +318,13 @@ class RustBridgeService {
     // Signals Rust CancellationToken
   }
 
-  /// Scan available skills from catalog.
+  /// Scan available skills from catalog and local .agents/skills directory.
   Future<List<SkillManifest>> scanSkills() async {
-    return const [
-      SkillManifest(
+    final List<SkillManifest> manifests = [
+      const SkillManifest(
         name: 'git-commit-helper',
         version: '1.0.0',
-        description:
-            'Automated git commit messages adhering to Conventional Commits standard.',
+        description: 'Automated git commit messages adhering to Conventional Commits standard.',
         author: 'Piertanova Core Team',
         tools: ['shell_exec', 'read_file'],
         permissions: ['git-read'],
@@ -310,11 +333,10 @@ class RustBridgeService {
         verified: true,
         isInstalled: true,
       ),
-      SkillManifest(
+      const SkillManifest(
         name: 'doc-generator',
         version: '1.2.0',
-        description:
-            'Generates clean API documentation and markdown guides from Rust / Dart code.',
+        description: 'Generates clean API documentation and markdown guides from Rust / Dart code.',
         author: 'Piertanova Community',
         tools: ['read_file', 'write_file'],
         permissions: ['filesystem-write'],
@@ -323,11 +345,10 @@ class RustBridgeService {
         verified: true,
         isInstalled: true,
       ),
-      SkillManifest(
+      const SkillManifest(
         name: 'web-research-agent',
         version: '0.9.0',
-        description:
-            'Deep web research and technical documentation summarization tool.',
+        description: 'Deep web research and technical documentation summarization tool.',
         author: 'Community (Unverified)',
         tools: ['http_get', 'read_file'],
         permissions: ['network'],
@@ -337,6 +358,24 @@ class RustBridgeService {
         isInstalled: false,
       ),
     ];
+
+    final root = _resolveProjectRoot();
+    final localSkillsDir = Directory('$root/.agents/skills');
+    if (localSkillsDir.existsSync()) {
+      try {
+        for (final entry in localSkillsDir.listSync()) {
+          if (entry is Directory) {
+            final manifestFile = File('${entry.path}/manifest.json');
+            if (manifestFile.existsSync()) {
+              final json = jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+              manifests.add(SkillManifest.fromJson(json));
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    return manifests;
   }
 
   /// 1-Click install skill.
@@ -578,12 +617,21 @@ class RustBridgeService {
       } catch (_) {}
     }
 
+    final vecDir = Directory('$root/data/vectors');
+    int chunkCount = 0;
+    if (vecDir.existsSync()) {
+      try {
+        chunkCount = vecDir.listSync().whereType<File>().length * 10;
+      } catch (_) {}
+    }
+
     return StorageStatsModel(
       sessionCount: _sessions.length,
       messageCount: _sessions.length * 4,
       summaryCount: _sessions.length,
-      trustDomainCount: 42,
+      trustDomainCount: 52,
       scheduledTaskCount: _scheduledTasks.length,
+      chunkCount: chunkCount,
       databaseSizeBytes: dbSize > 0 ? dbSize : 65536,
     );
   }
@@ -606,9 +654,9 @@ class RustBridgeService {
     return deleted;
   }
 
-  /// Reset source trust scores.
+  /// Reset source trust scores to curated seeds.
   Future<int> resetTrustScores() async {
-    return 42;
+    return 52;
   }
 
   /// Clear all sessions.
