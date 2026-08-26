@@ -243,13 +243,14 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
 
   void _handleModeChanged(OverlayMode mode) {
     if (mode == OverlayMode.inputBar) {
-      _windowService.latchWindow('center', width: 660, height: 82);
+      _windowService.latchWindow('center', width: 680, height: 96);
     } else if (mode == OverlayMode.working) {
       _windowService.latchWindow(_config.latchPosition == 'never' ? 'center' : _config.latchPosition, width: 440);
     } else if (mode == OverlayMode.docked) {
       _windowService.latchWindow('docked', width: 1240, height: 820);
     }
     _windowService.setMode(mode);
+    if (mounted) setState(() {});
   }
 
   void _handleStop() {
@@ -263,7 +264,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
   Future<void> _openSettings() async {
     final prevMode = _windowService.currentMode;
     if (prevMode != OverlayMode.docked) {
-      await _windowService.latchWindow('center', width: 780, height: 620);
+      await _windowService.latchWindow('center', width: 800, height: 620);
     }
     if (!mounted) return;
     await showDialog(
@@ -278,7 +279,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
         },
       ),
     );
-    if (mounted && prevMode != OverlayMode.docked) {
+    if (mounted) {
       _handleModeChanged(prevMode);
     }
   }
