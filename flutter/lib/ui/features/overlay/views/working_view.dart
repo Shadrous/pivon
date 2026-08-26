@@ -90,7 +90,12 @@ class _WorkingViewState extends State<WorkingView> {
               Expanded(
                 child: SingleChildScrollView(
                   controller: _scrollController,
-                  padding: const EdgeInsets.all(14),
+                  padding: EdgeInsets.only(
+                    top: 14,
+                    bottom: 14,
+                    left: isLeft ? 14 : 32,
+                    right: isLeft ? 32 : 14,
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -362,10 +367,10 @@ class _WorkingViewState extends State<WorkingView> {
           ),
         ),
 
-        // Center Edge Animated Arrow Toggle Button
+        // Center Edge Fused Pull Tab Button
         Positioned(
-          left: isLeft ? null : 6,
-          right: isLeft ? 6 : null,
+          left: isLeft ? null : 0,
+          right: isLeft ? 0 : null,
           top: 0,
           bottom: 0,
           child: Center(
@@ -407,29 +412,33 @@ class _AnimatedToggleArrowState extends State<_AnimatedToggleArrow> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          width: _isHovered ? 24 : 20,
-          height: _isHovered ? 52 : 46,
+          width: _isHovered ? 20 : 16,
+          height: _isHovered ? 56 : 48,
           decoration: BoxDecoration(
             color: _isHovered
-                ? AppColors.primary.withValues(alpha: 0.25)
+                ? AppColors.primary.withValues(alpha: 0.3)
                 : AppColors.surfaceElevated.withValues(alpha: 0.95),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: widget.isLeft
+                ? const BorderRadius.horizontal(left: Radius.circular(8))
+                : const BorderRadius.horizontal(right: Radius.circular(8)),
             border: Border.all(
-              color: _isHovered ? AppColors.primary : AppColors.primary.withValues(alpha: 0.5),
-              width: _isHovered ? 1.5 : 1.2,
+              color: _isHovered ? AppColors.primary : AppColors.primary.withValues(alpha: 0.4),
+              width: _isHovered ? 1.4 : 1.0,
             ),
             boxShadow: [
               BoxShadow(
-                color: _isHovered ? AppColors.primaryGlow : const Color(0x66000000),
-                blurRadius: _isHovered ? 14 : 8,
+                color: _isHovered ? AppColors.primaryGlow : const Color(0x55000000),
+                blurRadius: _isHovered ? 12 : 6,
                 offset: const Offset(0, 2),
               ),
             ],
           ),
-          child: Icon(
-            widget.isLeft ? Icons.chevron_right : Icons.chevron_left,
-            size: 16,
-            color: _isHovered ? Colors.white : AppColors.primary,
+          child: Center(
+            child: Icon(
+              widget.isLeft ? Icons.chevron_right : Icons.chevron_left,
+              size: 14,
+              color: _isHovered ? Colors.white : AppColors.primary,
+            ),
           ),
         ),
       ),

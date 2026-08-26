@@ -84,34 +84,35 @@ class WindowTitleBar extends StatelessWidget {
                 ),
               ),
 
-              // 3. Center Mode Switcher Tabs (Work / Dock)
-              Container(
-                height: 24,
-                decoration: BoxDecoration(
-                  color: AppColors.background,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: AppColors.border),
+              // 3. Center Mode Switcher Tabs (Hidden in latched Working mode since the edge arrow handles expansion)
+              if (currentMode == OverlayMode.docked)
+                Container(
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: AppColors.background,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _ModeTab(
+                        label: isCompact ? 'Work' : 'Work (Side)',
+                        icon: Icons.chat_bubble_outline,
+                        isSelected: currentMode == OverlayMode.working,
+                        onTap: () => onModeChanged(OverlayMode.working),
+                        compact: isCompact,
+                      ),
+                      _ModeTab(
+                        label: isCompact ? 'Dock' : 'Dock (Full)',
+                        icon: Icons.dock,
+                        isSelected: currentMode == OverlayMode.docked,
+                        onTap: () => onModeChanged(OverlayMode.docked),
+                        compact: isCompact,
+                      ),
+                    ],
+                  ),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ModeTab(
-                      label: isCompact ? 'Work' : 'Work (Side)',
-                      icon: Icons.chat_bubble_outline,
-                      isSelected: currentMode == OverlayMode.working,
-                      onTap: () => onModeChanged(OverlayMode.working),
-                      compact: isCompact,
-                    ),
-                    _ModeTab(
-                      label: isCompact ? 'Dock' : 'Dock (Full)',
-                      icon: Icons.dock,
-                      isSelected: currentMode == OverlayMode.docked,
-                      onTap: () => onModeChanged(OverlayMode.docked),
-                      compact: isCompact,
-                    ),
-                  ],
-                ),
-              ),
 
               // 4. Draggable Spacer (Right)
               Expanded(
