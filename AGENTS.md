@@ -11,7 +11,7 @@
 
 - **Target Rig:** 6 GB VRAM GPU (RTX 3060 Mobile), 16 GB RAM. Active VRAM budget: **<3.5 GB** (model ~2.6 GB + 16K KV cache).
 - **Inference:** Subprocess `bin/llama/llama-server.exe` (CUDA 13.3) via OpenAI-compatible SSE streaming (`127.0.0.1:8080`).
-- **Primary Model:** `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` (2.62 GB, text-only, thinking disabled for deterministic tool calling).
+- **Primary Model:** `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` (2.62 GB, text-only, thinking user-configurable via quick toggle and settings with collapsible reasoning inspection).
 - **Embeddings:** `nomic-embed-text-v2` (~80 MB GGUF) run strictly on **CPU** (zero VRAM footprint).
 
 ---
