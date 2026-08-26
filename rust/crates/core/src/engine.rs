@@ -630,7 +630,7 @@ impl InferenceEngine {
 
             // If the model called tools natively or via embedded JSON tool syntax
             let mut detected_tool_calls = choice.message.tool_calls.clone();
-            if detected_tool_calls.as_ref().map_or(true, |v| v.is_empty()) {
+            if detected_tool_calls.as_ref().is_none_or(|v| v.is_empty()) {
                 if let Some(ref content) = choice.message.content {
                     detected_tool_calls = try_extract_embedded_tool_call(content, dispatcher);
                 }
