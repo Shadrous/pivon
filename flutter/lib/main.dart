@@ -57,7 +57,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
 
   PiertanovaConfig _config = const PiertanovaConfig();
   HardwareProfile _hardwareProfile = const HardwareProfile(
-    gpuName: 'NVIDIA GeForce RTX 3060 Laptop GPU (6 GB)',
+    gpuName: 'Local System Accelerator',
     vramTotalMb: 6144,
     modelWeightMb: 2680,
     safeContextSteps: [4096, 8192, 16384, 32768],

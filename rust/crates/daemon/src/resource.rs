@@ -78,6 +78,21 @@ impl ResourceMonitor {
         *lock = snapshot;
     }
 
+    /// Dynamically detect installed GPU name via NVML or return a generic accelerator label.
+    pub fn detect_gpu_name() -> String {
+        #[cfg(feature = "nvml")]
+        {
+            if let Ok(nvml) = Nvml::init() {
+                if let Ok(device) = nvml.device_by_index(0) {
+                    if let Ok(name) = device.name() {
+                        return name;
+                    }
+                }
+            }
+        }
+        "Local System Accelerator".to_string()
+    }
+
     /// Poll the GPU for current VRAM usage, external VRAM pressure, and utilization.
     pub fn poll_gpu_vram(&self) -> Result<VramSnapshot> {
         // 1. Check if a test mock snapshot is active

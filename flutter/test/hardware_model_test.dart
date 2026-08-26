@@ -11,9 +11,9 @@ void main() {
       expect(HardwareProfile.formatTokens(65536), '64K');
     });
 
-    test('HardwareProfile default values match 6GB RTX 3060 Mobile rig', () {
+    test('HardwareProfile default values structure and bounds', () {
       const profile = HardwareProfile(
-        gpuName: 'NVIDIA GeForce RTX 3060 Laptop GPU (6 GB)',
+        gpuName: 'Local System Accelerator',
         vramTotalMb: 6144,
         modelWeightMb: 2680,
         safeContextSteps: [4096, 8192, 16384, 32768],

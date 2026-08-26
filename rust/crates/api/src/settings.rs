@@ -39,9 +39,12 @@ pub struct HardwareProfile {
 
 /// Retrieve the active hardware profile with VRAM-aware context bounds.
 pub fn get_hardware_profile() -> HardwareProfile {
-    // Target rig default (RTX 3060 Mobile / 6 GB VRAM)
-    // Model weight ~2.62 GB (2680 MB)
-    let vram_total_mb = 6 * 1024; // 6144 MB
+    let snapshot = crate::system::get_vram_snapshot();
+    let vram_total_mb = if snapshot.total_mb > 0 {
+        snapshot.total_mb as usize
+    } else {
+        6144
+    };
     let model_weight_mb = 2680; // ~2.62 GB for Gemma 4 Q4_K_XL
 
     let vram_bytes = (vram_total_mb as u64) * 1024 * 1024;
@@ -63,8 +66,10 @@ pub fn get_hardware_profile() -> HardwareProfile {
         4096
     };
 
+    let gpu_name = piertanova_daemon::resource::ResourceMonitor::detect_gpu_name();
+
     HardwareProfile {
-        gpu_name: "NVIDIA GeForce RTX 3060 Laptop GPU (6 GB)".to_string(),
+        gpu_name,
         vram_total_mb,
         model_weight_mb,
         safe_context_steps,
@@ -148,11 +153,10 @@ mod tests {
     #[test]
     fn test_hardware_profile_safe_bounds() {
         let profile = get_hardware_profile();
-        assert_eq!(profile.vram_total_mb, 6144);
-        assert!(profile.safe_limit >= 16384 && profile.safe_limit <= 32768);
-        assert_eq!(profile.default_context, 16384);
-        assert!(profile.safe_context_steps.contains(&16384));
-        assert!(profile.safe_context_steps.contains(&32768));
+        assert!(profile.vram_total_mb >= 4096);
+        assert!(profile.safe_limit >= 8192);
+        assert!(!profile.gpu_name.is_empty());
+        assert!(!profile.safe_context_steps.is_empty());
     }
 
     #[test]
