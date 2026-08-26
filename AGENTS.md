@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS chunks (id TEXT PRIMARY KEY, doc_id TEXT, chunk_index
 CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT NOT NULL, is_summarizing INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_message_id TEXT, role TEXT NOT NULL, content TEXT, name TEXT, tool_call_id TEXT, tool_calls_json TEXT, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL, FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS summaries (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, level INTEGER NOT NULL, start_message_id TEXT, end_message_id TEXT, summary_text TEXT NOT NULL, token_count INTEGER NOT NULL, created_at INTEGER NOT NULL, FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS scheduled_tasks (id TEXT PRIMARY KEY, task_type TEXT NOT NULL, schedule_type TEXT NOT NULL, schedule_expr TEXT NOT NULL, next_run_at INTEGER NOT NULL, payload TEXT NOT NULL, description TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_run_at INTEGER, last_status TEXT, run_count INTEGER NOT NULL DEFAULT 0, max_runs INTEGER);
+CREATE INDEX IF NOT EXISTS idx_tasks_next_run ON scheduled_tasks(enabled, next_run_at);
 CREATE TABLE IF NOT EXISTS source_trust (domain TEXT PRIMARY KEY, trust_score REAL NOT NULL, total_ratings INTEGER NOT NULL);
 
 // 5. TurboVec & RAG Pipeline Contracts (rust/crates/memory/)
@@ -140,6 +142,9 @@ pub fn validate_context_length(length: usize, allow_override: bool) -> anyhow::R
 pub fn get_config() -> PiertanovaConfig;
 pub fn save_config(config: PiertanovaConfig) -> anyhow::Result<()>;
 pub fn scan_skills() -> Vec<SkillManifest>;
+pub fn list_scheduled_tasks(enabled_only: bool) -> anyhow::Result<Vec<ScheduledTaskRecord>>;
+pub fn schedule_task(task_type: &str, schedule_type: &str, schedule_expr: &str, payload: &str, description: &str) -> anyhow::Result<String>;
+pub fn cancel_scheduled_task(task_id: &str) -> anyhow::Result<bool>;
 
 // 8. Daemon, NVML Resource Monitor & Sleep/Wake Contracts (rust/crates/daemon/)
 pub struct VramSnapshot {
@@ -171,7 +176,20 @@ impl SleepWakeController {
     pub fn is_sleeping(&self) -> bool;
 }
 
-// 9. Windows Startup & Tray Contracts (rust/crates/daemon/src/windows.rs)
+// 9. Task Scheduler Contract (rust/crates/daemon/src/scheduler.rs)
+pub struct TaskScheduler {
+    store: MetadataStore,
+    sleep_wake: Option<Arc<SleepWakeController>>,
+    journal: Arc<AppJournal>,
+}
+impl TaskScheduler {
+    pub fn new(store: Option<MetadataStore>, sleep_wake: Option<Arc<SleepWakeController>>, journal: Option<Arc<AppJournal>>) -> Self;
+    pub fn start(self: Arc<Self>) -> Option<tokio::task::JoinHandle<()>>;
+    pub async fn evaluate_due_tasks(&self) -> anyhow::Result<usize>;
+    pub async fn execute_task(&self, task: &ScheduledTaskRecord) -> anyhow::Result<String>;
+}
+
+// 10. Windows Startup & Tray Contracts (rust/crates/daemon/src/windows.rs)
 pub fn set_autostart_registry(enabled: bool, start_minimized: bool) -> anyhow::Result<()>;
 pub fn is_autostart_enabled() -> bool;
 

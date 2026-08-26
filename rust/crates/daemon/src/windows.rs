@@ -19,8 +19,8 @@ pub fn set_autostart_registry(enabled: bool, start_minimized: bool) -> Result<()
             .context("Failed to open or create Windows Run registry key")?;
 
         if enabled {
-            let exe_path = std::env::current_exe()
-                .context("Failed to determine current executable path")?;
+            let exe_path =
+                std::env::current_exe().context("Failed to determine current executable path")?;
             let exe_str = exe_path.to_string_lossy();
 
             let cmd = if start_minimized {

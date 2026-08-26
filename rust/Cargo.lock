@@ -1165,6 +1165,7 @@ name = "piertanova-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "dirs 5.0.1",
  "piertanova-core",
  "piertanova-daemon",
@@ -1188,6 +1189,7 @@ dependencies = [
  "anyhow",
  "async-stream",
  "async-trait",
+ "dirs 6.0.0",
  "eventsource-stream",
  "futures-core",
  "futures-util",
@@ -1210,8 +1212,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "dirs 6.0.0",
  "nvml-wrapper",
  "piertanova-core",
+ "piertanova-memory",
+ "piertanova-tools",
  "reqwest",
  "serde",
  "serde_json",

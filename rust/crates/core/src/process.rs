@@ -86,7 +86,10 @@ impl LlamaServerProcess {
     pub async fn kill(&mut self) -> Result<u64> {
         let start = Instant::now();
         if let Some(mut child) = self.child.take() {
-            info!("Stopping llama-server process (PID {:?}) to free VRAM...", self.pid);
+            info!(
+                "Stopping llama-server process (PID {:?}) to free VRAM...",
+                self.pid
+            );
             let _ = child.kill().await;
             let _ = child.wait().await;
             self.is_alive.store(false, Ordering::SeqCst);

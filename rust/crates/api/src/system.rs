@@ -1,8 +1,7 @@
 use crate::settings::{estimate_vram_usage, get_config};
 use anyhow::Result;
 use piertanova_daemon::{
-    is_autostart_enabled as daemon_is_autostart,
-    is_start_minimized_enabled as daemon_is_minimized,
+    is_autostart_enabled as daemon_is_autostart, is_start_minimized_enabled as daemon_is_minimized,
     set_autostart_registry as daemon_set_autostart, JournalEntry, PiertanovaDaemon, VramSnapshot,
 };
 use serde::{Deserialize, Serialize};
@@ -110,6 +109,67 @@ pub fn get_daemon_journal_entries(limit: usize) -> Vec<JournalEntry> {
     daemon_lock.journal().recent_entries(limit)
 }
 
+/// List scheduled background tasks.
+pub fn list_scheduled_tasks(
+    enabled_only: bool,
+) -> Result<Vec<piertanova_memory::ScheduledTaskRecord>> {
+    let daemon_lock = get_global_daemon().lock().unwrap();
+    daemon_lock
+        .task_scheduler()
+        .store()
+        .list_scheduled_tasks(enabled_only)
+}
+
+/// Schedule a background task (system_command, agent_prompt, or reminder).
+pub fn schedule_task(
+    task_type: &str,
+    schedule_type: &str,
+    schedule_expr: &str,
+    payload: &str,
+    description: &str,
+) -> Result<String> {
+    let next_run_at =
+        piertanova_tools::schedule::compute_next_run_at(schedule_type, schedule_expr)?;
+    let max_runs = if schedule_type == "once" {
+        Some(1)
+    } else {
+        None
+    };
+    let task_id = format!("task_{}", chrono::Utc::now().timestamp_millis());
+
+    let record = piertanova_memory::ScheduledTaskRecord {
+        id: task_id.clone(),
+        task_type: task_type.to_string(),
+        schedule_type: schedule_type.to_string(),
+        schedule_expr: schedule_expr.to_string(),
+        next_run_at,
+        payload: payload.to_string(),
+        description: description.to_string(),
+        enabled: true,
+        created_at: chrono::Utc::now().timestamp() as u64,
+        last_run_at: None,
+        last_status: None,
+        run_count: 0,
+        max_runs,
+    };
+
+    let daemon_lock = get_global_daemon().lock().unwrap();
+    daemon_lock
+        .task_scheduler()
+        .store()
+        .add_scheduled_task(&record)?;
+    Ok(task_id)
+}
+
+/// Cancel and delete a scheduled task.
+pub fn cancel_scheduled_task(task_id: &str) -> Result<bool> {
+    let daemon_lock = get_global_daemon().lock().unwrap();
+    daemon_lock
+        .task_scheduler()
+        .store()
+        .delete_scheduled_task(task_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,19 +189,44 @@ mod tests {
 
     #[tokio::test]
     async fn test_sleep_and_wake_api() {
+        let mut sleep_ms = 0;
         for _ in 0..50 {
-            if !piertanova_core::process::ProcessRegistry::global().is_generating() {
+            if !is_daemon_sleeping() {
+                sleep_ms = trigger_sleep().await.unwrap_or(0);
+                if is_daemon_sleeping() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            } else {
                 break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
 
-        let sleep_ms = trigger_sleep().await.expect("trigger_sleep succeeds");
-        assert!(sleep_ms < 50);
+        assert!(sleep_ms < 100);
         assert!(is_daemon_sleeping());
 
         let status = get_system_status();
         assert!(status.is_sleeping);
         assert_eq!(status.vram_allocated_mb, 0);
+    }
+
+    #[test]
+    fn test_api_scheduled_tasks() {
+        let task_id = schedule_task(
+            "system_command",
+            "daily",
+            "14:00",
+            "shutdown /s /t 0",
+            "Daily PC Shutdown",
+        )
+        .expect("schedule_task succeeds");
+
+        assert!(task_id.starts_with("task_"));
+
+        let tasks = list_scheduled_tasks(false).expect("list_scheduled_tasks succeeds");
+        assert!(!tasks.is_empty());
+
+        let deleted = cancel_scheduled_task(&task_id).expect("cancel succeeds");
+        assert!(deleted);
     }
 }

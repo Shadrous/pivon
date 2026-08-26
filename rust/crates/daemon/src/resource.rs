@@ -105,10 +105,8 @@ impl ResourceMonitor {
                         let free_mb = mem.free / (1024 * 1024);
                         let used_mb = mem.used / (1024 * 1024);
 
-                        let gpu_utilization_pct = device
-                            .utilization_rates()
-                            .map(|u| u.gpu)
-                            .unwrap_or(0);
+                        let gpu_utilization_pct =
+                            device.utilization_rates().map(|u| u.gpu).unwrap_or(0);
 
                         let mut llama_server_used_mb = 0u64;
                         if let Some(target_pid) = llama_pid {

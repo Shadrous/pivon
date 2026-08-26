@@ -88,5 +88,29 @@ void main() {
       await bridge.setAutostart(enabled: false, startMinimized: false);
       expect(await bridge.isAutostartEnabled(), isFalse);
     });
+
+    test('Scheduled tasks lifecycle and registration', () async {
+      final initialTasks = await bridge.listScheduledTasks();
+      expect(initialTasks, isNotEmpty);
+
+      final taskId = await bridge.scheduleTask(
+        taskType: 'system_command',
+        scheduleType: 'daily',
+        scheduleExpr: '14:00',
+        payload: 'shutdown /s /t 0',
+        description: 'Daily PC Shutdown',
+      );
+
+      expect(taskId, startsWith('task_'));
+
+      final updatedTasks = await bridge.listScheduledTasks();
+      expect(updatedTasks.any((t) => t.id == taskId), isTrue);
+
+      final cancelled = await bridge.cancelScheduledTask(taskId);
+      expect(cancelled, isTrue);
+
+      final finalTasks = await bridge.listScheduledTasks();
+      expect(finalTasks.any((t) => t.id == taskId), isFalse);
+    });
   });
 }

@@ -1,6 +1,7 @@
 pub mod code_analysis;
 pub mod file_ops;
 pub mod rag;
+pub mod schedule;
 pub mod search;
 pub mod shell;
 pub mod skills;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 pub use file_ops::{FileReadTool, FileWriteTool};
 pub use rag::{default_rag_pipeline, IndexFolderTool, RagSearchTool};
+pub use schedule::{CancelScheduledTaskTool, ListScheduledTasksTool, ScheduleTaskTool};
 pub use search::RipgrepTool;
 pub use shell::ShellExecTool;
 pub use skills::{SkillFinderTool, SkillInstallTool, SkillsReaderTool};
@@ -48,6 +50,9 @@ pub fn default_native_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(FileWriteTool),
         Arc::new(ShellExecTool::default()),
         Arc::new(RipgrepTool),
+        Arc::new(ScheduleTaskTool::default()),
+        Arc::new(ListScheduledTasksTool::default()),
+        Arc::new(CancelScheduledTaskTool::default()),
         Arc::new(SkillsReaderTool::default()),
         Arc::new(SkillFinderTool::default()),
         Arc::new(SkillInstallTool::default()),

@@ -87,6 +87,24 @@ pub struct SessionTreeNode {
     pub children: Vec<SessionTreeNode>,
 }
 
+/// A scheduled background task stored in SQLite.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScheduledTaskRecord {
+    pub id: String,
+    pub task_type: String,     // "system_command", "agent_prompt", "reminder"
+    pub schedule_type: String, // "once", "daily", "cron", "interval"
+    pub schedule_expr: String, // e.g. "14:00", "2026-08-26T15:00:00", "0 15 * * *", "3600"
+    pub next_run_at: u64,      // UNIX timestamp in seconds
+    pub payload: String,       // Shell command string OR autonomous prompt
+    pub description: String,   // Human-readable summary
+    pub enabled: bool,
+    pub created_at: u64,
+    pub last_run_at: Option<u64>,
+    pub last_status: Option<String>,
+    pub run_count: usize,
+    pub max_runs: Option<usize>, // 1 for one-shot, None for recurring
+}
+
 /// Thread-safe SQLite metadata and document chunk store.
 #[derive(Clone)]
 pub struct MetadataStore {
@@ -206,6 +224,25 @@ impl MetadataStore {
                 trust_score REAL NOT NULL,
                 total_ratings INTEGER NOT NULL
             );
+
+            -- Autonomous Scheduled Tasks (M6+)
+            CREATE TABLE IF NOT EXISTS scheduled_tasks (
+                id TEXT PRIMARY KEY,
+                task_type TEXT NOT NULL,
+                schedule_type TEXT NOT NULL,
+                schedule_expr TEXT NOT NULL,
+                next_run_at INTEGER NOT NULL,
+                payload TEXT NOT NULL,
+                description TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL,
+                last_run_at INTEGER,
+                last_status TEXT,
+                run_count INTEGER NOT NULL DEFAULT 0,
+                max_runs INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run ON scheduled_tasks(enabled, next_run_at);
             ",
         )?;
 
@@ -798,6 +835,223 @@ impl MetadataStore {
             Ok(None)
         }
     }
+
+    /// Insert or update a scheduled background task.
+    pub fn add_scheduled_task(&self, task: &ScheduledTaskRecord) -> Result<String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        conn.execute(
+            "INSERT INTO scheduled_tasks (id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(id) DO UPDATE SET
+                task_type = excluded.task_type,
+                schedule_type = excluded.schedule_type,
+                schedule_expr = excluded.schedule_expr,
+                next_run_at = excluded.next_run_at,
+                payload = excluded.payload,
+                description = excluded.description,
+                enabled = excluded.enabled,
+                last_run_at = excluded.last_run_at,
+                last_status = excluded.last_status,
+                run_count = excluded.run_count,
+                max_runs = excluded.max_runs",
+            params![
+                task.id,
+                task.task_type,
+                task.schedule_type,
+                task.schedule_expr,
+                task.next_run_at as i64,
+                task.payload,
+                task.description,
+                if task.enabled { 1 } else { 0 },
+                task.created_at as i64,
+                task.last_run_at.map(|t| t as i64),
+                task.last_status,
+                task.run_count as i64,
+                task.max_runs.map(|m| m as i64),
+            ],
+        )?;
+
+        Ok(task.id.clone())
+    }
+
+    /// Retrieve a single scheduled task by ID.
+    pub fn get_scheduled_task(&self, id: &str) -> Result<Option<ScheduledTaskRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs
+             FROM scheduled_tasks WHERE id = ?1",
+        )?;
+
+        let mut rows = stmt.query(params![id])?;
+        if let Some(row) = rows.next()? {
+            let last_run: Option<i64> = row.get(9)?;
+            let max_runs: Option<i64> = row.get(12)?;
+            Ok(Some(ScheduledTaskRecord {
+                id: row.get(0)?,
+                task_type: row.get(1)?,
+                schedule_type: row.get(2)?,
+                schedule_expr: row.get(3)?,
+                next_run_at: row.get::<_, i64>(4)? as u64,
+                payload: row.get(5)?,
+                description: row.get(6)?,
+                enabled: row.get::<_, i64>(7)? == 1,
+                created_at: row.get::<_, i64>(8)? as u64,
+                last_run_at: last_run.map(|r| r as u64),
+                last_status: row.get(10)?,
+                run_count: row.get::<_, i64>(11)? as usize,
+                max_runs: max_runs.map(|m| m as usize),
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// List all scheduled tasks (optionally filtering for enabled only).
+    pub fn list_scheduled_tasks(&self, enabled_only: bool) -> Result<Vec<ScheduledTaskRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let query = if enabled_only {
+            "SELECT id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs
+             FROM scheduled_tasks WHERE enabled = 1 ORDER BY next_run_at ASC"
+        } else {
+            "SELECT id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs
+             FROM scheduled_tasks ORDER BY created_at DESC"
+        };
+
+        let mut stmt = conn.prepare(query)?;
+        let rows = stmt.query_map([], |row| {
+            let last_run: Option<i64> = row.get(9)?;
+            let max_runs: Option<i64> = row.get(12)?;
+            Ok(ScheduledTaskRecord {
+                id: row.get(0)?,
+                task_type: row.get(1)?,
+                schedule_type: row.get(2)?,
+                schedule_expr: row.get(3)?,
+                next_run_at: row.get::<_, i64>(4)? as u64,
+                payload: row.get(5)?,
+                description: row.get(6)?,
+                enabled: row.get::<_, i64>(7)? == 1,
+                created_at: row.get::<_, i64>(8)? as u64,
+                last_run_at: last_run.map(|r| r as u64),
+                last_status: row.get(10)?,
+                run_count: row.get::<_, i64>(11)? as usize,
+                max_runs: max_runs.map(|m| m as usize),
+            })
+        })?;
+
+        let mut tasks = Vec::new();
+        for task_res in rows {
+            tasks.push(task_res?);
+        }
+        Ok(tasks)
+    }
+
+    /// Query tasks that are enabled and ready to run (next_run_at <= current_timestamp).
+    pub fn get_due_tasks(&self, current_timestamp: u64) -> Result<Vec<ScheduledTaskRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs
+             FROM scheduled_tasks
+             WHERE enabled = 1 AND next_run_at <= ?1
+             ORDER BY next_run_at ASC",
+        )?;
+
+        let rows = stmt.query_map(params![current_timestamp as i64], |row| {
+            let last_run: Option<i64> = row.get(9)?;
+            let max_runs: Option<i64> = row.get(12)?;
+            Ok(ScheduledTaskRecord {
+                id: row.get(0)?,
+                task_type: row.get(1)?,
+                schedule_type: row.get(2)?,
+                schedule_expr: row.get(3)?,
+                next_run_at: row.get::<_, i64>(4)? as u64,
+                payload: row.get(5)?,
+                description: row.get(6)?,
+                enabled: row.get::<_, i64>(7)? == 1,
+                created_at: row.get::<_, i64>(8)? as u64,
+                last_run_at: last_run.map(|r| r as u64),
+                last_status: row.get(10)?,
+                run_count: row.get::<_, i64>(11)? as usize,
+                max_runs: max_runs.map(|m| m as usize),
+            })
+        })?;
+
+        let mut tasks = Vec::new();
+        for task_res in rows {
+            tasks.push(task_res?);
+        }
+        Ok(tasks)
+    }
+
+    /// Record a task execution run, updating status, count, and scheduling the next occurrence.
+    pub fn update_task_run(&self, id: &str, next_run_at: Option<u64>, status: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let now = Self::now_secs();
+        if let Some(next) = next_run_at {
+            conn.execute(
+                "UPDATE scheduled_tasks
+                 SET last_run_at = ?1, last_status = ?2, run_count = run_count + 1, next_run_at = ?3
+                 WHERE id = ?4",
+                params![now as i64, status, next as i64, id],
+            )?;
+        } else {
+            // Task has finished its lifecycle (one-shot or max runs reached) -> disable it
+            conn.execute(
+                "UPDATE scheduled_tasks
+                 SET last_run_at = ?1, last_status = ?2, run_count = run_count + 1, enabled = 0
+                 WHERE id = ?3",
+                params![now as i64, status, id],
+            )?;
+        }
+
+        Ok(())
+    }
+
+    /// Enable or disable a scheduled task.
+    pub fn set_task_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        conn.execute(
+            "UPDATE scheduled_tasks SET enabled = ?1 WHERE id = ?2",
+            params![if enabled { 1 } else { 0 }, id],
+        )?;
+
+        Ok(())
+    }
+
+    /// Delete a scheduled task by ID. Returns true if a task was deleted.
+    pub fn delete_scheduled_task(&self, id: &str) -> Result<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let rows = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])?;
+
+        Ok(rows > 0)
+    }
 }
 
 #[cfg(test)]
@@ -1024,5 +1278,81 @@ mod tests {
         let latest = store.get_latest_summary("sess_sum").unwrap().unwrap();
         assert_eq!(latest.level, 2);
         assert_eq!(latest.summary_text, s2.summary_text);
+    }
+
+    #[test]
+    fn test_scheduled_tasks_crud_and_due_queries() {
+        let store = MetadataStore::open_in_memory().unwrap();
+
+        let task1 = ScheduledTaskRecord {
+            id: "task_shutdown".to_string(),
+            task_type: "system_command".to_string(),
+            schedule_type: "once".to_string(),
+            schedule_expr: "14:00".to_string(),
+            next_run_at: 1000,
+            payload: "shutdown /s /t 0".to_string(),
+            description: "Shutdown PC at 2 PM".to_string(),
+            enabled: true,
+            created_at: 500,
+            last_run_at: None,
+            last_status: None,
+            run_count: 0,
+            max_runs: Some(1),
+        };
+
+        let task2 = ScheduledTaskRecord {
+            id: "task_dinner".to_string(),
+            task_type: "agent_prompt".to_string(),
+            schedule_type: "daily".to_string(),
+            schedule_expr: "15:00".to_string(),
+            next_run_at: 2000,
+            payload: "Search healthy recipes and write note to Desktop".to_string(),
+            description: "Daily 3 PM dinner recipe note".to_string(),
+            enabled: true,
+            created_at: 500,
+            last_run_at: None,
+            last_status: None,
+            run_count: 0,
+            max_runs: None,
+        };
+
+        store.add_scheduled_task(&task1).unwrap();
+        store.add_scheduled_task(&task2).unwrap();
+
+        // List tasks
+        let all = store.list_scheduled_tasks(false).unwrap();
+        assert_eq!(all.len(), 2);
+
+        // Query due tasks at timestamp 1500 -> only task1 should be due
+        let due_1500 = store.get_due_tasks(1500).unwrap();
+        assert_eq!(due_1500.len(), 1);
+        assert_eq!(due_1500[0].id, "task_shutdown");
+
+        // Update task1 run as completed (one-shot, next_run_at: None -> disables task)
+        store
+            .update_task_run("task_shutdown", None, "success")
+            .unwrap();
+        let fetched_task1 = store.get_scheduled_task("task_shutdown").unwrap().unwrap();
+        assert!(!fetched_task1.enabled);
+        assert_eq!(fetched_task1.run_count, 1);
+        assert_eq!(fetched_task1.last_status.as_deref(), Some("success"));
+
+        // Query due tasks at timestamp 2500 -> task1 is disabled, task2 is due
+        let due_2500 = store.get_due_tasks(2500).unwrap();
+        assert_eq!(due_2500.len(), 1);
+        assert_eq!(due_2500[0].id, "task_dinner");
+
+        // Update task2 recurring next_run_at to 3000
+        store
+            .update_task_run("task_dinner", Some(3000), "success")
+            .unwrap();
+        let fetched_task2 = store.get_scheduled_task("task_dinner").unwrap().unwrap();
+        assert!(fetched_task2.enabled);
+        assert_eq!(fetched_task2.run_count, 1);
+        assert_eq!(fetched_task2.next_run_at, 3000);
+
+        // Delete task
+        assert!(store.delete_scheduled_task("task_shutdown").unwrap());
+        assert_eq!(store.list_scheduled_tasks(false).unwrap().len(), 1);
     }
 }

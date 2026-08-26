@@ -29,6 +29,7 @@ class _SettingsDialogState extends State<SettingsDialog>
   late PiertanovaConfig _draftConfig;
   List<String> _availableModels = [];
   VramSnapshotModel _vramSnapshot = const VramSnapshotModel();
+  List<ScheduledTaskModel> _scheduledTasks = [];
   bool _isSleeping = false;
   String? _lastTransitionStatus;
 
@@ -40,6 +41,7 @@ class _SettingsDialogState extends State<SettingsDialog>
     _isSleeping = RustBridgeService().isDaemonSleeping();
     _loadModels();
     _refreshVramSnapshot();
+    _loadScheduledTasks();
   }
 
   Future<void> _loadModels() async {
@@ -52,6 +54,20 @@ class _SettingsDialogState extends State<SettingsDialog>
         }
       });
     }
+  }
+
+  Future<void> _loadScheduledTasks() async {
+    final tasks = await RustBridgeService().listScheduledTasks();
+    if (mounted) {
+      setState(() {
+        _scheduledTasks = tasks;
+      });
+    }
+  }
+
+  Future<void> _cancelTask(String taskId) async {
+    await RustBridgeService().cancelScheduledTask(taskId);
+    await _loadScheduledTasks();
   }
 
   Future<void> _refreshVramSnapshot() async {
@@ -700,6 +716,132 @@ class _SettingsDialogState extends State<SettingsDialog>
               );
             });
           },
+        ),
+        const SizedBox(height: 16),
+
+        // Scheduled Tasks & Automations Card
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.background,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.schedule, size: 16, color: AppColors.primary),
+                      const SizedBox(width: 8),
+                      Text(
+                        'SCHEDULED TASKS & AUTOMATIONS',
+                        style: AppTypography.caption.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.refresh, size: 14),
+                    onPressed: _loadScheduledTasks,
+                    tooltip: 'Refresh tasks',
+                    color: AppColors.textMuted,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (_scheduledTasks.isEmpty)
+                Text(
+                  'No scheduled background tasks registered. Tell Piertanova to schedule actions (e.g. "Shut down PC at 2 PM" or "Search dinner recipes every day at 3 PM").',
+                  style: AppTypography.caption.copyWith(color: AppColors.textMuted),
+                )
+              else
+                ..._scheduledTasks.map((task) {
+                  final isSystemCmd = task.taskType == 'system_command';
+                  final badgeColor = isSystemCmd ? AppColors.toolAccent : AppColors.success;
+                  final badgeText = isSystemCmd
+                      ? 'SYSTEM COMMAND (0 MB VRAM)'
+                      : 'AGENTIC PROMPT (AUTO WAKE)';
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.divider),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                task.description,
+                                style: AppTypography.bodyRegular.copyWith(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: badgeColor.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                badgeText,
+                                style: AppTypography.monoSmall.copyWith(
+                                  fontSize: 9,
+                                  color: badgeColor,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Schedule: ${task.scheduleType.toUpperCase()} (${task.scheduleExpr}) | Status: ${task.lastStatus ?? "Ready"}',
+                          style: AppTypography.monoSmall.copyWith(fontSize: 10, color: AppColors.textSecondary),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Payload: ${task.payload}',
+                                style: AppTypography.monoSmall.copyWith(fontSize: 10, color: AppColors.primary),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline, size: 14, color: AppColors.danger),
+                              onPressed: () => _cancelTask(task.id),
+                              tooltip: 'Cancel Task',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
+          ),
         ),
       ],
     );

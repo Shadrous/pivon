@@ -1,10 +1,12 @@
 pub mod journal;
 pub mod resource;
+pub mod scheduler;
 pub mod sleep_wake;
 pub mod windows;
 
 pub use journal::{AppJournal, JournalEntry, JournalEventType};
 pub use resource::{ResourceMonitor, VramSnapshot};
+pub use scheduler::TaskScheduler;
 pub use sleep_wake::SleepWakeController;
 pub use windows::{is_autostart_enabled, is_start_minimized_enabled, set_autostart_registry};
 
@@ -13,13 +15,15 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-/// Master Daemon Coordinator managing hardware telemetry, sleep/wake transitions, and background watchdog.
+/// Master Daemon Coordinator managing hardware telemetry, sleep/wake transitions, background watchdog, and task scheduling.
 pub struct PiertanovaDaemon {
     resource_monitor: Arc<ResourceMonitor>,
     sleep_wake_controller: Arc<SleepWakeController>,
+    task_scheduler: Arc<TaskScheduler>,
     journal: Arc<AppJournal>,
     shutdown_token: CancellationToken,
     watchdog_handle: Option<tokio::task::JoinHandle<()>>,
+    scheduler_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl PiertanovaDaemon {
@@ -27,15 +31,25 @@ impl PiertanovaDaemon {
     pub fn new(poll_interval_ms: u64, inactivity_timeout_secs: u64) -> Self {
         let journal = Arc::new(AppJournal::default_log());
         let resource_monitor = Arc::new(ResourceMonitor::new(poll_interval_ms, 4000));
-        let sleep_wake_controller = Arc::new(SleepWakeController::new(inactivity_timeout_secs, journal.clone()));
+        let sleep_wake_controller = Arc::new(SleepWakeController::new(
+            inactivity_timeout_secs,
+            journal.clone(),
+        ));
+        let task_scheduler = Arc::new(TaskScheduler::new(
+            None,
+            Some(sleep_wake_controller.clone()),
+            Some(journal.clone()),
+        ));
         let shutdown_token = CancellationToken::new();
 
         Self {
             resource_monitor,
             sleep_wake_controller,
+            task_scheduler,
             journal,
             shutdown_token,
             watchdog_handle: None,
+            scheduler_handle: None,
         }
     }
 
@@ -54,12 +68,17 @@ impl PiertanovaDaemon {
         self.sleep_wake_controller.clone()
     }
 
+    /// Access the background task scheduler.
+    pub fn task_scheduler(&self) -> Arc<TaskScheduler> {
+        self.task_scheduler.clone()
+    }
+
     /// Access the telemetry journal.
     pub fn journal(&self) -> Arc<AppJournal> {
         self.journal.clone()
     }
 
-    /// Start the background resource monitor and auto-sleep watchdog task.
+    /// Start the background resource monitor, auto-sleep watchdog, and scheduled task loop.
     pub fn start(&mut self, config: &PiertanovaConfig) {
         if self.watchdog_handle.is_some() {
             info!("Daemon watchdog is already running.");
@@ -76,15 +95,22 @@ impl PiertanovaDaemon {
             config.clone(),
             self.shutdown_token.clone(),
         );
-
         self.watchdog_handle = handle;
-        info!("Daemon started successfully.");
+
+        let sched_handle = self.task_scheduler.clone().start();
+        self.scheduler_handle = sched_handle;
+
+        info!("Daemon and task scheduler started successfully.");
     }
 
-    /// Stop the background watchdog task.
+    /// Stop the background watchdog and scheduler tasks.
     pub fn stop(&mut self) {
         self.shutdown_token.cancel();
+        self.task_scheduler.stop();
         if let Some(handle) = self.watchdog_handle.take() {
+            handle.abort();
+        }
+        if let Some(handle) = self.scheduler_handle.take() {
             handle.abort();
         }
         self.journal.record_event(
@@ -113,7 +139,10 @@ mod tests {
         daemon.start(&config);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-        let snapshot = daemon.resource_monitor().poll_gpu_vram().expect("poll succeeds");
+        let snapshot = daemon
+            .resource_monitor()
+            .poll_gpu_vram()
+            .expect("poll succeeds");
         assert_eq!(snapshot.total_mb, 6144);
 
         daemon.stop();

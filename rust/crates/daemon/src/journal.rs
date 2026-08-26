@@ -18,6 +18,8 @@ pub enum JournalEventType {
     VramPressureDetected { external_mb: u64, limit_mb: u64 },
     GamingDetected { gpu_util_pct: u32 },
     InactivityTimeoutTriggered { inactive_secs: u64 },
+    ScheduledTaskExecuted { task_id: String },
+    ScheduledTaskFailed { task_id: String },
     DaemonStarted,
     DaemonStopped,
     Error { message: String },
@@ -90,11 +92,17 @@ impl AppJournal {
         let mut should_write_disk = false;
         match &event {
             JournalEventType::SleepCompleted { duration_ms } if *duration_ms > 50 => {
-                warn!("Sleep latency anomaly: {} ms (>50 ms threshold)", duration_ms);
+                warn!(
+                    "Sleep latency anomaly: {} ms (>50 ms threshold)",
+                    duration_ms
+                );
                 should_write_disk = true;
             }
             JournalEventType::WakeCompleted { duration_ms } if *duration_ms > 3000 => {
-                warn!("Wake latency anomaly: {} ms (>3000 ms threshold)", duration_ms);
+                warn!(
+                    "Wake latency anomaly: {} ms (>3000 ms threshold)",
+                    duration_ms
+                );
                 should_write_disk = true;
             }
             JournalEventType::Error { .. } => {
@@ -124,12 +132,7 @@ impl AppJournal {
             .append(true)
             .open(&self.log_file_path)
         {
-            let line = format!(
-                "[{}] [{:?}] {}\n",
-                Utc::now().to_rfc3339(),
-                event,
-                details
-            );
+            let line = format!("[{}] [{:?}] {}\n", Utc::now().to_rfc3339(), event, details);
             let _ = file.write_all(line.as_bytes());
         }
     }
@@ -169,7 +172,9 @@ mod tests {
 
         for i in 0..10 {
             journal.record_event(
-                JournalEventType::SleepCompleted { duration_ms: i * 10 },
+                JournalEventType::SleepCompleted {
+                    duration_ms: i * 10,
+                },
                 format!("Sleep test {}", i),
             );
         }

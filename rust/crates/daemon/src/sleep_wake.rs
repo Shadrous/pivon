@@ -54,7 +54,8 @@ impl SleepWakeController {
 
     /// Set whether gaming / heavy load auto-sleep is enabled.
     pub fn set_heavy_load_sleep_enabled(&self, enabled: bool) {
-        self.heavy_load_sleep_enabled.store(enabled, Ordering::SeqCst);
+        self.heavy_load_sleep_enabled
+            .store(enabled, Ordering::SeqCst);
     }
 
     /// Check if heavy load auto-sleep is enabled.
@@ -125,11 +126,19 @@ impl SleepWakeController {
         self.is_transitioning.store(false, Ordering::SeqCst);
 
         self.journal.record_event(
-            JournalEventType::SleepCompleted { duration_ms: total_ms },
-            format!("llama-server terminated in {} ms. 100% GPU VRAM freed.", total_ms),
+            JournalEventType::SleepCompleted {
+                duration_ms: total_ms,
+            },
+            format!(
+                "llama-server terminated in {} ms. 100% GPU VRAM freed.",
+                total_ms
+            ),
         );
 
-        info!("Sleep transition completed in {} ms. GPU VRAM freed.", total_ms);
+        info!(
+            "Sleep transition completed in {} ms. GPU VRAM freed.",
+            total_ms
+        );
         Ok(total_ms)
     }
 
@@ -177,7 +186,8 @@ impl SleepWakeController {
         };
 
         if !already_ready {
-            let process = LlamaServerProcess::spawn(config).await
+            let process = LlamaServerProcess::spawn(config)
+                .await
                 .context("Failed to spawn llama-server during wake")?;
 
             // Poll /health until online (up to 45s)
@@ -217,8 +227,13 @@ impl SleepWakeController {
         ProcessRegistry::global().record_activity();
 
         self.journal.record_event(
-            JournalEventType::WakeCompleted { duration_ms: total_ms },
-            format!("llama-server resumed in {} ms. Model ready for inference.", total_ms),
+            JournalEventType::WakeCompleted {
+                duration_ms: total_ms,
+            },
+            format!(
+                "llama-server resumed in {} ms. Model ready for inference.",
+                total_ms
+            ),
         );
 
         info!("Wake transition completed in {} ms.", total_ms);
@@ -306,7 +321,11 @@ mod tests {
         // Test sleep transition timing
         let sleep_ms = controller.sleep().await.expect("sleep succeeds");
         assert!(controller.is_sleeping());
-        assert!(sleep_ms < 50, "Sleep must be sub-10ms in mock / fast teardown: got {} ms", sleep_ms);
+        assert!(
+            sleep_ms < 50,
+            "Sleep must be sub-10ms in mock / fast teardown: got {} ms",
+            sleep_ms
+        );
 
         // Subsequent sleep call should be no-op 0 ms
         let dup_sleep = controller.sleep().await.expect("duplicate sleep succeeds");
@@ -315,6 +334,9 @@ mod tests {
         // Verify journal recorded events
         let entries = journal.recent_entries(5);
         assert!(!entries.is_empty());
-        assert!(matches!(entries[0].event, JournalEventType::SleepCompleted { .. }));
+        assert!(matches!(
+            entries[0].event,
+            JournalEventType::SleepCompleted { .. }
+        ));
     }
 }

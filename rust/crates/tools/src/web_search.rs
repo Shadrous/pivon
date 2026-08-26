@@ -84,12 +84,16 @@ impl Tool for WebSearchTool {
                                 .get("AbstractURL")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
-                            results.push(format!("Source: {}\nURL: {}\nSummary: {}", source, url, abs));
+                            results.push(format!(
+                                "Source: {}\nURL: {}\nSummary: {}",
+                                source, url, abs
+                            ));
                         }
                     }
 
                     // Check RelatedTopics
-                    if let Some(topics) = json_data.get("RelatedTopics").and_then(|v| v.as_array()) {
+                    if let Some(topics) = json_data.get("RelatedTopics").and_then(|v| v.as_array())
+                    {
                         for topic in topics.iter().take(4) {
                             if let Some(text) = topic.get("Text").and_then(|v| v.as_str()) {
                                 if !text.is_empty() {

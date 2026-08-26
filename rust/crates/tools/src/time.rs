@@ -32,7 +32,9 @@ impl Tool for GetCurrentTimeTool {
         let local_now = Local::now();
         let utc_now = Utc::now();
 
-        let local_formatted = local_now.format("%A, %B %d, %Y %I:%M:%S %p (%Z)").to_string();
+        let local_formatted = local_now
+            .format("%A, %B %d, %Y %I:%M:%S %p (%Z)")
+            .to_string();
         let utc_formatted = utc_now.format("%Y-%m-%d %H:%M:%S UTC").to_string();
 
         Ok(format!(

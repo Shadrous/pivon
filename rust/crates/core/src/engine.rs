@@ -281,21 +281,29 @@ impl InferenceEngine {
         });
     }
 
-    /// Prepare chat messages, optionally injecting thinking-suppression prompt.
+    /// Prepare chat messages, ensuring grounded environment context, tool guidance, and thinking suppression.
     fn prepare_messages(&self, messages: &[ChatMessage]) -> Vec<ChatMessage> {
         let mut prepared = messages.to_vec();
-        if self.config.disable_thinking {
-            if let Some(first) = prepared.first_mut() {
-                if first.role == MessageRole::System {
-                    if let Some(ref mut content) = first.content {
-                        if !content.contains("Do not use <thought>") {
-                            content.push_str(
-                                " Respond directly and concisely. Do not use <thought> tags.",
-                            );
-                        }
+        let grounded = self.config.build_grounded_system_prompt();
+
+        if let Some(first) = prepared.first_mut() {
+            if first.role == MessageRole::System {
+                if let Some(ref mut content) = first.content {
+                    if !content.contains("<host_environment>") {
+                        content.push_str("\n\n");
+                        content.push_str(&grounded);
+                    }
+                    if self.config.disable_thinking && !content.contains("Do not use <thought>") {
+                        content.push_str(
+                            " Respond directly and concisely. Do not use <thought> tags.",
+                        );
                     }
                 }
+            } else {
+                prepared.insert(0, ChatMessage::system(&grounded));
             }
+        } else {
+            prepared.push(ChatMessage::system(&grounded));
         }
         prepared
     }
@@ -671,28 +679,59 @@ impl InferenceEngine {
                             }
                         }
 
-                        runnable_calls.push((idx, call.id, tool_name, args_val, is_safe_mode, rejected));
+                        runnable_calls.push((
+                            idx,
+                            call.id,
+                            tool_name,
+                            args_val,
+                            is_safe_mode,
+                            rejected,
+                        ));
                     }
 
                     // 2. Second pass: Execute in parallel with JoinSet
                     let mut join_set = tokio::task::JoinSet::new();
                     let internet_enabled = self.config.internet_enabled;
 
-                    for (idx, call_id, tool_name, args_val, is_safe_mode, rejected) in runnable_calls {
+                    for (idx, call_id, tool_name, args_val, is_safe_mode, rejected) in
+                        runnable_calls
+                    {
                         let disp = dispatcher.clone();
 
                         join_set.spawn(async move {
                             if is_safe_mode {
-                                (idx, call_id, tool_name, "[Safe Mode Active] Mutating tool execution skipped.".to_string(), false)
+                                (
+                                    idx,
+                                    call_id,
+                                    tool_name,
+                                    "[Safe Mode Active] Mutating tool execution skipped."
+                                        .to_string(),
+                                    false,
+                                )
                             } else if rejected {
-                                (idx, call_id, tool_name, "Tool execution rejected by user.".to_string(), false)
+                                (
+                                    idx,
+                                    call_id,
+                                    tool_name,
+                                    "Tool execution rejected by user.".to_string(),
+                                    false,
+                                )
                             } else if tool_name == "web_search" && !internet_enabled {
-                                (idx, call_id, tool_name, "Web search is disabled by the user in settings.".to_string(), false)
+                                (
+                                    idx,
+                                    call_id,
+                                    tool_name,
+                                    "Web search is disabled by the user in settings.".to_string(),
+                                    false,
+                                )
                             } else {
                                 match disp.dispatch(&tool_name, args_val).await {
                                     Ok(out) => (idx, call_id, tool_name, out, true),
                                     Err(err) => {
-                                        let err_msg = format!("Error executing tool '{}': {}", tool_name, err);
+                                        let err_msg = format!(
+                                            "Error executing tool '{}': {}",
+                                            tool_name, err
+                                        );
                                         (idx, call_id, tool_name, err_msg, false)
                                     }
                                 }
@@ -706,7 +745,13 @@ impl InferenceEngine {
                         match res {
                             Ok(tool_res) => results.push(tool_res),
                             Err(join_err) => {
-                                results.push((usize::MAX, "".to_string(), "unknown".to_string(), format!("Tool panic/join error: {}", join_err), false));
+                                results.push((
+                                    usize::MAX,
+                                    "".to_string(),
+                                    "unknown".to_string(),
+                                    format!("Tool panic/join error: {}", join_err),
+                                    false,
+                                ));
                             }
                         }
                     }

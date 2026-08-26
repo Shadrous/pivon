@@ -240,6 +240,31 @@ impl PiertanovaConfig {
             .join(relative_or_abs)
     }
 
+    /// Assemble the fully grounded system prompt with hardware specs, host environment, and tool calling scaffolding.
+    pub fn build_grounded_system_prompt(&self) -> String {
+        let os_str = std::env::consts::OS;
+        let arch_str = std::env::consts::ARCH;
+        let cwd_str = std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| ".".to_string());
+        let home_str = dirs::home_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let desktop_str = dirs::desktop_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+
+        format!(
+            "{base_prompt}\n\n<host_environment>\n- Operating System: {os} ({arch})\n- Workspace Directory: {cwd}\n- User Home: {home}\n- User Desktop: {desktop}\n- Target Hardware: NVIDIA GeForce RTX 3060 Mobile (6 GB VRAM budget, <3.5 GB active allocation, sub-10ms sleep recovery)\n</host_environment>\n\n<tool_calling_guidance>\nYou have native tool calling capabilities. Edge models (4B-9B) must strictly call tools rather than hallucinating answers:\n1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, or relative scheduling calculations.\n2. Web Search: Call `web_search` for fresh information, news, recipes, and online docs.\n3. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files (e.g. notes on Desktop or code files).\n4. Terminal: Call `shell_exec` for interactive shell commands.\n5. Task Scheduling: Call `schedule_task` when asked to schedule any future or recurring task.\n   - Direct OS tasks (e.g. PC shutdown `shutdown /s /t 0`, lock, reboot): set `task_type='system_command'` (runs with 0 MB VRAM without waking the LLM).\n   - Autonomous AI tasks (e.g. daily searches, generating recipe notes on Desktop): set `task_type='agent_prompt'` (the background daemon will automatically wake you on schedule, run your tool loop, save the output, and put you back to sleep).\n   - Reminders: set `task_type='reminder'`.\n</tool_calling_guidance>",
+            base_prompt = self.system_prompt,
+            os = os_str,
+            arch = arch_str,
+            cwd = cwd_str,
+            home = home_str,
+            desktop = desktop_str,
+        )
+    }
+
     /// Resolve model file full path.
     pub fn resolve_model_path(&self) -> PathBuf {
         self.resolve_path(&self.model_path.join(&self.model_file))

@@ -98,7 +98,8 @@ impl McpRegistry {
 
         for (name, entry) in config.mcp_servers {
             info!("Connecting to configured MCP server '{}'...", name);
-            let connect_fut = McpClient::connect_stdio(&name, &entry.command, &entry.args, entry.cwd.as_deref());
+            let connect_fut =
+                McpClient::connect_stdio(&name, &entry.command, &entry.args, entry.cwd.as_deref());
             match tokio::time::timeout(std::time::Duration::from_secs(3), connect_fut).await {
                 Ok(Ok(client)) => {
                     registry.register_client(&name, Arc::new(client));
