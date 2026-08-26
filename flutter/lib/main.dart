@@ -241,6 +241,8 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     );
   }
 
+  OverlayMode _prevModeBeforeSettings = OverlayMode.inputBar;
+
   void _handleModeChanged(OverlayMode mode) {
     if (mode == OverlayMode.inputBar) {
       _windowService.latchWindow('center', width: 660, height: 82);
@@ -248,6 +250,8 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
       _windowService.latchWindow(_config.latchPosition == 'never' ? 'center' : _config.latchPosition, width: 440);
     } else if (mode == OverlayMode.docked) {
       _windowService.latchWindow('docked', width: 1240, height: 820);
+    } else if (mode == OverlayMode.settings) {
+      _windowService.latchWindow('settings', width: 740, height: 600);
     }
     _windowService.setMode(mode);
     if (mounted) setState(() {});
@@ -261,29 +265,16 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     });
   }
 
-  Future<void> _openSettings() async {
-    final prevMode = _windowService.currentMode;
-    if (prevMode != OverlayMode.docked) {
-      _handleModeChanged(OverlayMode.docked);
-      // Allow smooth window glide to expand before showing dialog
-      await Future.delayed(const Duration(milliseconds: 300));
+  void _openSettings() {
+    final current = _windowService.currentMode;
+    if (current != OverlayMode.settings) {
+      _prevModeBeforeSettings = current;
     }
-    if (!mounted) return;
-    await showDialog(
-      context: context,
-      barrierDismissible: true,
-      builder: (ctx) => SettingsDialog(
-        config: _config,
-        hardwareProfile: _hardwareProfile,
-        onSave: (newCfg) {
-          setState(() => _config = newCfg);
-          _settingsRepo.saveConfig(newCfg);
-        },
-      ),
-    );
-    if (mounted && prevMode != OverlayMode.docked) {
-      _handleModeChanged(prevMode);
-    }
+    _handleModeChanged(OverlayMode.settings);
+  }
+
+  void _closeSettings() {
+    _handleModeChanged(_prevModeBeforeSettings);
   }
 
   @override
@@ -304,7 +295,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             }
             if (event is KeyDownEvent &&
                 event.logicalKey == LogicalKeyboardKey.escape) {
-              if (mode != OverlayMode.inputBar) {
+              if (mode == OverlayMode.settings) {
+                _closeSettings();
+              } else if (mode != OverlayMode.inputBar) {
                 _handleModeChanged(OverlayMode.inputBar);
               }
               return KeyEventResult.handled;
@@ -312,11 +305,11 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             return KeyEventResult.ignored;
           },
           child: Scaffold(
-            backgroundColor: mode == OverlayMode.docked
+            backgroundColor: (mode == OverlayMode.docked || mode == OverlayMode.settings)
                 ? AppColors.background
                 : Colors.transparent,
             body: SafeArea(
-              child: mode == OverlayMode.inputBar
+              child: (mode == OverlayMode.inputBar || mode == OverlayMode.settings)
                   ? Center(
                       child: _buildActiveOverlayView(mode),
                     )
@@ -465,6 +458,23 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 SnackBar(content: Text('Installed skill ${skill.name}')),
               );
             },
+          ),
+        );
+
+      case OverlayMode.settings:
+        return KeyedSubtree(
+          key: const ValueKey('SettingsView'),
+          child: SizedBox.expand(
+            child: SettingsDialog(
+              config: _config,
+              hardwareProfile: _hardwareProfile,
+              isOverlay: true,
+              onSave: (c) {
+                setState(() => _config = c);
+                _settingsRepo.saveConfig(c);
+              },
+              onClose: _closeSettings,
+            ),
           ),
         );
     }

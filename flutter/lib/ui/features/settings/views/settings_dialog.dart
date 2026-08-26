@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:piertanova/data/models/config_model.dart';
 import 'package:piertanova/data/models/hardware_model.dart';
 import 'package:piertanova/data/services/rust_bridge_service.dart';
+import 'package:piertanova/data/services/window_service.dart';
 import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/safe_slider.dart';
@@ -11,12 +12,16 @@ class SettingsDialog extends StatefulWidget {
   final PiertanovaConfig config;
   final HardwareProfile hardwareProfile;
   final ValueChanged<PiertanovaConfig> onSave;
+  final VoidCallback? onClose;
+  final bool isOverlay;
 
   const SettingsDialog({
     super.key,
     required this.config,
     required this.hardwareProfile,
     required this.onSave,
+    this.onClose,
+    this.isOverlay = false,
   });
 
   @override
@@ -106,22 +111,40 @@ class _SettingsDialogState extends State<SettingsDialog>
     super.dispose();
   }
 
+  void _dismiss() {
+    if (widget.onClose != null) {
+      widget.onClose!();
+    } else {
+      Navigator.of(context).pop();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: AppColors.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: AppColors.border, width: 1.2),
-      ),
-      child: Container(
-        width: 720,
-        height: 600,
-        padding: const EdgeInsets.all(20),
-        child: Column(
-          children: [
-            // Title & Tab Bar Header
-            Row(
+    final bodyContent = Container(
+      width: widget.isOverlay ? double.infinity : 720,
+      height: widget.isOverlay ? double.infinity : 600,
+      padding: const EdgeInsets.all(20),
+      decoration: widget.isOverlay
+          ? BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.border, width: 1.2),
+            )
+          : null,
+      child: Column(
+        children: [
+          // Title & Tab Bar Header
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanStart: (_) {
+              if (widget.isOverlay) {
+                RustBridgeService();
+                // Allow moving window in overlay mode
+                importWindowDrag();
+              }
+            },
+            child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
@@ -164,80 +187,98 @@ class _SettingsDialogState extends State<SettingsDialog>
                 ),
                 IconButton(
                   icon: const Icon(Icons.close, size: 18),
-                  onPressed: () => Navigator.of(context).pop(),
+                  onPressed: _dismiss,
                   color: AppColors.textMuted,
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+          ),
+          const SizedBox(height: 8),
 
-            // Tab Bar
-            TabBar(
+          // Tab Bar
+          TabBar(
+            controller: _tabController,
+            indicatorColor: AppColors.primary,
+            labelColor: AppColors.primary,
+            unselectedLabelColor: AppColors.textMuted,
+            labelStyle: AppTypography.caption.copyWith(fontWeight: FontWeight.bold),
+            isScrollable: true,
+            tabs: const [
+              Tab(text: 'GENERAL'),
+              Tab(text: 'HARDWARE & MODEL'),
+              Tab(text: 'DAEMON & SLEEP'),
+              Tab(text: 'ADVANCED'),
+              Tab(text: 'EXPERIMENTAL'),
+            ],
+          ),
+          const SizedBox(height: 16),
+
+          // Tab Views
+          Expanded(
+            child: TabBarView(
               controller: _tabController,
-              indicatorColor: AppColors.primary,
-              labelColor: AppColors.primary,
-              unselectedLabelColor: AppColors.textMuted,
-              labelStyle: AppTypography.caption.copyWith(fontWeight: FontWeight.bold),
-              isScrollable: true,
-              tabs: const [
-                Tab(text: 'GENERAL'),
-                Tab(text: 'HARDWARE & MODEL'),
-                Tab(text: 'DAEMON & SLEEP'),
-                Tab(text: 'ADVANCED'),
-                Tab(text: 'EXPERIMENTAL'),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // Tab Views
-            Expanded(
-              child: TabBarView(
-                controller: _tabController,
-                children: [
-                  _buildGeneralTab(),
-                  _buildHardwareTab(),
-                  _buildDaemonTab(),
-                  _buildAdvancedTab(),
-                  _buildExperimentalTab(),
-                ],
-              ),
-            ),
-
-            // Footer Actions
-            const SizedBox(height: 16),
-            const Divider(color: AppColors.divider),
-            const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
-                ),
-                const SizedBox(width: 12),
-                ElevatedButton(
-                  onPressed: () {
-                    widget.onSave(_draftConfig);
-                    RustBridgeService().setAutostart(
-                      enabled: _draftConfig.daemon.autostartOnBoot || _draftConfig.startWithWindows,
-                      startMinimized: _draftConfig.daemon.startMinimized,
-                    );
-                    Navigator.of(context).pop();
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primary,
-                    foregroundColor: AppColors.background,
-                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  child: const Text('Save & Apply', style: TextStyle(fontWeight: FontWeight.bold)),
-                ),
+                _buildGeneralTab(),
+                _buildHardwareTab(),
+                _buildDaemonTab(),
+                _buildAdvancedTab(),
+                _buildExperimentalTab(),
               ],
             ),
-          ],
-        ),
+          ),
+
+          // Footer Actions
+          const SizedBox(height: 16),
+          const Divider(color: AppColors.divider),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: _dismiss,
+                child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
+              ),
+              const SizedBox(width: 12),
+              ElevatedButton(
+                onPressed: () {
+                  widget.onSave(_draftConfig);
+                  RustBridgeService().setAutostart(
+                    enabled: _draftConfig.daemon.autostartOnBoot || _draftConfig.startWithWindows,
+                    startMinimized: _draftConfig.daemon.startMinimized,
+                  );
+                  _dismiss();
+                },
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: AppColors.background,
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                child: const Text('Save & Apply', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        ],
       ),
     );
+
+    if (widget.isOverlay) {
+      return bodyContent;
+    }
+
+    return Dialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppColors.border, width: 1.2),
+      ),
+      child: bodyContent,
+    );
+  }
+
+  void importWindowDrag() {
+    // WindowService drag
+    WindowService().startDrag();
   }
 
   // 1. General Tab

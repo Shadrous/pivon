@@ -1,10 +1,15 @@
 #include "flutter_window.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <optional>
 #include <thread>
+
+namespace {
+static std::atomic<uint64_t> g_anim_counter{0};
+}  // namespace
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -115,6 +120,11 @@ bool FlutterWindow::OnCreate() {
             target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 82;
             target_x = info.rcWork.left + (screen_w - target_w) / 2;
             target_y = info.rcWork.top + (screen_h - target_h) / 3;
+          } else if (position == "settings") {
+            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 740;
+            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 600;
+            target_x = info.rcWork.left + (screen_w - target_w) / 2;
+            target_y = info.rcWork.top + (screen_h - target_h) / 2;
           } else if (position == "docked") {
             target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 1240;
             target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 820;
@@ -131,18 +141,23 @@ bool FlutterWindow::OnCreate() {
 
           bool is_docked = (position == "docked");
 
+          uint64_t anim_id = ++g_anim_counter;
+
           if (start_x == target_x && start_y == target_y && start_w == target_w && start_h == target_h) {
             SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
                          target_x, target_y, target_w, target_h,
                          SWP_SHOWWINDOW | SWP_FRAMECHANGED);
           } else {
-            // Asynchronous non-blocking smooth window glide (280ms ease-out cubic)
-            std::thread([hwnd, is_docked, start_x, start_y, start_w, start_h, target_x, target_y, target_w, target_h]() {
-              const int duration_ms = 280;
+            // Asynchronous non-blocking smooth window glide (240ms ease-out cubic) with atomic cancellation
+            std::thread([hwnd, is_docked, anim_id, start_x, start_y, start_w, start_h, target_x, target_y, target_w, target_h]() {
+              const int duration_ms = 240;
               const int step_ms = 10;
               auto start_time = std::chrono::steady_clock::now();
 
               while (true) {
+                if (anim_id != g_anim_counter.load()) {
+                  return; // Superceded by newer window resize command
+                }
                 auto now = std::chrono::steady_clock::now();
                 double elapsed = static_cast<double>(
                     std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time).count());
@@ -162,9 +177,11 @@ bool FlutterWindow::OnCreate() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
               }
 
-              SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
-                           target_x, target_y, target_w, target_h,
-                           SWP_SHOWWINDOW | SWP_FRAMECHANGED | (is_docked ? 0 : SWP_NOACTIVATE));
+              if (anim_id == g_anim_counter.load()) {
+                SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
+                             target_x, target_y, target_w, target_h,
+                             SWP_SHOWWINDOW | SWP_FRAMECHANGED | (is_docked ? 0 : SWP_NOACTIVATE));
+              }
             }).detach();
           }
         }
