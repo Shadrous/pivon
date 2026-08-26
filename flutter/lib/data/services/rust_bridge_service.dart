@@ -343,7 +343,8 @@ class RustBridgeService {
     // Dispatches skill installation to Rust
   }
 
-  /// Scan data/models/ for all available .gguf model files.
+  /// Scan data/models/ for all available .gguf model files, strictly filtering out
+  /// multimodal vision projectors (mmproj) and CPU embedding models (nomic, bge, embed).
   Future<List<String>> scanAvailableModels() async {
     final root = _resolveProjectRoot();
     final modelsDir = Directory('$root/data/models');
@@ -356,7 +357,10 @@ class RustBridgeService {
       for (final entity in modelsDir.listSync(recursive: false)) {
         if (entity is File && entity.path.toLowerCase().endsWith('.gguf')) {
           final fileName = entity.uri.pathSegments.last;
-          if (!fileName.toLowerCase().contains('nomic')) {
+          final lower = fileName.toLowerCase();
+          final isMmproj = lower.contains('mmproj') || lower.startsWith('mmproj-');
+          final isEmbedder = lower.contains('nomic') || lower.contains('embed') || lower.contains('bge');
+          if (!isMmproj && !isEmbedder) {
             models.add(fileName);
           }
         }

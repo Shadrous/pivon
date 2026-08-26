@@ -48,6 +48,13 @@ void main() {
       expect(skills.any((s) => s.name == 'git-commit-helper'), isTrue);
     });
 
+    test('Model scanning excludes mmproj and embedder files', () async {
+      final models = await bridge.scanAvailableModels();
+      expect(models, isNotEmpty);
+      expect(models.any((m) => m.toLowerCase().contains('mmproj')), isFalse);
+      expect(models.any((m) => m.toLowerCase().contains('nomic')), isFalse);
+    });
+
     test('Streaming tokens and thought separation', () async {
       final stream = bridge.sendMessageStream(
         'Hello Piertanova',
