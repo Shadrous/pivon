@@ -143,10 +143,10 @@ impl Default for PiertanovaConfig {
             context_length: 16384,
             temperature: 0.7,
             system_prompt: concat!(
-                "You are Piertanova, a helpful local AI assistant. ",
-                "You are running entirely on the user's machine. ",
-                "Be concise, accurate, and helpful. ",
-                "When using tools, explain what you're doing.",
+                "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. ",
+                "When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. ",
+                "NEVER narrate your planning steps or explain what you plan to do before calling a tool. ",
+                "Provide your conversational response only after receiving tool results.",
             )
             .to_string(),
             data_dir: PathBuf::from("data"),

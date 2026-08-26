@@ -590,6 +590,11 @@ impl InferenceEngine {
                 },
             };
 
+            tracing::debug!(
+                "Dispatching chat completion request payload to llama-server: {}",
+                serde_json::to_string(&req_body).unwrap_or_default()
+            );
+
             let req_future = self.client.post(&url).json(&req_body).send();
 
             let resp = if let Some(ref token) = cancel_token {
@@ -623,8 +628,15 @@ impl InferenceEngine {
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("Received empty choices from llama-server"))?;
 
-            // If the model called tools
-            if let Some(tool_calls) = choice.message.tool_calls {
+            // If the model called tools natively or via embedded JSON tool syntax
+            let mut detected_tool_calls = choice.message.tool_calls.clone();
+            if detected_tool_calls.as_ref().map_or(true, |v| v.is_empty()) {
+                if let Some(ref content) = choice.message.content {
+                    detected_tool_calls = try_extract_embedded_tool_call(content, dispatcher);
+                }
+            }
+
+            if let Some(tool_calls) = detected_tool_calls {
                 if !tool_calls.is_empty() {
                     // Record assistant message with tool calls
                     messages.push(ChatMessage {
@@ -838,6 +850,81 @@ fn strip_thought_tags(input: &str) -> String {
     result.trim().to_string()
 }
 
+/// Try to extract a structured tool call from raw assistant content if JSON block or call signature is present.
+fn try_extract_embedded_tool_call(
+    content: &str,
+    dispatcher: &ToolDispatcher,
+) -> Option<Vec<ToolCall>> {
+    if !content.contains('{') || !content.contains('}') {
+        return None;
+    }
+
+    let start_indices: Vec<_> = content.match_indices('{').map(|(i, _)| i).collect();
+    for &start in &start_indices {
+        let mut depth = 0;
+        let mut end = None;
+        for (i, c) in content[start..].char_indices() {
+            if c == '{' {
+                depth += 1;
+            } else if c == '}' {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(start + i + 1);
+                    break;
+                }
+            }
+        }
+
+        if let Some(end_idx) = end {
+            let candidate = &content[start..end_idx];
+            if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+                let tool_name_opt = val
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| val.get("tool_name").and_then(|v| v.as_str()))
+                    .or_else(|| {
+                        val.get("function")
+                            .and_then(|v| v.get("name"))
+                            .and_then(|v| v.as_str())
+                    });
+
+                if let Some(tool_name) = tool_name_opt {
+                    if dispatcher.get(tool_name).is_some() {
+                        let args_str = if let Some(args) =
+                            val.get("arguments").or_else(|| val.get("parameters"))
+                        {
+                            if args.is_string() {
+                                args.as_str().unwrap().to_string()
+                            } else {
+                                args.to_string()
+                            }
+                        } else {
+                            "{}".to_string()
+                        };
+
+                        let random_suffix = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis()
+                            % 100000;
+
+                        return Some(vec![ToolCall {
+                            id: format!("call_embed_{}", random_suffix),
+                            call_type: "function".to_string(),
+                            function: FunctionCall {
+                                name: tool_name.to_string(),
+                                arguments: args_str,
+                            },
+                        }]);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -871,5 +958,46 @@ mod tests {
         assert_eq!(tool_msg.role, MessageRole::Tool);
         assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call_123"));
         assert_eq!(tool_msg.name.as_deref(), Some("read_file"));
+    }
+
+    #[test]
+    fn test_try_extract_embedded_tool_call() {
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(piertanova_tools::GetCurrentTimeTool));
+
+        let text = "I should call get_current_time. ```json\n{\"tool_name\": \"get_current_time\", \"parameters\": {}}\n```";
+        let extracted = try_extract_embedded_tool_call(text, &dispatcher);
+        assert!(extracted.is_some());
+        let calls = extracted.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].function.name, "get_current_time");
+
+        let text2 = "Just a normal response with no tool calls.";
+        assert!(try_extract_embedded_tool_call(text2, &dispatcher).is_none());
+    }
+
+    #[test]
+    fn test_chat_completion_request_payload_contains_tools() {
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(piertanova_tools::GetCurrentTimeTool));
+        dispatcher.register(Arc::new(piertanova_tools::WebSearchTool::default()));
+
+        let schema = dispatcher.openai_tools_definitions();
+        let messages = vec![ChatMessage::user("What day was it 360 days ago")];
+
+        let req = ChatCompletionRequest {
+            model: "gemma-4.gguf",
+            messages: &messages,
+            temperature: 0.7,
+            max_tokens: 4096,
+            stream: false,
+            tools: Some(schema),
+            tool_choice: Some("auto"),
+        };
+
+        let serialized = serde_json::to_string(&req).expect("Failed to serialize request");
+        assert!(serialized.contains("get_current_time"));
+        assert!(serialized.contains("web_search"));
+        assert!(serialized.contains("\"tool_choice\":\"auto\""));
     }
 }
