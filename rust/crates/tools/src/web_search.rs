@@ -1,14 +1,16 @@
 use crate::Tool;
 use anyhow::{bail, Result};
 use async_trait::async_trait;
+use piertanova_memory::{normalize_domain, TrustRecord, TrustStore};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 use tracing::info;
 
-/// Native web search tool powered by bot-friendly DuckDuckGo API with timeout.
+/// Native web search tool powered by DuckDuckGo API and enhanced with Bayesian domain trust ratings.
 pub struct WebSearchTool {
     client: Client,
+    trust_store: Option<TrustStore>,
 }
 
 impl Default for WebSearchTool {
@@ -18,7 +20,38 @@ impl Default for WebSearchTool {
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
             .build()
             .unwrap_or_default();
-        Self { client }
+        let trust_store = TrustStore::open_default().ok();
+        Self {
+            client,
+            trust_store,
+        }
+    }
+}
+
+impl WebSearchTool {
+    pub fn new(client: Client, trust_store: Option<TrustStore>) -> Self {
+        Self {
+            client,
+            trust_store,
+        }
+    }
+
+    fn format_trust_tag(&self, url: &str) -> String {
+        let domain = normalize_domain(url);
+        if domain.is_empty() {
+            return String::new();
+        }
+
+        let record = self
+            .trust_store
+            .as_ref()
+            .and_then(|s| s.get_domain_trust(&domain).ok())
+            .unwrap_or_else(|| TrustRecord::neutral(domain));
+
+        format!(
+            " `[Trust: {:.1}/10 - {} | {}]`",
+            record.trust_score, record.tier, record.domain
+        )
     }
 }
 
@@ -29,7 +62,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web for up-to-date real-time facts, documentation, and external information."
+        "Search the web for up-to-date real-time facts, documentation, and external information with domain trust ratings."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -68,8 +101,8 @@ impl Tool for WebSearchTool {
             encoded
         );
 
-        match self.client.get(&api_url).send().await {
-            Ok(resp) if resp.status().is_success() => {
+        if let Ok(resp) = self.client.get(&api_url).send().await {
+            if resp.status().is_success() {
                 if let Ok(json_data) = resp.json::<Value>().await {
                     let mut results = Vec::new();
 
@@ -84,9 +117,10 @@ impl Tool for WebSearchTool {
                                 .get("AbstractURL")
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("");
+                            let trust_tag = self.format_trust_tag(url);
                             results.push(format!(
-                                "Source: {}\nURL: {}\nSummary: {}",
-                                source, url, abs
+                                "**Source**: {}{}\n**URL**: {}\n**Summary**: {}",
+                                source, trust_tag, url, abs
                             ));
                         }
                     }
@@ -97,7 +131,12 @@ impl Tool for WebSearchTool {
                         for topic in topics.iter().take(4) {
                             if let Some(text) = topic.get("Text").and_then(|v| v.as_str()) {
                                 if !text.is_empty() {
-                                    results.push(format!("• {}", text));
+                                    let first_url = topic
+                                        .get("FirstURL")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("");
+                                    let trust_tag = self.format_trust_tag(first_url);
+                                    results.push(format!("• {}{}", text, trust_tag));
                                 }
                             }
                         }
@@ -112,7 +151,6 @@ impl Tool for WebSearchTool {
                     }
                 }
             }
-            _ => {}
         }
 
         // 2. Fallback: DuckDuckGo HTML Lite extraction

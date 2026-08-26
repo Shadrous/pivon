@@ -1245,8 +1245,10 @@ name = "piertanova-memory"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "byteorder",
  "dirs 5.0.1",
+ "regex",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1255,6 +1257,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "urlencoding",
  "walkdir",
 ]
 

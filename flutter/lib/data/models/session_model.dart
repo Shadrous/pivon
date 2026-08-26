@@ -1,0 +1,150 @@
+/// SQLite persisted session representation.
+class SessionRecord {
+  final String id;
+  final String? parentSessionId;
+  final String title;
+  final bool isSummarizing;
+  final int createdAt;
+  final int updatedAt;
+
+  const SessionRecord({
+    required this.id,
+    this.parentSessionId,
+    required this.title,
+    this.isSummarizing = false,
+    required this.createdAt,
+    required this.updatedAt,
+  });
+
+  factory SessionRecord.fromJson(Map<String, dynamic> json) {
+    return SessionRecord(
+      id: json['id'] as String,
+      parentSessionId: json['parent_session_id'] as String?,
+      title: json['title'] as String,
+      isSummarizing: json['is_summarizing'] == 1 || json['is_summarizing'] == true,
+      createdAt: json['created_at'] as int? ?? 0,
+      updatedAt: json['updated_at'] as int? ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'parent_session_id': parentSessionId,
+        'title': title,
+        'is_summarizing': isSummarizing ? 1 : 0,
+        'created_at': createdAt,
+        'updated_at': updatedAt,
+      };
+}
+
+/// Node in the branching session graph.
+class SessionTreeNode {
+  final String id;
+  final String title;
+  final int messageCount;
+  final List<SessionTreeNode> children;
+
+  const SessionTreeNode({
+    required this.id,
+    required this.title,
+    required this.messageCount,
+    this.children = const [],
+  });
+
+  factory SessionTreeNode.fromJson(Map<String, dynamic> json) {
+    return SessionTreeNode(
+      id: json['id'] as String,
+      title: json['title'] as String,
+      messageCount: json['message_count'] as int? ?? 0,
+      children: (json['children'] as List<dynamic>?)
+              ?.map((c) => SessionTreeNode.fromJson(c as Map<String, dynamic>))
+              .toList() ??
+          const [],
+    );
+  }
+}
+
+/// Message in a session.
+class MessageRecord {
+  final String id;
+  final String sessionId;
+  final String? parentMessageId;
+  final String role;
+  final String? content;
+  final String? name;
+  final String? toolCallId;
+  final String? toolCallsJson;
+  final int tokenCount;
+  final int createdAt;
+
+  const MessageRecord({
+    required this.id,
+    required this.sessionId,
+    this.parentMessageId,
+    required this.role,
+    this.content,
+    this.name,
+    this.toolCallId,
+    this.toolCallsJson,
+    required this.tokenCount,
+    required this.createdAt,
+  });
+
+  factory MessageRecord.fromJson(Map<String, dynamic> json) {
+    return MessageRecord(
+      id: json['id'] as String,
+      sessionId: json['session_id'] as String,
+      parentMessageId: json['parent_message_id'] as String?,
+      role: json['role'] as String,
+      content: json['content'] as String?,
+      name: json['name'] as String?,
+      toolCallId: json['tool_call_id'] as String?,
+      toolCallsJson: json['tool_calls_json'] as String?,
+      tokenCount: json['token_count'] as int? ?? 0,
+      createdAt: json['created_at'] as int? ?? 0,
+    );
+  }
+}
+
+/// Real-time Context Budget and Memory stats.
+class ContextStats {
+  final String sessionId;
+  final String sessionTitle;
+  final bool isSummarizing;
+  final int totalContext;
+  final int generationReserve;
+  final int totalBranchMessages;
+  final int assembledTokens;
+  final int injectedMemoryChunks;
+  final int summaryCount;
+
+  const ContextStats({
+    required this.sessionId,
+    required this.sessionTitle,
+    required this.isSummarizing,
+    required this.totalContext,
+    required this.generationReserve,
+    required this.totalBranchMessages,
+    required this.assembledTokens,
+    required this.injectedMemoryChunks,
+    required this.summaryCount,
+  });
+
+  factory ContextStats.fromJson(Map<String, dynamic> json) {
+    return ContextStats(
+      sessionId: json['session_id'] as String? ?? '',
+      sessionTitle: json['session_title'] as String? ?? 'Untitled Session',
+      isSummarizing: json['is_summarizing'] as bool? ?? false,
+      totalContext: json['total_context'] as int? ?? 16384,
+      generationReserve: json['generation_reserve'] as int? ?? 4096,
+      totalBranchMessages: json['total_branch_messages'] as int? ?? 0,
+      assembledTokens: json['assembled_tokens'] as int? ?? 0,
+      injectedMemoryChunks: json['injected_memory_chunks'] as int? ?? 0,
+      summaryCount: json['summary_count'] as int? ?? 0,
+    );
+  }
+
+  /// Ratio of used context window (0.0 to 1.0)
+  double get utilizationRatio =>
+      totalContext > 0 ? (assembledTokens / totalContext).clamp(0.0, 1.0) : 0.0;
+}

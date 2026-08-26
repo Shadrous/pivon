@@ -1,4 +1,5 @@
 pub mod code_analysis;
+pub mod deep_search;
 pub mod file_ops;
 pub mod rag;
 pub mod schedule;
@@ -6,11 +7,13 @@ pub mod search;
 pub mod shell;
 pub mod skills;
 pub mod time;
+pub mod trust_tool;
 pub mod web_search;
 
 use async_trait::async_trait;
 use std::sync::Arc;
 
+pub use deep_search::DeepSearchTool;
 pub use file_ops::{FileReadTool, FileWriteTool};
 pub use rag::{default_rag_pipeline, IndexFolderTool, RagSearchTool};
 pub use schedule::{CancelScheduledTaskTool, ListScheduledTasksTool, ScheduleTaskTool};
@@ -18,6 +21,7 @@ pub use search::RipgrepTool;
 pub use shell::ShellExecTool;
 pub use skills::{SkillFinderTool, SkillInstallTool, SkillsReaderTool};
 pub use time::GetCurrentTimeTool;
+pub use trust_tool::RateSourceTrustTool;
 pub use web_search::WebSearchTool;
 
 /// Unified Tool Trait for all native and MCP tools.
@@ -46,6 +50,8 @@ pub fn default_native_tools() -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(GetCurrentTimeTool),
         Arc::new(WebSearchTool::default()),
+        Arc::new(DeepSearchTool::default()),
+        Arc::new(RateSourceTrustTool::default()),
         Arc::new(FileReadTool),
         Arc::new(FileWriteTool),
         Arc::new(ShellExecTool::default()),

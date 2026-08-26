@@ -50,8 +50,9 @@ If vendored dependencies or models are missing:
   *Verification:* 100% passing tests across all 6 crates in `rust` workspace and full Flutter test suite.
 - **✅ M6: Daemon & Resource Monitor** — Background watchdog daemon (`PiertanovaDaemon`), centralized `ProcessRegistry` singleton in `piertanova-core` with RAII `GenerationGuard` protection, NVML GPU VRAM polling with per-process subtraction & 3-poll debounce (`ResourceMonitor`), sub-10ms hard process termination (`SleepWakeController`) freeing 100% of GPU VRAM (0 MB active) for gaming/heavy tasks, <1s fast wake on prompt dispatch, Windows autostart registry service (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Piertanova` with `--minimized`), in-memory circular `AppJournal` telemetry with anomaly disk logging (`data/logs/daemon.log`), and Flutter GUI integration (Daemon & Sleep Settings Tab, live GPU VRAM segmented allocation meter, title bar sleep toggle badge, and `--minimized` boot support).  
   *Benchmarks on RTX 3060:* Sub-10ms hard unload (<6ms measured teardown, 0 MB GPU VRAM active), <350ms wake startup, 0% CPU idle footprint, 100% passing tests across all 6 crates and Flutter suite.
-- **⏳ M7: Search & Trust Graph [UP NEXT]** — Atomic query decomposition, parallel fan-out, source trust scoring (1–10).
-- **⏳ M8: Polish & Packaging** — Settings panel, data export, Windows background service installer, MSIX packaging.
+- **✅ M7: Search & Trust Graph** — Atomic query decomposition (<2ms heuristic/NLP clause and entity splitter), multi-provider asynchronous parallel fan-out via `tokio::task::JoinSet` (DuckDuckGo Instant Answer API, DuckDuckGo HTML Lite scraper, Wikipedia summary API, configurable SearXNG), Bayesian source trust scoring (1–10 scale) seeded with ~100 curated authoritative domains and persisted in SQLite `source_trust`, trust-weighted composite ranking ($\alpha \cdot \text{Trust} + (1-\alpha) \cdot \text{Relevance}$), citation synthesis with domain confidence badges, native `deep_search` & `rate_source_trust` tools, enriched `web_search` trust tags, persistent CLI commands (`/trust`, `/deepsearch`), and Flutter GUI Search & Trust Graph management sub-panel with inline color-coded badges. Strict modular layout with all files <300 LOC.  
+  *Verification:* 100% passing tests across all 6 crates in `rust` workspace and full Flutter test suite.
+- **⏳ M8: Polish & Packaging [UP NEXT]** — Settings panel, data export, Windows background service installer, MSIX packaging.
 
 ### Technical Code Contracts
 
@@ -193,6 +194,27 @@ impl TaskScheduler {
 pub fn set_autostart_registry(enabled: bool, start_minimized: bool) -> anyhow::Result<()>;
 pub fn is_autostart_enabled() -> bool;
 
+// 11. Search & Trust Graph Contracts (rust/crates/memory/)
+pub struct SearchGraphPipeline {
+    fanout: Arc<FanoutEngine>,
+    trust_store: TrustStore,
+}
+impl SearchGraphPipeline {
+    pub fn new(trust_store: TrustStore) -> Self;
+    pub fn open_default() -> anyhow::Result<Self>;
+    pub async fn execute(&self, query: &str, max_subqueries: usize, trust_weight: f64) -> anyhow::Result<SearchGraphResult>;
+}
+
+pub struct TrustStore { ... }
+impl TrustStore {
+    pub fn open(db_path: impl AsRef<Path>) -> anyhow::Result<Self>;
+    pub fn open_default() -> anyhow::Result<Self>;
+    pub fn get_domain_trust(&self, raw_domain: &str) -> anyhow::Result<TrustRecord>;
+    pub fn record_rating(&self, raw_domain: &str, new_rating: f64) -> anyhow::Result<TrustRecord>;
+    pub fn set_domain_trust(&self, raw_domain: &str, score: f64, count: Option<i64>) -> anyhow::Result<TrustRecord>;
+    pub fn list_domains(&self, limit: usize, offset: usize, search: Option<&str>) -> anyhow::Result<Vec<TrustRecord>>;
+    pub fn delete_domain(&self, raw_domain: &str) -> anyhow::Result<bool>;
+}
 ```
 
 ---

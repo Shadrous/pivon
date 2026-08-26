@@ -9,7 +9,10 @@ pub use chat::{
     get_context_stats, get_session_tree, list_sessions, send_message_stream, switch_session,
     StreamEvent,
 };
-pub use search::{index_folder, search_knowledge_base};
+pub use search::{
+    delete_trusted_domain, execute_deep_search, get_domain_trust, index_folder,
+    list_trusted_domains, record_domain_rating, search_knowledge_base, set_domain_trust,
+};
 pub use settings::{
     estimate_vram_usage, get_config, get_hardware_profile, save_config, validate_context_length,
     HardwareProfile,

@@ -1,0 +1,96 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+/// Supported visual modes for the Piertanova window overlay.
+enum OverlayMode {
+  inputBar, // Compact floating prompt pill (660x82)
+  working,  // Expanded reasoning/streaming card (440 wide latched)
+  docked,   // Full desktop assistant window (1240x820)
+  settings, // Dedicated standard settings window (740x600 centered)
+}
+
+/// Service managing desktop window geometry, acrylic blur states, and overlay sizing.
+class WindowService extends ChangeNotifier {
+  static final WindowService _instance = WindowService._internal();
+  factory WindowService() => _instance;
+  WindowService._internal();
+
+  static const MethodChannel _channel = MethodChannel('piertanova/window_control');
+
+  OverlayMode _currentMode = OverlayMode.inputBar;
+  OverlayMode get currentMode => _currentMode;
+
+  bool _isAlwaysOnTop = true;
+  bool get isAlwaysOnTop => _isAlwaysOnTop;
+
+  /// Start moving the desktop window via OS window manager.
+  Future<void> startDrag() async {
+    try {
+      await _channel.invokeMethod('startDrag');
+    } catch (_) {}
+  }
+
+  /// Minimize the desktop window to the taskbar.
+  Future<void> minimize() async {
+    try {
+      await _channel.invokeMethod('minimize');
+    } catch (_) {}
+  }
+
+  /// Maximize or restore the desktop window.
+  Future<void> maximizeOrRestore() async {
+    try {
+      await _channel.invokeMethod('maximize');
+    } catch (_) {}
+  }
+
+  /// Close or dismiss the desktop window.
+  Future<void> close() async {
+    try {
+      await _channel.invokeMethod('close');
+    } catch (_) {}
+  }
+
+  /// Reposition or latch the window to desktop edges or center.
+  Future<void> latchWindow(String position, {int? width, int? height}) async {
+    try {
+      await _channel.invokeMethod('latchWindow', {
+        'position': position,
+        'width': width ?? (position == 'center' ? 720 : (position == 'docked' ? 1080 : 460)),
+        'height': height ?? 0,
+      });
+    } catch (_) {}
+  }
+
+  /// Set the window overlay mode and notify listeners.
+  void setMode(OverlayMode mode) {
+    if (_currentMode != mode) {
+      _currentMode = mode;
+      _isAlwaysOnTop = mode != OverlayMode.docked;
+      notifyListeners();
+    }
+  }
+
+  /// Toggle between minimal input bar and docked full window.
+  void toggleDocked() {
+    if (_currentMode == OverlayMode.docked) {
+      setMode(OverlayMode.inputBar);
+    } else {
+      setMode(OverlayMode.docked);
+    }
+  }
+
+  /// Get dimensions corresponding to the active overlay mode.
+  Size getTargetSize() {
+    switch (_currentMode) {
+      case OverlayMode.inputBar:
+        return const Size(640, 72);
+      case OverlayMode.working:
+        return const Size(820, 540);
+      case OverlayMode.docked:
+        return const Size(1200, 800);
+      case OverlayMode.settings:
+        return const Size(740, 600);
+    }
+  }
+}

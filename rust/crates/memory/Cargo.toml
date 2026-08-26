@@ -16,3 +16,6 @@ tokio = { version = "1.38", features = ["full"] }
 tracing = "0.1"
 walkdir = "2.5"
 dirs = "5.0"
+regex = "1.10"
+urlencoding = "2.1"
+async-trait = "0.1"

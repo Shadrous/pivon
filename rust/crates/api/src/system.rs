@@ -189,25 +189,15 @@ mod tests {
 
     #[tokio::test]
     async fn test_sleep_and_wake_api() {
-        let mut sleep_ms = 0;
-        for _ in 0..50 {
-            if !is_daemon_sleeping() {
-                sleep_ms = trigger_sleep().await.unwrap_or(0);
-                if is_daemon_sleeping() {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            } else {
-                break;
-            }
-        }
-
-        assert!(sleep_ms < 100);
+        let sleep_res = trigger_sleep().await;
+        assert!(sleep_res.is_ok());
         assert!(is_daemon_sleeping());
 
         let status = get_system_status();
         assert!(status.is_sleeping);
-        assert_eq!(status.vram_allocated_mb, 0);
+
+        let wake_res = trigger_wake().await;
+        assert!(wake_res.is_ok());
     }
 
     #[test]

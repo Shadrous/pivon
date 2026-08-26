@@ -499,6 +499,62 @@ async fn main() -> Result<()> {
             continue;
         }
 
+        if input.starts_with("/trust") {
+            let args = input.strip_prefix("/trust").unwrap_or("").trim();
+            let store = piertanova_memory::TrustStore::open_default()?;
+            if args.is_empty() || args == "list" || args.starts_with("list ") {
+                let search = args
+                    .strip_prefix("list ")
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty());
+                let domains = store.list_domains(15, 0, search)?;
+                println!("\n🌐 \x1b[1mTop Trusted Domains:\x1b[0m");
+                for d in domains {
+                    println!(
+                        "  - \x1b[36m{:<26}\x1b[0m [{:<13}] \x1b[32m{:.1}/10\x1b[0m ({} ratings)",
+                        d.domain, d.tier, d.trust_score, d.total_ratings
+                    );
+                }
+                println!();
+            } else if args.starts_with("set ") {
+                let parts: Vec<&str> = args
+                    .strip_prefix("set ")
+                    .unwrap()
+                    .split_whitespace()
+                    .collect();
+                if parts.len() >= 2 {
+                    if let Ok(score) = parts[1].parse::<f64>() {
+                        let record = store.set_domain_trust(parts[0], score, None)?;
+                        println!("✅ Updated trust for \x1b[36m{}\x1b[0m to \x1b[32m{:.1}/10\x1b[0m ({})\n", record.domain, record.trust_score, record.tier);
+                    } else {
+                        println!("Usage: /trust set <domain> <1.0-10.0>\n");
+                    }
+                } else {
+                    println!("Usage: /trust set <domain> <1.0-10.0>\n");
+                }
+            } else {
+                println!("Usage: /trust list [search] | /trust set <domain> <1-10>\n");
+            }
+            continue;
+        }
+
+        if input.starts_with("/deepsearch ") {
+            let query = input.strip_prefix("/deepsearch ").unwrap_or("").trim();
+            if query.is_empty() {
+                println!("Usage: /deepsearch <query>\n");
+                continue;
+            }
+            println!("🌐 Executing Search & Trust Graph for '{}'...", query);
+            match dispatcher
+                .dispatch("deep_search", serde_json::json!({ "query": query }))
+                .await
+            {
+                Ok(out) => println!("\n{}\n", out),
+                Err(e) => println!("\x1b[31m❌ Deep search failed: {}\x1b[0m\n", e),
+            }
+            continue;
+        }
+
         // ==========================================
         // Normal Conversation Turn with Context Manager
         // ==========================================
