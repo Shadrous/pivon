@@ -262,6 +262,14 @@ cargo run --manifest-path rust/Cargo.toml -p piertanova-core --bin piertanova-cl
 # Run Flutter Frontend (M5+)
 flutter_rust_bridge_codegen generate
 cd flutter && flutter run -d windows
+
+# Background Service & Autostart Management (M8)
+powershell -ExecutionPolicy Bypass -File scripts/install_service.ps1
+powershell -ExecutionPolicy Bypass -File scripts/uninstall_service.ps1
+
+# Production Release & MSIX Packaging (M8)
+powershell -ExecutionPolicy Bypass -File scripts/build_release.ps1 -Version "0.5.0"
+powershell -ExecutionPolicy Bypass -File scripts/package_msix.ps1 -Version "0.5.0"
 ```
 
 ---
