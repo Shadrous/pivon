@@ -60,26 +60,19 @@ class _InputBarViewState extends State<InputBarView> {
     final hasThinking = !widget.config.disableThinking;
     final hasInternet = widget.config.internetEnabled;
 
-    return Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 680),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-        decoration: BoxDecoration(
-          color: AppColors.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: AppColors.border, width: 1.2),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x66000000),
-              blurRadius: 16,
-              offset: Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.border, width: 1.2),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.max,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
           // Top Input Row
           Row(
             children: [
@@ -274,7 +267,6 @@ class _InputBarViewState extends State<InputBarView> {
           ),
         ],
       ),
-    ),
-  );
-}
+    );
+  }
 }

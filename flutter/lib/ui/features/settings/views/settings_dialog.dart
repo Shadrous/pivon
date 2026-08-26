@@ -110,18 +110,16 @@ class _SettingsDialogState extends State<SettingsDialog>
   Widget build(BuildContext context) {
     return Dialog(
       backgroundColor: AppColors.surface,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: const BorderSide(color: AppColors.border, width: 1.2),
       ),
-      child: SizedBox(
-        width: 760,
-        height: 580,
-        child: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            children: [
+      child: Container(
+        width: 720,
+        height: 600,
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          children: [
             // Title & Tab Bar Header
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -239,9 +237,8 @@ class _SettingsDialogState extends State<SettingsDialog>
           ],
         ),
       ),
-    ),
-  );
-}
+    );
+  }
 
   // 1. General Tab
   Widget _buildGeneralTab() {
