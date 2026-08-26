@@ -41,10 +41,10 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 4),
       decoration: BoxDecoration(
-        color: AppColors.surfaceElevated.withOpacity(0.85),
+        color: AppColors.surfaceElevated.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: _isExpanded ? widget.badgeColor.withOpacity(0.5) : AppColors.border,
+          color: _isExpanded ? widget.badgeColor.withValues(alpha: 0.5) : AppColors.border,
           width: 1,
         ),
       ),
@@ -128,7 +128,7 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                       child: Text(
                         widget.thoughtStream!,
                         style: AppTypography.mono.copyWith(
-                          color: AppColors.textSecondary.withOpacity(0.85),
+                          color: AppColors.textSecondary.withValues(alpha: 0.85),
                           fontSize: 11.5,
                         ),
                       ),

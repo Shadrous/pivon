@@ -10,6 +10,8 @@ class WindowTitleBar extends StatelessWidget {
   final ValueChanged<OverlayMode> onModeChanged;
   final VoidCallback onOpenSettings;
   final VoidCallback? onClose;
+  final bool isSleeping;
+  final VoidCallback? onToggleSleep;
 
   const WindowTitleBar({
     super.key,
@@ -17,6 +19,8 @@ class WindowTitleBar extends StatelessWidget {
     required this.onModeChanged,
     required this.onOpenSettings,
     this.onClose,
+    this.isSleeping = false,
+    this.onToggleSleep,
   });
 
   @override
@@ -123,6 +127,22 @@ class WindowTitleBar extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (onToggleSleep != null) ...[
+                    IconButton(
+                      icon: Icon(
+                        isSleeping ? Icons.bedtime_outlined : Icons.bolt,
+                        size: 14,
+                        color: isSleeping ? AppColors.warning : AppColors.success,
+                      ),
+                      tooltip: isSleeping
+                          ? 'Engine is Sleeping (0 MB VRAM) - Click to Wake'
+                          : 'Engine is Active (<3.5 GB VRAM) - Click to Sleep (<10ms)',
+                      onPressed: onToggleSleep,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    ),
+                    const SizedBox(width: 2),
+                  ],
                   IconButton(
                     icon: const Icon(Icons.settings_outlined, size: 14),
                     tooltip: 'Settings',

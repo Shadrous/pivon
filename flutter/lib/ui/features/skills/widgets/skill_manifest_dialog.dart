@@ -23,7 +23,7 @@ class SkillManifestDialog extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(
-          color: isHighRisk ? AppColors.danger.withOpacity(0.6) : AppColors.border,
+          color: isHighRisk ? AppColors.danger.withValues(alpha: 0.6) : AppColors.border,
           width: 1.2,
         ),
       ),
@@ -56,8 +56,8 @@ class SkillManifestDialog extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: isHighRisk
-                        ? AppColors.danger.withOpacity(0.15)
-                        : (skill.verified ? AppColors.success.withOpacity(0.15) : AppColors.warning.withOpacity(0.15)),
+                        ? AppColors.danger.withValues(alpha: 0.15)
+                        : (skill.verified ? AppColors.success.withValues(alpha: 0.15) : AppColors.warning.withValues(alpha: 0.15)),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
@@ -99,10 +99,10 @@ class SkillManifestDialog extends StatelessWidget {
                 return Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: isMutating ? AppColors.danger.withOpacity(0.1) : AppColors.surfaceElevated,
+                    color: isMutating ? AppColors.danger.withValues(alpha: 0.1) : AppColors.surfaceElevated,
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
-                      color: isMutating ? AppColors.danger.withOpacity(0.4) : AppColors.border,
+                      color: isMutating ? AppColors.danger.withValues(alpha: 0.4) : AppColors.border,
                     ),
                   ),
                   child: Row(
@@ -134,7 +134,7 @@ class SkillManifestDialog extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: AppColors.primaryGlow,
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.primary.withOpacity(0.3)),
+                      border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
                     ),
                     child: Text(perm, style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
                   );

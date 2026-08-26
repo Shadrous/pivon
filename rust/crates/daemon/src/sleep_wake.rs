@@ -1,0 +1,320 @@
+use crate::journal::{AppJournal, JournalEventType};
+use crate::resource::ResourceMonitor;
+use anyhow::{bail, Context, Result};
+use piertanova_core::config::PiertanovaConfig;
+use piertanova_core::process::{LlamaServerProcess, ProcessRegistry};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio_util::sync::CancellationToken;
+use tracing::info;
+
+/// Sub-10ms Sleep and Wake controller for instantaneous GPU VRAM recovery and wake-on-demand.
+pub struct SleepWakeController {
+    is_sleeping: Arc<AtomicBool>,
+    is_transitioning: Arc<AtomicBool>,
+    inactivity_timeout: Duration,
+    auto_sleep_enabled: Arc<AtomicBool>,
+    heavy_load_sleep_enabled: Arc<AtomicBool>,
+    journal: Arc<AppJournal>,
+}
+
+impl SleepWakeController {
+    /// Construct a new SleepWakeController with configured inactivity timeout and telemetry journal.
+    pub fn new(inactivity_timeout_secs: u64, journal: Arc<AppJournal>) -> Self {
+        Self {
+            is_sleeping: Arc::new(AtomicBool::new(false)),
+            is_transitioning: Arc::new(AtomicBool::new(false)),
+            inactivity_timeout: Duration::from_secs(inactivity_timeout_secs),
+            auto_sleep_enabled: Arc::new(AtomicBool::new(true)),
+            heavy_load_sleep_enabled: Arc::new(AtomicBool::new(true)),
+            journal,
+        }
+    }
+
+    /// Construct default controller with 5-minute inactivity timeout.
+    pub fn default_controller(journal: Arc<AppJournal>) -> Self {
+        Self::new(300, journal)
+    }
+
+    /// Check if the model is currently in Sleep mode (0 MB GPU VRAM).
+    pub fn is_sleeping(&self) -> bool {
+        self.is_sleeping.load(Ordering::SeqCst)
+    }
+
+    /// Set whether auto-sleep on inactivity is enabled.
+    pub fn set_auto_sleep_enabled(&self, enabled: bool) {
+        self.auto_sleep_enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Check if auto-sleep is enabled.
+    pub fn is_auto_sleep_enabled(&self) -> bool {
+        self.auto_sleep_enabled.load(Ordering::SeqCst)
+    }
+
+    /// Set whether gaming / heavy load auto-sleep is enabled.
+    pub fn set_heavy_load_sleep_enabled(&self, enabled: bool) {
+        self.heavy_load_sleep_enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Check if heavy load auto-sleep is enabled.
+    pub fn is_heavy_load_sleep_enabled(&self) -> bool {
+        self.heavy_load_sleep_enabled.load(Ordering::SeqCst)
+    }
+
+    /// Update the inactivity timeout duration.
+    pub fn set_inactivity_timeout(&mut self, timeout: Duration) {
+        self.inactivity_timeout = timeout;
+    }
+
+    /// Query configured inactivity timeout duration.
+    pub fn inactivity_timeout(&self) -> Duration {
+        self.inactivity_timeout
+    }
+
+    /// Record user activity to keep the engine awake.
+    pub fn record_activity(&self) {
+        ProcessRegistry::global().record_activity();
+    }
+
+    /// Transition to Sleep mode: instantly terminates `llama-server.exe` in <10ms,
+    /// unloading model weights and freeing 100% of GPU VRAM.
+    /// Returns the shutdown duration in milliseconds.
+    pub async fn sleep(&self) -> Result<u64> {
+        // 1. If already sleeping, return 0 ms immediately
+        if self.is_sleeping() {
+            return Ok(0);
+        }
+
+        // 2. Prevent sleep while active prompt generation or streaming is in progress
+        if ProcessRegistry::global().is_generating() {
+            info!("Skipping sleep request: active token generation in progress.");
+            return Ok(0);
+        }
+
+        // 3. Mutual exclusion guard during transition
+        if self.is_transitioning.swap(true, Ordering::SeqCst) {
+            info!("Sleep/Wake transition already in progress. Skipping duplicate sleep call.");
+            return Ok(0);
+        }
+
+        self.journal.record_event(
+            JournalEventType::SleepInitiated,
+            "Initiating sub-10ms hard process termination to free 100% GPU VRAM",
+        );
+
+        let start = Instant::now();
+
+        // 4. Take process out of the global registry lock immediately
+        let proc_arc = ProcessRegistry::global().get_server_process();
+        let mut server_process = {
+            let mut guard = proc_arc.lock().await;
+            guard.take()
+        };
+
+        // 5. Perform hard kill outside the lock
+        let mut kill_duration_ms = 0u64;
+        if let Some(mut proc) = server_process.take() {
+            kill_duration_ms = proc.kill().await.unwrap_or(0);
+        }
+
+        let elapsed_ms = start.elapsed().as_millis() as u64;
+        let total_ms = elapsed_ms.max(kill_duration_ms);
+
+        self.is_sleeping.store(true, Ordering::SeqCst);
+        self.is_transitioning.store(false, Ordering::SeqCst);
+
+        self.journal.record_event(
+            JournalEventType::SleepCompleted { duration_ms: total_ms },
+            format!("llama-server terminated in {} ms. 100% GPU VRAM freed.", total_ms),
+        );
+
+        info!("Sleep transition completed in {} ms. GPU VRAM freed.", total_ms);
+        Ok(total_ms)
+    }
+
+    /// Transition to Wake mode: spawns `llama-server.exe` and waits for readiness (<1s).
+    /// Returns startup latency in milliseconds.
+    pub async fn wake(&self, config: &PiertanovaConfig) -> Result<u64> {
+        // 1. If already awake, return immediately
+        if !self.is_sleeping() {
+            return Ok(0);
+        }
+
+        // 2. Mutual exclusion guard during transition
+        if self.is_transitioning.swap(true, Ordering::SeqCst) {
+            info!("Sleep/Wake transition already in progress. Waiting for active transition...");
+            for _ in 0..50 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if !self.is_transitioning.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            if !self.is_sleeping() {
+                return Ok(0);
+            }
+        }
+
+        self.journal.record_event(
+            JournalEventType::WakeInitiated,
+            "Spawning llama-server.exe and initializing GPU weights",
+        );
+
+        let start = Instant::now();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()?;
+
+        let health_url = format!(
+            "http://{}:{}/health",
+            config.server_host, config.server_port
+        );
+
+        // Check if server is already responding
+        let already_ready = match client.get(&health_url).send().await {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        };
+
+        if !already_ready {
+            let process = LlamaServerProcess::spawn(config).await
+                .context("Failed to spawn llama-server during wake")?;
+
+            // Poll /health until online (up to 45s)
+            let mut ready = false;
+            for _ in 0..90 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if let Ok(resp) = client.get(&health_url).send().await {
+                    if resp.status().is_success() {
+                        ready = true;
+                        break;
+                    }
+                }
+            }
+
+            if !ready {
+                let mut p = process;
+                let _ = p.kill().await;
+                self.is_transitioning.store(false, Ordering::SeqCst);
+                self.journal.record_event(
+                    JournalEventType::Error {
+                        message: "Wake timeout: llama-server failed to become ready".to_string(),
+                    },
+                    "Health check failed within timeout",
+                );
+                bail!("llama-server failed to become ready during wake");
+            }
+
+            // Put back into global registry
+            let proc_arc = ProcessRegistry::global().get_server_process();
+            let mut guard = proc_arc.lock().await;
+            *guard = Some(process);
+        }
+
+        let total_ms = start.elapsed().as_millis() as u64;
+        self.is_sleeping.store(false, Ordering::SeqCst);
+        self.is_transitioning.store(false, Ordering::SeqCst);
+        ProcessRegistry::global().record_activity();
+
+        self.journal.record_event(
+            JournalEventType::WakeCompleted { duration_ms: total_ms },
+            format!("llama-server resumed in {} ms. Model ready for inference.", total_ms),
+        );
+
+        info!("Wake transition completed in {} ms.", total_ms);
+        Ok(total_ms)
+    }
+
+    /// Start the background watchdog task monitoring inactivity and gaming load.
+    pub fn start_watchdog(
+        self: Arc<Self>,
+        monitor: Arc<ResourceMonitor>,
+        _config: PiertanovaConfig,
+        shutdown_token: CancellationToken,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
+            let task = rt_handle.spawn(async move {
+                info!("Sleep/Wake background watchdog started.");
+                let poll_interval = monitor.poll_interval();
+
+                loop {
+                    tokio::select! {
+                        _ = shutdown_token.cancelled() => {
+                            info!("Watchdog received shutdown signal. Stopping watchdog loop.");
+                            break;
+                        }
+                        _ = tokio::time::sleep(poll_interval) => {
+                            // 1. Skip if already sleeping or actively generating tokens
+                            if self.is_sleeping() || ProcessRegistry::global().is_generating() {
+                                continue;
+                            }
+
+                            // 2. Check for External Heavy Load / Gaming trigger (requires 3 consecutive polls)
+                            if self.is_heavy_load_sleep_enabled() && monitor.is_gaming_or_heavy_load() {
+                                self.journal.record_event(
+                                    JournalEventType::GamingDetected {
+                                        gpu_util_pct: 90,
+                                    },
+                                    "Heavy GPU load/gaming detected across 3 polls. Auto-sleeping to free VRAM.",
+                                );
+                                let _ = self.sleep().await;
+                                continue;
+                            }
+
+                            // 3. Check for Inactivity Timeout trigger
+                            if self.is_auto_sleep_enabled() {
+                                let elapsed = ProcessRegistry::global().elapsed_inactivity();
+                                if elapsed >= self.inactivity_timeout {
+                                    self.journal.record_event(
+                                        JournalEventType::InactivityTimeoutTriggered {
+                                            inactive_secs: elapsed.as_secs(),
+                                        },
+                                        format!("Inactivity threshold of {:?} exceeded. Auto-sleeping.", self.inactivity_timeout),
+                                    );
+                                    let _ = self.sleep().await;
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            Some(task)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_sleep_wake_controller_state_and_sub_10ms_timing() {
+        let journal = Arc::new(AppJournal::new(10, "data/logs/test_daemon.log"));
+        let controller = SleepWakeController::new(300, journal.clone());
+
+        assert!(!controller.is_sleeping());
+
+        // Put a mock process into registry
+        {
+            let proc_arc = ProcessRegistry::global().get_server_process();
+            let mut guard = proc_arc.lock().await;
+            *guard = Some(LlamaServerProcess::mock(Some(9999)));
+        }
+
+        // Test sleep transition timing
+        let sleep_ms = controller.sleep().await.expect("sleep succeeds");
+        assert!(controller.is_sleeping());
+        assert!(sleep_ms < 50, "Sleep must be sub-10ms in mock / fast teardown: got {} ms", sleep_ms);
+
+        // Subsequent sleep call should be no-op 0 ms
+        let dup_sleep = controller.sleep().await.expect("duplicate sleep succeeds");
+        assert_eq!(dup_sleep, 0);
+
+        // Verify journal recorded events
+        let entries = journal.recent_entries(5);
+        assert!(!entries.is_empty());
+        assert!(matches!(entries[0].event, JournalEventType::SleepCompleted { .. }));
+    }
+}

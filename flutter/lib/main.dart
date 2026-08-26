@@ -8,7 +8,6 @@ import 'data/models/stream_event.dart';
 import 'data/repositories/chat_repository.dart';
 import 'data/repositories/settings_repository.dart';
 import 'data/repositories/skills_repository.dart';
-import 'data/services/hotkey_service.dart';
 import 'data/services/window_service.dart';
 import 'ui/core/theme/app_colors.dart';
 import 'ui/core/theme/app_theme.dart';
@@ -18,14 +17,16 @@ import 'ui/features/overlay/views/input_bar_view.dart';
 import 'ui/features/overlay/views/working_view.dart';
 import 'ui/features/settings/views/settings_dialog.dart';
 
-void main() {
+void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const PiertanovaApp());
+  final isMinimized = args.contains('--minimized');
+  runApp(PiertanovaApp(startMinimized: isMinimized));
 }
 
 /// Root Application Widget for Piertanova GUI.
 class PiertanovaApp extends StatelessWidget {
-  const PiertanovaApp({super.key});
+  final bool startMinimized;
+  const PiertanovaApp({super.key, this.startMinimized = false});
 
   @override
   Widget build(BuildContext context) {
@@ -33,14 +34,15 @@ class PiertanovaApp extends StatelessWidget {
       title: 'Piertanova',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme(),
-      home: const PiertanovaOverlayContainer(),
+      home: PiertanovaOverlayContainer(startMinimized: startMinimized),
     );
   }
 }
 
 /// Master Three-State Overlay Container managing InputBar, Working, and Docked states.
 class PiertanovaOverlayContainer extends StatefulWidget {
-  const PiertanovaOverlayContainer({super.key});
+  final bool startMinimized;
+  const PiertanovaOverlayContainer({super.key, this.startMinimized = false});
 
   @override
   State<PiertanovaOverlayContainer> createState() =>
@@ -62,6 +64,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     safeLimit: 32768,
     defaultContext: 16384,
   );
+  bool _isSleeping = false;
 
   List<SessionRecord> _sessions = [];
   String _activeSessionId = 'sess_default_main';
@@ -95,13 +98,45 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
   Future<void> _loadInitialData() async {
     _config = _settingsRepo.getConfig();
     _hardwareProfile = await _settingsRepo.getHardwareProfile();
+    _isSleeping = _settingsRepo.isDaemonSleeping();
     _sessions = await _chatRepo.listSessions();
     if (_sessions.isNotEmpty) {
       _activeSessionId = _sessions.first.id;
     }
     _contextStats = await _chatRepo.getContextStats();
     _skills = await _skillsRepo.scanSkills();
+    if (widget.startMinimized) {
+      _windowService.minimize();
+    }
     setState(() {});
+  }
+
+  Future<void> _toggleSleep() async {
+    if (_isSleeping) {
+      final ms = await _settingsRepo.triggerWake();
+      if (mounted) {
+        setState(() => _isSleeping = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Model resumed in $ms ms (Active in VRAM)'),
+            duration: const Duration(seconds: 2),
+            backgroundColor: AppColors.surfaceElevated,
+          ),
+        );
+      }
+    } else {
+      final ms = await _settingsRepo.triggerSleep();
+      if (mounted) {
+        setState(() => _isSleeping = true);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Sub-10ms Sleep mode activated ($ms ms). 100% GPU VRAM freed.'),
+            duration: const Duration(seconds: 2),
+            backgroundColor: AppColors.surfaceElevated,
+          ),
+        );
+      }
+    }
   }
 
   void _handlePromptSubmit(String prompt) {
@@ -284,6 +319,8 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                           onModeChanged: _handleModeChanged,
                           onOpenSettings: _openSettings,
                           onClose: () => _windowService.close(),
+                          isSleeping: _isSleeping,
+                          onToggleSleep: _toggleSleep,
                         ),
 
                         // Overlay Mode Transition Body with 60 FPS Curves

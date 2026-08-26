@@ -5,11 +5,9 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
@@ -161,84 +159,22 @@ pub enum ToolEngineEvent<'a> {
     },
 }
 
-/// Managed llama-server child process.
-pub struct LlamaServerProcess {
-    child: Option<Child>,
-    is_alive: Arc<AtomicBool>,
-}
+pub use crate::process::LlamaServerProcess;
+use crate::process::ProcessRegistry;
 
-impl LlamaServerProcess {
-    /// Launch llama-server.exe as a managed background child process.
-    pub async fn spawn(config: &PiertanovaConfig) -> Result<Self> {
-        let model_full_path = config.resolve_model_path();
+/// RAII Guard ensuring is_generating is safely reset when inference finishes or drops.
+struct GenerationGuard;
 
-        if !model_full_path.exists() {
-            anyhow::bail!("Model file not found at: {}", model_full_path.display());
-        }
-
-        let server_exe = config.resolve_server_path();
-
-        if !server_exe.exists() {
-            anyhow::bail!(
-                "llama-server executable not found at: {}",
-                server_exe.display()
-            );
-        }
-
-        info!(
-            "Spawning llama-server: {} -m {} -ngl {} -c {} --host {} --port {}",
-            server_exe.display(),
-            model_full_path.display(),
-            config.gpu_layers,
-            config.context_length,
-            config.server_host,
-            config.server_port
-        );
-
-        let mut cmd = Command::new(&server_exe);
-        cmd.arg("-m")
-            .arg(&model_full_path)
-            .arg("-ngl")
-            .arg(config.gpu_layers.to_string())
-            .arg("-c")
-            .arg(config.context_length.to_string())
-            .arg("--host")
-            .arg(&config.server_host)
-            .arg("--port")
-            .arg(config.server_port.to_string())
-            .arg("--no-warmup")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let child = cmd
-            .spawn()
-            .with_context(|| format!("Failed to spawn llama-server: {}", server_exe.display()))?;
-
-        let is_alive = Arc::new(AtomicBool::new(true));
-
-        Ok(Self {
-            child: Some(child),
-            is_alive,
-        })
-    }
-
-    /// Kill the server child process to immediately free all GPU VRAM.
-    pub async fn kill(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            info!("Stopping llama-server process to free VRAM...");
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            self.is_alive.store(false, Ordering::SeqCst);
-            info!("llama-server stopped. VRAM freed.");
-        }
+impl GenerationGuard {
+    fn new() -> Self {
+        ProcessRegistry::global().set_generating(true);
+        Self
     }
 }
 
-impl Drop for LlamaServerProcess {
+impl Drop for GenerationGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.start_kill();
-        }
+        ProcessRegistry::global().set_generating(false);
     }
 }
 
@@ -270,7 +206,8 @@ impl InferenceEngine {
             config.server_host, config.server_port
         );
 
-        let mut server_process = None;
+        let global_registry = ProcessRegistry::global();
+        let server_arc = global_registry.get_server_process();
 
         // Check if a server is already running on the configured port
         let already_running = match client.get(&health_url).send().await {
@@ -279,9 +216,13 @@ impl InferenceEngine {
         };
 
         if !already_running {
-            info!("No running llama-server found. Spawning local instance...");
-            let process = LlamaServerProcess::spawn(config).await?;
-            server_process = Some(process);
+            let mut server_guard = server_arc.lock().await;
+            if server_guard.is_none() {
+                info!("No running llama-server found. Spawning local instance...");
+                let process = LlamaServerProcess::spawn(config).await?;
+                *server_guard = Some(process);
+            }
+            drop(server_guard);
 
             // Poll /health until server is ready (up to 45 seconds)
             info!("Waiting for llama-server to initialize model...");
@@ -297,8 +238,9 @@ impl InferenceEngine {
             }
 
             if !ready {
-                if let Some(mut p) = server_process.take() {
-                    p.kill().await;
+                let mut server_guard = server_arc.lock().await;
+                if let Some(mut p) = server_guard.take() {
+                    let _ = p.kill().await;
                 }
                 anyhow::bail!("llama-server failed to become ready within timeout");
             }
@@ -311,7 +253,7 @@ impl InferenceEngine {
         Ok(Self {
             client,
             config: config.clone(),
-            server: Arc::new(Mutex::new(server_process)),
+            server: server_arc,
             model_name: config.model_file.clone(),
             is_loaded: Arc::new(AtomicBool::new(true)),
         })
@@ -334,7 +276,7 @@ impl InferenceEngine {
         tokio::spawn(async move {
             let mut lock = server_arc.lock().await;
             if let Some(mut process) = lock.take() {
-                process.kill().await;
+                let _ = process.kill().await;
             }
         });
     }
@@ -360,6 +302,7 @@ impl InferenceEngine {
 
     /// Send a single-shot chat completion request.
     pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String> {
+        let _guard = GenerationGuard::new();
         let url = format!(
             "http://{}:{}/v1/chat/completions",
             self.config.server_host, self.config.server_port
@@ -406,6 +349,7 @@ impl InferenceEngine {
             content = strip_thought_tags(&content);
         }
 
+        ProcessRegistry::global().record_activity();
         Ok(content)
     }
 
@@ -436,6 +380,7 @@ impl InferenceEngine {
     where
         F: FnMut(StreamChunkEvent) + Send,
     {
+        let _guard = GenerationGuard::new();
         let url = format!(
             "http://{}:{}/v1/chat/completions",
             self.config.server_host, self.config.server_port
@@ -600,6 +545,7 @@ impl InferenceEngine {
         Fut: std::future::Future<Output = bool> + Send,
         E: FnMut(ToolEngineEvent) + Send,
     {
+        let _guard = GenerationGuard::new();
         let url = format!(
             "http://{}:{}/v1/chat/completions",
             self.config.server_host, self.config.server_port

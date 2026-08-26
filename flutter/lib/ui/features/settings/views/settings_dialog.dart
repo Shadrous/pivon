@@ -6,7 +6,7 @@ import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/safe_slider.dart';
 
-/// Layered Settings Dialog with General, Hardware, Advanced, and Experimental tabs.
+/// Layered Settings Dialog with General, Hardware, Daemon & Sleep, Advanced, and Experimental tabs.
 class SettingsDialog extends StatefulWidget {
   final PiertanovaConfig config;
   final HardwareProfile hardwareProfile;
@@ -28,13 +28,18 @@ class _SettingsDialogState extends State<SettingsDialog>
   late TabController _tabController;
   late PiertanovaConfig _draftConfig;
   List<String> _availableModels = [];
+  VramSnapshotModel _vramSnapshot = const VramSnapshotModel();
+  bool _isSleeping = false;
+  String? _lastTransitionStatus;
 
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(length: 5, vsync: this);
     _draftConfig = widget.config;
+    _isSleeping = RustBridgeService().isDaemonSleeping();
     _loadModels();
+    _refreshVramSnapshot();
   }
 
   Future<void> _loadModels() async {
@@ -45,6 +50,36 @@ class _SettingsDialogState extends State<SettingsDialog>
         if (!_availableModels.contains(_draftConfig.modelFile) && _availableModels.isNotEmpty) {
           _draftConfig = _draftConfig.copyWith(modelFile: _availableModels.first);
         }
+      });
+    }
+  }
+
+  Future<void> _refreshVramSnapshot() async {
+    final snap = await RustBridgeService().getVramSnapshot();
+    if (mounted) {
+      setState(() {
+        _vramSnapshot = snap;
+        _isSleeping = RustBridgeService().isDaemonSleeping();
+      });
+    }
+  }
+
+  Future<void> _sleepNow() async {
+    final ms = await RustBridgeService().triggerSleep();
+    await _refreshVramSnapshot();
+    if (mounted) {
+      setState(() {
+        _lastTransitionStatus = 'Model unloaded in $ms ms (100% GPU VRAM freed)';
+      });
+    }
+  }
+
+  Future<void> _wakeNow() async {
+    final ms = await RustBridgeService().triggerWake();
+    await _refreshVramSnapshot();
+    if (mounted) {
+      setState(() {
+        _lastTransitionStatus = 'Model resumed in $ms ms (Ready for inference)';
       });
     }
   }
@@ -64,8 +99,8 @@ class _SettingsDialogState extends State<SettingsDialog>
         side: const BorderSide(color: AppColors.border, width: 1.2),
       ),
       child: Container(
-        width: 680,
-        height: 580,
+        width: 720,
+        height: 600,
         padding: const EdgeInsets.all(20),
         child: Column(
           children: [
@@ -73,7 +108,44 @@ class _SettingsDialogState extends State<SettingsDialog>
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('SETTINGS', style: AppTypography.titleLarge),
+                Row(
+                  children: [
+                    Text('SETTINGS', style: AppTypography.titleLarge),
+                    const SizedBox(width: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: _isSleeping
+                            ? AppColors.warning.withValues(alpha: 0.15)
+                            : AppColors.success.withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _isSleeping ? AppColors.warning : AppColors.success,
+                          width: 1,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            _isSleeping ? Icons.bedtime_outlined : Icons.bolt,
+                            size: 12,
+                            color: _isSleeping ? AppColors.warning : AppColors.success,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            _isSleeping ? 'SLEEP (0 MB VRAM)' : 'ACTIVE (<3.5 GB VRAM)',
+                            style: AppTypography.monoSmall.copyWith(
+                              fontSize: 10,
+                              color: _isSleeping ? AppColors.warning : AppColors.success,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
                 IconButton(
                   icon: const Icon(Icons.close, size: 18),
                   onPressed: () => Navigator.of(context).pop(),
@@ -90,9 +162,11 @@ class _SettingsDialogState extends State<SettingsDialog>
               labelColor: AppColors.primary,
               unselectedLabelColor: AppColors.textMuted,
               labelStyle: AppTypography.caption.copyWith(fontWeight: FontWeight.bold),
+              isScrollable: true,
               tabs: const [
                 Tab(text: 'GENERAL'),
                 Tab(text: 'HARDWARE & MODEL'),
+                Tab(text: 'DAEMON & SLEEP'),
                 Tab(text: 'ADVANCED'),
                 Tab(text: 'EXPERIMENTAL'),
               ],
@@ -106,16 +180,17 @@ class _SettingsDialogState extends State<SettingsDialog>
                 children: [
                   _buildGeneralTab(),
                   _buildHardwareTab(),
+                  _buildDaemonTab(),
                   _buildAdvancedTab(),
                   _buildExperimentalTab(),
                 ],
               ),
             ),
 
-            const Divider(color: AppColors.divider),
-            const SizedBox(height: 10),
-
             // Footer Actions
+            const SizedBox(height: 16),
+            const Divider(color: AppColors.divider),
+            const SizedBox(height: 8),
             Row(
               mainAxisAlignment: MainAxisAlignment.end,
               children: [
@@ -123,17 +198,23 @@ class _SettingsDialogState extends State<SettingsDialog>
                   onPressed: () => Navigator.of(context).pop(),
                   child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 12),
                 ElevatedButton(
                   onPressed: () {
                     widget.onSave(_draftConfig);
+                    RustBridgeService().setAutostart(
+                      enabled: _draftConfig.daemon.autostartOnBoot || _draftConfig.startWithWindows,
+                      startMinimized: _draftConfig.daemon.startMinimized,
+                    );
                     Navigator.of(context).pop();
                   },
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primary,
-                    foregroundColor: Colors.white,
+                    foregroundColor: AppColors.background,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                   ),
-                  child: const Text('Save Changes'),
+                  child: const Text('Save & Apply', style: TextStyle(fontWeight: FontWeight.bold)),
                 ),
               ],
             ),
@@ -150,11 +231,14 @@ class _SettingsDialogState extends State<SettingsDialog>
         SwitchListTile(
           title: const Text('Start with Windows (Minimized)', style: AppTypography.bodyRegular),
           subtitle: const Text('Automatically launch Piertanova in the system tray when Windows starts', style: AppTypography.caption),
-          value: _draftConfig.startWithWindows,
+          value: _draftConfig.daemon.autostartOnBoot || _draftConfig.startWithWindows,
           activeThumbColor: AppColors.primary,
           onChanged: (val) {
             setState(() {
-              _draftConfig = _draftConfig.copyWith(startWithWindows: val);
+              _draftConfig = _draftConfig.copyWith(
+                startWithWindows: val,
+                daemon: _draftConfig.daemon.copyWith(autostartOnBoot: val),
+              );
             });
           },
         ),
@@ -344,7 +428,302 @@ class _SettingsDialogState extends State<SettingsDialog>
     );
   }
 
-  // 3. Advanced Tab
+  // 3. Daemon & Sleep Tab
+  Widget _buildDaemonTab() {
+    final total = _vramSnapshot.totalMb;
+    final modelUsed = _isSleeping ? 0 : _vramSnapshot.llamaServerUsedMb;
+    final externalUsed = _vramSnapshot.externalUsedMb;
+    final free = (total - (modelUsed + externalUsed)).clamp(0, total);
+
+    final modelFraction = total > 0 ? (modelUsed / total).clamp(0.0, 1.0) : 0.0;
+    final externalFraction = total > 0 ? (externalUsed / total).clamp(0.0, 1.0) : 0.0;
+
+    return ListView(
+      children: [
+        // Live VRAM Meter Card
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.background,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'REAL-TIME GPU VRAM ALLOCATION',
+                    style: AppTypography.caption.copyWith(
+                      fontWeight: FontWeight.bold,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.refresh, size: 14),
+                    onPressed: _refreshVramSnapshot,
+                    tooltip: 'Poll GPU Memory',
+                    color: AppColors.textMuted,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+
+              // Visual Segmented Bar
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  height: 16,
+                  child: Row(
+                    children: [
+                      if (modelFraction > 0)
+                        Expanded(
+                          flex: (modelFraction * 1000).toInt(),
+                          child: Container(
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      if (externalFraction > 0)
+                        Expanded(
+                          flex: (externalFraction * 1000).toInt(),
+                          child: Container(
+                            color: AppColors.warning,
+                          ),
+                        ),
+                      Expanded(
+                        flex: (((1.0 - modelFraction - externalFraction).clamp(0.0, 1.0)) * 1000).toInt(),
+                        child: Container(
+                          color: AppColors.surfaceElevated,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // Legend and Metrics
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  _buildVramMetric(
+                    label: 'Model VRAM',
+                    value: '$modelUsed MB',
+                    color: _isSleeping ? AppColors.textMuted : AppColors.primary,
+                  ),
+                  _buildVramMetric(
+                    label: 'Gaming / Apps',
+                    value: '$externalUsed MB',
+                    color: AppColors.warning,
+                  ),
+                  _buildVramMetric(
+                    label: 'Free VRAM',
+                    value: '$free MB',
+                    color: AppColors.success,
+                  ),
+                  _buildVramMetric(
+                    label: 'GPU Load',
+                    value: '${_vramSnapshot.gpuUtilizationPct}%',
+                    color: AppColors.textPrimary,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // Sub-10ms Sleep Mode Control Card
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: AppColors.background,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: _isSleeping ? AppColors.warning.withValues(alpha: 0.5) : AppColors.border,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'SUB-10MS VRAM RECOVERY (SLEEP MODE)',
+                        style: AppTypography.caption.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _isSleeping
+                            ? 'Engine is sleeping. 100% GPU VRAM is free for gaming.'
+                            : 'Engine is loaded in VRAM. Auto-wakes on new prompts.',
+                        style: AppTypography.caption.copyWith(fontSize: 11, color: AppColors.textMuted),
+                      ),
+                    ],
+                  ),
+                  if (_isSleeping)
+                    ElevatedButton.icon(
+                      onPressed: _wakeNow,
+                      icon: const Icon(Icons.bolt, size: 14),
+                      label: const Text('Wake Up (<1s)'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.success,
+                        foregroundColor: AppColors.background,
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      ),
+                    )
+                  else
+                    ElevatedButton.icon(
+                      onPressed: _sleepNow,
+                      icon: const Icon(Icons.bedtime_outlined, size: 14),
+                      label: const Text('Sleep Now (<10ms)'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.surfaceElevated,
+                        foregroundColor: AppColors.warning,
+                        side: const BorderSide(color: AppColors.warning),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      ),
+                    ),
+                ],
+              ),
+              if (_lastTransitionStatus != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _lastTransitionStatus!,
+                  style: AppTypography.monoSmall.copyWith(fontSize: 10, color: AppColors.success),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // Watchdog Auto-Sleep Settings
+        SwitchListTile(
+          title: const Text('Inactivity Auto-Sleep', style: AppTypography.bodyRegular),
+          subtitle: Text(
+            'Automatically free GPU VRAM after ${_draftConfig.daemon.sleepInactivityMinutes} minutes of inactivity',
+            style: AppTypography.caption,
+          ),
+          value: _draftConfig.daemon.autoSleepEnabled,
+          activeThumbColor: AppColors.primary,
+          onChanged: (val) {
+            setState(() {
+              _draftConfig = _draftConfig.copyWith(
+                daemon: _draftConfig.daemon.copyWith(autoSleepEnabled: val),
+              );
+            });
+          },
+        ),
+        if (_draftConfig.daemon.autoSleepEnabled)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('Inactivity Threshold', style: AppTypography.caption),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.background,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      value: _draftConfig.daemon.sleepInactivityMinutes,
+                      dropdownColor: AppColors.surfaceElevated,
+                      style: AppTypography.monoSmall.copyWith(color: AppColors.textPrimary),
+                      items: const [
+                        DropdownMenuItem(value: 1, child: Text('1 minute')),
+                        DropdownMenuItem(value: 3, child: Text('3 minutes')),
+                        DropdownMenuItem(value: 5, child: Text('5 minutes (Default)')),
+                        DropdownMenuItem(value: 10, child: Text('10 minutes')),
+                        DropdownMenuItem(value: 30, child: Text('30 minutes')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) {
+                          setState(() {
+                            _draftConfig = _draftConfig.copyWith(
+                              daemon: _draftConfig.daemon.copyWith(sleepInactivityMinutes: val),
+                            );
+                          });
+                        }
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 10),
+        SwitchListTile(
+          title: const Text('Gaming & Heavy 3D Load Detection', style: AppTypography.bodyRegular),
+          subtitle: const Text(
+            'Automatically unload model when external games allocate >4 GB VRAM or GPU load >85%',
+            style: AppTypography.caption,
+          ),
+          value: _draftConfig.daemon.heavyLoadSleepEnabled,
+          activeThumbColor: AppColors.primary,
+          onChanged: (val) {
+            setState(() {
+              _draftConfig = _draftConfig.copyWith(
+                daemon: _draftConfig.daemon.copyWith(heavyLoadSleepEnabled: val),
+              );
+            });
+          },
+        ),
+        const SizedBox(height: 10),
+        SwitchListTile(
+          title: const Text('Start Minimized to System Tray', style: AppTypography.bodyRegular),
+          subtitle: const Text(
+            'Launch in the background without opening the main window (--minimized)',
+            style: AppTypography.caption,
+          ),
+          value: _draftConfig.daemon.startMinimized,
+          activeThumbColor: AppColors.primary,
+          onChanged: (val) {
+            setState(() {
+              _draftConfig = _draftConfig.copyWith(
+                daemon: _draftConfig.daemon.copyWith(startMinimized: val),
+              );
+            });
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildVramMetric({required String label, required String value, required Color color}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: AppTypography.caption.copyWith(fontSize: 10, color: AppColors.textMuted)),
+        const SizedBox(height: 2),
+        Text(
+          value,
+          style: AppTypography.monoSmall.copyWith(
+            fontWeight: FontWeight.bold,
+            color: color,
+            fontSize: 11,
+          ),
+        ),
+      ],
+    );
+  }
+
+  // 4. Advanced Tab
   Widget _buildAdvancedTab() {
     return ListView(
       children: [
@@ -380,7 +759,7 @@ class _SettingsDialogState extends State<SettingsDialog>
     );
   }
 
-  // 4. Experimental Tab
+  // 5. Experimental Tab
   Widget _buildExperimentalTab() {
     return ListView(
       children: [

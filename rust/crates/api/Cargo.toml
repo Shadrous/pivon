@@ -11,6 +11,7 @@ piertanova-core = { path = "../core" }
 piertanova-memory = { path = "../memory" }
 piertanova-tools = { path = "../tools" }
 piertanova-mcp-client = { path = "../mcp-client" }
+piertanova-daemon = { path = "../daemon" }
 tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 serde = { version = "1.0", features = ["derive"] }

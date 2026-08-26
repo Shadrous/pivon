@@ -92,7 +92,7 @@ class SafeSlider extends StatelessWidget {
             activeTrackColor: isOverSafeLimit ? AppColors.danger : AppColors.primary,
             inactiveTrackColor: AppColors.surfaceHover,
             thumbColor: isOverSafeLimit ? AppColors.danger : AppColors.primary,
-            overlayColor: (isOverSafeLimit ? AppColors.danger : AppColors.primary).withOpacity(0.2),
+            overlayColor: (isOverSafeLimit ? AppColors.danger : AppColors.primary).withValues(alpha: 0.2),
             tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 3),
             activeTickMarkColor: Colors.white,
             inactiveTickMarkColor: AppColors.border,
@@ -136,9 +136,9 @@ class SafeSlider extends StatelessWidget {
           Container(
             padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
-              color: AppColors.danger.withOpacity(0.12),
+              color: AppColors.danger.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.danger.withOpacity(0.5)),
+              border: Border.all(color: AppColors.danger.withValues(alpha: 0.5)),
             ),
             child: Row(
               children: [

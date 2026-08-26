@@ -1,6 +1,7 @@
 pub mod config;
 pub mod context;
 pub mod engine;
+pub mod process;
 pub mod tool_dispatch;
 
 pub use context::{
@@ -11,4 +12,5 @@ pub use engine::{
     ChatMessage, FunctionCall, InferenceEngine, MessageRole, StreamChunkEvent, ToolCall,
     ToolEngineEvent,
 };
+pub use process::{LlamaServerProcess, ProcessRegistry};
 pub use tool_dispatch::ToolDispatcher;

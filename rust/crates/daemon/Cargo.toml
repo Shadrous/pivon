@@ -2,5 +2,23 @@
 name = "piertanova-daemon"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
+piertanova-core = { path = "../core" }
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+anyhow = "1.0"
+tracing = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+reqwest = { version = "0.12", features = ["json"] }
+nvml-wrapper = { version = "0.10", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"
+
+[features]
+default = ["nvml"]
+nvml = ["dep:nvml-wrapper"]

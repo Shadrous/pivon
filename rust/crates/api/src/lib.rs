@@ -15,4 +15,8 @@ pub use settings::{
     HardwareProfile,
 };
 pub use skills::{SkillCatalog, SkillManifest};
-pub use system::{get_system_status, SystemStatus};
+pub use system::{
+    get_daemon_journal_entries, get_system_status, get_vram_snapshot, is_autostart_enabled,
+    is_daemon_sleeping, is_start_minimized_enabled, set_autostart, trigger_sleep, trigger_wake,
+    SystemStatus,
+};

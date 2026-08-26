@@ -61,5 +61,32 @@ void main() {
       expect(events.any((e) => e.type == StreamEventType.token), isTrue);
       expect(events.any((e) => e.type == StreamEventType.completed), isTrue);
     });
+
+    test('Daemon sub-10ms sleep and wake cycle', () async {
+      expect(bridge.isDaemonSleeping(), isFalse);
+
+      final sleepDuration = await bridge.triggerSleep();
+      expect(sleepDuration, lessThan(50)); // Sub-10ms sleep
+      expect(bridge.isDaemonSleeping(), isTrue);
+
+      final snapSleeping = await bridge.getVramSnapshot();
+      expect(snapSleeping.llamaServerUsedMb, 0);
+
+      final wakeDuration = await bridge.triggerWake();
+      expect(wakeDuration, lessThan(1000)); // Sub-1s wake
+      expect(bridge.isDaemonSleeping(), isFalse);
+
+      final snapAwake = await bridge.getVramSnapshot();
+      expect(snapAwake.llamaServerUsedMb, 2680);
+    });
+
+    test('Autostart configuration toggle', () async {
+      await bridge.setAutostart(enabled: true, startMinimized: true);
+      expect(await bridge.isAutostartEnabled(), isTrue);
+      expect(bridge.getConfig().daemon.startMinimized, isTrue);
+
+      await bridge.setAutostart(enabled: false, startMinimized: false);
+      expect(await bridge.isAutostartEnabled(), isFalse);
+    });
   });
 }

@@ -1,2 +1,121 @@
 pub mod journal;
 pub mod resource;
+pub mod sleep_wake;
+pub mod windows;
+
+pub use journal::{AppJournal, JournalEntry, JournalEventType};
+pub use resource::{ResourceMonitor, VramSnapshot};
+pub use sleep_wake::SleepWakeController;
+pub use windows::{is_autostart_enabled, is_start_minimized_enabled, set_autostart_registry};
+
+use piertanova_core::config::PiertanovaConfig;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+use tracing::info;
+
+/// Master Daemon Coordinator managing hardware telemetry, sleep/wake transitions, and background watchdog.
+pub struct PiertanovaDaemon {
+    resource_monitor: Arc<ResourceMonitor>,
+    sleep_wake_controller: Arc<SleepWakeController>,
+    journal: Arc<AppJournal>,
+    shutdown_token: CancellationToken,
+    watchdog_handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl PiertanovaDaemon {
+    /// Construct a new PiertanovaDaemon coordinator instance.
+    pub fn new(poll_interval_ms: u64, inactivity_timeout_secs: u64) -> Self {
+        let journal = Arc::new(AppJournal::default_log());
+        let resource_monitor = Arc::new(ResourceMonitor::new(poll_interval_ms, 4000));
+        let sleep_wake_controller = Arc::new(SleepWakeController::new(inactivity_timeout_secs, journal.clone()));
+        let shutdown_token = CancellationToken::new();
+
+        Self {
+            resource_monitor,
+            sleep_wake_controller,
+            journal,
+            shutdown_token,
+            watchdog_handle: None,
+        }
+    }
+
+    /// Default daemon instance (2000ms poll interval, 300s inactivity timeout).
+    pub fn default_daemon() -> Self {
+        Self::new(2000, 300)
+    }
+
+    /// Access the hardware resource monitor.
+    pub fn resource_monitor(&self) -> Arc<ResourceMonitor> {
+        self.resource_monitor.clone()
+    }
+
+    /// Access the sleep/wake controller.
+    pub fn sleep_wake_controller(&self) -> Arc<SleepWakeController> {
+        self.sleep_wake_controller.clone()
+    }
+
+    /// Access the telemetry journal.
+    pub fn journal(&self) -> Arc<AppJournal> {
+        self.journal.clone()
+    }
+
+    /// Start the background resource monitor and auto-sleep watchdog task.
+    pub fn start(&mut self, config: &PiertanovaConfig) {
+        if self.watchdog_handle.is_some() {
+            info!("Daemon watchdog is already running.");
+            return;
+        }
+
+        self.journal.record_event(
+            JournalEventType::DaemonStarted,
+            "Piertanova daemon watchdog service started.",
+        );
+
+        let handle = self.sleep_wake_controller.clone().start_watchdog(
+            self.resource_monitor.clone(),
+            config.clone(),
+            self.shutdown_token.clone(),
+        );
+
+        self.watchdog_handle = handle;
+        info!("Daemon started successfully.");
+    }
+
+    /// Stop the background watchdog task.
+    pub fn stop(&mut self) {
+        self.shutdown_token.cancel();
+        if let Some(handle) = self.watchdog_handle.take() {
+            handle.abort();
+        }
+        self.journal.record_event(
+            JournalEventType::DaemonStopped,
+            "Piertanova daemon watchdog service stopped.",
+        );
+        info!("Daemon stopped.");
+    }
+}
+
+impl Drop for PiertanovaDaemon {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_daemon_lifecycle() {
+        let mut daemon = PiertanovaDaemon::new(100, 10);
+        let config = PiertanovaConfig::default();
+
+        daemon.start(&config);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+        let snapshot = daemon.resource_monitor().poll_gpu_vram().expect("poll succeeds");
+        assert_eq!(snapshot.total_mb, 6144);
+
+        daemon.stop();
+    }
+}

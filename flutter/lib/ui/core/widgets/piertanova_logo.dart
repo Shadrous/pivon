@@ -91,14 +91,14 @@ class _LogoPainter extends CustomPainter {
     // 1. Ambient Glow when thinking
     if (isThinking) {
       final glowPaint = Paint()
-        ..color = glowColor.withOpacity(0.35)
+        ..color = glowColor.withValues(alpha: 0.35)
         ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.6);
       canvas.drawCircle(center, radius * 0.8, glowPaint);
     }
 
     // 2. Orbital particle track (ellipse orbit)
     final trackPaint = Paint()
-      ..color = isThinking ? glowColor.withOpacity(0.6) : AppColors.border
+      ..color = isThinking ? glowColor.withValues(alpha: 0.6) : AppColors.border
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
 
