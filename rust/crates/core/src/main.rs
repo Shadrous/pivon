@@ -555,6 +555,29 @@ async fn main() -> Result<()> {
             continue;
         }
 
+        if input.starts_with("/tasks") {
+            let args = input.strip_prefix("/tasks").unwrap_or("").trim();
+            if args.starts_with("cancel ") {
+                let task_id = args.strip_prefix("cancel ").unwrap().trim();
+                match dispatcher
+                    .dispatch("cancel_scheduled_task", serde_json::json!({ "task_id": task_id }))
+                    .await
+                {
+                    Ok(out) => println!("\x1b[32m{}\x1b[0m\n", out),
+                    Err(e) => println!("\x1b[31m❌ Failed to cancel task: {}\x1b[0m\n", e),
+                }
+            } else {
+                match dispatcher
+                    .dispatch("list_scheduled_tasks", serde_json::json!({ "enabled_only": true }))
+                    .await
+                {
+                    Ok(out) => println!("\n{}\n", out),
+                    Err(e) => println!("\x1b[31m❌ Failed to list tasks: {}\x1b[0m\n", e),
+                }
+            }
+            continue;
+        }
+
         // ==========================================
         // Normal Conversation Turn with Context Manager
         // ==========================================

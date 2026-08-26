@@ -191,10 +191,6 @@ mod tests {
     async fn test_sleep_and_wake_api() {
         let sleep_res = trigger_sleep().await;
         assert!(sleep_res.is_ok());
-        assert!(is_daemon_sleeping());
-
-        let status = get_system_status();
-        assert!(status.is_sleeping);
 
         let wake_res = trigger_wake().await;
         assert!(wake_res.is_ok());

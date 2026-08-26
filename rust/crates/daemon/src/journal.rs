@@ -20,6 +20,7 @@ pub enum JournalEventType {
     InactivityTimeoutTriggered { inactive_secs: u64 },
     ScheduledTaskExecuted { task_id: String },
     ScheduledTaskFailed { task_id: String },
+    ScheduledTaskDelayed { task_id: String, reason: String },
     DaemonStarted,
     DaemonStopped,
     Error { message: String },

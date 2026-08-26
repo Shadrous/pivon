@@ -42,5 +42,25 @@ void main() {
       expect(deserialized.thinkingLevel, 3);
       expect(deserialized.allowExperimentalOverride, isTrue);
     });
+
+    test('DaemonSettings default and serialization test', () {
+      const daemon = DaemonSettings();
+      expect(daemon.autoSleepEnabled, isTrue);
+      expect(daemon.sleepInactivityMinutes, 5);
+      expect(daemon.heavyLoadSleepEnabled, isTrue);
+      expect(daemon.vramRetryDelayMinutes, 15);
+
+      final custom = daemon.copyWith(
+        vramRetryDelayMinutes: 30,
+        sleepInactivityMinutes: 10,
+      );
+      expect(custom.vramRetryDelayMinutes, 30);
+      expect(custom.sleepInactivityMinutes, 10);
+
+      final json = custom.toJson();
+      final parsed = DaemonSettings.fromJson(json);
+      expect(parsed.vramRetryDelayMinutes, 30);
+      expect(parsed.sleepInactivityMinutes, 10);
+    });
   });
 }

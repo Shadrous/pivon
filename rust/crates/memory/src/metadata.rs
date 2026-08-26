@@ -130,6 +130,12 @@ impl MetadataStore {
         Ok(store)
     }
 
+    /// Open default database at `data/db/piertanova.db`.
+    pub fn open_default() -> Result<Self> {
+        let default_path = std::path::PathBuf::from("data/db/piertanova.db");
+        Self::open(&default_path)
+    }
+
     /// Open an in-memory SQLite database (used for testing).
     pub fn open_in_memory() -> Result<Self> {
         let conn =
@@ -1022,6 +1028,23 @@ impl MetadataStore {
                 params![now as i64, status, id],
             )?;
         }
+
+        Ok(())
+    }
+
+    /// Postpone a task instance to a new next_run_at timestamp without incrementing run_count.
+    pub fn postpone_task(&self, id: &str, next_run_at: u64, reason: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        conn.execute(
+            "UPDATE scheduled_tasks
+             SET last_status = ?1, next_run_at = ?2
+             WHERE id = ?3",
+            params![reason, next_run_at as i64, id],
+        )?;
 
         Ok(())
     }

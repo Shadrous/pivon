@@ -60,7 +60,7 @@ impl ContextManager {
             injected_memory: Mutex::new(InjectedMemory::new()),
             active_session_id: Mutex::new(None),
             active_leaf_id: Mutex::new(None),
-            system_prompt: config.system_prompt.clone(),
+            system_prompt: config.build_grounded_system_prompt(),
         }
     }
 
@@ -443,5 +443,25 @@ mod tests {
             )
             .unwrap();
         assert_eq!(branch.title, "Forked Branch");
+    }
+
+    #[test]
+    fn test_context_manager_system_prompt_is_grounded_with_tools() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let config = PiertanovaConfig::default();
+        let manager = ContextManager::new(store, &config);
+
+        manager.create_session(Some("Grounded Test"), None).unwrap();
+        manager.record_user_message("Check schedule").unwrap();
+
+        let ctx = manager.assemble_context(0).unwrap();
+        let sys_msg = ctx.messages.first().expect("system message exists");
+        let content = sys_msg.content.as_deref().unwrap_or_default();
+
+        assert!(content.contains("<host_environment>"));
+        assert!(content.contains("<tool_calling_guidance>"));
+        assert!(content.contains("schedule_task"));
+        assert!(content.contains("list_scheduled_tasks"));
+        assert!(content.contains("cancel_scheduled_task"));
     }
 }

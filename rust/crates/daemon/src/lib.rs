@@ -38,6 +38,7 @@ impl PiertanovaDaemon {
         let task_scheduler = Arc::new(TaskScheduler::new(
             None,
             Some(sleep_wake_controller.clone()),
+            Some(resource_monitor.clone()),
             Some(journal.clone()),
         ));
         let shutdown_token = CancellationToken::new();

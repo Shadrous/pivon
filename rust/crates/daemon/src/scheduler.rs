@@ -1,9 +1,11 @@
 use anyhow::Result;
 use chrono::Local;
 use piertanova_core::config::PiertanovaConfig;
+use piertanova_core::engine::{ChatMessage, InferenceEngine};
+use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
+use piertanova_tools::default_native_tools;
 use piertanova_tools::schedule::compute_next_run_at;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -11,23 +13,18 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use crate::journal::{AppJournal, JournalEventType};
+use crate::resource::ResourceMonitor;
 use crate::sleep_wake::SleepWakeController;
-
-/// Default SQLite database path for scheduled tasks.
-fn default_db_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("data"))
-        .join("piertanova")
-        .join("db")
-        .join("piertanova.db")
-}
+use crate::windows::show_tray_notification;
 
 /// The background task scheduler coordinating scheduled OS commands and autonomous agent tasks.
 pub struct TaskScheduler {
     store: MetadataStore,
     sleep_controller: Option<Arc<SleepWakeController>>,
+    resource_monitor: Option<Arc<ResourceMonitor>>,
     journal: Option<Arc<AppJournal>>,
     poll_interval: Duration,
+    vram_retry_delay_secs: u64,
     cancel_token: CancellationToken,
 }
 
@@ -35,18 +32,22 @@ impl TaskScheduler {
     pub fn new(
         store: Option<MetadataStore>,
         sleep_controller: Option<Arc<SleepWakeController>>,
+        resource_monitor: Option<Arc<ResourceMonitor>>,
         journal: Option<Arc<AppJournal>>,
     ) -> Self {
         let store = store.unwrap_or_else(|| {
-            let path = default_db_path();
-            MetadataStore::open(&path).unwrap_or_else(|_| MetadataStore::open_in_memory().unwrap())
+            MetadataStore::open_default().unwrap_or_else(|_| MetadataStore::open_in_memory().unwrap())
         });
+        let config = PiertanovaConfig::default();
+        let vram_retry_delay_secs = config.scheduled_task_vram_retry_minutes.max(1) * 60;
 
         Self {
             store,
             sleep_controller,
+            resource_monitor,
             journal,
             poll_interval: Duration::from_secs(3),
+            vram_retry_delay_secs,
             cancel_token: CancellationToken::new(),
         }
     }
@@ -54,6 +55,12 @@ impl TaskScheduler {
     /// Set a custom poll interval.
     pub fn with_poll_interval(mut self, interval: Duration) -> Self {
         self.poll_interval = interval;
+        self
+    }
+
+    /// Set a custom VRAM contention retry delay in seconds.
+    pub fn with_vram_retry_delay_secs(mut self, delay_secs: u64) -> Self {
+        self.vram_retry_delay_secs = delay_secs;
         self
     }
 
@@ -69,10 +76,7 @@ impl TaskScheduler {
 
         if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
             let task = rt_handle.spawn(async move {
-                info!(
-                    "TaskScheduler background loop started (interval: {:?})",
-                    interval
-                );
+                info!("TaskScheduler background loop started (interval: {:?})", interval);
                 let mut ticker = tokio::time::interval(interval);
 
                 loop {
@@ -100,7 +104,7 @@ impl TaskScheduler {
         self.cancel_token.cancel();
     }
 
-    /// Query and execute all due tasks.
+    /// Query and execute all due tasks with VRAM conflict protection.
     pub async fn evaluate_due_tasks(&self) -> Result<usize> {
         let now_ts = Local::now().timestamp() as u64;
         let due_tasks = self.store.get_due_tasks(now_ts)?;
@@ -110,10 +114,53 @@ impl TaskScheduler {
         }
 
         let count = due_tasks.len();
-        info!("TaskScheduler found {} due task(s) to execute", count);
+        info!("TaskScheduler found {} due task(s) to evaluate", count);
 
         for task in due_tasks {
             let task_id = task.id.clone();
+
+            // VRAM Pressure Guard for Agent Prompts:
+            // If the user is gaming or heavily using GPU VRAM, do not wake the model.
+            // Postpone only this instance by vram_retry_delay_secs and show tray notification.
+            if task.task_type == "agent_prompt" {
+                if let Some(ref monitor) = self.resource_monitor {
+                    if monitor.is_gaming_or_heavy_load() {
+                        let delay_mins = self.vram_retry_delay_secs / 60;
+                        let delayed_next_run = now_ts + self.vram_retry_delay_secs;
+                        warn!(
+                            "VRAM pressure/gaming detected. Postponing scheduled agent task [{}] '{}' by {} mins.",
+                            task_id, task.description, delay_mins
+                        );
+
+                        show_tray_notification(
+                            "Piertanova: Scheduled Task Postponed",
+                            &format!(
+                                "Task '{}' was delayed by {}m due to active GPU usage / gaming.",
+                                task.description, delay_mins
+                            ),
+                        );
+
+                        if let Some(ref journal) = self.journal {
+                            journal.record_event(
+                                JournalEventType::ScheduledTaskDelayed {
+                                    task_id: task_id.clone(),
+                                    reason: format!("VRAM pressure/gaming detected; postponed {}m", delay_mins),
+                                },
+                                format!("[{}] {} -> postponed {}m", task_id, task.description, delay_mins),
+                            );
+                        }
+
+                        let _ = self.store.postpone_task(
+                            &task_id,
+                            delayed_next_run,
+                            &format!("delayed: vram pressure (retrying in {}m)", delay_mins),
+                        );
+
+                        continue;
+                    }
+                }
+            }
+
             info!(
                 "Executing scheduled task [{}] '{}' (type: {})",
                 task.id, task.description, task.task_type
@@ -125,27 +172,21 @@ impl TaskScheduler {
                 Err(e) => (format!("failed: {}", e), false),
             };
 
-            // Calculate next run if recurring
+            // Calculate next run if recurring (anchored to original schedule_expr)
             let next_run_at = if task.schedule_type == "once" || task.max_runs == Some(1) {
                 None
             } else {
                 match compute_next_run_at(&task.schedule_type, &task.schedule_expr) {
                     Ok(next_ts) => Some(next_ts),
                     Err(e) => {
-                        warn!(
-                            "Failed to calculate next run for task [{}]: {:?}",
-                            task_id, e
-                        );
+                        warn!("Failed to calculate next run for task [{}]: {:?}", task_id, e);
                         None
                     }
                 }
             };
 
             if let Err(e) = self.store.update_task_run(&task_id, next_run_at, &status) {
-                error!(
-                    "Failed to update task run status in DB for [{}]: {:?}",
-                    task_id, e
-                );
+                error!("Failed to update task run status in DB for [{}]: {:?}", task_id, e);
             }
 
             if let Some(ref journal) = self.journal {
@@ -172,19 +213,16 @@ impl TaskScheduler {
     async fn execute_task(&self, task: &ScheduledTaskRecord) -> Result<String> {
         match task.task_type.as_str() {
             "system_command" => {
-                // Direct OS Command Execution (Zero VRAM, no LLM wake)
                 info!("Executing system_command: '{}'", task.payload);
                 self.execute_system_command(&task.payload).await
             }
             "agent_prompt" => {
-                // Autonomous Agent Task (Wake LLM -> Execute Prompt & Tools -> Sleep)
                 info!("Executing autonomous agent_prompt: '{}'", task.payload);
-                self.execute_agent_prompt(&task.payload, &task.description)
-                    .await
+                self.execute_agent_prompt(&task.payload, &task.description).await
             }
             "reminder" => {
-                // Alert / Notification
-                info!("Triggering reminder: '{}'", task.payload);
+                info!("Triggering reminder alert: '{}'", task.payload);
+                show_tray_notification("Piertanova Reminder", &task.payload);
                 Ok(format!("Reminder alert displayed: {}", task.payload))
             }
             other => {
@@ -193,7 +231,7 @@ impl TaskScheduler {
         }
     }
 
-    /// Execute an OS command directly using host shell without waking the model.
+    /// Execute an OS command directly using host shell without waking the model (0 MB VRAM).
     async fn execute_system_command(&self, command_str: &str) -> Result<String> {
         let trimmed = command_str.trim();
 
@@ -230,45 +268,43 @@ impl TaskScheduler {
         }
     }
 
-    /// Autonomous Agentic Task: Wakes LLM, executes prompt with tools, and returns to sleep.
+    /// Autonomous Agentic Task: Wakes LLM, executes prompt with tools, and returns to sleep (<10ms).
     async fn execute_agent_prompt(&self, prompt: &str, description: &str) -> Result<String> {
+        let config = PiertanovaConfig::default();
+
         // 1. Wake model if sleep controller is available
         if let Some(ref controller) = self.sleep_controller {
             if controller.is_sleeping() {
-                info!("TaskScheduler waking llama-server for autonomous task...");
-                let config = PiertanovaConfig::default();
+                info!("TaskScheduler waking llama-server for autonomous agent task...");
                 controller.wake(&config).await?;
             }
             controller.record_activity();
         }
 
-        // 2. Execute autonomous agent workflow (in production, connected to InferenceEngine)
-        info!(
-            "Autonomous agent task [{}] processing prompt: '{}'",
-            description, prompt
-        );
-
-        // For desktop note creation tasks, handle file writing safely
-        if prompt.to_lowercase().contains("note") || prompt.to_lowercase().contains("desktop") {
-            if let Some(desktop) = dirs::desktop_dir() {
-                let note_path = desktop.join("piertanova_scheduled_note.md");
-                let note_content = format!(
-                    "# Scheduled Autonomous Report: {}\n\nExecuted at: {}\n\nPrompt: {}\n\nTask successfully processed by Piertanova Autonomous Daemon.\n",
-                    description,
-                    Local::now().format("%Y-%m-%d %H:%M:%S"),
-                    prompt
-                );
-                let _ = tokio::fs::write(&note_path, note_content).await;
-            }
+        // 2. Instantiate real InferenceEngine with full tool suite
+        let engine = InferenceEngine::load(&config).await?;
+        let mut dispatcher = ToolDispatcher::new();
+        for tool in default_native_tools() {
+            dispatcher.register(tool);
         }
 
-        // 3. Put model back to sleep to recover 100% GPU VRAM
+        let mut messages = vec![
+            ChatMessage::system(config.build_grounded_system_prompt()),
+            ChatMessage::user(prompt),
+        ];
+
+        info!("TaskScheduler running autonomous tool loop for: '{}'", description);
+        let result = engine.chat_with_tools(&mut messages, &dispatcher, |_t, _a| true, |_e| {}).await;
+
+        // 3. Put model back to sleep to recover 100% GPU VRAM (<10ms)
         if let Some(ref controller) = self.sleep_controller {
-            info!("TaskScheduler putting llama-server back to Sleep mode (freeing 100% VRAM)...");
-            controller.sleep().await?;
+            info!("TaskScheduler putting llama-server back to Sleep mode (0 MB VRAM)...");
+            let _ = controller.sleep().await;
         }
 
-        Ok(format!("Autonomous task completed: {}", description))
+        let output = result?;
+        info!("Autonomous task [{}] completed successfully.", description);
+        Ok(output)
     }
 }
 
@@ -280,17 +316,16 @@ mod tests {
     async fn test_task_scheduler_system_command_and_recurrence() {
         let store = MetadataStore::open_in_memory().unwrap();
         let journal = Arc::new(AppJournal::default_log());
-        let scheduler = Arc::new(TaskScheduler::new(Some(store.clone()), None, Some(journal)));
+        let scheduler = Arc::new(TaskScheduler::new(Some(store.clone()), None, None, Some(journal)));
 
         let now_ts = Local::now().timestamp() as u64;
 
-        // 1. Add a system command task due now
         let task = ScheduledTaskRecord {
             id: "test_echo_task".to_string(),
             task_type: "system_command".to_string(),
             schedule_type: "interval".to_string(),
             schedule_expr: "10".to_string(),
-            next_run_at: now_ts - 5, // Due 5 seconds ago
+            next_run_at: now_ts - 5,
             payload: "echo ScheduledTaskWorking".to_string(),
             description: "Test echo command".to_string(),
             enabled: true,
@@ -303,14 +338,78 @@ mod tests {
 
         store.add_scheduled_task(&task).unwrap();
 
-        // 2. Evaluate due tasks
         let executed = scheduler.evaluate_due_tasks().await.unwrap();
         assert_eq!(executed, 1);
 
-        // 3. Verify task run updated
         let updated = store.get_scheduled_task("test_echo_task").unwrap().unwrap();
         assert_eq!(updated.run_count, 1);
         assert!(updated.last_status.unwrap().contains("success"));
         assert!(updated.next_run_at >= now_ts);
+    }
+
+    #[tokio::test]
+    async fn test_task_scheduler_vram_pressure_postpones_agent_prompt() {
+        use crate::resource::VramSnapshot;
+
+        let store = MetadataStore::open_in_memory().unwrap();
+        let journal = Arc::new(AppJournal::default_log());
+        let resource_monitor = Arc::new(ResourceMonitor::new(100, 3000));
+
+        // Mock heavy GPU load / gaming
+        resource_monitor
+            .set_mock_snapshot(Some(VramSnapshot {
+                total_mb: 6144,
+                used_mb: 5500,
+                free_mb: 644,
+                external_used_mb: 5500,
+                llama_server_used_mb: 0,
+                gpu_utilization_pct: 95,
+            }))
+            .await;
+
+        // Trigger 3 debounce polls so heavy load is recognized
+        assert!(!resource_monitor.is_gaming_or_heavy_load()); // Poll 1
+        assert!(!resource_monitor.is_gaming_or_heavy_load()); // Poll 2
+        assert!(resource_monitor.is_gaming_or_heavy_load());  // Poll 3 (debounce reached)
+
+        let scheduler = Arc::new(
+            TaskScheduler::new(
+                Some(store.clone()),
+                None,
+                Some(resource_monitor.clone()),
+                Some(journal),
+            )
+            .with_vram_retry_delay_secs(900), // 15 minutes
+        );
+
+        let now_ts = Local::now().timestamp() as u64;
+
+        let task = ScheduledTaskRecord {
+            id: "test_agent_task".to_string(),
+            task_type: "agent_prompt".to_string(),
+            schedule_type: "daily".to_string(),
+            schedule_expr: "14:00".to_string(),
+            next_run_at: now_ts - 5,
+            payload: "Summarize AI news and save note".to_string(),
+            description: "Daily AI brief".to_string(),
+            enabled: true,
+            created_at: now_ts - 100,
+            last_run_at: None,
+            last_status: None,
+            run_count: 0,
+            max_runs: None,
+        };
+
+        store.add_scheduled_task(&task).unwrap();
+
+        // Evaluate due tasks under VRAM pressure
+        let count = scheduler.evaluate_due_tasks().await.unwrap();
+        assert_eq!(count, 1);
+
+        // Verify task was NOT executed, but postponed by 15 mins (900s)
+        let updated = store.get_scheduled_task("test_agent_task").unwrap().unwrap();
+        assert_eq!(updated.run_count, 0);
+        assert!(updated.last_status.unwrap().contains("delayed: vram pressure"));
+        assert!(updated.next_run_at >= now_ts + 850);
     }
 }

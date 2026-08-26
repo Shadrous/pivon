@@ -744,6 +744,47 @@ class _SettingsDialogState extends State<SettingsDialog>
             });
           },
         ),
+        if (_draftConfig.daemon.heavyLoadSleepEnabled)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('VRAM Busy Task Delay', style: AppTypography.caption),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.background,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<int>(
+                      value: _draftConfig.daemon.vramRetryDelayMinutes,
+                      dropdownColor: AppColors.surfaceElevated,
+                      style: AppTypography.monoSmall.copyWith(color: AppColors.textPrimary),
+                      items: const [
+                        DropdownMenuItem(value: 5, child: Text('5 minutes')),
+                        DropdownMenuItem(value: 10, child: Text('10 minutes')),
+                        DropdownMenuItem(value: 15, child: Text('15 minutes (Default)')),
+                        DropdownMenuItem(value: 30, child: Text('30 minutes')),
+                        DropdownMenuItem(value: 60, child: Text('60 minutes')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) {
+                          setState(() {
+                            _draftConfig = _draftConfig.copyWith(
+                              daemon: _draftConfig.daemon.copyWith(vramRetryDelayMinutes: val),
+                            );
+                          });
+                        }
+                      },
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         const SizedBox(height: 10),
         SwitchListTile(
           title: const Text('Start Minimized to System Tray', style: AppTypography.bodyRegular),

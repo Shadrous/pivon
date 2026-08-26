@@ -84,6 +84,14 @@ pub struct PiertanovaConfig {
     /// Whether internet access and live web search are enabled.
     #[serde(default = "default_false")]
     pub internet_enabled: bool,
+
+    /// Minutes to delay an autonomous scheduled task if heavy VRAM usage/gaming is detected.
+    #[serde(default = "default_vram_retry_minutes")]
+    pub scheduled_task_vram_retry_minutes: u64,
+}
+
+fn default_vram_retry_minutes() -> u64 {
+    15
 }
 
 fn default_server_path() -> PathBuf {
@@ -160,6 +168,7 @@ impl Default for PiertanovaConfig {
             chunk_size_chars: default_chunk_chars(),
             chunk_overlap_chars: default_overlap_chars(),
             internet_enabled: false,
+            scheduled_task_vram_retry_minutes: 15,
         }
     }
 }
@@ -255,7 +264,7 @@ impl PiertanovaConfig {
             .unwrap_or_default();
 
         format!(
-            "{base_prompt}\n\n<host_environment>\n- Operating System: {os} ({arch})\n- Workspace Directory: {cwd}\n- User Home: {home}\n- User Desktop: {desktop}\n- Execution Engine: Local Hardware Accelerator (Privacy-First, Sub-10ms VRAM Recovery)\n</host_environment>\n\n<tool_calling_guidance>\nYou have native tool calling capabilities.\nCRITICAL EXECUTION RULES:\n- When a user query requires information from a tool (such as current time/date, relative date calculations, web search, reading files, or scheduling tasks), IMMEDIATELY emit the tool call.\n- NEVER output your thinking, planning steps, or narration in the text response before or instead of calling a tool.\n- DO NOT say \"I will call get_current_time\" or \"Step 1: Call tool\". Invoke the tool directly.\n- Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.\n\nAvailable Tool Trigger Guide:\n1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation (e.g. \"what day was it X days ago\", \"what is today's date\").\n2. Web Search: Call `web_search` for fresh information, news, recipes, and online docs.\n3. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files (e.g. notes on Desktop or code files).\n4. Terminal: Call `shell_exec` for interactive shell commands.\n5. Task Scheduling: Call `schedule_task` when asked to schedule any future or recurring task.\n   - Direct OS tasks (e.g. PC shutdown `shutdown /s /t 0`, lock, reboot): set `task_type='system_command'` (runs with 0 MB VRAM without waking the LLM).\n   - Autonomous AI tasks (e.g. daily searches, generating recipe notes on Desktop): set `task_type='agent_prompt'` (the background daemon will automatically wake you on schedule, run your tool loop, save the output, and put you back to sleep).\n   - Reminders: set `task_type='reminder'`.\n</tool_calling_guidance>",
+            "{base_prompt}\n\n<host_environment>\n- Operating System: {os} ({arch})\n- Workspace Directory: {cwd}\n- User Home: {home}\n- User Desktop: {desktop}\n- Execution Engine: Local Hardware Accelerator (Privacy-First, Sub-10ms VRAM Recovery)\n</host_environment>\n\n<tool_calling_guidance>\nYou have native tool calling capabilities.\nCRITICAL EXECUTION RULES:\n- When a user query requires information from a tool (such as current time/date, relative date calculations, web search, deep search, reading/writing files, or task scheduling), IMMEDIATELY emit the appropriate tool call.\n- NEVER output your thinking, planning steps, or narration in the text response before or instead of calling a tool.\n- DO NOT say \"I will call get_current_time\" or \"Step 1: Call tool\". Invoke the tool directly.\n- Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.\n\nAvailable Tool Trigger Guide:\n1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation (e.g. \"what day was it X days ago\", \"what is today's date\").\n2. Web Search & Research: Call `web_search` for quick lookups; call `deep_search` for complex multi-faceted research comparisons with domain trust scores.\n3. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files (e.g. notes on Desktop or code files).\n4. Terminal: Call `shell_exec` for interactive shell commands.\n5. Task Scheduling & Management:\n   - Call `schedule_task` when asked to schedule any future or recurring task.\n     * Direct OS tasks (e.g. PC shutdown `shutdown /s /t 0`, lock, reboot, backup script): set `task_type='system_command'` (runs with 0 MB VRAM without waking the LLM).\n     * Autonomous AI tasks (e.g. daily searches, generating recipe notes on Desktop, daily news brief): set `task_type='agent_prompt'` (the background daemon will automatically wake you on schedule, run your tool loop, save the output, and put you back to sleep).\n     * Reminders/alerts: set `task_type='reminder'`.\n   - Call `list_scheduled_tasks` when the user asks what tasks or alarms are scheduled.\n   - Call `cancel_scheduled_task` when the user wants to cancel or delete a scheduled task.\n</tool_calling_guidance>",
             base_prompt = self.system_prompt,
             os = os_str,
             arch = arch_str,

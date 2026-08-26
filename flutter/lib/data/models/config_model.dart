@@ -43,6 +43,7 @@ class DaemonSettings {
   final int sleepInactivityMinutes;
   final bool heavyLoadSleepEnabled;
   final int heavyLoadVramThresholdMb;
+  final int vramRetryDelayMinutes;
   final bool autostartOnBoot;
   final bool startMinimized;
 
@@ -51,6 +52,7 @@ class DaemonSettings {
     this.sleepInactivityMinutes = 5,
     this.heavyLoadSleepEnabled = true,
     this.heavyLoadVramThresholdMb = 4000,
+    this.vramRetryDelayMinutes = 15,
     this.autostartOnBoot = false,
     this.startMinimized = false,
   });
@@ -61,6 +63,7 @@ class DaemonSettings {
       sleepInactivityMinutes: json['sleep_inactivity_minutes'] as int? ?? 5,
       heavyLoadSleepEnabled: json['heavy_load_sleep_enabled'] as bool? ?? true,
       heavyLoadVramThresholdMb: json['heavy_load_vram_threshold_mb'] as int? ?? 4000,
+      vramRetryDelayMinutes: json['vram_retry_delay_minutes'] as int? ?? 15,
       autostartOnBoot: json['autostart_on_boot'] as bool? ?? false,
       startMinimized: json['start_minimized'] as bool? ?? false,
     );
@@ -71,6 +74,7 @@ class DaemonSettings {
         'sleep_inactivity_minutes': sleepInactivityMinutes,
         'heavy_load_sleep_enabled': heavyLoadSleepEnabled,
         'heavy_load_vram_threshold_mb': heavyLoadVramThresholdMb,
+        'vram_retry_delay_minutes': vramRetryDelayMinutes,
         'autostart_on_boot': autostartOnBoot,
         'start_minimized': startMinimized,
       };
@@ -80,6 +84,7 @@ class DaemonSettings {
     int? sleepInactivityMinutes,
     bool? heavyLoadSleepEnabled,
     int? heavyLoadVramThresholdMb,
+    int? vramRetryDelayMinutes,
     bool? autostartOnBoot,
     bool? startMinimized,
   }) {
@@ -88,6 +93,7 @@ class DaemonSettings {
       sleepInactivityMinutes: sleepInactivityMinutes ?? this.sleepInactivityMinutes,
       heavyLoadSleepEnabled: heavyLoadSleepEnabled ?? this.heavyLoadSleepEnabled,
       heavyLoadVramThresholdMb: heavyLoadVramThresholdMb ?? this.heavyLoadVramThresholdMb,
+      vramRetryDelayMinutes: vramRetryDelayMinutes ?? this.vramRetryDelayMinutes,
       autostartOnBoot: autostartOnBoot ?? this.autostartOnBoot,
       startMinimized: startMinimized ?? this.startMinimized,
     );

@@ -4,20 +4,9 @@ use async_trait::async_trait;
 use chrono::{Local, NaiveTime, TimeZone};
 use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
 use serde_json::{json, Value};
-use std::path::PathBuf;
-
-/// Default SQLite database path for scheduled tasks.
-fn default_db_path() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(|| PathBuf::from("data"))
-        .join("piertanova")
-        .join("db")
-        .join("piertanova.db")
-}
 
 fn open_default_store() -> Result<MetadataStore> {
-    let path = default_db_path();
-    MetadataStore::open(&path).or_else(|_| MetadataStore::open_in_memory())
+    MetadataStore::open_default().or_else(|_| MetadataStore::open_in_memory())
 }
 
 /// Calculate the initial `next_run_at` timestamp (UNIX seconds) from schedule type and expression.
