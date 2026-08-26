@@ -790,30 +790,49 @@ impl InferenceEngine {
     }
 }
 
-/// Strip any <thought>...</thought> blocks from model output.
+/// Strip any <thought>...</thought> or <think>...</think> blocks from model output.
 fn strip_thought_tags(input: &str) -> String {
     let mut result = String::new();
     let mut chars = input.chars().peekable();
 
     while let Some(c) = chars.next() {
-        if c == '<' && chars.clone().take(8).collect::<String>() == "thought>" {
-            // Skip until closing </thought>
-            let mut closed = false;
-            while let Some(inner) = chars.next() {
-                if inner == '<' && chars.clone().take(9).collect::<String>() == "/thought>" {
-                    for _ in 0..9 {
-                        chars.next();
+        if c == '<' {
+            let peek_str = chars.clone().take(12).collect::<String>();
+            if peek_str.starts_with("thought>") {
+                // Skip until closing </thought>
+                let mut closed = false;
+                while let Some(inner) = chars.next() {
+                    if inner == '<' && chars.clone().take(9).collect::<String>() == "/thought>" {
+                        for _ in 0..9 {
+                            chars.next();
+                        }
+                        closed = true;
+                        break;
                     }
-                    closed = true;
+                }
+                if !closed {
                     break;
                 }
+                continue;
+            } else if peek_str.starts_with("think>") {
+                // Skip until closing </think>
+                let mut closed = false;
+                while let Some(inner) = chars.next() {
+                    if inner == '<' && chars.clone().take(7).collect::<String>() == "/think>" {
+                        for _ in 0..7 {
+                            chars.next();
+                        }
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    break;
+                }
+                continue;
             }
-            if !closed {
-                break;
-            }
-        } else {
-            result.push(c);
         }
+        result.push(c);
     }
 
     result.trim().to_string()
@@ -827,6 +846,9 @@ mod tests {
     fn test_strip_thought_tags() {
         let text = "<thought>\nI will answer directly.\n</thought>Hello world!";
         assert_eq!(strip_thought_tags(text), "Hello world!");
+
+        let think_text = "<think>\nPlanning steps...\n</think>Answer here.";
+        assert_eq!(strip_thought_tags(think_text), "Answer here.");
     }
 
     #[test]
