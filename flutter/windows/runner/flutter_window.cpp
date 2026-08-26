@@ -13,6 +13,7 @@ static std::atomic<uint64_t> g_anim_counter{0};
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <flutter_windows.h>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -98,38 +99,59 @@ bool FlutterWindow::OnCreate() {
         MONITORINFO info{};
         info.cbSize = sizeof(MONITORINFO);
         if (GetMonitorInfo(monitor, &info)) {
+          UINT dpi = FlutterDesktopGetDpiForMonitor(monitor);
+          double scale = (dpi > 0) ? (static_cast<double>(dpi) / 96.0) : 1.0;
+
           int screen_w = info.rcWork.right - info.rcWork.left;
           int screen_h = info.rcWork.bottom - info.rcWork.top;
           int target_x = info.rcWork.left;
           int target_y = info.rcWork.top;
-          int target_w = target_w_arg > 0 ? target_w_arg : 460;
-          int target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : screen_h;
+          int target_w = 0;
+          int target_h = 0;
 
           if (position == "right") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 440;
-            target_h = screen_h;
-            target_x = info.rcWork.right - target_w;
+            int log_w = target_w_arg > 0 ? target_w_arg : 440;
+            int phys_w = (std::min)(static_cast<int>(log_w * scale), screen_w);
+            int phys_h = screen_h;
+            target_x = info.rcWork.right - phys_w;
             target_y = info.rcWork.top;
+            target_w = phys_w;
+            target_h = phys_h;
           } else if (position == "left") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 440;
-            target_h = screen_h;
+            int log_w = target_w_arg > 0 ? target_w_arg : 440;
+            int phys_w = (std::min)(static_cast<int>(log_w * scale), screen_w);
+            int phys_h = screen_h;
             target_x = info.rcWork.left;
             target_y = info.rcWork.top;
+            target_w = phys_w;
+            target_h = phys_h;
           } else if (position == "center") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 660;
-            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 82;
-            target_x = info.rcWork.left + (screen_w - target_w) / 2;
-            target_y = info.rcWork.top + (screen_h - target_h) / 3;
+            int log_w = target_w_arg > 0 ? target_w_arg : 660;
+            int log_h = target_h_arg > 0 ? target_h_arg : 82;
+            int phys_w = (std::min)(static_cast<int>(log_w * scale), screen_w);
+            int phys_h = (std::min)(static_cast<int>(log_h * scale), screen_h);
+            target_x = info.rcWork.left + (screen_w - phys_w) / 2;
+            target_y = info.rcWork.top + (screen_h - phys_h) / 3;
+            target_w = phys_w;
+            target_h = phys_h;
           } else if (position == "settings") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 740;
-            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 600;
-            target_x = info.rcWork.left + (screen_w - target_w) / 2;
-            target_y = info.rcWork.top + (screen_h - target_h) / 2;
+            int log_w = target_w_arg > 0 ? target_w_arg : 740;
+            int log_h = target_h_arg > 0 ? target_h_arg : 600;
+            int phys_w = (std::min)(static_cast<int>(log_w * scale), screen_w);
+            int phys_h = (std::min)(static_cast<int>(log_h * scale), screen_h);
+            target_x = info.rcWork.left + (screen_w - phys_w) / 2;
+            target_y = info.rcWork.top + (screen_h - phys_h) / 2;
+            target_w = phys_w;
+            target_h = phys_h;
           } else if (position == "docked") {
-            target_w = (target_w_arg > 0 && target_w_arg < screen_w) ? target_w_arg : 1240;
-            target_h = (target_h_arg > 0 && target_h_arg < screen_h) ? target_h_arg : 820;
-            target_x = info.rcWork.left + (screen_w - target_w) / 2;
-            target_y = info.rcWork.top + (screen_h - target_h) / 2;
+            int log_w = target_w_arg > 0 ? target_w_arg : 1240;
+            int log_h = target_h_arg > 0 ? target_h_arg : 820;
+            int phys_w = (std::min)(static_cast<int>(log_w * scale), screen_w);
+            int phys_h = (std::min)(static_cast<int>(log_h * scale), screen_h);
+            target_x = info.rcWork.left + (screen_w - phys_w) / 2;
+            target_y = info.rcWork.top + (screen_h - phys_h) / 2;
+            target_w = phys_w;
+            target_h = phys_h;
           }
 
           RECT start_rect;
