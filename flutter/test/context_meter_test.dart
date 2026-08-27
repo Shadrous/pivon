@@ -6,7 +6,9 @@ import 'package:piertanova/ui/core/widgets/context_meter.dart';
 
 void main() {
   group('ContextMeter Widget Tests', () {
-    testWidgets('renders exact backend systemTokens value without hardcoded clamp', (tester) async {
+    testWidgets(
+        'renders exact backend systemTokens value without hardcoded clamp',
+        (tester) async {
       const stats = ContextStats(
         sessionId: 'sess_test',
         sessionTitle: 'Test Session',
@@ -40,7 +42,9 @@ void main() {
       expect(find.textContaining('1262 / 16K tokens (7.7%)'), findsOneWidget);
     });
 
-    testWidgets('renders full harness and skills footprint accurately (>1000 tokens)', (tester) async {
+    testWidgets(
+        'renders full harness and skills footprint accurately (>1000 tokens)',
+        (tester) async {
       const stats = ContextStats(
         sessionId: 'sess_harness',
         sessionTitle: 'Full Harness Session',
@@ -48,7 +52,8 @@ void main() {
         totalContext: 16384,
         generationReserve: 4096,
         totalBranchMessages: 2,
-        systemTokens: 1320, // Real grounded prompt + skills + tools schema footprint
+        systemTokens:
+            1320, // Real grounded prompt + skills + tools schema footprint
         convoTokens: 380,
         summaryTokens: 0,
         injectedTokens: 0,
@@ -70,7 +75,8 @@ void main() {
       expect(find.textContaining('1700 / 16K tokens (10.4%)'), findsOneWidget);
     });
 
-    testWidgets('renders summarizing indicator when isSummarizing is true', (tester) async {
+    testWidgets('renders summarizing indicator when isSummarizing is true',
+        (tester) async {
       const stats = ContextStats(
         sessionId: 'sess_test',
         sessionTitle: 'Test Session',
@@ -100,7 +106,9 @@ void main() {
       expect(find.text('RAG (~300)'), findsOneWidget);
     });
 
-    test('RustBridgeService computes dynamic token counts based on actual message content', () async {
+    test(
+        'RustBridgeService computes dynamic token counts based on actual message content',
+        () async {
       final bridge = RustBridgeService();
 
       // Short greeting message (1-2 words)
@@ -112,18 +120,25 @@ void main() {
 
       // Long message with code and markdown
       final longMessages = [
-        {'role': 'user', 'content': 'Write a 2000 word essay with code samples and complex punctuation.'},
+        {
+          'role': 'user',
+          'content':
+              'Write a 2000 word essay with code samples and complex punctuation.'
+        },
         {
           'role': 'assistant',
-          'content': 'Here is the detailed essay: ' * 100 + '```rust\nfn main() { println!("Hello world!"); }\n```',
-          'thought': 'Planning and structuring paragraphs carefully across 10 sections...',
+          'content': 'Here is the detailed essay: ' * 100 +
+              '```rust\nfn main() { println!("Hello world!"); }\n```',
+          'thought':
+              'Planning and structuring paragraphs carefully across 10 sections...',
         },
       ];
       final longStats = await bridge.getContextStats(messages: longMessages);
 
       // Verify token counts are dynamic and not fixed at 240
       expect(shortStats.convoTokens, lessThan(30)); // Short message ~10 tokens
-      expect(longStats.convoTokens, greaterThan(500)); // Long message >500 tokens
+      expect(
+          longStats.convoTokens, greaterThan(500)); // Long message >500 tokens
       expect(shortStats.convoTokens, isNot(equals(longStats.convoTokens)));
       expect(shortStats.totalBranchMessages, 2);
       expect(longStats.totalBranchMessages, 2);

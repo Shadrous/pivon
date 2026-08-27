@@ -34,7 +34,8 @@ class SafeSlider extends StatelessWidget {
     // Find nearest step index
     int selectedIndex = allAvailableSteps.indexOf(value);
     if (selectedIndex == -1) {
-      selectedIndex = (allAvailableSteps.length - 1).clamp(0, allAvailableSteps.length - 1);
+      selectedIndex =
+          (allAvailableSteps.length - 1).clamp(0, allAvailableSteps.length - 1);
     }
 
     return Column(
@@ -49,24 +50,29 @@ class SafeSlider extends StatelessWidget {
                 Text(
                   '${HardwareProfile.formatTokens(value)} Context',
                   style: AppTypography.titleMedium.copyWith(
-                    color: isOverSafeLimit ? AppColors.danger : AppColors.primary,
+                    color:
+                        isOverSafeLimit ? AppColors.danger : AppColors.primary,
                   ),
                 ),
                 if (value == hardwareProfile.defaultContext) ...[
                   const SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: AppColors.primaryGlow,
                       borderRadius: BorderRadius.circular(4),
                     ),
-                    child: Text('RECOMMENDED', style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
+                    child: Text('RECOMMENDED',
+                        style: AppTypography.monoSmall
+                            .copyWith(color: AppColors.primary)),
                   ),
                 ],
                 if (value == hardwareProfile.safeLimit && !isOverSafeLimit) ...[
                   const SizedBox(width: 8),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: AppColors.surfaceHover,
                       borderRadius: BorderRadius.circular(4),
@@ -79,7 +85,9 @@ class SafeSlider extends StatelessWidget {
             Text(
               '~$totalVramMb MB / ${hardwareProfile.vramTotalMb} MB VRAM',
               style: AppTypography.monoSmall.copyWith(
-                color: totalVramMb > hardwareProfile.vramTotalMb ? AppColors.danger : AppColors.textMuted,
+                color: totalVramMb > hardwareProfile.vramTotalMb
+                    ? AppColors.danger
+                    : AppColors.textMuted,
               ),
             ),
           ],
@@ -89,10 +97,13 @@ class SafeSlider extends StatelessWidget {
         // Stepped Slider
         SliderTheme(
           data: SliderTheme.of(context).copyWith(
-            activeTrackColor: isOverSafeLimit ? AppColors.danger : AppColors.primary,
+            activeTrackColor:
+                isOverSafeLimit ? AppColors.danger : AppColors.primary,
             inactiveTrackColor: AppColors.surfaceHover,
             thumbColor: isOverSafeLimit ? AppColors.danger : AppColors.primary,
-            overlayColor: (isOverSafeLimit ? AppColors.danger : AppColors.primary).withValues(alpha: 0.2),
+            overlayColor:
+                (isOverSafeLimit ? AppColors.danger : AppColors.primary)
+                    .withValues(alpha: 0.2),
             tickMarkShape: const RoundSliderTickMarkShape(tickMarkRadius: 3),
             activeTickMarkColor: Colors.white,
             inactiveTickMarkColor: AppColors.border,
@@ -120,10 +131,13 @@ class SafeSlider extends StatelessWidget {
               return Text(
                 HardwareProfile.formatTokens(step),
                 style: AppTypography.monoSmall.copyWith(
-                  fontWeight: isStepSelected ? FontWeight.bold : FontWeight.normal,
+                  fontWeight:
+                      isStepSelected ? FontWeight.bold : FontWeight.normal,
                   color: isStepExceeding
                       ? AppColors.danger
-                      : (isStepSelected ? AppColors.primary : AppColors.textSubtle),
+                      : (isStepSelected
+                          ? AppColors.primary
+                          : AppColors.textSubtle),
                 ),
               );
             }).toList(),
@@ -138,16 +152,19 @@ class SafeSlider extends StatelessWidget {
             decoration: BoxDecoration(
               color: AppColors.danger.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: AppColors.danger.withValues(alpha: 0.5)),
+              border:
+                  Border.all(color: AppColors.danger.withValues(alpha: 0.5)),
             ),
             child: Row(
               children: [
-                const Icon(Icons.warning_amber_rounded, color: AppColors.danger, size: 20),
+                const Icon(Icons.warning_amber_rounded,
+                    color: AppColors.danger, size: 20),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
                     'Experimental context length exceeding safe limit (>32K) can cause GPU driver hangs and Out-Of-Memory (OOM) crashes on 6 GB VRAM.',
-                    style: AppTypography.caption.copyWith(color: AppColors.danger),
+                    style:
+                        AppTypography.caption.copyWith(color: AppColors.danger),
                   ),
                 ),
               ],

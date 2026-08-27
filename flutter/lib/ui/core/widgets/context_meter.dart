@@ -49,7 +49,8 @@ class ContextMeter extends StatelessWidget {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(Icons.memory, size: 14, color: AppColors.primary),
+                      const Icon(Icons.memory,
+                          size: 14, color: AppColors.primary),
                       const SizedBox(width: 6),
                       Text('CONTEXT BUDGET', style: AppTypography.caption),
                       if (stats.isSummarizing) ...[
@@ -65,7 +66,8 @@ class ContextMeter extends StatelessWidget {
                         const SizedBox(width: 4),
                         Text(
                           'Compacting...',
-                          style: AppTypography.monoSmall.copyWith(color: AppColors.warning),
+                          style: AppTypography.monoSmall
+                              .copyWith(color: AppColors.warning),
                         ),
                       ],
                     ],
@@ -80,7 +82,9 @@ class ContextMeter extends StatelessWidget {
                   child: Text(
                     '$used / ${total ~/ 1024}K tokens (${(usedRatio * 100).toStringAsFixed(1)}%)',
                     style: AppTypography.monoSmall.copyWith(
-                      color: usedRatio > 0.85 ? AppColors.danger : AppColors.textSecondary,
+                      color: usedRatio > 0.85
+                          ? AppColors.danger
+                          : AppColors.textSecondary,
                     ),
                   ),
                 ),
@@ -101,13 +105,15 @@ class ContextMeter extends StatelessWidget {
                   // System Prompt Segment
                   Flexible(
                     flex: systemTokens,
-                    child: Container(color: const Color(0xFF64B5F6)), // Light Blue
+                    child:
+                        Container(color: const Color(0xFF64B5F6)), // Light Blue
                   ),
                   // Summary Segment
                   if (summaryTokens > 0)
                     Flexible(
                       flex: summaryTokens,
-                      child: Container(color: const Color(0xFFBA68C8)), // Purple
+                      child:
+                          Container(color: const Color(0xFFBA68C8)), // Purple
                     ),
                   // Injected Memory Segment
                   if (injectedTokens > 0)
@@ -138,13 +144,22 @@ class ContextMeter extends StatelessWidget {
               spacing: 12,
               runSpacing: 4,
               children: [
-                _LegendItem(color: const Color(0xFF64B5F6), label: 'System (~$systemTokens)'),
+                _LegendItem(
+                    color: const Color(0xFF64B5F6),
+                    label: 'System (~$systemTokens)'),
                 if (summaryTokens > 0)
-                  _LegendItem(color: const Color(0xFFBA68C8), label: 'Summaries (~$summaryTokens)'),
+                  _LegendItem(
+                      color: const Color(0xFFBA68C8),
+                      label: 'Summaries (~$summaryTokens)'),
                 if (injectedTokens > 0)
-                  _LegendItem(color: const Color(0xFF4DB6AC), label: 'RAG (~$injectedTokens)'),
-                _LegendItem(color: AppColors.primary, label: 'Chat (~$convoTokens)'),
-                _LegendItem(color: AppColors.border, label: 'Free (~${freeTokens ~/ 1024}K)'),
+                  _LegendItem(
+                      color: const Color(0xFF4DB6AC),
+                      label: 'RAG (~$injectedTokens)'),
+                _LegendItem(
+                    color: AppColors.primary, label: 'Chat (~$convoTokens)'),
+                _LegendItem(
+                    color: AppColors.border,
+                    label: 'Free (~${freeTokens ~/ 1024}K)'),
               ],
             ),
           ],
@@ -168,7 +183,8 @@ class _LegendItem extends StatelessWidget {
         Container(
           width: 8,
           height: 8,
-          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(2)),
+          decoration: BoxDecoration(
+              color: color, borderRadius: BorderRadius.circular(2)),
         ),
         const SizedBox(width: 4),
         Text(label, style: AppTypography.monoSmall.copyWith(fontSize: 10)),

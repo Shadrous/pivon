@@ -28,7 +28,8 @@ class QuitTaskWarningDialog extends StatelessWidget {
         decoration: BoxDecoration(
           color: AppColors.surface,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.warning.withValues(alpha: 0.4), width: 1.2),
+          border: Border.all(
+              color: AppColors.warning.withValues(alpha: 0.4), width: 1.2),
           boxShadow: [
             BoxShadow(
               color: Colors.black.withValues(alpha: 0.6),
@@ -55,7 +56,8 @@ class QuitTaskWarningDialog extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: AppColors.warning.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.warning.withValues(alpha: 0.3)),
+                    border: Border.all(
+                        color: AppColors.warning.withValues(alpha: 0.3)),
                   ),
                   child: const Icon(
                     Icons.warning_amber_rounded,
@@ -102,7 +104,8 @@ class QuitTaskWarningDialog extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.info_outline, size: 14, color: AppColors.textSecondary),
+                  const Icon(Icons.info_outline,
+                      size: 14, color: AppColors.textSecondary),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -151,7 +154,8 @@ class QuitTaskWarningDialog extends StatelessWidget {
                   itemBuilder: (context, index) {
                     final task = activeTasks[index];
                     return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -184,11 +188,14 @@ class QuitTaskWarningDialog extends StatelessWidget {
                                     ),
                                     const SizedBox(width: 6),
                                     Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 5, vertical: 1.5),
                                       decoration: BoxDecoration(
                                         color: AppColors.primaryGlow,
                                         borderRadius: BorderRadius.circular(4),
-                                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
+                                        border: Border.all(
+                                            color: AppColors.primary
+                                                .withValues(alpha: 0.3)),
                                       ),
                                       child: Text(
                                         '${task.scheduleType.toUpperCase()}: ${task.scheduleExpr.toUpperCase()}',
@@ -241,8 +248,10 @@ class QuitTaskWarningDialog extends StatelessWidget {
                       foregroundColor: AppColors.textPrimary,
                       side: const BorderSide(color: AppColors.borderHover),
                       backgroundColor: AppColors.surfaceElevated,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      textStyle: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      textStyle: AppTypography.caption
+                          .copyWith(fontWeight: FontWeight.w600),
                     ),
                     onPressed: () {
                       if (Navigator.of(context, rootNavigator: true).canPop()) {
@@ -262,8 +271,10 @@ class QuitTaskWarningDialog extends StatelessWidget {
                     style: ElevatedButton.styleFrom(
                       foregroundColor: Colors.white,
                       backgroundColor: AppColors.danger,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                      textStyle: AppTypography.caption.copyWith(fontWeight: FontWeight.bold),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 8),
+                      textStyle: AppTypography.caption
+                          .copyWith(fontWeight: FontWeight.bold),
                     ),
                     onPressed: () {
                       if (Navigator.of(context, rootNavigator: true).canPop()) {

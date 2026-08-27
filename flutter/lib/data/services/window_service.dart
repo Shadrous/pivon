@@ -4,8 +4,8 @@ import 'package:flutter/services.dart';
 /// Supported visual modes for the Piertanova window overlay.
 enum OverlayMode {
   inputBar, // Compact floating prompt pill (660x82)
-  working,  // Expanded reasoning/streaming card (440 wide latched)
-  docked,   // Full desktop assistant window (1240x820)
+  working, // Expanded reasoning/streaming card (440 wide latched)
+  docked, // Full desktop assistant window (1240x820)
   settings, // Dedicated standard settings window (740x600 centered)
 }
 
@@ -17,7 +17,8 @@ class WindowService extends ChangeNotifier {
     _channel.setMethodCallHandler(_handleNativeCall);
   }
 
-  static const MethodChannel _channel = MethodChannel('piertanova/window_control');
+  static const MethodChannel _channel =
+      MethodChannel('piertanova/window_control');
 
   OverlayMode _currentMode = OverlayMode.inputBar;
   OverlayMode get currentMode => _currentMode;
@@ -94,11 +95,13 @@ class WindowService extends ChangeNotifier {
 
   /// Reposition or latch the window to desktop edges or center.
   /// If [immediate] is true, bypasses the 200ms glide and snaps directly to the target bounds.
-  Future<void> latchWindow(String position, {int? width, int? height, bool immediate = false}) async {
+  Future<void> latchWindow(String position,
+      {int? width, int? height, bool immediate = false}) async {
     try {
       await _channel.invokeMethod('latchWindow', {
         'position': position,
-        'width': width ?? (position == 'center' ? 720 : (position == 'docked' ? 1080 : 460)),
+        'width': width ??
+            (position == 'center' ? 720 : (position == 'docked' ? 1080 : 460)),
         'height': height ?? 0,
         'immediate': immediate,
       });

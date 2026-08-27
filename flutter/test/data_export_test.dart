@@ -41,7 +41,8 @@ void main() {
   group('Data Export & Debug Logging Integration Tests', () {
     final bridge = RustBridgeService();
 
-    test('Export debug log with thoughts to desktop writes valid Markdown', () async {
+    test('Export debug log with thoughts to desktop writes valid Markdown',
+        () async {
       final mockMessages = [
         {
           'role': 'user',
@@ -49,8 +50,10 @@ void main() {
         },
         {
           'role': 'assistant',
-          'content': 'Piertanova terminates the llama-server.exe process in <10ms to reclaim 100% VRAM.',
-          'thought': 'The user is asking about sub-10ms sleep recovery and VRAM safety.',
+          'content':
+              'Piertanova terminates the llama-server.exe process in <10ms to reclaim 100% VRAM.',
+          'thought':
+              'The user is asking about sub-10ms sleep recovery and VRAM safety.',
           'tools': [
             {
               'tool_name': 'rag_search',
@@ -75,7 +78,10 @@ void main() {
 
       final content = file.readAsStringSync();
       expect(content.contains('# 🪵 Piertanova Session Debug Log'), isTrue);
-      expect(content.contains('The user is asking about sub-10ms sleep recovery and VRAM safety.'), isTrue);
+      expect(
+          content.contains(
+              'The user is asking about sub-10ms sleep recovery and VRAM safety.'),
+          isTrue);
       expect(content.contains('rag_search'), isTrue);
       expect(content.contains('Live pondering buffer...'), isTrue);
 

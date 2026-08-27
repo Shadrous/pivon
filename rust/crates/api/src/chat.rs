@@ -387,11 +387,17 @@ mod tests {
         match res {
             Ok(content) => {
                 assert!(!content.is_empty());
-                assert!(events.iter().any(|e| matches!(e, StreamEvent::Completed { .. })));
+                assert!(events
+                    .iter()
+                    .any(|e| matches!(e, StreamEvent::Completed { .. })));
             }
             Err(err) => {
-                assert!(events.iter().any(|e| matches!(e, StreamEvent::Error { .. })));
-                assert!(err.to_string().contains("unreachable") || err.to_string().contains("error"));
+                assert!(events
+                    .iter()
+                    .any(|e| matches!(e, StreamEvent::Error { .. })));
+                assert!(
+                    err.to_string().contains("unreachable") || err.to_string().contains("error")
+                );
             }
         }
     }

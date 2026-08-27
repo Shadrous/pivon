@@ -121,10 +121,14 @@ class _DockedViewState extends State<DockedView> {
       final name = activeTool['tool_name'] as String? ?? 'tool';
       if (name == 'web_search') {
         final q = activeTool['arguments']?['query'] as String?;
-        return q != null && q.isNotEmpty ? 'Searching web for "$q"...' : 'Searching the web...';
+        return q != null && q.isNotEmpty
+            ? 'Searching web for "$q"...'
+            : 'Searching the web...';
       } else if (name == 'read_skills') {
         final sn = activeTool['arguments']?['skill_name'] as String?;
-        return sn != null ? 'Reading skill "$sn"...' : 'Discovering agent skills...';
+        return sn != null
+            ? 'Reading skill "$sn"...'
+            : 'Discovering agent skills...';
       } else if (name == 'find_skills') {
         return 'Searching agent skills catalog...';
       } else if (name == 'deep_search') {
@@ -151,7 +155,8 @@ class _DockedViewState extends State<DockedView> {
           SnackBar(
             content: Row(
               children: [
-                const Icon(Icons.check_circle_outline, color: AppColors.success, size: 16),
+                const Icon(Icons.check_circle_outline,
+                    color: AppColors.success, size: 16),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -222,7 +227,8 @@ class _DockedViewState extends State<DockedView> {
                   padding: const EdgeInsets.symmetric(horizontal: 12),
                   decoration: const BoxDecoration(
                     color: AppColors.surface,
-                    border: Border(bottom: BorderSide(color: AppColors.divider)),
+                    border:
+                        Border(bottom: BorderSide(color: AppColors.divider)),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -233,20 +239,27 @@ class _DockedViewState extends State<DockedView> {
                           children: [
                             IconButton(
                               icon: Icon(
-                                _isSidebarCollapsed ? Icons.menu_open_rounded : Icons.menu_rounded,
+                                _isSidebarCollapsed
+                                    ? Icons.menu_open_rounded
+                                    : Icons.menu_rounded,
                                 size: 16,
                                 color: AppColors.textSecondary,
                               ),
-                              tooltip: _isSidebarCollapsed ? 'Expand Sessions' : 'Collapse Sessions',
+                              tooltip: _isSidebarCollapsed
+                                  ? 'Expand Sessions'
+                                  : 'Collapse Sessions',
                               padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                              onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
+                              constraints: const BoxConstraints(
+                                  minWidth: 28, minHeight: 28),
+                              onPressed: () => setState(() =>
+                                  _isSidebarCollapsed = !_isSidebarCollapsed),
                             ),
                             const SizedBox(width: 8),
                             Flexible(
                               child: Text(
                                 'Conversation',
-                                style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
+                                style: AppTypography.caption
+                                    .copyWith(fontWeight: FontWeight.w600),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -262,22 +275,32 @@ class _DockedViewState extends State<DockedView> {
                               size: 16,
                               color: AppColors.textMuted,
                             ),
-                            tooltip: 'Export Session Debug Log with Thoughts (.md) to Desktop',
+                            tooltip:
+                                'Export Session Debug Log with Thoughts (.md) to Desktop',
                             padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                            constraints: const BoxConstraints(
+                                minWidth: 28, minHeight: 28),
                             onPressed: _exportDesktopDebugLog,
                           ),
                           const SizedBox(width: 4),
                           IconButton(
                             icon: Icon(
-                              _isInspectorCollapsed ? Icons.view_sidebar_outlined : Icons.view_sidebar_rounded,
+                              _isInspectorCollapsed
+                                  ? Icons.view_sidebar_outlined
+                                  : Icons.view_sidebar_rounded,
                               size: 16,
-                              color: _isInspectorCollapsed ? AppColors.textMuted : AppColors.primary,
+                              color: _isInspectorCollapsed
+                                  ? AppColors.textMuted
+                                  : AppColors.primary,
                             ),
-                            tooltip: _isInspectorCollapsed ? 'Show Inspector (Context & Skills)' : 'Hide Inspector',
+                            tooltip: _isInspectorCollapsed
+                                ? 'Show Inspector (Context & Skills)'
+                                : 'Hide Inspector',
                             padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                            onPressed: () => setState(() => _isInspectorCollapsed = !_isInspectorCollapsed),
+                            constraints: const BoxConstraints(
+                                minWidth: 28, minHeight: 28),
+                            onPressed: () => setState(() =>
+                                _isInspectorCollapsed = !_isInspectorCollapsed),
                           ),
                         ],
                       ),
@@ -296,7 +319,8 @@ class _DockedViewState extends State<DockedView> {
                       ],
 
                       // Active turn (only rendered during generation)
-                      if (widget.isGenerating && widget.activePrompt.isNotEmpty) ...[
+                      if (widget.isGenerating &&
+                          widget.activePrompt.isNotEmpty) ...[
                         _buildMessageBubble({
                           'role': 'user',
                           'content': widget.activePrompt,
@@ -305,7 +329,8 @@ class _DockedViewState extends State<DockedView> {
                       ],
 
                       // Active Turn Thinking Dropdown & Tool Badges
-                      if (widget.thoughtStream.isNotEmpty || widget.isThinking) ...[
+                      if (widget.thoughtStream.isNotEmpty ||
+                          widget.isThinking) ...[
                         ThoughtProcessButton(
                           thought: widget.thoughtStream,
                           isThinking: widget.isThinking,
@@ -316,7 +341,8 @@ class _DockedViewState extends State<DockedView> {
                       for (final evt in widget.toolEvents) ...[
                         ActionBadgeAccordion(
                           title: 'Tool: ${evt['tool_name'] ?? 'Operation'}',
-                          toolArguments: evt['arguments'] as Map<String, dynamic>?,
+                          toolArguments:
+                              evt['arguments'] as Map<String, dynamic>?,
                           toolOutput: evt['output'] as String?,
                           isRunning: evt['output'] == null,
                           badgeColor: AppColors.toolAccent,
@@ -325,7 +351,8 @@ class _DockedViewState extends State<DockedView> {
                         const SizedBox(height: 8),
                       ],
 
-                      if (widget.streamingResponse.isNotEmpty || widget.isGenerating) ...[
+                      if (widget.streamingResponse.isNotEmpty ||
+                          widget.isGenerating) ...[
                         Container(
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
@@ -366,21 +393,25 @@ class _DockedViewState extends State<DockedView> {
                                 onTap: () {
                                   widget.onConfigChanged!(
                                     widget.config.copyWith(
-                                      disableThinking: !widget.config.disableThinking,
+                                      disableThinking:
+                                          !widget.config.disableThinking,
                                     ),
                                   );
                                 },
                                 borderRadius: BorderRadius.circular(6),
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
                                   decoration: BoxDecoration(
                                     color: !widget.config.disableThinking
-                                        ? AppColors.warning.withValues(alpha: 0.15)
+                                        ? AppColors.warning
+                                            .withValues(alpha: 0.15)
                                         : AppColors.surfaceHover,
                                     borderRadius: BorderRadius.circular(6),
                                     border: Border.all(
                                       color: !widget.config.disableThinking
-                                          ? AppColors.warning.withValues(alpha: 0.4)
+                                          ? AppColors.warning
+                                              .withValues(alpha: 0.4)
                                           : AppColors.border,
                                     ),
                                   ),
@@ -396,15 +427,18 @@ class _DockedViewState extends State<DockedView> {
                                       ),
                                       const SizedBox(width: 4),
                                       Text(
-                                        !widget.config.disableThinking ? 'Thinking: ON' : 'Thinking: OFF',
+                                        !widget.config.disableThinking
+                                            ? 'Thinking: ON'
+                                            : 'Thinking: OFF',
                                         style: AppTypography.monoSmall.copyWith(
                                           fontSize: 10,
                                           color: !widget.config.disableThinking
                                               ? AppColors.warning
                                               : AppColors.textMuted,
-                                          fontWeight: !widget.config.disableThinking
-                                              ? FontWeight.w600
-                                              : FontWeight.normal,
+                                          fontWeight:
+                                              !widget.config.disableThinking
+                                                  ? FontWeight.w600
+                                                  : FontWeight.normal,
                                         ),
                                       ),
                                     ],
@@ -418,13 +452,15 @@ class _DockedViewState extends State<DockedView> {
                                 onTap: () {
                                   widget.onConfigChanged!(
                                     widget.config.copyWith(
-                                      internetEnabled: !widget.config.internetEnabled,
+                                      internetEnabled:
+                                          !widget.config.internetEnabled,
                                     ),
                                   );
                                 },
                                 borderRadius: BorderRadius.circular(6),
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
                                   decoration: BoxDecoration(
                                     color: widget.config.internetEnabled
                                         ? AppColors.primaryGlow
@@ -432,7 +468,8 @@ class _DockedViewState extends State<DockedView> {
                                     borderRadius: BorderRadius.circular(6),
                                     border: Border.all(
                                       color: widget.config.internetEnabled
-                                          ? AppColors.primary.withValues(alpha: 0.4)
+                                          ? AppColors.primary
+                                              .withValues(alpha: 0.4)
                                           : AppColors.border,
                                     ),
                                   ),
@@ -450,15 +487,18 @@ class _DockedViewState extends State<DockedView> {
                                       ),
                                       const SizedBox(width: 4),
                                       Text(
-                                        widget.config.internetEnabled ? 'Web: Active' : 'Web: Offline',
+                                        widget.config.internetEnabled
+                                            ? 'Web: Active'
+                                            : 'Web: Offline',
                                         style: AppTypography.monoSmall.copyWith(
                                           fontSize: 10,
                                           color: widget.config.internetEnabled
                                               ? AppColors.primary
                                               : AppColors.textMuted,
-                                          fontWeight: widget.config.internetEnabled
-                                              ? FontWeight.w600
-                                              : FontWeight.normal,
+                                          fontWeight:
+                                              widget.config.internetEnabled
+                                                  ? FontWeight.w600
+                                                  : FontWeight.normal,
                                         ),
                                       ),
                                     ],
@@ -470,19 +510,24 @@ class _DockedViewState extends State<DockedView> {
                         ),
                       ],
                       // Active Action / Waiting Indicator above the text box
-                      if (widget.isGenerating || widget.isThinking || widget.toolEvents.any((t) => t['output'] == null)) ...[
+                      if (widget.isGenerating ||
+                          widget.isThinking ||
+                          widget.toolEvents
+                              .any((t) => t['output'] == null)) ...[
                         Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: Row(
                             children: [
                               Flexible(
                                 child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 3),
                                   decoration: BoxDecoration(
                                     color: AppColors.surfaceHover,
                                     borderRadius: BorderRadius.circular(12),
                                     border: Border.all(
-                                      color: AppColors.primary.withValues(alpha: 0.35),
+                                      color: AppColors.primary
+                                          .withValues(alpha: 0.35),
                                       width: 1,
                                     ),
                                   ),
@@ -494,7 +539,9 @@ class _DockedViewState extends State<DockedView> {
                                         height: 10,
                                         child: CircularProgressIndicator(
                                           strokeWidth: 1.5,
-                                          valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                                          valueColor:
+                                              AlwaysStoppedAnimation<Color>(
+                                                  AppColors.primary),
                                         ),
                                       ),
                                       const SizedBox(width: 6),
@@ -502,7 +549,8 @@ class _DockedViewState extends State<DockedView> {
                                         child: Text(
                                           _getActiveActionLabel(),
                                           overflow: TextOverflow.ellipsis,
-                                          style: AppTypography.monoSmall.copyWith(
+                                          style:
+                                              AppTypography.monoSmall.copyWith(
                                             fontSize: 10,
                                             color: AppColors.primary,
                                             fontWeight: FontWeight.w500,
@@ -529,7 +577,8 @@ class _DockedViewState extends State<DockedView> {
                                 hintText: 'Message Piertanova...',
                                 isDense: true,
                                 suffixIcon: IconButton(
-                                  icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                                  icon: const Icon(Icons.arrow_upward_rounded,
+                                      size: 16),
                                   onPressed: _handleSend,
                                   style: IconButton.styleFrom(
                                     backgroundColor: AppColors.primary,
@@ -582,7 +631,8 @@ class _DockedViewState extends State<DockedView> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(Icons.extension_outlined, size: 15, color: AppColors.primary),
+                              const Icon(Icons.extension_outlined,
+                                  size: 15, color: AppColors.primary),
                               const SizedBox(width: 6),
                               Flexible(
                                 child: Text(
@@ -594,7 +644,8 @@ class _DockedViewState extends State<DockedView> {
                             ],
                           ),
                         ),
-                        Text('${widget.skills.length} available', style: AppTypography.monoSmall),
+                        Text('${widget.skills.length} available',
+                            style: AppTypography.monoSmall),
                       ],
                     ),
                     const SizedBox(height: 10),
@@ -614,28 +665,38 @@ class _DockedViewState extends State<DockedView> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceBetween,
                               children: [
-                                Text(skill.name, style: AppTypography.titleMedium.copyWith(fontSize: 12.5)),
+                                Text(skill.name,
+                                    style: AppTypography.titleMedium
+                                        .copyWith(fontSize: 12.5)),
                                 InkWell(
                                   onTap: () {
                                     showDialog(
                                       context: context,
                                       builder: (ctx) => SkillManifestDialog(
                                         skill: skill,
-                                        onInstall: () => widget.onInstallSkill(skill),
+                                        onInstall: () =>
+                                            widget.onInstallSkill(skill),
                                       ),
                                     );
                                   },
                                   child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6, vertical: 2),
                                     decoration: BoxDecoration(
-                                      color: skill.isInstalled ? AppColors.surfaceHover : AppColors.primaryGlow,
+                                      color: skill.isInstalled
+                                          ? AppColors.surfaceHover
+                                          : AppColors.primaryGlow,
                                       borderRadius: BorderRadius.circular(4),
                                     ),
                                     child: Text(
-                                      skill.isInstalled ? 'Installed' : 'Install',
+                                      skill.isInstalled
+                                          ? 'Installed'
+                                          : 'Install',
                                       style: AppTypography.monoSmall.copyWith(
                                         fontSize: 9.5,
-                                        color: skill.isInstalled ? AppColors.textMuted : AppColors.primary,
+                                        color: skill.isInstalled
+                                            ? AppColors.textMuted
+                                            : AppColors.primary,
                                       ),
                                     ),
                                   ),
@@ -645,7 +706,8 @@ class _DockedViewState extends State<DockedView> {
                             const SizedBox(height: 4),
                             Text(
                               skill.description,
-                              style: AppTypography.caption.copyWith(fontSize: 11),
+                              style:
+                                  AppTypography.caption.copyWith(fontSize: 11),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -675,7 +737,8 @@ class _DockedViewState extends State<DockedView> {
         decoration: BoxDecoration(
           color: isUser ? AppColors.surfaceElevated : AppColors.surface,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: isUser ? AppColors.border : AppColors.border),
+          border:
+              Border.all(color: isUser ? AppColors.border : AppColors.border),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -705,7 +768,8 @@ class _DockedViewState extends State<DockedView> {
                 style: AppTypography.bodyRegular,
               )
             else ...[
-              if (msg.containsKey('thought') && (msg['thought'] as String).isNotEmpty) ...[
+              if (msg.containsKey('thought') &&
+                  (msg['thought'] as String).isNotEmpty) ...[
                 ThoughtProcessButton(
                   thought: msg['thought'] as String,
                   initialExpanded: false,
@@ -756,7 +820,8 @@ class _DockedViewState extends State<DockedView> {
                     icon: Icon(
                       Icons.chat_bubble_outline,
                       size: 16,
-                      color: isSelected ? AppColors.primary : AppColors.textMuted,
+                      color:
+                          isSelected ? AppColors.primary : AppColors.textMuted,
                     ),
                     onPressed: () => widget.onSelectSession(sess.id),
                   ),
@@ -787,7 +852,8 @@ class _DockedViewState extends State<DockedView> {
                     child: ElevatedButton.icon(
                       onPressed: widget.onNewSession,
                       icon: const Icon(Icons.add, size: 15),
-                      label: const Text('New Session', style: TextStyle(fontSize: 12)),
+                      label: const Text('New Session',
+                          style: TextStyle(fontSize: 12)),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.primary,
                         foregroundColor: Colors.white,
@@ -803,7 +869,8 @@ class _DockedViewState extends State<DockedView> {
                     onPressed: () => setState(() => _isSidebarCollapsed = true),
                     color: AppColors.textMuted,
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    constraints:
+                        const BoxConstraints(minWidth: 32, minHeight: 32),
                   ),
                 ],
               ),
@@ -822,13 +889,17 @@ class _DockedViewState extends State<DockedView> {
                     leading: Icon(
                       Icons.chat_bubble_outline,
                       size: 14,
-                      color: isSelected ? AppColors.primary : AppColors.textMuted,
+                      color:
+                          isSelected ? AppColors.primary : AppColors.textMuted,
                     ),
                     title: Text(
                       sess.title,
                       style: AppTypography.bodySmall.copyWith(
-                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
-                        color: isSelected ? AppColors.textPrimary : AppColors.textSecondary,
+                        fontWeight:
+                            isSelected ? FontWeight.w600 : FontWeight.normal,
+                        color: isSelected
+                            ? AppColors.textPrimary
+                            : AppColors.textSecondary,
                       ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,

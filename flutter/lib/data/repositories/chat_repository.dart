@@ -40,8 +40,14 @@ class ChatRepository {
   Future<List<SessionTreeNode>> getSessionTree() => _bridge.getSessionTree();
 
   /// Fetch real-time Context Budget stats.
-  Future<ContextStats> getContextStats({List<Map<String, dynamic>>? messages, int? messageCount, int? estimatedTokens}) =>
-      _bridge.getContextStats(messages: messages, messageCount: messageCount, estimatedTokens: estimatedTokens);
+  Future<ContextStats> getContextStats(
+          {List<Map<String, dynamic>>? messages,
+          int? messageCount,
+          int? estimatedTokens}) =>
+      _bridge.getContextStats(
+          messages: messages,
+          messageCount: messageCount,
+          estimatedTokens: estimatedTokens);
 
   /// List stored sessions.
   Future<List<SessionRecord>> listSessions() => _bridge.listSessions();
@@ -51,7 +57,8 @@ class ChatRepository {
       _bridge.createSession(title);
 
   /// Switch active session.
-  Future<void> switchSession(String sessionId) => _bridge.switchSession(sessionId);
+  Future<void> switchSession(String sessionId) =>
+      _bridge.switchSession(sessionId);
 
   /// Branch session from message.
   Future<SessionRecord> branchSession(String messageId, [String? title]) =>

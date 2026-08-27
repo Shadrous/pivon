@@ -73,18 +73,21 @@ void main() {
     test('Trust graph domain listing, rating, and deletion', () async {
       final initialDomains = await bridge.listTrustedDomains();
       expect(initialDomains, isNotEmpty);
-      expect(initialDomains.any((d) => d.domain == 'doc.rust-lang.org'), isTrue);
+      expect(
+          initialDomains.any((d) => d.domain == 'doc.rust-lang.org'), isTrue);
 
       final rated = await bridge.rateSourceTrust('custom-test-domain.dev', 9.5);
       expect(rated.domain, 'custom-test-domain.dev');
       expect(rated.trustScore, 5.75);
       expect(rated.tier, 'Community');
 
-      final updatedDomains = await bridge.listTrustedDomains(search: 'custom-test-domain');
+      final updatedDomains =
+          await bridge.listTrustedDomains(search: 'custom-test-domain');
       expect(updatedDomains.length, 1);
       expect(updatedDomains.first.domain, 'custom-test-domain.dev');
 
-      final deleted = await bridge.deleteTrustedDomain('custom-test-domain.dev');
+      final deleted =
+          await bridge.deleteTrustedDomain('custom-test-domain.dev');
       expect(deleted, isTrue);
     });
 
@@ -139,11 +142,14 @@ void main() {
       expect(finalTasks.any((t) => t.id == taskId), isFalse);
     });
 
-    test('All 16 native tools are defined in OpenAI tool definitions', () async {
+    test('All 16 native tools are defined in OpenAI tool definitions',
+        () async {
       final tools = await bridge.fetchToolDefinitions();
       expect(tools.length, equals(16));
 
-      final toolNames = tools.map((t) => (t['function'] as Map<String, dynamic>)['name']).toSet();
+      final toolNames = tools
+          .map((t) => (t['function'] as Map<String, dynamic>)['name'])
+          .toSet();
       const expectedTools = {
         'get_current_time',
         'web_search',
@@ -164,8 +170,71 @@ void main() {
       };
 
       for (final expected in expectedTools) {
-        expect(toolNames.contains(expected), isTrue, reason: 'Missing tool: $expected');
+        expect(toolNames.contains(expected), isTrue,
+            reason: 'Missing tool: $expected');
       }
+    });
+
+    test('Mirrored Tool Extraction Test Suite across all 5 syntax vectors',
+        () async {
+      final tools = await bridge.fetchToolDefinitions();
+
+      // Vector 1: Nested JSON tool call
+      const v1 =
+          'I need to search. {"name": "web_search", "arguments": {"query": "test query"}}';
+      final ext1 = bridge.extractEmbeddedToolCalls(v1, tools);
+      expect(ext1, isNotEmpty);
+      expect(ext1.first['function']['name'], equals('web_search'));
+      expect(ext1.first['function']['arguments'], contains('test query'));
+
+      // Vector 2: Markdown code block
+      const v2 =
+          'I should check the time.\n```json\n{"tool_name": "get_current_time", "parameters": {}}\n```';
+      final ext2 = bridge.extractEmbeddedToolCalls(v2, tools);
+      expect(ext2, isNotEmpty);
+      expect(ext2.first['function']['name'], equals('get_current_time'));
+
+      // Vector 3: Call syntax
+      const v3 =
+          'Executing research: call:web_search{"query": "quantum computing"}';
+      final ext3 = bridge.extractEmbeddedToolCalls(v3, tools);
+      expect(ext3, isNotEmpty);
+      expect(ext3.first['function']['name'], equals('web_search'));
+      expect(
+          ext3.first['function']['arguments'], contains('quantum computing'));
+
+      // Vector 4: XML tag syntax
+      const v4 =
+          '<tool_call>{"name": "get_current_time", "arguments": {}}</tool_call>';
+      final ext4 = bridge.extractEmbeddedToolCalls(v4, tools);
+      expect(ext4, isNotEmpty);
+      expect(ext4.first['function']['name'], equals('get_current_time'));
+
+      // Vector 5: Tool call embedded inside <thought> block
+      const v5 =
+          '<thought>\nI will find an essay topic.\n{"name": "web_search", "arguments": {"query": "deep research topic"}}\n</thought>';
+      final ext5 = bridge.extractEmbeddedToolCalls(v5, tools);
+      expect(ext5, isNotEmpty);
+      expect(ext5.first['function']['name'], equals('web_search'));
+      expect(
+          ext5.first['function']['arguments'], contains('deep research topic'));
+
+      // Vector 6: Normal text with no tool calls
+      const textNone = 'Just a normal response with no tool calls.';
+      final extNone = bridge.extractEmbeddedToolCalls(textNone, tools);
+      expect(extNone, isEmpty);
+    });
+
+    test('Assistant history thought and tool tag sanitization', () {
+      const contaminated =
+          '<thought>I will call web_search and wait</thought>Here is the final answer.';
+      final sanitized = bridge.sanitizeAssistantHistoryContent(contaminated);
+      expect(sanitized, equals('Here is the final answer.'));
+
+      const pureThought = '<thought>Internal monologue only</thought>';
+      final sanitizedEmpty =
+          bridge.sanitizeAssistantHistoryContent(pureThought);
+      expect(sanitizedEmpty, isEmpty);
     });
   });
 }

@@ -560,7 +560,10 @@ async fn main() -> Result<()> {
             if args.starts_with("cancel ") {
                 let task_id = args.strip_prefix("cancel ").unwrap().trim();
                 match dispatcher
-                    .dispatch("cancel_scheduled_task", serde_json::json!({ "task_id": task_id }))
+                    .dispatch(
+                        "cancel_scheduled_task",
+                        serde_json::json!({ "task_id": task_id }),
+                    )
                     .await
                 {
                     Ok(out) => println!("\x1b[32m{}\x1b[0m\n", out),
@@ -568,7 +571,10 @@ async fn main() -> Result<()> {
                 }
             } else {
                 match dispatcher
-                    .dispatch("list_scheduled_tasks", serde_json::json!({ "enabled_only": true }))
+                    .dispatch(
+                        "list_scheduled_tasks",
+                        serde_json::json!({ "enabled_only": true }),
+                    )
                     .await
                 {
                     Ok(out) => println!("\n{}\n", out),
@@ -585,9 +591,13 @@ async fn main() -> Result<()> {
                 match metadata_store.export_session_json(&active_id) {
                     Ok(json_str) => {
                         let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                        let out_path = desktop.join(format!("piertanova_session_{}.json", active_id));
+                        let out_path =
+                            desktop.join(format!("piertanova_session_{}.json", active_id));
                         let _ = std::fs::write(&out_path, &json_str);
-                        println!("📁 Exported session JSON to: \x1b[32m{}\x1b[0m\n", out_path.display());
+                        println!(
+                            "📁 Exported session JSON to: \x1b[32m{}\x1b[0m\n",
+                            out_path.display()
+                        );
                     }
                     Err(e) => println!("\x1b[31m❌ Export failed: {}\x1b[0m\n", e),
                 }
@@ -597,7 +607,10 @@ async fn main() -> Result<()> {
                         let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
                         let out_path = desktop.join(format!("piertanova_session_{}.md", active_id));
                         let _ = std::fs::write(&out_path, &md_str);
-                        println!("📄 Exported session Markdown to: \x1b[32m{}\x1b[0m\n", out_path.display());
+                        println!(
+                            "📄 Exported session Markdown to: \x1b[32m{}\x1b[0m\n",
+                            out_path.display()
+                        );
                     }
                     Err(e) => println!("\x1b[31m❌ Export failed: {}\x1b[0m\n", e),
                 }
@@ -612,7 +625,10 @@ async fn main() -> Result<()> {
                     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
                     let out_path = desktop.join(format!("piertanova_full_backup_{}.json", ts));
                     let _ = std::fs::write(&out_path, &backup_json);
-                    println!("💾 Full database backup exported to: \x1b[32m{}\x1b[0m\n", out_path.display());
+                    println!(
+                        "💾 Full database backup exported to: \x1b[32m{}\x1b[0m\n",
+                        out_path.display()
+                    );
                 }
                 Err(e) => println!("\x1b[31m❌ Backup failed: {}\x1b[0m\n", e),
             }
@@ -625,9 +641,13 @@ async fn main() -> Result<()> {
                 Ok(md_content) => {
                     let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
                     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                    let out_path = desktop.join(format!("piertanova_debug_session_{}_{}.md", active_id, ts));
+                    let out_path =
+                        desktop.join(format!("piertanova_debug_session_{}_{}.md", active_id, ts));
                     let _ = std::fs::write(&out_path, &md_content);
-                    println!("🪵 Exported complete debug log to Desktop: \x1b[32m{}\x1b[0m\n", out_path.display());
+                    println!(
+                        "🪵 Exported complete debug log to Desktop: \x1b[32m{}\x1b[0m\n",
+                        out_path.display()
+                    );
                 }
                 Err(e) => println!("\x1b[31m❌ Debug log export failed: {}\x1b[0m\n", e),
             }
@@ -645,7 +665,10 @@ async fn main() -> Result<()> {
                     println!("  - Indexed Chunks:    {}", stats.chunk_count);
                     println!("  - Trust Domains:     {}", stats.trust_domain_count);
                     println!("  - Scheduled Tasks:   {}", stats.scheduled_task_count);
-                    println!("  - SQLite DB Size:    {:.2} KB", stats.database_size_bytes as f64 / 1024.0);
+                    println!(
+                        "  - SQLite DB Size:    {:.2} KB",
+                        stats.database_size_bytes as f64 / 1024.0
+                    );
                     println!();
                 }
                 Err(e) => println!("\x1b[31m❌ Failed to query storage stats: {}\x1b[0m\n", e),

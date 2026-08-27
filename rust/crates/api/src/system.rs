@@ -238,7 +238,9 @@ mod tests {
         .expect("schedule agent task succeeds");
 
         let agent_tasks = get_active_agent_tasks().expect("get_active_agent_tasks succeeds");
-        assert!(agent_tasks.iter().any(|t| t.id == agent_task_id && t.task_type == "agent_prompt"));
+        assert!(agent_tasks
+            .iter()
+            .any(|t| t.id == agent_task_id && t.task_type == "agent_prompt"));
 
         let _ = cancel_scheduled_task(&agent_task_id);
     }

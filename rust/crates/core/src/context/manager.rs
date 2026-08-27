@@ -500,7 +500,9 @@ mod tests {
         let config = PiertanovaConfig::default();
         let manager = ContextManager::new(store, &config);
 
-        manager.create_session(Some("Partition Sum Test"), None).unwrap();
+        manager
+            .create_session(Some("Partition Sum Test"), None)
+            .unwrap();
         manager.record_user_message("Hello, how are you?").unwrap();
         manager
             .record_assistant_message(Some("I am doing great! Let's write some code."), None)
@@ -522,7 +524,9 @@ mod tests {
         let config = PiertanovaConfig::default();
         let manager = ContextManager::new(store, &config);
 
-        manager.create_session(Some("Harness Overhead Test"), None).unwrap();
+        manager
+            .create_session(Some("Harness Overhead Test"), None)
+            .unwrap();
         let stats = manager.get_context_stats().unwrap();
 
         // System overhead must include system prompt + skills catalog + 16 tools schemas + template framing

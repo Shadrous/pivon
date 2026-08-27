@@ -8,12 +8,15 @@ import 'package:piertanova/ui/features/overlay/views/docked_view.dart';
 import 'package:piertanova/ui/features/overlay/views/working_view.dart';
 
 void main() {
-  testWidgets('PiertanovaApp renders overlay shell smoke test', (WidgetTester tester) async {
+  testWidgets('PiertanovaApp renders overlay shell smoke test',
+      (WidgetTester tester) async {
     await tester.pumpWidget(const PiertanovaApp());
     expect(find.byType(PiertanovaApp), findsOneWidget);
   });
 
-  testWidgets('WorkingView renders live action indicator above follow-up text field when tool is running', (WidgetTester tester) async {
+  testWidgets(
+      'WorkingView renders live action indicator above follow-up text field when tool is running',
+      (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -39,11 +42,14 @@ void main() {
     );
 
     // Verify the action waiting badge renders above text box with search query
-    expect(find.text('Searching web for "quantum computing"...'), findsOneWidget);
+    expect(
+        find.text('Searching web for "quantum computing"...'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 
-  testWidgets('DockedView renders live action indicator above prompt text field when tool is running', (WidgetTester tester) async {
+  testWidgets(
+      'DockedView renders live action indicator above prompt text field when tool is running',
+      (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -105,7 +111,9 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 
-  testWidgets('WorkingView autofocuses textfield and retains focus after submission', (WidgetTester tester) async {
+  testWidgets(
+      'WorkingView autofocuses textfield and retains focus after submission',
+      (WidgetTester tester) async {
     String? submittedText;
     await tester.pumpWidget(
       MaterialApp(
@@ -142,7 +150,9 @@ void main() {
     expect(submittedText, equals('What is the time?'));
   });
 
-  testWidgets('DockedView autofocuses prompt textfield and retains focus after submission', (WidgetTester tester) async {
+  testWidgets(
+      'DockedView autofocuses prompt textfield and retains focus after submission',
+      (WidgetTester tester) async {
     String? submittedText;
     await tester.pumpWidget(
       MaterialApp(

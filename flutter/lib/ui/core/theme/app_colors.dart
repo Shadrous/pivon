@@ -23,7 +23,7 @@ class AppColors {
   // Status & Telemetry Accents
   static const Color success = Color(0xFF00E676);
   static const Color warning = Color(0xFFFFB300); // Thinking / Pondering
-  static const Color danger = Color(0xFFFF5252);  // OOM / Destructive
+  static const Color danger = Color(0xFFFF5252); // OOM / Destructive
   static const Color toolAccent = Color(0xFFB388FF); // MCP / Tools
 
   // Typography

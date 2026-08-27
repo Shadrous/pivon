@@ -72,20 +72,25 @@ class _ThoughtProcessButtonState extends State<ThoughtProcessButton>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (widget.isThinking) ...[
-                    const ThinkingPulse(label: 'Pondering...', isThinking: true),
+                    const ThinkingPulse(
+                        label: 'Pondering...', isThinking: true),
                   ] else ...[
                     Icon(
                       Icons.psychology_outlined,
                       size: 13,
-                      color: _isExpanded ? AppColors.warning : AppColors.textMuted,
+                      color:
+                          _isExpanded ? AppColors.warning : AppColors.textMuted,
                     ),
                     const SizedBox(width: 5),
                     Text(
                       'Thought Process',
                       style: AppTypography.monoSmall.copyWith(
                         fontSize: 10.5,
-                        fontWeight: _isExpanded ? FontWeight.w600 : FontWeight.w500,
-                        color: _isExpanded ? AppColors.warning : AppColors.textMuted,
+                        fontWeight:
+                            _isExpanded ? FontWeight.w600 : FontWeight.w500,
+                        color: _isExpanded
+                            ? AppColors.warning
+                            : AppColors.textMuted,
                       ),
                     ),
                   ],
@@ -97,7 +102,8 @@ class _ThoughtProcessButtonState extends State<ThoughtProcessButton>
                     child: Icon(
                       Icons.keyboard_arrow_down_rounded,
                       size: 15,
-                      color: _isExpanded ? AppColors.warning : AppColors.textMuted,
+                      color:
+                          _isExpanded ? AppColors.warning : AppColors.textMuted,
                     ),
                   ),
                 ],
@@ -125,7 +131,9 @@ class _ThoughtProcessButtonState extends State<ThoughtProcessButton>
                     child: SelectableText(
                       widget.thought.trim().isNotEmpty
                           ? widget.thought.trim()
-                          : (widget.isThinking ? 'Analyzing query and determining optimal response...' : ''),
+                          : (widget.isThinking
+                              ? 'Analyzing query and determining optimal response...'
+                              : ''),
                       style: AppTypography.monoSmall.copyWith(
                         fontSize: 11,
                         color: AppColors.textSecondary.withValues(alpha: 0.9),

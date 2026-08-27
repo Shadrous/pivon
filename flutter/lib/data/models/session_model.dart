@@ -21,7 +21,8 @@ class SessionRecord {
       id: json['id'] as String,
       parentSessionId: json['parent_session_id'] as String?,
       title: json['title'] as String,
-      isSummarizing: json['is_summarizing'] == 1 || json['is_summarizing'] == true,
+      isSummarizing:
+          json['is_summarizing'] == 1 || json['is_summarizing'] == true,
       createdAt: json['created_at'] as int? ?? 0,
       updatedAt: json['updated_at'] as int? ?? 0,
     );

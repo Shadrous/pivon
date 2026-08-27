@@ -62,7 +62,8 @@ class DaemonSettings {
       autoSleepEnabled: json['auto_sleep_enabled'] as bool? ?? true,
       sleepInactivityMinutes: json['sleep_inactivity_minutes'] as int? ?? 5,
       heavyLoadSleepEnabled: json['heavy_load_sleep_enabled'] as bool? ?? true,
-      heavyLoadVramThresholdMb: json['heavy_load_vram_threshold_mb'] as int? ?? 4000,
+      heavyLoadVramThresholdMb:
+          json['heavy_load_vram_threshold_mb'] as int? ?? 4000,
       vramRetryDelayMinutes: json['vram_retry_delay_minutes'] as int? ?? 15,
       autostartOnBoot: json['autostart_on_boot'] as bool? ?? false,
       startMinimized: json['start_minimized'] as bool? ?? false,
@@ -90,10 +91,14 @@ class DaemonSettings {
   }) {
     return DaemonSettings(
       autoSleepEnabled: autoSleepEnabled ?? this.autoSleepEnabled,
-      sleepInactivityMinutes: sleepInactivityMinutes ?? this.sleepInactivityMinutes,
-      heavyLoadSleepEnabled: heavyLoadSleepEnabled ?? this.heavyLoadSleepEnabled,
-      heavyLoadVramThresholdMb: heavyLoadVramThresholdMb ?? this.heavyLoadVramThresholdMb,
-      vramRetryDelayMinutes: vramRetryDelayMinutes ?? this.vramRetryDelayMinutes,
+      sleepInactivityMinutes:
+          sleepInactivityMinutes ?? this.sleepInactivityMinutes,
+      heavyLoadSleepEnabled:
+          heavyLoadSleepEnabled ?? this.heavyLoadSleepEnabled,
+      heavyLoadVramThresholdMb:
+          heavyLoadVramThresholdMb ?? this.heavyLoadVramThresholdMb,
+      vramRetryDelayMinutes:
+          vramRetryDelayMinutes ?? this.vramRetryDelayMinutes,
       autostartOnBoot: autostartOnBoot ?? this.autostartOnBoot,
       startMinimized: startMinimized ?? this.startMinimized,
     );
@@ -147,19 +152,23 @@ class PiertanovaConfig {
   factory PiertanovaConfig.fromJson(Map<String, dynamic> json) {
     return PiertanovaConfig(
       modelPath: json['model_path'] as String? ?? 'data/models',
-      modelFile: json['model_file'] as String? ?? 'gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf',
+      modelFile:
+          json['model_file'] as String? ?? 'gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf',
       serverHost: json['server_host'] as String? ?? '127.0.0.1',
       serverPort: json['server_port'] as int? ?? 8080,
       contextLength: json['context_length'] as int? ?? 16384,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.7,
-      systemPrompt: json['system_prompt'] as String? ?? 'You are Piertanova, a helpful local AI assistant.',
+      systemPrompt: json['system_prompt'] as String? ??
+          'You are Piertanova, a helpful local AI assistant.',
       maxTokens: json['max_tokens'] as int? ?? 4096,
       disableThinking: json['disable_thinking'] as bool? ?? false,
       thinkingLevel: json['thinking_level'] as int? ?? 2,
       internetEnabled: json['internet_enabled'] as bool? ?? true,
-      requireToolConfirmation: json['require_tool_confirmation'] as bool? ?? true,
+      requireToolConfirmation:
+          json['require_tool_confirmation'] as bool? ?? true,
       safeMode: json['safe_mode'] as bool? ?? false,
-      allowExperimentalOverride: json['allow_experimental_override'] as bool? ?? false,
+      allowExperimentalOverride:
+          json['allow_experimental_override'] as bool? ?? false,
       startWithWindows: json['start_with_windows'] as bool? ?? false,
       latchPosition: json['latch_position'] as String? ?? 'right',
       hotkeySummon: json['hotkey_summon'] as String? ?? 'Ctrl + Shift + Space',
@@ -225,9 +234,11 @@ class PiertanovaConfig {
       disableThinking: disableThinking ?? this.disableThinking,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
       internetEnabled: internetEnabled ?? this.internetEnabled,
-      requireToolConfirmation: requireToolConfirmation ?? this.requireToolConfirmation,
+      requireToolConfirmation:
+          requireToolConfirmation ?? this.requireToolConfirmation,
       safeMode: safeMode ?? this.safeMode,
-      allowExperimentalOverride: allowExperimentalOverride ?? this.allowExperimentalOverride,
+      allowExperimentalOverride:
+          allowExperimentalOverride ?? this.allowExperimentalOverride,
       startWithWindows: startWithWindows ?? this.startWithWindows,
       latchPosition: latchPosition ?? this.latchPosition,
       hotkeySummon: hotkeySummon ?? this.hotkeySummon,

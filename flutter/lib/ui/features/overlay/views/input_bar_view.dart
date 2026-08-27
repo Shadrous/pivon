@@ -97,9 +97,11 @@ class _InputBarViewState extends State<InputBarView> {
                   autofocus: true,
                   style: AppTypography.bodyRegular,
                   decoration: const InputDecoration(
-                    hintText: 'Ask Piertanova anything... (Ctrl+Shift+Space to toggle)',
+                    hintText:
+                        'Ask Piertanova anything... (Ctrl+Shift+Space to toggle)',
                     isDense: true,
-                    contentPadding: EdgeInsets.symmetric(horizontal: 0, vertical: 8),
+                    contentPadding:
+                        EdgeInsets.symmetric(horizontal: 0, vertical: 8),
                     border: InputBorder.none,
                     enabledBorder: InputBorder.none,
                     focusedBorder: InputBorder.none,
@@ -140,12 +142,17 @@ class _InputBarViewState extends State<InputBarView> {
                     },
                     borderRadius: BorderRadius.circular(6),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: hasThinking ? AppColors.warning.withValues(alpha: 0.15) : AppColors.surfaceHover,
+                        color: hasThinking
+                            ? AppColors.warning.withValues(alpha: 0.15)
+                            : AppColors.surfaceHover,
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(
-                          color: hasThinking ? AppColors.warning.withValues(alpha: 0.4) : AppColors.border,
+                          color: hasThinking
+                              ? AppColors.warning.withValues(alpha: 0.4)
+                              : AppColors.border,
                         ),
                       ),
                       child: Row(
@@ -154,15 +161,21 @@ class _InputBarViewState extends State<InputBarView> {
                           Icon(
                             Icons.psychology,
                             size: 13,
-                            color: hasThinking ? AppColors.warning : AppColors.textMuted,
+                            color: hasThinking
+                                ? AppColors.warning
+                                : AppColors.textMuted,
                           ),
                           const SizedBox(width: 4),
                           Text(
                             hasThinking ? 'Thinking: ON' : 'Thinking: OFF',
                             style: AppTypography.monoSmall.copyWith(
                               fontSize: 10,
-                              color: hasThinking ? AppColors.warning : AppColors.textMuted,
-                              fontWeight: hasThinking ? FontWeight.w600 : FontWeight.normal,
+                              color: hasThinking
+                                  ? AppColors.warning
+                                  : AppColors.textMuted,
+                              fontWeight: hasThinking
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
                             ),
                           ),
                         ],
@@ -182,29 +195,42 @@ class _InputBarViewState extends State<InputBarView> {
                     },
                     borderRadius: BorderRadius.circular(6),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: hasInternet ? AppColors.primaryGlow : AppColors.surfaceHover,
+                        color: hasInternet
+                            ? AppColors.primaryGlow
+                            : AppColors.surfaceHover,
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(
-                          color: hasInternet ? AppColors.primary.withValues(alpha: 0.4) : AppColors.border,
+                          color: hasInternet
+                              ? AppColors.primary.withValues(alpha: 0.4)
+                              : AppColors.border,
                         ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            hasInternet ? Icons.language : Icons.language_outlined,
+                            hasInternet
+                                ? Icons.language
+                                : Icons.language_outlined,
                             size: 13,
-                            color: hasInternet ? AppColors.primary : AppColors.textMuted,
+                            color: hasInternet
+                                ? AppColors.primary
+                                : AppColors.textMuted,
                           ),
                           const SizedBox(width: 4),
                           Text(
                             hasInternet ? 'Web: Active' : 'Web: Offline',
                             style: AppTypography.monoSmall.copyWith(
                               fontSize: 10,
-                              color: hasInternet ? AppColors.primary : AppColors.textMuted,
-                              fontWeight: hasInternet ? FontWeight.w600 : FontWeight.normal,
+                              color: hasInternet
+                                  ? AppColors.primary
+                                  : AppColors.textMuted,
+                              fontWeight: hasInternet
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
                             ),
                           ),
                         ],
@@ -218,7 +244,8 @@ class _InputBarViewState extends State<InputBarView> {
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                     decoration: BoxDecoration(
                       color: AppColors.background,
                       borderRadius: BorderRadius.circular(4),
@@ -226,7 +253,8 @@ class _InputBarViewState extends State<InputBarView> {
                     ),
                     child: Text(
                       '${widget.config.contextLength ~/ 1024}K Safe',
-                      style: AppTypography.monoSmall.copyWith(fontSize: 10, color: AppColors.textMuted),
+                      style: AppTypography.monoSmall
+                          .copyWith(fontSize: 10, color: AppColors.textMuted),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -237,7 +265,8 @@ class _InputBarViewState extends State<InputBarView> {
                       borderRadius: BorderRadius.circular(4),
                       child: const Padding(
                         padding: EdgeInsets.all(4),
-                        child: Icon(Icons.open_in_full, size: 14, color: AppColors.textMuted),
+                        child: Icon(Icons.open_in_full,
+                            size: 14, color: AppColors.textMuted),
                       ),
                     ),
                   ),
@@ -250,7 +279,8 @@ class _InputBarViewState extends State<InputBarView> {
                         borderRadius: BorderRadius.circular(4),
                         child: const Padding(
                           padding: EdgeInsets.all(4),
-                          child: Icon(Icons.settings_outlined, size: 14, color: AppColors.textMuted),
+                          child: Icon(Icons.settings_outlined,
+                              size: 14, color: AppColors.textMuted),
                         ),
                       ),
                     ),
@@ -263,7 +293,8 @@ class _InputBarViewState extends State<InputBarView> {
                         borderRadius: BorderRadius.circular(4),
                         child: const Padding(
                           padding: EdgeInsets.all(4),
-                          child: Icon(Icons.close, size: 14, color: AppColors.textMuted),
+                          child: Icon(Icons.close,
+                              size: 14, color: AppColors.textMuted),
                         ),
                       ),
                     ),

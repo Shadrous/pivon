@@ -34,7 +34,8 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
 
   @override
   Widget build(BuildContext context) {
-    final hasContent = (widget.thoughtStream != null && widget.thoughtStream!.isNotEmpty) ||
+    final hasContent = (widget.thoughtStream != null &&
+            widget.thoughtStream!.isNotEmpty) ||
         (widget.toolArguments != null && widget.toolArguments!.isNotEmpty) ||
         (widget.toolOutput != null && widget.toolOutput!.isNotEmpty);
 
@@ -44,7 +45,9 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
         color: AppColors.surfaceElevated.withValues(alpha: 0.85),
         borderRadius: BorderRadius.circular(10),
         border: Border.all(
-          color: _isExpanded ? widget.badgeColor.withValues(alpha: 0.5) : AppColors.border,
+          color: _isExpanded
+              ? widget.badgeColor.withValues(alpha: 0.5)
+              : AppColors.border,
           width: 1,
         ),
       ),
@@ -68,7 +71,9 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (widget.isRunning)
-                    Flexible(child: ThinkingPulse(label: widget.title, isThinking: true))
+                    Flexible(
+                        child: ThinkingPulse(
+                            label: widget.title, isThinking: true))
                   else ...[
                     Icon(
                       widget.icon ?? Icons.auto_awesome,
@@ -90,7 +95,9 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                   if (hasContent) ...[
                     const SizedBox(width: 8),
                     Icon(
-                      _isExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                      _isExpanded
+                          ? Icons.keyboard_arrow_up
+                          : Icons.keyboard_arrow_down,
                       size: 14,
                       color: widget.badgeColor.withValues(alpha: 0.8),
                     ),
@@ -113,12 +120,15 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (widget.thoughtStream != null && widget.thoughtStream!.isNotEmpty) ...[
+                  if (widget.thoughtStream != null &&
+                      widget.thoughtStream!.isNotEmpty) ...[
                     Row(
                       children: [
-                        const Icon(Icons.psychology, size: 13, color: AppColors.textMuted),
+                        const Icon(Icons.psychology,
+                            size: 13, color: AppColors.textMuted),
                         const SizedBox(width: 6),
-                        Text('INTERNAL REASONING', style: AppTypography.monoSmall),
+                        Text('INTERNAL REASONING',
+                            style: AppTypography.monoSmall),
                       ],
                     ),
                     const SizedBox(height: 6),
@@ -131,28 +141,33 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                       child: Text(
                         widget.thoughtStream!,
                         style: AppTypography.mono.copyWith(
-                          color: AppColors.textSecondary.withValues(alpha: 0.85),
+                          color:
+                              AppColors.textSecondary.withValues(alpha: 0.85),
                           fontSize: 11.5,
                         ),
                       ),
                     ),
                   ],
-                  if (widget.toolArguments != null && widget.toolArguments!.isNotEmpty) ...[
+                  if (widget.toolArguments != null &&
+                      widget.toolArguments!.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text('ARGUMENTS', style: AppTypography.monoSmall),
                     const SizedBox(height: 4),
                     Text(
                       widget.toolArguments.toString(),
-                      style: AppTypography.monoSmall.copyWith(color: AppColors.primary),
+                      style: AppTypography.monoSmall
+                          .copyWith(color: AppColors.primary),
                     ),
                   ],
-                  if (widget.toolOutput != null && widget.toolOutput!.isNotEmpty) ...[
+                  if (widget.toolOutput != null &&
+                      widget.toolOutput!.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text('OUTPUT', style: AppTypography.monoSmall),
                     const SizedBox(height: 4),
                     Text(
                       widget.toolOutput!,
-                      style: AppTypography.monoSmall.copyWith(color: AppColors.success),
+                      style: AppTypography.monoSmall
+                          .copyWith(color: AppColors.success),
                     ),
                   ],
                 ],

@@ -102,10 +102,14 @@ class _WorkingViewState extends State<WorkingView> {
       final name = activeTool['tool_name'] as String? ?? 'tool';
       if (name == 'web_search') {
         final q = activeTool['arguments']?['query'] as String?;
-        return q != null && q.isNotEmpty ? 'Searching web for "$q"...' : 'Searching the web...';
+        return q != null && q.isNotEmpty
+            ? 'Searching web for "$q"...'
+            : 'Searching the web...';
       } else if (name == 'read_skills') {
         final sn = activeTool['arguments']?['skill_name'] as String?;
-        return sn != null ? 'Reading skill "$sn"...' : 'Discovering agent skills...';
+        return sn != null
+            ? 'Reading skill "$sn"...'
+            : 'Discovering agent skills...';
       } else if (name == 'find_skills') {
         return 'Searching agent skills catalog...';
       } else if (name == 'deep_search') {
@@ -162,7 +166,8 @@ class _WorkingViewState extends State<WorkingView> {
                         if (msg['role'] == 'user')
                           Container(
                             margin: const EdgeInsets.only(bottom: 8),
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
                             decoration: BoxDecoration(
                               color: AppColors.surfaceElevated,
                               borderRadius: BorderRadius.circular(8),
@@ -171,14 +176,19 @@ class _WorkingViewState extends State<WorkingView> {
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(Icons.person, size: 14, color: AppColors.primary),
+                                const Icon(Icons.person,
+                                    size: 14, color: AppColors.primary),
                                 const SizedBox(width: 8),
-                                Expanded(child: Text(msg['content'] ?? '', style: AppTypography.bodyRegular.copyWith(fontSize: 12))),
+                                Expanded(
+                                    child: Text(msg['content'] ?? '',
+                                        style: AppTypography.bodyRegular
+                                            .copyWith(fontSize: 12))),
                               ],
                             ),
                           )
                         else ...[
-                          if (msg.containsKey('thought') && (msg['thought'] as String).isNotEmpty)
+                          if (msg.containsKey('thought') &&
+                              (msg['thought'] as String).isNotEmpty)
                             ThoughtProcessButton(
                               thought: msg['thought'] as String,
                               initialExpanded: false,
@@ -209,7 +219,8 @@ class _WorkingViewState extends State<WorkingView> {
                             );
                           },
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 8),
                             decoration: BoxDecoration(
                               color: AppColors.surfaceElevated,
                               borderRadius: BorderRadius.circular(8),
@@ -218,12 +229,15 @@ class _WorkingViewState extends State<WorkingView> {
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Icon(Icons.person, size: 14, color: AppColors.primary),
+                                const Icon(Icons.person,
+                                    size: 14, color: AppColors.primary),
                                 const SizedBox(width: 8),
                                 Expanded(
                                   child: Text(
                                     widget.activePrompt,
-                                    style: AppTypography.bodyRegular.copyWith(fontSize: 12, fontWeight: FontWeight.w500),
+                                    style: AppTypography.bodyRegular.copyWith(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500),
                                   ),
                                 ),
                               ],
@@ -244,18 +258,21 @@ class _WorkingViewState extends State<WorkingView> {
                       for (final evt in widget.toolEvents)
                         ActionBadgeAccordion(
                           title: 'Tool: ${evt['tool_name'] ?? 'Operation'}',
-                          toolArguments: evt['arguments'] as Map<String, dynamic>?,
+                          toolArguments:
+                              evt['arguments'] as Map<String, dynamic>?,
                           toolOutput: evt['output'] as String?,
                           isRunning: evt['output'] == null,
                           badgeColor: AppColors.toolAccent,
                           icon: Icons.build_circle_outlined,
                         ),
 
-                      if (widget.activePrompt.isNotEmpty || widget.streamingResponse.isNotEmpty)
+                      if (widget.activePrompt.isNotEmpty ||
+                          widget.streamingResponse.isNotEmpty)
                         const SizedBox(height: 10),
 
                       // Streaming Response Text
-                      if (widget.streamingResponse.isNotEmpty || widget.isGenerating)
+                      if (widget.streamingResponse.isNotEmpty ||
+                          widget.isGenerating)
                         ThrottledMarkdownRenderer(
                           rawContent: widget.streamingResponse.isNotEmpty
                               ? widget.streamingResponse
@@ -270,7 +287,8 @@ class _WorkingViewState extends State<WorkingView> {
 
               // Bottom Follow-up Input Bar
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 decoration: const BoxDecoration(
                   color: AppColors.surfaceElevated,
                   border: Border(top: BorderSide(color: AppColors.divider)),
@@ -288,21 +306,25 @@ class _WorkingViewState extends State<WorkingView> {
                               onTap: () {
                                 widget.onConfigChanged!(
                                   widget.config.copyWith(
-                                    disableThinking: !widget.config.disableThinking,
+                                    disableThinking:
+                                        !widget.config.disableThinking,
                                   ),
                                 );
                               },
                               borderRadius: BorderRadius.circular(4),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 3),
                                 decoration: BoxDecoration(
                                   color: !widget.config.disableThinking
-                                      ? AppColors.warning.withValues(alpha: 0.15)
+                                      ? AppColors.warning
+                                          .withValues(alpha: 0.15)
                                       : AppColors.surfaceHover,
                                   borderRadius: BorderRadius.circular(4),
                                   border: Border.all(
                                     color: !widget.config.disableThinking
-                                        ? AppColors.warning.withValues(alpha: 0.4)
+                                        ? AppColors.warning
+                                            .withValues(alpha: 0.4)
                                         : AppColors.border,
                                   ),
                                 ),
@@ -318,15 +340,18 @@ class _WorkingViewState extends State<WorkingView> {
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
-                                      !widget.config.disableThinking ? 'Thinking: ON' : 'Thinking: OFF',
+                                      !widget.config.disableThinking
+                                          ? 'Thinking: ON'
+                                          : 'Thinking: OFF',
                                       style: AppTypography.monoSmall.copyWith(
                                         fontSize: 9.5,
                                         color: !widget.config.disableThinking
                                             ? AppColors.warning
                                             : AppColors.textMuted,
-                                        fontWeight: !widget.config.disableThinking
-                                            ? FontWeight.w600
-                                            : FontWeight.normal,
+                                        fontWeight:
+                                            !widget.config.disableThinking
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
                                       ),
                                     ),
                                   ],
@@ -340,13 +365,15 @@ class _WorkingViewState extends State<WorkingView> {
                               onTap: () {
                                 widget.onConfigChanged!(
                                   widget.config.copyWith(
-                                    internetEnabled: !widget.config.internetEnabled,
+                                    internetEnabled:
+                                        !widget.config.internetEnabled,
                                   ),
                                 );
                               },
                               borderRadius: BorderRadius.circular(4),
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 3),
                                 decoration: BoxDecoration(
                                   color: widget.config.internetEnabled
                                       ? AppColors.primaryGlow
@@ -354,7 +381,8 @@ class _WorkingViewState extends State<WorkingView> {
                                   borderRadius: BorderRadius.circular(4),
                                   border: Border.all(
                                     color: widget.config.internetEnabled
-                                        ? AppColors.primary.withValues(alpha: 0.4)
+                                        ? AppColors.primary
+                                            .withValues(alpha: 0.4)
                                         : AppColors.border,
                                   ),
                                 ),
@@ -372,15 +400,18 @@ class _WorkingViewState extends State<WorkingView> {
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
-                                      widget.config.internetEnabled ? 'Web: Active' : 'Web: Offline',
+                                      widget.config.internetEnabled
+                                          ? 'Web: Active'
+                                          : 'Web: Offline',
                                       style: AppTypography.monoSmall.copyWith(
                                         fontSize: 9.5,
                                         color: widget.config.internetEnabled
                                             ? AppColors.primary
                                             : AppColors.textMuted,
-                                        fontWeight: widget.config.internetEnabled
-                                            ? FontWeight.w600
-                                            : FontWeight.normal,
+                                        fontWeight:
+                                            widget.config.internetEnabled
+                                                ? FontWeight.w600
+                                                : FontWeight.normal,
                                       ),
                                     ),
                                   ],
@@ -392,19 +423,23 @@ class _WorkingViewState extends State<WorkingView> {
                       ),
                     ],
                     // Active Action / Waiting Indicator above the text box
-                    if (widget.isGenerating || widget.isThinking || widget.toolEvents.any((t) => t['output'] == null)) ...[
+                    if (widget.isGenerating ||
+                        widget.isThinking ||
+                        widget.toolEvents.any((t) => t['output'] == null)) ...[
                       Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Row(
                           children: [
                             Flexible(
                               child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 3),
                                 decoration: BoxDecoration(
                                   color: AppColors.surfaceHover,
                                   borderRadius: BorderRadius.circular(12),
                                   border: Border.all(
-                                    color: AppColors.primary.withValues(alpha: 0.35),
+                                    color: AppColors.primary
+                                        .withValues(alpha: 0.35),
                                     width: 1,
                                   ),
                                 ),
@@ -416,7 +451,9 @@ class _WorkingViewState extends State<WorkingView> {
                                       height: 10,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 1.5,
-                                        valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                                        valueColor:
+                                            AlwaysStoppedAnimation<Color>(
+                                                AppColors.primary),
                                       ),
                                     ),
                                     const SizedBox(width: 6),
@@ -446,11 +483,13 @@ class _WorkingViewState extends State<WorkingView> {
                             controller: _followUpController,
                             focusNode: _followUpFocusNode,
                             autofocus: true,
-                            style: AppTypography.bodyRegular.copyWith(fontSize: 12),
+                            style: AppTypography.bodyRegular
+                                .copyWith(fontSize: 12),
                             decoration: const InputDecoration(
                               hintText: 'Type follow-up... (Enter to send)',
                               isDense: true,
-                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                              contentPadding: EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 8),
                               border: InputBorder.none,
                               enabledBorder: InputBorder.none,
                               focusedBorder: InputBorder.none,
@@ -460,7 +499,8 @@ class _WorkingViewState extends State<WorkingView> {
                           ),
                         ),
                         IconButton(
-                          icon: const Icon(Icons.arrow_upward_rounded, size: 16),
+                          icon:
+                              const Icon(Icons.arrow_upward_rounded, size: 16),
                           onPressed: _submitFollowUp,
                           style: IconButton.styleFrom(
                             backgroundColor: AppColors.primary,
@@ -533,12 +573,16 @@ class _AnimatedToggleArrowState extends State<_AnimatedToggleArrow> {
                 ? const BorderRadius.horizontal(left: Radius.circular(8))
                 : const BorderRadius.horizontal(right: Radius.circular(8)),
             border: Border.all(
-              color: _isHovered ? AppColors.primary : AppColors.primary.withValues(alpha: 0.4),
+              color: _isHovered
+                  ? AppColors.primary
+                  : AppColors.primary.withValues(alpha: 0.4),
               width: _isHovered ? 1.4 : 1.0,
             ),
             boxShadow: [
               BoxShadow(
-                color: _isHovered ? AppColors.primaryGlow : const Color(0x55000000),
+                color: _isHovered
+                    ? AppColors.primaryGlow
+                    : const Color(0x55000000),
                 blurRadius: _isHovered ? 12 : 6,
                 offset: const Offset(0, 2),
               ),

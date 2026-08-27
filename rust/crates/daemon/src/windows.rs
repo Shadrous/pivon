@@ -106,7 +106,13 @@ pub fn show_tray_notification(title: &str, message: &str) {
             safe_title, safe_msg
         );
         let _ = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
+            .args([
+                "-NoProfile",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &ps_script,
+            ])
             .spawn();
     }
 }

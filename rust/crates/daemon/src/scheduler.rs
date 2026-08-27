@@ -36,7 +36,8 @@ impl TaskScheduler {
         journal: Option<Arc<AppJournal>>,
     ) -> Self {
         let store = store.unwrap_or_else(|| {
-            MetadataStore::open_default().unwrap_or_else(|_| MetadataStore::open_in_memory().unwrap())
+            MetadataStore::open_default()
+                .unwrap_or_else(|_| MetadataStore::open_in_memory().unwrap())
         });
         let config = PiertanovaConfig::default();
         let vram_retry_delay_secs = config.scheduled_task_vram_retry_minutes.max(1) * 60;
@@ -76,7 +77,10 @@ impl TaskScheduler {
 
         if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
             let task = rt_handle.spawn(async move {
-                info!("TaskScheduler background loop started (interval: {:?})", interval);
+                info!(
+                    "TaskScheduler background loop started (interval: {:?})",
+                    interval
+                );
                 let mut ticker = tokio::time::interval(interval);
 
                 loop {
@@ -144,9 +148,15 @@ impl TaskScheduler {
                             journal.record_event(
                                 JournalEventType::ScheduledTaskDelayed {
                                     task_id: task_id.clone(),
-                                    reason: format!("VRAM pressure/gaming detected; postponed {}m", delay_mins),
+                                    reason: format!(
+                                        "VRAM pressure/gaming detected; postponed {}m",
+                                        delay_mins
+                                    ),
                                 },
-                                format!("[{}] {} -> postponed {}m", task_id, task.description, delay_mins),
+                                format!(
+                                    "[{}] {} -> postponed {}m",
+                                    task_id, task.description, delay_mins
+                                ),
                             );
                         }
 
@@ -179,14 +189,20 @@ impl TaskScheduler {
                 match compute_next_run_at(&task.schedule_type, &task.schedule_expr) {
                     Ok(next_ts) => Some(next_ts),
                     Err(e) => {
-                        warn!("Failed to calculate next run for task [{}]: {:?}", task_id, e);
+                        warn!(
+                            "Failed to calculate next run for task [{}]: {:?}",
+                            task_id, e
+                        );
                         None
                     }
                 }
             };
 
             if let Err(e) = self.store.update_task_run(&task_id, next_run_at, &status) {
-                error!("Failed to update task run status in DB for [{}]: {:?}", task_id, e);
+                error!(
+                    "Failed to update task run status in DB for [{}]: {:?}",
+                    task_id, e
+                );
             }
 
             if let Some(ref journal) = self.journal {
@@ -218,7 +234,8 @@ impl TaskScheduler {
             }
             "agent_prompt" => {
                 info!("Executing autonomous agent_prompt: '{}'", task.payload);
-                self.execute_agent_prompt(&task.payload, &task.description).await
+                self.execute_agent_prompt(&task.payload, &task.description)
+                    .await
             }
             "reminder" => {
                 info!("Triggering reminder alert: '{}'", task.payload);
@@ -293,8 +310,13 @@ impl TaskScheduler {
             ChatMessage::user(prompt),
         ];
 
-        info!("TaskScheduler running autonomous tool loop for: '{}'", description);
-        let result = engine.chat_with_tools(&mut messages, &dispatcher, |_t, _a| true, |_e| {}).await;
+        info!(
+            "TaskScheduler running autonomous tool loop for: '{}'",
+            description
+        );
+        let result = engine
+            .chat_with_tools(&mut messages, &dispatcher, |_t, _a| true, |_e| {})
+            .await;
 
         // 3. Put model back to sleep to recover 100% GPU VRAM (<10ms)
         if let Some(ref controller) = self.sleep_controller {
@@ -316,7 +338,12 @@ mod tests {
     async fn test_task_scheduler_system_command_and_recurrence() {
         let store = MetadataStore::open_in_memory().unwrap();
         let journal = Arc::new(AppJournal::default_log());
-        let scheduler = Arc::new(TaskScheduler::new(Some(store.clone()), None, None, Some(journal)));
+        let scheduler = Arc::new(TaskScheduler::new(
+            Some(store.clone()),
+            None,
+            None,
+            Some(journal),
+        ));
 
         let now_ts = Local::now().timestamp() as u64;
 
@@ -370,7 +397,7 @@ mod tests {
         // Trigger 3 debounce polls so heavy load is recognized
         assert!(!resource_monitor.is_gaming_or_heavy_load()); // Poll 1
         assert!(!resource_monitor.is_gaming_or_heavy_load()); // Poll 2
-        assert!(resource_monitor.is_gaming_or_heavy_load());  // Poll 3 (debounce reached)
+        assert!(resource_monitor.is_gaming_or_heavy_load()); // Poll 3 (debounce reached)
 
         let scheduler = Arc::new(
             TaskScheduler::new(
@@ -407,9 +434,15 @@ mod tests {
         assert_eq!(count, 1);
 
         // Verify task was NOT executed, but postponed by 15 mins (900s)
-        let updated = store.get_scheduled_task("test_agent_task").unwrap().unwrap();
+        let updated = store
+            .get_scheduled_task("test_agent_task")
+            .unwrap()
+            .unwrap();
         assert_eq!(updated.run_count, 0);
-        assert!(updated.last_status.unwrap().contains("delayed: vram pressure"));
+        assert!(updated
+            .last_status
+            .unwrap()
+            .contains("delayed: vram pressure"));
         assert!(updated.next_run_at >= now_ts + 850);
     }
 }

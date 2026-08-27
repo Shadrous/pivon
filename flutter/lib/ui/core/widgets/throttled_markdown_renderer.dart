@@ -71,11 +71,15 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
             const SizedBox(height: 12),
             OutlinedButton.icon(
               onPressed: widget.onStop,
-              icon: const Icon(Icons.stop_circle, size: 14, color: AppColors.danger),
-              label: Text('Stop Generation', style: AppTypography.caption.copyWith(color: AppColors.danger)),
+              icon: const Icon(Icons.stop_circle,
+                  size: 14, color: AppColors.danger),
+              label: Text('Stop Generation',
+                  style:
+                      AppTypography.caption.copyWith(color: AppColors.danger)),
               style: OutlinedButton.styleFrom(
                 side: const BorderSide(color: AppColors.danger),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
               ),
             ),
           ],
@@ -91,12 +95,26 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
 
     final styleSheet = MarkdownStyleSheet(
       p: AppTypography.bodyRegular.copyWith(height: 1.45),
-      h1: AppTypography.titleLarge.copyWith(fontSize: 18, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
-      h2: AppTypography.titleMedium.copyWith(fontSize: 15.5, fontWeight: FontWeight.bold, color: AppColors.textPrimary),
-      h3: AppTypography.titleMedium.copyWith(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-      h4: AppTypography.bodyRegular.copyWith(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary),
-      strong: AppTypography.bodyRegular.copyWith(fontWeight: FontWeight.w700, color: AppColors.textPrimary),
-      em: AppTypography.bodyRegular.copyWith(fontStyle: FontStyle.italic, color: AppColors.textPrimary),
+      h1: AppTypography.titleLarge.copyWith(
+          fontSize: 18,
+          fontWeight: FontWeight.bold,
+          color: AppColors.textPrimary),
+      h2: AppTypography.titleMedium.copyWith(
+          fontSize: 15.5,
+          fontWeight: FontWeight.bold,
+          color: AppColors.textPrimary),
+      h3: AppTypography.titleMedium.copyWith(
+          fontSize: 14,
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimary),
+      h4: AppTypography.bodyRegular.copyWith(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: AppColors.textPrimary),
+      strong: AppTypography.bodyRegular
+          .copyWith(fontWeight: FontWeight.w700, color: AppColors.textPrimary),
+      em: AppTypography.bodyRegular
+          .copyWith(fontStyle: FontStyle.italic, color: AppColors.textPrimary),
       code: AppTypography.mono.copyWith(
         fontSize: 11.5,
         backgroundColor: AppColors.surfaceElevated,
@@ -108,9 +126,12 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
         border: Border.all(color: AppColors.border),
       ),
       codeblockPadding: const EdgeInsets.all(12),
-      blockquote: AppTypography.bodyRegular.copyWith(color: AppColors.textSecondary, fontStyle: FontStyle.italic),
+      blockquote: AppTypography.bodyRegular.copyWith(
+          color: AppColors.textSecondary, fontStyle: FontStyle.italic),
       blockquoteDecoration: BoxDecoration(
-        border: Border(left: BorderSide(color: AppColors.primary.withValues(alpha: 0.6), width: 3)),
+        border: Border(
+            left: BorderSide(
+                color: AppColors.primary.withValues(alpha: 0.6), width: 3)),
       ),
       blockquotePadding: const EdgeInsets.only(left: 12, top: 4, bottom: 4),
       listBullet: AppTypography.bodyRegular.copyWith(color: AppColors.primary),
@@ -142,16 +163,19 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
               children: [
                 // Code block header
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: const BoxDecoration(
-                    border: Border(bottom: BorderSide(color: AppColors.divider)),
+                    border:
+                        Border(bottom: BorderSide(color: AppColors.divider)),
                   ),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text(
                         lang.isNotEmpty ? lang.toUpperCase() : 'CODE',
-                        style: AppTypography.monoSmall.copyWith(color: AppColors.primary),
+                        style: AppTypography.monoSmall
+                            .copyWith(color: AppColors.primary),
                       ),
                       InkWell(
                         onTap: () {
@@ -165,7 +189,8 @@ class _ThrottledMarkdownRendererState extends State<ThrottledMarkdownRenderer> {
                         },
                         child: Row(
                           children: [
-                            const Icon(Icons.copy, size: 12, color: AppColors.textMuted),
+                            const Icon(Icons.copy,
+                                size: 12, color: AppColors.textMuted),
                             const SizedBox(width: 4),
                             Text('Copy', style: AppTypography.monoSmall),
                           ],

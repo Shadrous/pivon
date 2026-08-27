@@ -32,10 +32,18 @@ class SkillManifest {
       version: json['version'] as String? ?? '1.0.0',
       description: json['description'] as String? ?? '',
       author: json['author'] as String?,
-      tools: (json['tools'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
-      permissions:
-          (json['permissions'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
-      scripts: (json['scripts'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
+      tools: (json['tools'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      permissions: (json['permissions'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      scripts: (json['scripts'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
       riskLevel: json['risk_level'] as String? ?? 'medium',
       verified: json['verified'] as bool? ?? false,
       isInstalled: json['is_installed'] as bool? ?? false,

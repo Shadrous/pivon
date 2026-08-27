@@ -23,7 +23,9 @@ class SkillManifestDialog extends StatelessWidget {
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
         side: BorderSide(
-          color: isHighRisk ? AppColors.danger.withValues(alpha: 0.6) : AppColors.border,
+          color: isHighRisk
+              ? AppColors.danger.withValues(alpha: 0.6)
+              : AppColors.border,
           width: 1.2,
         ),
       ),
@@ -41,8 +43,14 @@ class SkillManifestDialog extends StatelessWidget {
                 Row(
                   children: [
                     Icon(
-                      isHighRisk ? Icons.warning_amber_rounded : Icons.verified_user_outlined,
-                      color: isHighRisk ? AppColors.danger : (skill.verified ? AppColors.success : AppColors.warning),
+                      isHighRisk
+                          ? Icons.warning_amber_rounded
+                          : Icons.verified_user_outlined,
+                      color: isHighRisk
+                          ? AppColors.danger
+                          : (skill.verified
+                              ? AppColors.success
+                              : AppColors.warning),
                       size: 22,
                     ),
                     const SizedBox(width: 10),
@@ -53,11 +61,14 @@ class SkillManifestDialog extends StatelessWidget {
                   ],
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: isHighRisk
                         ? AppColors.danger.withValues(alpha: 0.15)
-                        : (skill.verified ? AppColors.success.withValues(alpha: 0.15) : AppColors.warning.withValues(alpha: 0.15)),
+                        : (skill.verified
+                            ? AppColors.success.withValues(alpha: 0.15)
+                            : AppColors.warning.withValues(alpha: 0.15)),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
@@ -66,7 +77,9 @@ class SkillManifestDialog extends StatelessWidget {
                       fontWeight: FontWeight.bold,
                       color: isHighRisk
                           ? AppColors.danger
-                          : (skill.verified ? AppColors.success : AppColors.warning),
+                          : (skill.verified
+                              ? AppColors.success
+                              : AppColors.warning),
                     ),
                   ),
                 ),
@@ -95,14 +108,20 @@ class SkillManifestDialog extends StatelessWidget {
               spacing: 6,
               runSpacing: 6,
               children: skill.tools.map((tool) {
-                final isMutating = tool.contains('exec') || tool.contains('write');
+                final isMutating =
+                    tool.contains('exec') || tool.contains('write');
                 return Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
-                    color: isMutating ? AppColors.danger.withValues(alpha: 0.1) : AppColors.surfaceElevated,
+                    color: isMutating
+                        ? AppColors.danger.withValues(alpha: 0.1)
+                        : AppColors.surfaceElevated,
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
-                      color: isMutating ? AppColors.danger.withValues(alpha: 0.4) : AppColors.border,
+                      color: isMutating
+                          ? AppColors.danger.withValues(alpha: 0.4)
+                          : AppColors.border,
                     ),
                   ),
                   child: Row(
@@ -111,10 +130,15 @@ class SkillManifestDialog extends StatelessWidget {
                       Icon(
                         isMutating ? Icons.lock_open : Icons.lock_outline,
                         size: 12,
-                        color: isMutating ? AppColors.danger : AppColors.textMuted,
+                        color:
+                            isMutating ? AppColors.danger : AppColors.textMuted,
                       ),
                       const SizedBox(width: 4),
-                      Text(tool, style: AppTypography.monoSmall.copyWith(color: isMutating ? AppColors.danger : AppColors.textSecondary)),
+                      Text(tool,
+                          style: AppTypography.monoSmall.copyWith(
+                              color: isMutating
+                                  ? AppColors.danger
+                                  : AppColors.textSecondary)),
                     ],
                   ),
                 );
@@ -130,13 +154,17 @@ class SkillManifestDialog extends StatelessWidget {
                 runSpacing: 6,
                 children: skill.permissions.map((perm) {
                   return Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: AppColors.primaryGlow,
                       borderRadius: BorderRadius.circular(6),
-                      border: Border.all(color: AppColors.primary.withValues(alpha: 0.3)),
+                      border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.3)),
                     ),
-                    child: Text(perm, style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
+                    child: Text(perm,
+                        style: AppTypography.monoSmall
+                            .copyWith(color: AppColors.primary)),
                   );
                 }).toList(),
               ),
@@ -149,7 +177,8 @@ class SkillManifestDialog extends StatelessWidget {
               children: [
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
+                  child: const Text('Cancel',
+                      style: TextStyle(color: AppColors.textMuted)),
                 ),
                 const SizedBox(width: 8),
                 ElevatedButton.icon(
@@ -158,9 +187,11 @@ class SkillManifestDialog extends StatelessWidget {
                     onInstall();
                   },
                   icon: const Icon(Icons.download_rounded, size: 16),
-                  label: Text(skill.isInstalled ? 'Reinstall' : '1-Click Install'),
+                  label:
+                      Text(skill.isInstalled ? 'Reinstall' : '1-Click Install'),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: isHighRisk ? AppColors.danger : AppColors.primary,
+                    backgroundColor:
+                        isHighRisk ? AppColors.danger : AppColors.primary,
                     foregroundColor: Colors.white,
                   ),
                 ),

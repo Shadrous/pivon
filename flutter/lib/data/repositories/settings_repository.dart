@@ -12,7 +12,8 @@ class SettingsRepository {
 
   PiertanovaConfig getConfig() => _bridge.getConfig();
 
-  Future<void> saveConfig(PiertanovaConfig config) => _bridge.saveConfig(config);
+  Future<void> saveConfig(PiertanovaConfig config) =>
+      _bridge.saveConfig(config);
 
   Future<HardwareProfile> getHardwareProfile() => _bridge.getHardwareProfile();
 
@@ -26,12 +27,14 @@ class SettingsRepository {
 
   bool isDaemonSleeping() => _bridge.isDaemonSleeping();
 
-  Future<void> setAutostart({required bool enabled, required bool startMinimized}) =>
+  Future<void> setAutostart(
+          {required bool enabled, required bool startMinimized}) =>
       _bridge.setAutostart(enabled: enabled, startMinimized: startMinimized);
 
   Future<bool> isAutostartEnabled() => _bridge.isAutostartEnabled();
 
-  Future<List<ScheduledTaskModel>> listScheduledTasks({bool enabledOnly = false}) =>
+  Future<List<ScheduledTaskModel>> listScheduledTasks(
+          {bool enabledOnly = false}) =>
       _bridge.listScheduledTasks(enabledOnly: enabledOnly);
 
   Future<List<ScheduledTaskModel>> getActiveAgentTasks() =>
@@ -52,7 +55,8 @@ class SettingsRepository {
         description: description,
       );
 
-  Future<bool> cancelScheduledTask(String taskId) => _bridge.cancelScheduledTask(taskId);
+  Future<bool> cancelScheduledTask(String taskId) =>
+      _bridge.cancelScheduledTask(taskId);
 
   int estimateVramUsage(int contextLength, String kvQuant) =>
       _bridge.estimateVramUsage(contextLength, kvQuant);

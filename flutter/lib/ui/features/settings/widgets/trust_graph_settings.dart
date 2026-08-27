@@ -52,7 +52,8 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) => AlertDialog(
           backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('Add Trusted Domain', style: TextStyle(color: Colors.white)),
+          title: const Text('Add Trusted Domain',
+              style: TextStyle(color: Colors.white)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -62,16 +63,22 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                 decoration: const InputDecoration(
                   labelText: 'Domain name (e.g. docs.flutter.dev)',
                   labelStyle: TextStyle(color: Colors.grey),
-                  enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Colors.grey)),
-                  focusedBorder: UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFF4A9EFF))),
+                  enabledBorder: UnderlineInputBorder(
+                      borderSide: BorderSide(color: Colors.grey)),
+                  focusedBorder: UnderlineInputBorder(
+                      borderSide: BorderSide(color: Color(0xFF4A9EFF))),
                 ),
               ),
               const SizedBox(height: 16),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Initial Trust Score:', style: TextStyle(color: Colors.white70)),
-                  Text(newScore.toStringAsFixed(1), style: const TextStyle(color: Color(0xFF4A9EFF), fontWeight: FontWeight.bold)),
+                  const Text('Initial Trust Score:',
+                      style: TextStyle(color: Colors.white70)),
+                  Text(newScore.toStringAsFixed(1),
+                      style: const TextStyle(
+                          color: Color(0xFF4A9EFF),
+                          fontWeight: FontWeight.bold)),
                 ],
               ),
               Slider(
@@ -90,7 +97,8 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
               child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4A9EFF)),
+              style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4A9EFF)),
               onPressed: () async {
                 final domain = _addDomainController.text.trim();
                 if (domain.isNotEmpty) {
@@ -100,7 +108,9 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                   _loadDomains();
                 }
               },
-              child: const Text('Add Domain', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
+              child: const Text('Add Domain',
+                  style: TextStyle(
+                      color: Colors.black, fontWeight: FontWeight.bold)),
             ),
           ],
         ),
@@ -130,7 +140,8 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                 Expanded(
                   child: Text(
                     'Search & Trust Graph ranks multi-provider web findings using Bayesian authority scoring (1–10). Authoritative sources are prioritized during parallel search synthesis.',
-                    style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+                    style: TextStyle(
+                        color: Colors.white70, fontSize: 12, height: 1.4),
                   ),
                 ),
               ],
@@ -142,8 +153,15 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text('Trust Ranking Weight (α)', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)),
-              Text('${(_trustWeight * 100).toInt()}% Trust / ${(100 - (_trustWeight * 100).toInt())}% Relevance', style: const TextStyle(color: Color(0xFF4A9EFF), fontSize: 12)),
+              const Text('Trust Ranking Weight (α)',
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 13)),
+              Text(
+                  '${(_trustWeight * 100).toInt()}% Trust / ${(100 - (_trustWeight * 100).toInt())}% Relevance',
+                  style:
+                      const TextStyle(color: Color(0xFF4A9EFF), fontSize: 12)),
             ],
           ),
           Slider(
@@ -169,20 +187,26 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                   style: const TextStyle(color: Colors.white, fontSize: 12),
                   decoration: InputDecoration(
                     hintText: 'Search domain reputations...',
-                    hintStyle: const TextStyle(color: Colors.grey, fontSize: 12),
-                    prefixIcon: const Icon(Icons.search, size: 16, color: Colors.grey),
+                    hintStyle:
+                        const TextStyle(color: Colors.grey, fontSize: 12),
+                    prefixIcon:
+                        const Icon(Icons.search, size: 16, color: Colors.grey),
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(vertical: 8),
                     filled: true,
                     fillColor: const Color(0xFF1E1E1E),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: BorderSide.none),
+                    border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(6),
+                        borderSide: BorderSide.none),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
               IconButton.filled(
                 icon: const Icon(Icons.add, size: 18),
-                style: IconButton.styleFrom(backgroundColor: const Color(0xFF4A9EFF), foregroundColor: Colors.black),
+                style: IconButton.styleFrom(
+                    backgroundColor: const Color(0xFF4A9EFF),
+                    foregroundColor: Colors.black),
                 tooltip: 'Add Custom Domain',
                 onPressed: _showAddDomainDialog,
               ),
@@ -198,7 +222,8 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                 child: SizedBox(
                   width: 24,
                   height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF4A9EFF)),
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Color(0xFF4A9EFF)),
                 ),
               ),
             )
@@ -217,7 +242,8 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               itemCount: _domains.length,
-              separatorBuilder: (_, __) => const Divider(color: Color(0xFF222222), height: 1),
+              separatorBuilder: (_, __) =>
+                  const Divider(color: Color(0xFF222222), height: 1),
               itemBuilder: (context, idx) {
                 final d = _domains[idx];
                 return Padding(
@@ -229,9 +255,15 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(d.domain, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                            Text(d.domain,
+                                style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 13)),
                             const SizedBox(height: 2),
-                            Text('${d.totalRatings} verified citations', style: const TextStyle(color: Colors.grey, fontSize: 10)),
+                            Text('${d.totalRatings} verified citations',
+                                style: const TextStyle(
+                                    color: Colors.grey, fontSize: 10)),
                           ],
                         ),
                       ),
@@ -240,7 +272,8 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                         child: TrustBadge.fromModel(d),
                       ),
                       IconButton(
-                        icon: const Icon(Icons.delete_outline, size: 16, color: Colors.grey),
+                        icon: const Icon(Icons.delete_outline,
+                            size: 16, color: Colors.grey),
                         tooltip: 'Remove',
                         onPressed: () async {
                           await _bridge.deleteTrustedDomain(d.domain);

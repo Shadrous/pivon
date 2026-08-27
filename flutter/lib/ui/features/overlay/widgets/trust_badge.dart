@@ -30,17 +30,32 @@ class TrustBadge extends StatelessWidget {
 
   Color _resolveColor() {
     if (customColor != null) return customColor!;
-    if (trustScore >= 9.0) return const Color(0xFF22C55E); // Authoritative green
-    if (trustScore >= 7.5) return const Color(0xFF4A9EFF); // Trusted cyan
-    if (trustScore >= 5.5) return const Color(0xFFF59E0B); // Community amber
-    if (trustScore >= 4.0) return const Color(0xFF9CA3AF); // Unverified gray
+    if (trustScore >= 9.0) {
+      return const Color(0xFF22C55E); // Authoritative green
+    }
+    if (trustScore >= 7.5) {
+      return const Color(0xFF4A9EFF); // Trusted cyan
+    }
+    if (trustScore >= 5.5) {
+      return const Color(0xFFF59E0B); // Community amber
+    }
+    if (trustScore >= 4.0) {
+      return const Color(0xFF9CA3AF); // Unverified gray
+    }
     return const Color(0xFFEF4444); // Low trust red
   }
 
   @override
   Widget build(BuildContext context) {
     final color = _resolveColor();
-    final tierLabel = tier ?? (trustScore >= 9.0 ? 'Authoritative' : trustScore >= 7.5 ? 'Trusted' : trustScore >= 5.5 ? 'Community' : 'Unverified');
+    final tierLabel = tier ??
+        (trustScore >= 9.0
+            ? 'Authoritative'
+            : trustScore >= 7.5
+                ? 'Trusted'
+                : trustScore >= 5.5
+                    ? 'Community'
+                    : 'Unverified');
 
     if (compact) {
       return Container(

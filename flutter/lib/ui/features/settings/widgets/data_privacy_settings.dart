@@ -8,7 +8,8 @@ class DataPrivacySettingsView extends StatefulWidget {
   const DataPrivacySettingsView({super.key});
 
   @override
-  State<DataPrivacySettingsView> createState() => _DataPrivacySettingsViewState();
+  State<DataPrivacySettingsView> createState() =>
+      _DataPrivacySettingsViewState();
 }
 
 class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
@@ -41,8 +42,10 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(message, style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
-        backgroundColor: isSuccess ? const Color(0xFF1E293B) : const Color(0xFF3F1D1D),
+        content: Text(message,
+            style: const TextStyle(fontSize: 12, fontFamily: 'monospace')),
+        backgroundColor:
+            isSuccess ? const Color(0xFF1E293B) : const Color(0xFF3F1D1D),
         duration: const Duration(seconds: 4),
         behavior: SnackBarBehavior.floating,
       ),
@@ -79,15 +82,21 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
             backgroundColor: const Color(0xFF121212),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
-              side: BorderSide(color: const Color(0xFFEF4444).withValues(alpha: 0.4), width: 1),
+              side: BorderSide(
+                  color: const Color(0xFFEF4444).withValues(alpha: 0.4),
+                  width: 1),
             ),
             title: Row(
               children: const [
-                Icon(Icons.warning_amber_rounded, color: Color(0xFFEF4444), size: 22),
+                Icon(Icons.warning_amber_rounded,
+                    color: Color(0xFFEF4444), size: 22),
                 SizedBox(width: 8),
                 Text(
                   'Wipe All Conversations',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.white),
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.white),
                 ),
               ],
             ),
@@ -99,24 +108,32 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                 children: [
                   const Text(
                     'This action is irreversible. All chat sessions, message trees, and consolidated memory summaries will be permanently deleted.',
-                    style: TextStyle(fontSize: 13, color: Color(0xFF9E9E9E), height: 1.4),
+                    style: TextStyle(
+                        fontSize: 13, color: Color(0xFF9E9E9E), height: 1.4),
                   ),
                   const SizedBox(height: 16),
                   const Text(
                     'Type DELETE below to confirm:',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFFE0E0E0)),
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFFE0E0E0)),
                   ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: controller,
                     autofocus: true,
-                    style: const TextStyle(color: Colors.white, fontFamily: 'monospace', fontSize: 13),
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontFamily: 'monospace',
+                        fontSize: 13),
                     decoration: InputDecoration(
                       hintText: 'DELETE',
                       hintStyle: const TextStyle(color: Color(0xFF555555)),
                       filled: true,
                       fillColor: const Color(0xFF1E1E1E),
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12, vertical: 10),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(6),
                         borderSide: const BorderSide(color: Color(0xFF333333)),
@@ -138,7 +155,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
             actions: [
               TextButton(
                 onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('Cancel', style: TextStyle(color: Color(0xFF9E9E9E))),
+                child: const Text('Cancel',
+                    style: TextStyle(color: Color(0xFF9E9E9E))),
               ),
               ElevatedButton(
                 onPressed: canDelete
@@ -146,7 +164,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                         Navigator.of(ctx).pop();
                         await _bridge.clearAllSessions();
                         await _loadStats();
-                        _showFeedback('All conversation history wiped successfully.');
+                        _showFeedback(
+                            'All conversation history wiped successfully.');
                       }
                     : null,
                 style: ElevatedButton.styleFrom(
@@ -154,9 +173,11 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                   disabledBackgroundColor: const Color(0xFF331111),
                   foregroundColor: Colors.white,
                   disabledForegroundColor: const Color(0xFF774444),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(6)),
                 ),
-                child: const Text('Permanently Wipe Data', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: const Text('Permanently Wipe Data',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
           );
@@ -172,7 +193,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
         child: SizedBox(
           width: 24,
           height: 24,
-          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF4A9EFF)),
+          child: CircularProgressIndicator(
+              strokeWidth: 2, color: Color(0xFF4A9EFF)),
         ),
       );
     }
@@ -181,7 +203,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
       padding: const EdgeInsets.all(16),
       children: [
         // 1. Storage & Database Metrics Card
-        _buildSectionHeader('STORAGE & DATABASE FOOTPRINT', Icons.storage_rounded),
+        _buildSectionHeader(
+            'STORAGE & DATABASE FOOTPRINT', Icons.storage_rounded),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(16),
@@ -201,21 +224,30 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                     children: [
                       const Text(
                         'SQLite Local Database',
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                            color: Colors.white),
                       ),
                       const SizedBox(height: 2),
                       Text(
                         'data/db/piertanova.db',
-                        style: TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.white.withValues(alpha: 0.5)),
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            color: Colors.white.withValues(alpha: 0.5)),
                       ),
                     ],
                   ),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     decoration: BoxDecoration(
                       color: const Color(0xFF4A9EFF).withValues(alpha: 0.12),
                       borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: const Color(0xFF4A9EFF).withValues(alpha: 0.3)),
+                      border: Border.all(
+                          color:
+                              const Color(0xFF4A9EFF).withValues(alpha: 0.3)),
                     ),
                     child: Text(
                       _stats.formattedDatabaseSize,
@@ -234,12 +266,20 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                 spacing: 10,
                 runSpacing: 10,
                 children: [
-                  _buildMetricChip('Sessions', '${_stats.sessionCount} active', const Color(0xFF4A9EFF)),
-                  _buildMetricChip('Messages', '${_stats.messageCount} stored', const Color(0xFF818CF8)),
-                  _buildMetricChip('Summaries', '${_stats.summaryCount} nodes', const Color(0xFF34D399)),
-                  _buildMetricChip('Chunks', '${_stats.chunkCount} indexed', const Color(0xFFF59E0B)),
-                  _buildMetricChip('Trust Graph', '${_stats.trustDomainCount} domains', const Color(0xFF22C55E)),
-                  _buildMetricChip('Tasks', '${_stats.scheduledTaskCount} jobs', const Color(0xFFA78BFA)),
+                  _buildMetricChip('Sessions', '${_stats.sessionCount} active',
+                      const Color(0xFF4A9EFF)),
+                  _buildMetricChip('Messages', '${_stats.messageCount} stored',
+                      const Color(0xFF818CF8)),
+                  _buildMetricChip('Summaries', '${_stats.summaryCount} nodes',
+                      const Color(0xFF34D399)),
+                  _buildMetricChip('Chunks', '${_stats.chunkCount} indexed',
+                      const Color(0xFFF59E0B)),
+                  _buildMetricChip(
+                      'Trust Graph',
+                      '${_stats.trustDomainCount} domains',
+                      const Color(0xFF22C55E)),
+                  _buildMetricChip('Tasks', '${_stats.scheduledTaskCount} jobs',
+                      const Color(0xFFA78BFA)),
                 ],
               ),
             ],
@@ -249,7 +289,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
         const SizedBox(height: 20),
 
         // 2. 1-Click Export & Portability Section
-        _buildSectionHeader('DATA PORTABILITY & BACKUP', Icons.file_download_outlined),
+        _buildSectionHeader(
+            'DATA PORTABILITY & BACKUP', Icons.file_download_outlined),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(16),
@@ -263,7 +304,10 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
             children: [
               const Text(
                 'Full System Archive',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: Colors.white),
               ),
               const SizedBox(height: 4),
               const Text(
@@ -282,7 +326,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                       foregroundColor: const Color(0xFF4A9EFF),
                       elevation: 0,
                       side: const BorderSide(color: Color(0xFF334155)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(6)),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -293,7 +338,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFFCCCCCC),
                       side: const BorderSide(color: Color(0xFF333333)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(6)),
                     ),
                   ),
                 ],
@@ -301,7 +347,10 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
               const Divider(color: Color(0xFF222222), height: 28),
               const Text(
                 '1-Click Desktop Debug Log Exporter',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white),
+                style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: Colors.white),
               ),
               const SizedBox(height: 4),
               const Text(
@@ -320,7 +369,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                       foregroundColor: const Color(0xFF34D399),
                       elevation: 0,
                       side: const BorderSide(color: Color(0xFF059669)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(6)),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -331,7 +381,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFFCCCCCC),
                       side: const BorderSide(color: Color(0xFF333333)),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(6)),
                     ),
                   ),
                 ],
@@ -343,21 +394,25 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
         const SizedBox(height: 20),
 
         // 3. Danger Zone / Partition Maintenance
-        _buildSectionHeader('DANGER ZONE & MAINTENANCE', Icons.warning_amber_rounded, isDanger: true),
+        _buildSectionHeader(
+            'DANGER ZONE & MAINTENANCE', Icons.warning_amber_rounded,
+            isDanger: true),
         const SizedBox(height: 8),
         Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: const Color(0xFF141414),
             borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
+            border: Border.all(
+                color: const Color(0xFFEF4444).withValues(alpha: 0.3)),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               _buildDangerRow(
                 title: 'Clear Vector Store Cache',
-                description: 'Deletes cached TurboVec binary index files from data/vectors/ without wiping database documents.',
+                description:
+                    'Deletes cached TurboVec binary index files from data/vectors/ without wiping database documents.',
                 buttonText: 'Wipe Vector Cache',
                 onPressed: () async {
                   final count = await _bridge.wipeVectorCache();
@@ -368,18 +423,21 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
               const Divider(color: Color(0xFF222222), height: 24),
               _buildDangerRow(
                 title: 'Reset Trust Graph to Curated Seeds',
-                description: 'Restores the source trust graph to the default ~100 curated authoritative domain seeds.',
+                description:
+                    'Restores the source trust graph to the default ~100 curated authoritative domain seeds.',
                 buttonText: 'Reset Trust Graph',
                 onPressed: () async {
                   await _bridge.resetTrustScores();
                   await _loadStats();
-                  _showFeedback('Source trust graph reset to curated defaults.');
+                  _showFeedback(
+                      'Source trust graph reset to curated defaults.');
                 },
               ),
               const Divider(color: Color(0xFF222222), height: 24),
               _buildDangerRow(
                 title: 'Wipe All Conversations',
-                description: 'Permanently deletes all sessions, message history, and memory summaries.',
+                description:
+                    'Permanently deletes all sessions, message history, and memory summaries.',
                 buttonText: 'Wipe Chat History',
                 isCritical: true,
                 onPressed: _showDeleteConfirmDialog,
@@ -391,10 +449,14 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
     );
   }
 
-  Widget _buildSectionHeader(String title, IconData icon, {bool isDanger = false}) {
+  Widget _buildSectionHeader(String title, IconData icon,
+      {bool isDanger = false}) {
     return Row(
       children: [
-        Icon(icon, size: 14, color: isDanger ? const Color(0xFFEF4444) : const Color(0xFF4A9EFF)),
+        Icon(icon,
+            size: 14,
+            color:
+                isDanger ? const Color(0xFFEF4444) : const Color(0xFF4A9EFF)),
         const SizedBox(width: 6),
         Text(
           title,
@@ -454,7 +516,10 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
             children: [
               Text(
                 title,
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.white),
+                style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white),
               ),
               const SizedBox(height: 2),
               Text(
@@ -468,15 +533,19 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
         OutlinedButton(
           onPressed: onPressed,
           style: OutlinedButton.styleFrom(
-            foregroundColor: isCritical ? const Color(0xFFEF4444) : const Color(0xFFF59E0B),
+            foregroundColor:
+                isCritical ? const Color(0xFFEF4444) : const Color(0xFFF59E0B),
             side: BorderSide(
               color: isCritical
                   ? const Color(0xFFEF4444).withValues(alpha: 0.5)
                   : const Color(0xFFF59E0B).withValues(alpha: 0.5),
             ),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
           ),
-          child: Text(buttonText, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
+          child: Text(buttonText,
+              style:
+                  const TextStyle(fontSize: 11, fontWeight: FontWeight.w600)),
         ),
       ],
     );

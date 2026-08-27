@@ -92,14 +92,16 @@ class StreamEvent {
       case 'Completed':
         return StreamEvent(
           type: StreamEventType.completed,
-          fullContent: payload is Map ? payload['full_content'] : payload.toString(),
+          fullContent:
+              payload is Map ? payload['full_content'] : payload.toString(),
         );
       case 'Cancelled':
         return const StreamEvent(type: StreamEventType.cancelled);
       case 'Error':
         return StreamEvent(
           type: StreamEventType.error,
-          errorMessage: payload is Map ? payload['message'] : payload.toString(),
+          errorMessage:
+              payload is Map ? payload['message'] : payload.toString(),
         );
       default:
         return StreamEvent(

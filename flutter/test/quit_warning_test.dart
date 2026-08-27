@@ -17,7 +17,8 @@ void main() {
       repository = SettingsRepository(bridge: bridge);
     });
 
-    test('getActiveAgentTasks filters strictly for enabled agent_prompt tasks', () async {
+    test('getActiveAgentTasks filters strictly for enabled agent_prompt tasks',
+        () async {
       await bridge.scheduleTask(
         taskType: 'system_command',
         scheduleType: 'daily',
@@ -43,7 +44,8 @@ void main() {
 
       // Verify that system_command tasks are NOT included in getActiveAgentTasks
       final allTasks = await repository.listScheduledTasks();
-      final systemTasks = allTasks.where((t) => t.taskType == 'system_command').toList();
+      final systemTasks =
+          allTasks.where((t) => t.taskType == 'system_command').toList();
       expect(systemTasks.isNotEmpty, isTrue);
 
       for (final sysTask in systemTasks) {
@@ -76,7 +78,8 @@ void main() {
       ),
     ];
 
-    testWidgets('QuitTaskWarningDialog renders affected tasks and Keep Running triggers callback',
+    testWidgets(
+        'QuitTaskWarningDialog renders affected tasks and Keep Running triggers callback',
         (WidgetTester tester) async {
       bool keepRunningCalled = false;
       bool quitConfirmedCalled = false;

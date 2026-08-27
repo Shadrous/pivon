@@ -58,6 +58,8 @@ If vendored dependencies or models are missing:
   *Verification:* 100% passing tests across all 6 crates and full Flutter test suite. 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
 - **✅ M10: Production Mock Removal & Concurrency Hardening** — Complete elimination of all hardcoded mocks, synthetic fallback responses, phantom skills manifests, static in-memory trust domains, and hardcoded magic telemetry numbers across Rust and Flutter. Direct SQLite WAL (`PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;`) multi-process concurrency, live `Stopwatch` elapsed sleep/wake measurement, authentic SQLite storage telemetry, and `#[doc(hidden)]` cross-crate test helper scoping.  
   *Verification:* 108 Rust unit tests passing across all 6 workspace crates and 52 Flutter tests passing (100% pass rate). 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
+- **✅ M11: Robust Tool Call Extraction & Multi-Turn Reasoning Stream** — Complete elimination of reasoning loops and tool call drops for thinking models. Mirrored 5-vector tool extractors in Dart (`_extractEmbeddedToolCalls`) and Rust (`try_extract_embedded_tool_call`) supporting balanced-brace nested JSON, markdown blocks, `call:<name>{...}` syntax, `<tool_call>` XML tags, and thought-embedded tool calls. Safe empty-string (`content: ""`) assistant history sanitization preventing schema rejection, thought block and preamble stripping across turns, universal Turn 0 preamble buffering with 0% token leakage, and desktop autofocus retention across turns.  
+  *Verification:* 108 Rust unit tests and 54 Flutter unit/integration tests passing (100% pass rate). 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
 
 ### Technical Code Contracts
 

@@ -27,12 +27,12 @@ class TrustDomainModel {
   }
 
   Map<String, dynamic> toJson() => {
-    'domain': domain,
-    'trust_score': trustScore,
-    'total_ratings': totalRatings,
-    'tier': tier,
-    'badge_color': badgeColorHex,
-  };
+        'domain': domain,
+        'trust_score': trustScore,
+        'total_ratings': totalRatings,
+        'tier': tier,
+        'badge_color': badgeColorHex,
+      };
 
   Color get badgeColor {
     try {

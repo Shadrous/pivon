@@ -638,10 +638,17 @@ impl InferenceEngine {
 
             if let Some(tool_calls) = detected_tool_calls {
                 if !tool_calls.is_empty() {
-                    // Record assistant message with tool calls
+                    // Record assistant message with tool calls (sanitizing thoughts to prevent multi-turn loop contamination)
+                    let sanitized_content = choice
+                        .message
+                        .content
+                        .as_deref()
+                        .map(strip_thought_tags)
+                        .unwrap_or_default();
+
                     messages.push(ChatMessage {
                         role: MessageRole::Assistant,
-                        content: choice.message.content.clone(),
+                        content: Some(sanitized_content),
                         name: None,
                         tool_call_id: None,
                         tool_calls: Some(tool_calls.clone()),
@@ -850,11 +857,107 @@ fn strip_thought_tags(input: &str) -> String {
     result.trim().to_string()
 }
 
-/// Try to extract a structured tool call from raw assistant content if JSON block or call signature is present.
+/// Try to extract a structured tool call from raw assistant content across multiple syntax formats:
+/// 1. Balanced-brace JSON objects (including nested parameters/arguments)
+/// 2. Markdown code blocks (```json ... ```)
+/// 3. Call syntax (call:tool_name{...} or call:tool_name(...))
+/// 4. XML tags (<tool_call>...</tool_call> or <tool>...</tool>)
 fn try_extract_embedded_tool_call(
     content: &str,
     dispatcher: &ToolDispatcher,
 ) -> Option<Vec<ToolCall>> {
+    let make_tool_call = |tool_name: &str, args_str: &str| -> ToolCall {
+        let random_suffix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            % 100000;
+        ToolCall {
+            id: format!("call_embed_{}", random_suffix),
+            call_type: "function".to_string(),
+            function: FunctionCall {
+                name: tool_name.to_string(),
+                arguments: args_str.to_string(),
+            },
+        }
+    };
+
+    // 1. Check for XML tag format <tool_call>...</tool_call> or <tool>...</tool>
+    for tag in ["tool_call", "tool"] {
+        let open_tag = format!("<{}>", tag);
+        let close_tag = format!("</{}>", tag);
+        if let Some(open_idx) = content.find(&open_tag) {
+            let inner_start = open_idx + open_tag.len();
+            if let Some(close_idx) = content[inner_start..].find(&close_tag) {
+                let inner = content[inner_start..inner_start + close_idx].trim();
+                if let Ok(val) = serde_json::from_str::<Value>(inner) {
+                    let tool_name_opt = val
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| val.get("tool_name").and_then(|v| v.as_str()))
+                        .or_else(|| {
+                            val.get("function")
+                                .and_then(|v| v.get("name"))
+                                .and_then(|v| v.as_str())
+                        });
+
+                    if let Some(tool_name) = tool_name_opt {
+                        if dispatcher.get(tool_name).is_some() {
+                            let args_str = if let Some(args) =
+                                val.get("arguments").or_else(|| val.get("parameters"))
+                            {
+                                if args.is_string() {
+                                    args.as_str().unwrap().to_string()
+                                } else {
+                                    args.to_string()
+                                }
+                            } else {
+                                "{}".to_string()
+                            };
+                            return Some(vec![make_tool_call(tool_name, &args_str)]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Check for call:<name>{...} or call:<name>(...)
+    if let Some(call_pos) = content.find("call:") {
+        let after_call = &content[call_pos + 5..];
+        let name_end = after_call
+            .find(|c: char| c == '{' || c == '(' || c.is_whitespace())
+            .unwrap_or(after_call.len());
+        let tool_name = after_call[..name_end].trim();
+
+        if dispatcher.get(tool_name).is_some() {
+            let remainder = &after_call[name_end..];
+            if let Some(brace_idx) = remainder.find('{') {
+                let json_slice = &remainder[brace_idx..];
+                let mut depth = 0;
+                let mut end_opt = None;
+                for (i, c) in json_slice.char_indices() {
+                    if c == '{' {
+                        depth += 1;
+                    } else if c == '}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            end_opt = Some(i + 1);
+                            break;
+                        }
+                    }
+                }
+                if let Some(end) = end_opt {
+                    let candidate = &json_slice[..end];
+                    if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+                        return Some(vec![make_tool_call(tool_name, &val.to_string())]);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Balanced-brace JSON scanner across content
     if !content.contains('{') || !content.contains('}') {
         return None;
     }
@@ -902,20 +1005,7 @@ fn try_extract_embedded_tool_call(
                             "{}".to_string()
                         };
 
-                        let random_suffix = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis()
-                            % 100000;
-
-                        return Some(vec![ToolCall {
-                            id: format!("call_embed_{}", random_suffix),
-                            call_type: "function".to_string(),
-                            function: FunctionCall {
-                                name: tool_name.to_string(),
-                                arguments: args_str,
-                            },
-                        }]);
+                        return Some(vec![make_tool_call(tool_name, &args_str)]);
                     }
                 }
             }
@@ -964,16 +1054,38 @@ mod tests {
     fn test_try_extract_embedded_tool_call() {
         let mut dispatcher = ToolDispatcher::new();
         dispatcher.register(Arc::new(piertanova_tools::GetCurrentTimeTool));
+        dispatcher.register(Arc::new(piertanova_tools::WebSearchTool::default()));
 
-        let text = "I should call get_current_time. ```json\n{\"tool_name\": \"get_current_time\", \"parameters\": {}}\n```";
-        let extracted = try_extract_embedded_tool_call(text, &dispatcher);
-        assert!(extracted.is_some());
-        let calls = extracted.unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].function.name, "get_current_time");
+        // Vector 1: Nested JSON tool call
+        let v1 = "I need to search. {\"name\": \"web_search\", \"arguments\": {\"query\": \"test query\"}}";
+        let ext1 = try_extract_embedded_tool_call(v1, &dispatcher).expect("Vector 1 failed");
+        assert_eq!(ext1[0].function.name, "web_search");
+        assert!(ext1[0].function.arguments.contains("test query"));
 
-        let text2 = "Just a normal response with no tool calls.";
-        assert!(try_extract_embedded_tool_call(text2, &dispatcher).is_none());
+        // Vector 2: Markdown code block
+        let v2 = "I should check the time.\n```json\n{\"tool_name\": \"get_current_time\", \"parameters\": {}}\n```";
+        let ext2 = try_extract_embedded_tool_call(v2, &dispatcher).expect("Vector 2 failed");
+        assert_eq!(ext2[0].function.name, "get_current_time");
+
+        // Vector 3: Call syntax
+        let v3 = "Executing research: call:web_search{\"query\": \"quantum computing\"}";
+        let ext3 = try_extract_embedded_tool_call(v3, &dispatcher).expect("Vector 3 failed");
+        assert_eq!(ext3[0].function.name, "web_search");
+        assert!(ext3[0].function.arguments.contains("quantum computing"));
+
+        // Vector 4: XML tag syntax
+        let v4 = "<tool_call>{\"name\": \"get_current_time\", \"arguments\": {}}</tool_call>";
+        let ext4 = try_extract_embedded_tool_call(v4, &dispatcher).expect("Vector 4 failed");
+        assert_eq!(ext4[0].function.name, "get_current_time");
+
+        // Vector 5: Tool call embedded inside <thought> block
+        let v5 = "<thought>\nI will find an essay topic.\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"deep research topic\"}}\n</thought>";
+        let ext5 = try_extract_embedded_tool_call(v5, &dispatcher).expect("Vector 5 failed");
+        assert_eq!(ext5[0].function.name, "web_search");
+        assert!(ext5[0].function.arguments.contains("deep research topic"));
+
+        let text_none = "Just a normal response with no tool calls.";
+        assert!(try_extract_embedded_tool_call(text_none, &dispatcher).is_none());
     }
 
     #[test]

@@ -56,8 +56,10 @@ class _SettingsDialogState extends State<SettingsDialog>
     if (mounted) {
       setState(() {
         _availableModels = models;
-        if (!_availableModels.contains(_draftConfig.modelFile) && _availableModels.isNotEmpty) {
-          _draftConfig = _draftConfig.copyWith(modelFile: _availableModels.first);
+        if (!_availableModels.contains(_draftConfig.modelFile) &&
+            _availableModels.isNotEmpty) {
+          _draftConfig =
+              _draftConfig.copyWith(modelFile: _availableModels.first);
         }
       });
     }
@@ -92,7 +94,8 @@ class _SettingsDialogState extends State<SettingsDialog>
     await _refreshVramSnapshot();
     if (mounted) {
       setState(() {
-        _lastTransitionStatus = 'Model unloaded in $ms ms (100% GPU VRAM freed)';
+        _lastTransitionStatus =
+            'Model unloaded in $ms ms (100% GPU VRAM freed)';
       });
     }
   }
@@ -154,14 +157,17 @@ class _SettingsDialogState extends State<SettingsDialog>
                     Text('SETTINGS', style: AppTypography.titleLarge),
                     const SizedBox(width: 12),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: _isSleeping
                             ? AppColors.warning.withValues(alpha: 0.15)
                             : AppColors.success.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: _isSleeping ? AppColors.warning : AppColors.success,
+                          color: _isSleeping
+                              ? AppColors.warning
+                              : AppColors.success,
                           width: 1,
                         ),
                       ),
@@ -171,14 +177,20 @@ class _SettingsDialogState extends State<SettingsDialog>
                           Icon(
                             _isSleeping ? Icons.bedtime_outlined : Icons.bolt,
                             size: 12,
-                            color: _isSleeping ? AppColors.warning : AppColors.success,
+                            color: _isSleeping
+                                ? AppColors.warning
+                                : AppColors.success,
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            _isSleeping ? 'SLEEP (0 MB VRAM)' : 'ACTIVE (<3.5 GB VRAM)',
+                            _isSleeping
+                                ? 'SLEEP (0 MB VRAM)'
+                                : 'ACTIVE (<3.5 GB VRAM)',
                             style: AppTypography.monoSmall.copyWith(
                               fontSize: 10,
-                              color: _isSleeping ? AppColors.warning : AppColors.success,
+                              color: _isSleeping
+                                  ? AppColors.warning
+                                  : AppColors.success,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -203,7 +215,8 @@ class _SettingsDialogState extends State<SettingsDialog>
             indicatorColor: AppColors.primary,
             labelColor: AppColors.primary,
             unselectedLabelColor: AppColors.textMuted,
-            labelStyle: AppTypography.caption.copyWith(fontWeight: FontWeight.bold),
+            labelStyle:
+                AppTypography.caption.copyWith(fontWeight: FontWeight.bold),
             isScrollable: true,
             tabs: const [
               Tab(text: 'GENERAL'),
@@ -242,14 +255,16 @@ class _SettingsDialogState extends State<SettingsDialog>
             children: [
               TextButton(
                 onPressed: _dismiss,
-                child: const Text('Cancel', style: TextStyle(color: AppColors.textMuted)),
+                child: const Text('Cancel',
+                    style: TextStyle(color: AppColors.textMuted)),
               ),
               const SizedBox(width: 12),
               ElevatedButton(
                 onPressed: () {
                   widget.onSave(_draftConfig);
                   RustBridgeService().setAutostart(
-                    enabled: _draftConfig.daemon.autostartOnBoot || _draftConfig.startWithWindows,
+                    enabled: _draftConfig.daemon.autostartOnBoot ||
+                        _draftConfig.startWithWindows,
                     startMinimized: _draftConfig.daemon.startMinimized,
                   );
                   _dismiss();
@@ -257,10 +272,13 @@ class _SettingsDialogState extends State<SettingsDialog>
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   foregroundColor: AppColors.background,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8)),
                 ),
-                child: const Text('Save & Apply', style: TextStyle(fontWeight: FontWeight.bold)),
+                child: const Text('Save & Apply',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
               ),
             ],
           ),
@@ -292,9 +310,13 @@ class _SettingsDialogState extends State<SettingsDialog>
     return ListView(
       children: [
         SwitchListTile(
-          title: const Text('Start with Windows (Minimized)', style: AppTypography.bodyRegular),
-          subtitle: const Text('Automatically launch Piertanova in the system tray when Windows starts', style: AppTypography.caption),
-          value: _draftConfig.daemon.autostartOnBoot || _draftConfig.startWithWindows,
+          title: const Text('Start with Windows (Minimized)',
+              style: AppTypography.bodyRegular),
+          subtitle: const Text(
+              'Automatically launch Piertanova in the system tray when Windows starts',
+              style: AppTypography.caption),
+          value: _draftConfig.daemon.autostartOnBoot ||
+              _draftConfig.startWithWindows,
           activeThumbColor: AppColors.primary,
           onChanged: (val) {
             setState(() {
@@ -307,8 +329,11 @@ class _SettingsDialogState extends State<SettingsDialog>
         ),
         const SizedBox(height: 10),
         ListTile(
-          title: const Text('Sidebar Auto-Latch Position', style: AppTypography.bodyRegular),
-          subtitle: const Text('When sending a prompt in Bar mode, smoothly latch the companion to your screen edge', style: AppTypography.caption),
+          title: const Text('Sidebar Auto-Latch Position',
+              style: AppTypography.bodyRegular),
+          subtitle: const Text(
+              'When sending a prompt in Bar mode, smoothly latch the companion to your screen edge',
+              style: AppTypography.caption),
           trailing: Container(
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
@@ -320,11 +345,14 @@ class _SettingsDialogState extends State<SettingsDialog>
               child: DropdownButton<String>(
                 value: _draftConfig.latchPosition,
                 dropdownColor: AppColors.surfaceElevated,
-                style: AppTypography.caption.copyWith(color: AppColors.textPrimary, fontWeight: FontWeight.bold),
+                style: AppTypography.caption.copyWith(
+                    color: AppColors.textPrimary, fontWeight: FontWeight.bold),
                 items: const [
-                  DropdownMenuItem(value: 'right', child: Text('Right Edge (Default)')),
+                  DropdownMenuItem(
+                      value: 'right', child: Text('Right Edge (Default)')),
                   DropdownMenuItem(value: 'left', child: Text('Left Edge')),
-                  DropdownMenuItem(value: 'never', child: Text('Never (Centered Floating)')),
+                  DropdownMenuItem(
+                      value: 'never', child: Text('Never (Centered Floating)')),
                 ],
                 onChanged: (val) {
                   if (val != null) {
@@ -339,8 +367,11 @@ class _SettingsDialogState extends State<SettingsDialog>
         ),
         const SizedBox(height: 10),
         SwitchListTile(
-          title: const Text('Thinking / Reasoning Mode', style: AppTypography.bodyRegular),
-          subtitle: const Text('Allow model to plan and ponder before generating code', style: AppTypography.caption),
+          title: const Text('Thinking / Reasoning Mode',
+              style: AppTypography.bodyRegular),
+          subtitle: const Text(
+              'Allow model to plan and ponder before generating code',
+              style: AppTypography.caption),
           value: !_draftConfig.disableThinking,
           activeThumbColor: AppColors.primary,
           onChanged: (val) {
@@ -351,8 +382,11 @@ class _SettingsDialogState extends State<SettingsDialog>
         ),
         const SizedBox(height: 10),
         SwitchListTile(
-          title: const Text('Internet / Web Search Tools', style: AppTypography.bodyRegular),
-          subtitle: const Text('Enable web research and remote documentation querying', style: AppTypography.caption),
+          title: const Text('Internet / Web Search Tools',
+              style: AppTypography.bodyRegular),
+          subtitle: const Text(
+              'Enable web research and remote documentation querying',
+              style: AppTypography.caption),
           value: _draftConfig.internetEnabled,
           activeThumbColor: AppColors.primary,
           onChanged: (val) {
@@ -363,13 +397,17 @@ class _SettingsDialogState extends State<SettingsDialog>
         ),
         const SizedBox(height: 10),
         SwitchListTile(
-          title: const Text('Human-in-the-Loop Confirmation', style: AppTypography.bodyRegular),
-          subtitle: const Text('Require confirmation before executing mutating file/shell tools', style: AppTypography.caption),
+          title: const Text('Human-in-the-Loop Confirmation',
+              style: AppTypography.bodyRegular),
+          subtitle: const Text(
+              'Require confirmation before executing mutating file/shell tools',
+              style: AppTypography.caption),
           value: _draftConfig.requireToolConfirmation,
           activeThumbColor: AppColors.primary,
           onChanged: (val) {
             setState(() {
-              _draftConfig = _draftConfig.copyWith(requireToolConfirmation: val);
+              _draftConfig =
+                  _draftConfig.copyWith(requireToolConfirmation: val);
             });
           },
         ),
@@ -381,7 +419,8 @@ class _SettingsDialogState extends State<SettingsDialog>
   Widget _buildHardwareTab() {
     return ListView(
       children: [
-        Text('GPU: ${widget.hardwareProfile.gpuName}', style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
+        Text('GPU: ${widget.hardwareProfile.gpuName}',
+            style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
         const SizedBox(height: 16),
 
         // Model Selector & Directory Opener
@@ -395,7 +434,9 @@ class _SettingsDialogState extends State<SettingsDialog>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('ACTIVE INFERENCE MODEL (.GGUF)', style: AppTypography.caption.copyWith(fontWeight: FontWeight.bold, color: AppColors.primary)),
+              Text('ACTIVE INFERENCE MODEL (.GGUF)',
+                  style: AppTypography.caption.copyWith(
+                      fontWeight: FontWeight.bold, color: AppColors.primary)),
               const SizedBox(height: 10),
               Row(
                 children: [
@@ -409,22 +450,28 @@ class _SettingsDialogState extends State<SettingsDialog>
                       ),
                       child: DropdownButtonHideUnderline(
                         child: DropdownButton<String>(
-                          value: _availableModels.contains(_draftConfig.modelFile)
-                              ? _draftConfig.modelFile
-                              : (_availableModels.isNotEmpty ? _availableModels.first : null),
+                          value:
+                              _availableModels.contains(_draftConfig.modelFile)
+                                  ? _draftConfig.modelFile
+                                  : (_availableModels.isNotEmpty
+                                      ? _availableModels.first
+                                      : null),
                           isExpanded: true,
                           dropdownColor: AppColors.surfaceElevated,
-                          style: AppTypography.monoSmall.copyWith(color: AppColors.textPrimary, fontSize: 11),
+                          style: AppTypography.monoSmall.copyWith(
+                              color: AppColors.textPrimary, fontSize: 11),
                           items: _availableModels.map((m) {
                             return DropdownMenuItem<String>(
                               value: m,
-                              child: Text(m, maxLines: 1, overflow: TextOverflow.ellipsis),
+                              child: Text(m,
+                                  maxLines: 1, overflow: TextOverflow.ellipsis),
                             );
                           }).toList(),
                           onChanged: (val) {
                             if (val != null) {
                               setState(() {
-                                _draftConfig = _draftConfig.copyWith(modelFile: val);
+                                _draftConfig =
+                                    _draftConfig.copyWith(modelFile: val);
                               });
                             }
                           },
@@ -443,12 +490,14 @@ class _SettingsDialogState extends State<SettingsDialog>
                   ElevatedButton.icon(
                     onPressed: () => RustBridgeService().openModelsDirectory(),
                     icon: const Icon(Icons.folder_open, size: 14),
-                    label: const Text('Open Folder', style: TextStyle(fontSize: 11)),
+                    label: const Text('Open Folder',
+                        style: TextStyle(fontSize: 11)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.surfaceElevated,
                       foregroundColor: AppColors.textPrimary,
                       side: const BorderSide(color: AppColors.divider),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 12),
                     ),
                   ),
                 ],
@@ -456,7 +505,8 @@ class _SettingsDialogState extends State<SettingsDialog>
               const SizedBox(height: 8),
               Text(
                 'Drop .gguf models directly into data/models/. Multimodal vision projectors (mmproj) can be dropped into data/models/ or data/models/mmproj/.',
-                style: AppTypography.caption.copyWith(fontSize: 10, color: AppColors.textMuted),
+                style: AppTypography.caption
+                    .copyWith(fontSize: 10, color: AppColors.textMuted),
               ),
             ],
           ),
@@ -474,7 +524,8 @@ class _SettingsDialogState extends State<SettingsDialog>
           },
         ),
         const SizedBox(height: 20),
-        Text('Sampling Temperature (${_draftConfig.temperature})', style: AppTypography.caption),
+        Text('Sampling Temperature (${_draftConfig.temperature})',
+            style: AppTypography.caption),
         Slider(
           value: _draftConfig.temperature,
           min: 0.0,
@@ -499,7 +550,8 @@ class _SettingsDialogState extends State<SettingsDialog>
     final free = (total - (modelUsed + externalUsed)).clamp(0, total);
 
     final modelFraction = total > 0 ? (modelUsed / total).clamp(0.0, 1.0) : 0.0;
-    final externalFraction = total > 0 ? (externalUsed / total).clamp(0.0, 1.0) : 0.0;
+    final externalFraction =
+        total > 0 ? (externalUsed / total).clamp(0.0, 1.0) : 0.0;
 
     return ListView(
       children: [
@@ -558,7 +610,10 @@ class _SettingsDialogState extends State<SettingsDialog>
                           ),
                         ),
                       Expanded(
-                        flex: (((1.0 - modelFraction - externalFraction).clamp(0.0, 1.0)) * 1000).toInt(),
+                        flex: (((1.0 - modelFraction - externalFraction)
+                                    .clamp(0.0, 1.0)) *
+                                1000)
+                            .toInt(),
                         child: Container(
                           color: AppColors.surfaceElevated,
                         ),
@@ -576,7 +631,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                   _buildVramMetric(
                     label: 'Model VRAM',
                     value: '$modelUsed MB',
-                    color: _isSleeping ? AppColors.textMuted : AppColors.primary,
+                    color:
+                        _isSleeping ? AppColors.textMuted : AppColors.primary,
                   ),
                   _buildVramMetric(
                     label: 'Gaming / Apps',
@@ -607,7 +663,9 @@ class _SettingsDialogState extends State<SettingsDialog>
             color: AppColors.background,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: _isSleeping ? AppColors.warning.withValues(alpha: 0.5) : AppColors.border,
+              color: _isSleeping
+                  ? AppColors.warning.withValues(alpha: 0.5)
+                  : AppColors.border,
             ),
           ),
           child: Column(
@@ -631,7 +689,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                         _isSleeping
                             ? 'Engine is sleeping. 100% GPU VRAM is free for gaming.'
                             : 'Engine is loaded in VRAM. Auto-wakes on new prompts.',
-                        style: AppTypography.caption.copyWith(fontSize: 11, color: AppColors.textMuted),
+                        style: AppTypography.caption
+                            .copyWith(fontSize: 11, color: AppColors.textMuted),
                       ),
                     ],
                   ),
@@ -643,7 +702,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.success,
                         foregroundColor: AppColors.background,
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
                       ),
                     )
                   else
@@ -655,7 +715,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                         backgroundColor: AppColors.surfaceElevated,
                         foregroundColor: AppColors.warning,
                         side: const BorderSide(color: AppColors.warning),
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 8),
                       ),
                     ),
                 ],
@@ -664,7 +725,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                 const SizedBox(height: 8),
                 Text(
                   _lastTransitionStatus!,
-                  style: AppTypography.monoSmall.copyWith(fontSize: 10, color: AppColors.success),
+                  style: AppTypography.monoSmall
+                      .copyWith(fontSize: 10, color: AppColors.success),
                 ),
               ],
             ],
@@ -674,7 +736,8 @@ class _SettingsDialogState extends State<SettingsDialog>
 
         // Watchdog Auto-Sleep Settings
         SwitchListTile(
-          title: const Text('Inactivity Auto-Sleep', style: AppTypography.bodyRegular),
+          title: const Text('Inactivity Auto-Sleep',
+              style: AppTypography.bodyRegular),
           subtitle: Text(
             'Automatically free GPU VRAM after ${_draftConfig.daemon.sleepInactivityMinutes} minutes of inactivity',
             style: AppTypography.caption,
@@ -695,7 +758,8 @@ class _SettingsDialogState extends State<SettingsDialog>
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Inactivity Threshold', style: AppTypography.caption),
+                const Text('Inactivity Threshold',
+                    style: AppTypography.caption),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
@@ -707,11 +771,13 @@ class _SettingsDialogState extends State<SettingsDialog>
                     child: DropdownButton<int>(
                       value: _draftConfig.daemon.sleepInactivityMinutes,
                       dropdownColor: AppColors.surfaceElevated,
-                      style: AppTypography.monoSmall.copyWith(color: AppColors.textPrimary),
+                      style: AppTypography.monoSmall
+                          .copyWith(color: AppColors.textPrimary),
                       items: const [
                         DropdownMenuItem(value: 1, child: Text('1 minute')),
                         DropdownMenuItem(value: 3, child: Text('3 minutes')),
-                        DropdownMenuItem(value: 5, child: Text('5 minutes (Default)')),
+                        DropdownMenuItem(
+                            value: 5, child: Text('5 minutes (Default)')),
                         DropdownMenuItem(value: 10, child: Text('10 minutes')),
                         DropdownMenuItem(value: 30, child: Text('30 minutes')),
                       ],
@@ -719,7 +785,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                         if (val != null) {
                           setState(() {
                             _draftConfig = _draftConfig.copyWith(
-                              daemon: _draftConfig.daemon.copyWith(sleepInactivityMinutes: val),
+                              daemon: _draftConfig.daemon
+                                  .copyWith(sleepInactivityMinutes: val),
                             );
                           });
                         }
@@ -732,7 +799,8 @@ class _SettingsDialogState extends State<SettingsDialog>
           ),
         const SizedBox(height: 10),
         SwitchListTile(
-          title: const Text('Gaming & Heavy 3D Load Detection', style: AppTypography.bodyRegular),
+          title: const Text('Gaming & Heavy 3D Load Detection',
+              style: AppTypography.bodyRegular),
           subtitle: const Text(
             'Automatically unload model when external games allocate >4 GB VRAM or GPU load >85%',
             style: AppTypography.caption,
@@ -742,7 +810,8 @@ class _SettingsDialogState extends State<SettingsDialog>
           onChanged: (val) {
             setState(() {
               _draftConfig = _draftConfig.copyWith(
-                daemon: _draftConfig.daemon.copyWith(heavyLoadSleepEnabled: val),
+                daemon:
+                    _draftConfig.daemon.copyWith(heavyLoadSleepEnabled: val),
               );
             });
           },
@@ -753,7 +822,8 @@ class _SettingsDialogState extends State<SettingsDialog>
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('VRAM Busy Task Delay', style: AppTypography.caption),
+                const Text('VRAM Busy Task Delay',
+                    style: AppTypography.caption),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
@@ -765,11 +835,13 @@ class _SettingsDialogState extends State<SettingsDialog>
                     child: DropdownButton<int>(
                       value: _draftConfig.daemon.vramRetryDelayMinutes,
                       dropdownColor: AppColors.surfaceElevated,
-                      style: AppTypography.monoSmall.copyWith(color: AppColors.textPrimary),
+                      style: AppTypography.monoSmall
+                          .copyWith(color: AppColors.textPrimary),
                       items: const [
                         DropdownMenuItem(value: 5, child: Text('5 minutes')),
                         DropdownMenuItem(value: 10, child: Text('10 minutes')),
-                        DropdownMenuItem(value: 15, child: Text('15 minutes (Default)')),
+                        DropdownMenuItem(
+                            value: 15, child: Text('15 minutes (Default)')),
                         DropdownMenuItem(value: 30, child: Text('30 minutes')),
                         DropdownMenuItem(value: 60, child: Text('60 minutes')),
                       ],
@@ -777,7 +849,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                         if (val != null) {
                           setState(() {
                             _draftConfig = _draftConfig.copyWith(
-                              daemon: _draftConfig.daemon.copyWith(vramRetryDelayMinutes: val),
+                              daemon: _draftConfig.daemon
+                                  .copyWith(vramRetryDelayMinutes: val),
                             );
                           });
                         }
@@ -790,7 +863,8 @@ class _SettingsDialogState extends State<SettingsDialog>
           ),
         const SizedBox(height: 10),
         SwitchListTile(
-          title: const Text('Start Minimized to System Tray', style: AppTypography.bodyRegular),
+          title: const Text('Start Minimized to System Tray',
+              style: AppTypography.bodyRegular),
           subtitle: const Text(
             'Launch in the background without opening the main window (--minimized)',
             style: AppTypography.caption,
@@ -823,7 +897,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.schedule, size: 16, color: AppColors.primary),
+                      const Icon(Icons.schedule,
+                          size: 16, color: AppColors.primary),
                       const SizedBox(width: 8),
                       Text(
                         'SCHEDULED TASKS & AUTOMATIONS',
@@ -848,12 +923,14 @@ class _SettingsDialogState extends State<SettingsDialog>
               if (_scheduledTasks.isEmpty)
                 Text(
                   'No scheduled background tasks registered. Tell Piertanova to schedule actions (e.g. "Shut down PC at 2 PM" or "Search dinner recipes every day at 3 PM").',
-                  style: AppTypography.caption.copyWith(color: AppColors.textMuted),
+                  style: AppTypography.caption
+                      .copyWith(color: AppColors.textMuted),
                 )
               else
                 ..._scheduledTasks.map((task) {
                   final isSystemCmd = task.taskType == 'system_command';
-                  final badgeColor = isSystemCmd ? AppColors.toolAccent : AppColors.success;
+                  final badgeColor =
+                      isSystemCmd ? AppColors.toolAccent : AppColors.success;
                   final badgeText = isSystemCmd
                       ? 'SYSTEM COMMAND (0 MB VRAM)'
                       : 'AGENTIC PROMPT (AUTO WAKE)';
@@ -882,7 +959,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                               ),
                             ),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
                                 color: badgeColor.withValues(alpha: 0.15),
                                 borderRadius: BorderRadius.circular(4),
@@ -901,7 +979,8 @@ class _SettingsDialogState extends State<SettingsDialog>
                         const SizedBox(height: 6),
                         Text(
                           'Schedule: ${task.scheduleType.toUpperCase()} (${task.scheduleExpr}) | Status: ${task.lastStatus ?? "Ready"}',
-                          style: AppTypography.monoSmall.copyWith(fontSize: 10, color: AppColors.textSecondary),
+                          style: AppTypography.monoSmall.copyWith(
+                              fontSize: 10, color: AppColors.textSecondary),
                         ),
                         const SizedBox(height: 4),
                         Row(
@@ -910,13 +989,15 @@ class _SettingsDialogState extends State<SettingsDialog>
                             Expanded(
                               child: Text(
                                 'Payload: ${task.payload}',
-                                style: AppTypography.monoSmall.copyWith(fontSize: 10, color: AppColors.primary),
+                                style: AppTypography.monoSmall.copyWith(
+                                    fontSize: 10, color: AppColors.primary),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             IconButton(
-                              icon: const Icon(Icons.delete_outline, size: 14, color: AppColors.danger),
+                              icon: const Icon(Icons.delete_outline,
+                                  size: 14, color: AppColors.danger),
                               onPressed: () => _cancelTask(task.id),
                               tooltip: 'Cancel Task',
                               padding: EdgeInsets.zero,
@@ -935,11 +1016,14 @@ class _SettingsDialogState extends State<SettingsDialog>
     );
   }
 
-  Widget _buildVramMetric({required String label, required String value, required Color color}) {
+  Widget _buildVramMetric(
+      {required String label, required String value, required Color color}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: AppTypography.caption.copyWith(fontSize: 10, color: AppColors.textMuted)),
+        Text(label,
+            style: AppTypography.caption
+                .copyWith(fontSize: 10, color: AppColors.textMuted)),
         const SizedBox(height: 2),
         Text(
           value,
@@ -960,14 +1044,22 @@ class _SettingsDialogState extends State<SettingsDialog>
         Text('GLOBAL HOTKEYS', style: AppTypography.monoSmall),
         const SizedBox(height: 8),
         ListTile(
-          title: const Text('Overlay Summon Hotkey', style: AppTypography.bodyRegular),
-          subtitle: Text(_draftConfig.hotkeySummon, style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
-          trailing: const Icon(Icons.keyboard, size: 18, color: AppColors.textMuted),
+          title: const Text('Overlay Summon Hotkey',
+              style: AppTypography.bodyRegular),
+          subtitle: Text(_draftConfig.hotkeySummon,
+              style:
+                  AppTypography.monoSmall.copyWith(color: AppColors.primary)),
+          trailing:
+              const Icon(Icons.keyboard, size: 18, color: AppColors.textMuted),
         ),
         ListTile(
-          title: const Text('Toggle Docked Workspace', style: AppTypography.bodyRegular),
-          subtitle: Text(_draftConfig.hotkeyDock, style: AppTypography.monoSmall.copyWith(color: AppColors.primary)),
-          trailing: const Icon(Icons.keyboard, size: 18, color: AppColors.textMuted),
+          title: const Text('Toggle Docked Workspace',
+              style: AppTypography.bodyRegular),
+          subtitle: Text(_draftConfig.hotkeyDock,
+              style:
+                  AppTypography.monoSmall.copyWith(color: AppColors.primary)),
+          trailing:
+              const Icon(Icons.keyboard, size: 18, color: AppColors.textMuted),
         ),
         const SizedBox(height: 12),
         const Divider(color: AppColors.divider),
@@ -1005,9 +1097,12 @@ class _SettingsDialogState extends State<SettingsDialog>
             children: [
               Row(
                 children: [
-                  const Icon(Icons.warning_amber_rounded, color: AppColors.danger, size: 20),
+                  const Icon(Icons.warning_amber_rounded,
+                      color: AppColors.danger, size: 20),
                   const SizedBox(width: 8),
-                  Text('DANGER ZONE: HARDWARE OVERRIDE', style: AppTypography.titleMedium.copyWith(color: AppColors.danger, fontSize: 13)),
+                  Text('DANGER ZONE: HARDWARE OVERRIDE',
+                      style: AppTypography.titleMedium
+                          .copyWith(color: AppColors.danger, fontSize: 13)),
                 ],
               ),
               const SizedBox(height: 6),
@@ -1020,13 +1115,16 @@ class _SettingsDialogState extends State<SettingsDialog>
         ),
         const SizedBox(height: 16),
         SwitchListTile(
-          title: const Text('Unlock Experimental Context Limits (>32K)', style: AppTypography.bodyRegular),
-          subtitle: const Text('Permits selecting 64K and 128K context sizes', style: AppTypography.caption),
+          title: const Text('Unlock Experimental Context Limits (>32K)',
+              style: AppTypography.bodyRegular),
+          subtitle: const Text('Permits selecting 64K and 128K context sizes',
+              style: AppTypography.caption),
           value: _draftConfig.allowExperimentalOverride,
           activeThumbColor: AppColors.danger,
           onChanged: (val) {
             setState(() {
-              _draftConfig = _draftConfig.copyWith(allowExperimentalOverride: val);
+              _draftConfig =
+                  _draftConfig.copyWith(allowExperimentalOverride: val);
             });
           },
         ),

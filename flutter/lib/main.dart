@@ -50,7 +50,8 @@ class PiertanovaOverlayContainer extends StatefulWidget {
       _PiertanovaOverlayContainerState();
 }
 
-class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer> {
+class _PiertanovaOverlayContainerState
+    extends State<PiertanovaOverlayContainer> {
   final WindowService _windowService = WindowService();
   final ChatRepository _chatRepo = ChatRepository();
   final SettingsRepository _settingsRepo = SettingsRepository();
@@ -116,13 +117,17 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
         final prevMode = _windowService.currentMode;
         if (prevMode == OverlayMode.inputBar) {
           try {
-            await _windowService.latchWindow('settings', width: 560, height: 480);
+            await _windowService.latchWindow('settings',
+                width: 560, height: 480);
           } catch (glideError) {
-            debugPrint('Animated glide failed ($glideError), executing immediate fallback snap.');
+            debugPrint(
+                'Animated glide failed ($glideError), executing immediate fallback snap.');
             try {
-              await _windowService.latchWindow('settings', width: 560, height: 480, immediate: true);
+              await _windowService.latchWindow('settings',
+                  width: 560, height: 480, immediate: true);
             } catch (snapError) {
-              debugPrint('Fallback snap failed ($snapError), proceeding with dialog.');
+              debugPrint(
+                  'Fallback snap failed ($snapError), proceeding with dialog.');
             }
           }
         }
@@ -188,7 +193,8 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
         setState(() => _isSleeping = true);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Sub-10ms Sleep mode activated ($ms ms). 100% GPU VRAM freed.'),
+            content: Text(
+                'Sub-10ms Sleep mode activated ($ms ms). 100% GPU VRAM freed.'),
             duration: const Duration(seconds: 2),
             backgroundColor: AppColors.surfaceElevated,
           ),
@@ -270,7 +276,8 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                   'role': 'assistant',
                   'content': responseContent,
                   if (thoughtContent.isNotEmpty) 'thought': thoughtContent,
-                  if (_toolEvents.isNotEmpty) 'tools': List<Map<String, dynamic>>.from(_toolEvents),
+                  if (_toolEvents.isNotEmpty)
+                    'tools': List<Map<String, dynamic>>.from(_toolEvents),
                 });
                 _activePrompt = '';
                 _streamingResponse = '';
@@ -309,7 +316,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     if (mode == OverlayMode.inputBar) {
       _windowService.latchWindow('center', width: 660, height: 82);
     } else if (mode == OverlayMode.working) {
-      _windowService.latchWindow(_config.latchPosition == 'never' ? 'center' : _config.latchPosition, width: 440);
+      _windowService.latchWindow(
+          _config.latchPosition == 'never' ? 'center' : _config.latchPosition,
+          width: 440);
     } else if (mode == OverlayMode.docked) {
       _windowService.latchWindow('docked', width: 1240, height: 820);
     } else if (mode == OverlayMode.settings) {
@@ -352,7 +361,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             if (event is KeyDownEvent &&
                 event.logicalKey == LogicalKeyboardKey.keyD &&
                 HardwareKeyboard.instance.isControlPressed) {
-              _handleModeChanged(mode == OverlayMode.docked ? OverlayMode.inputBar : OverlayMode.docked);
+              _handleModeChanged(mode == OverlayMode.docked
+                  ? OverlayMode.inputBar
+                  : OverlayMode.docked);
               return KeyEventResult.handled;
             }
             if (event is KeyDownEvent &&
@@ -367,9 +378,10 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
             return KeyEventResult.ignored;
           },
           child: Scaffold(
-            backgroundColor: (mode == OverlayMode.docked || mode == OverlayMode.settings)
-                ? AppColors.background
-                : Colors.transparent,
+            backgroundColor:
+                (mode == OverlayMode.docked || mode == OverlayMode.settings)
+                    ? AppColors.background
+                    : Colors.transparent,
             body: SafeArea(
               child: Column(
                 children: [
@@ -392,15 +404,24 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                         reverseDuration: const Duration(milliseconds: 180),
                         switchInCurve: Curves.easeOutCubic,
                         switchOutCurve: Curves.easeInCubic,
-                        transitionBuilder: (Widget child, Animation<double> animation) {
-                          final isWorking = child.key == const ValueKey('WorkingView');
-                          final isInputBar = child.key == const ValueKey('InputBarView');
+                        transitionBuilder:
+                            (Widget child, Animation<double> animation) {
+                          final isWorking =
+                              child.key == const ValueKey('WorkingView');
+                          final isInputBar =
+                              child.key == const ValueKey('InputBarView');
 
                           final offsetTween = isWorking
-                              ? Tween<Offset>(begin: const Offset(0.08, 0.0), end: Offset.zero)
+                              ? Tween<Offset>(
+                                  begin: const Offset(0.08, 0.0),
+                                  end: Offset.zero)
                               : (isInputBar
-                                  ? Tween<Offset>(begin: const Offset(0.0, -0.06), end: Offset.zero)
-                                  : Tween<Offset>(begin: const Offset(0.0, 0.03), end: Offset.zero));
+                                  ? Tween<Offset>(
+                                      begin: const Offset(0.0, -0.06),
+                                      end: Offset.zero)
+                                  : Tween<Offset>(
+                                      begin: const Offset(0.0, 0.03),
+                                      end: Offset.zero));
 
                           final curvedAnim = CurvedAnimation(
                             parent: animation,
@@ -413,10 +434,12 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                             child: FadeTransition(
                               opacity: CurvedAnimation(
                                 parent: animation,
-                                curve: const Interval(0.0, 0.9, curve: Curves.easeOut),
+                                curve: const Interval(0.0, 0.9,
+                                    curve: Curves.easeOut),
                               ),
                               child: ScaleTransition(
-                                scale: Tween<double>(begin: 0.98, end: 1.0).animate(curvedAnim),
+                                scale: Tween<double>(begin: 0.98, end: 1.0)
+                                    .animate(curvedAnim),
                                 child: child,
                               ),
                             ),

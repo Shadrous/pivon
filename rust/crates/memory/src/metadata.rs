@@ -1169,14 +1169,23 @@ impl MetadataStore {
         md.push_str(&format!("# Conversation Log: {}\n\n", session.title));
         md.push_str(&format!(
             "- **Session ID:** `{}`\n- **Created:** {}\n- **Messages:** {}\n\n---\n\n",
-            session.id, session.created_at, messages.len()
+            session.id,
+            session.created_at,
+            messages.len()
         ));
 
         if !summaries.is_empty() {
             md.push_str("## Consolidated Memory Summaries\n\n");
             for s in &summaries {
-                let lvl = if s.level == 2 { "Executive Synopsis" } else { "Block Summary" };
-                md.push_str(&format!("> **Level {} ({})** ({} tokens):\n>\n", s.level, lvl, s.token_count));
+                let lvl = if s.level == 2 {
+                    "Executive Synopsis"
+                } else {
+                    "Block Summary"
+                };
+                md.push_str(&format!(
+                    "> **Level {} ({})** ({} tokens):\n>\n",
+                    s.level, lvl, s.token_count
+                ));
                 for line in s.summary_text.lines() {
                     md.push_str(&format!("> {}\n", line));
                 }
@@ -1202,7 +1211,9 @@ impl MetadataStore {
             }
 
             if let Some(ref tool_calls) = msg.tool_calls_json {
-                md.push_str("<details>\n<summary><b>🛠️ Tool Invocations</b></summary>\n\n```json\n");
+                md.push_str(
+                    "<details>\n<summary><b>🛠️ Tool Invocations</b></summary>\n\n```json\n",
+                );
                 md.push_str(tool_calls);
                 md.push_str("\n```\n</details>\n\n");
             }
@@ -1235,8 +1246,7 @@ impl MetadataStore {
             "exported_at": Self::now_secs(),
         });
 
-        serde_json::to_string_pretty(&payload)
-            .context("Failed to serialize session export JSON")
+        serde_json::to_string_pretty(&payload).context("Failed to serialize session export JSON")
     }
 
     /// Export complete SQLite state to a portable JSON backup archive.
@@ -1262,7 +1272,11 @@ impl MetadataStore {
         )?;
         let trust_rows = stmt.query_map([], |row| {
             let score: f64 = row.get(1)?;
-            Ok(crate::trust::TrustRecord::new(row.get(0)?, score, row.get(2)?))
+            Ok(crate::trust::TrustRecord::new(
+                row.get(0)?,
+                score,
+                row.get(2)?,
+            ))
         })?;
 
         let mut trust_records = Vec::new();
@@ -1280,8 +1294,7 @@ impl MetadataStore {
             scheduled_tasks,
         };
 
-        serde_json::to_string_pretty(&backup)
-            .context("Failed to serialize full backup JSON")
+        serde_json::to_string_pretty(&backup).context("Failed to serialize full backup JSON")
     }
 
     /// Clear all conversation sessions, messages, and summaries.
@@ -1660,10 +1673,15 @@ mod tests {
             session_id: "sess_export".to_string(),
             parent_message_id: Some("m_u1".to_string()),
             role: "assistant".to_string(),
-            content: Some("TurboVec provides 4-bit scalar quantization with zero VRAM CPU embeddings.".to_string()),
+            content: Some(
+                "TurboVec provides 4-bit scalar quantization with zero VRAM CPU embeddings."
+                    .to_string(),
+            ),
             name: None,
             tool_call_id: None,
-            tool_calls_json: Some(r#"[{"name":"rag_search","arguments":"{\"query\":\"TurboVec\"}"}]"#.to_string()),
+            tool_calls_json: Some(
+                r#"[{"name":"rag_search","arguments":"{\"query\":\"TurboVec\"}"}]"#.to_string(),
+            ),
             token_count: 14,
             created_at: 200,
         };

@@ -35,7 +35,8 @@ class WindowTitleBar extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8),
           decoration: const BoxDecoration(
             color: AppColors.surface,
-            border: Border(bottom: BorderSide(color: AppColors.divider, width: 1)),
+            border:
+                Border(bottom: BorderSide(color: AppColors.divider, width: 1)),
           ),
           child: Row(
             children: [
@@ -62,12 +63,15 @@ class WindowTitleBar extends StatelessWidget {
                     if (!isCompact) ...[
                       const SizedBox(width: 6),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 4, vertical: 1),
                         decoration: BoxDecoration(
                           color: AppColors.primaryGlow,
                           borderRadius: BorderRadius.circular(3),
                         ),
-                        child: Text('LOCAL', style: AppTypography.monoSmall.copyWith(fontSize: 8, color: AppColors.primary)),
+                        child: Text('LOCAL',
+                            style: AppTypography.monoSmall.copyWith(
+                                fontSize: 8, color: AppColors.primary)),
                       ),
                     ],
                   ],
@@ -133,14 +137,16 @@ class WindowTitleBar extends StatelessWidget {
                       icon: Icon(
                         isSleeping ? Icons.bedtime_outlined : Icons.bolt,
                         size: 14,
-                        color: isSleeping ? AppColors.warning : AppColors.success,
+                        color:
+                            isSleeping ? AppColors.warning : AppColors.success,
                       ),
                       tooltip: isSleeping
                           ? 'Engine is Sleeping (0 MB VRAM) - Click to Wake'
                           : 'Engine is Active (<3.5 GB VRAM) - Click to Sleep (<10ms)',
                       onPressed: onToggleSleep,
                       padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                      constraints:
+                          const BoxConstraints(minWidth: 26, minHeight: 26),
                     ),
                     const SizedBox(width: 2),
                   ],
@@ -149,7 +155,8 @@ class WindowTitleBar extends StatelessWidget {
                     tooltip: 'Settings',
                     onPressed: onOpenSettings,
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    constraints:
+                        const BoxConstraints(minWidth: 26, minHeight: 26),
                     color: AppColors.textMuted,
                   ),
                   const SizedBox(width: 2),
@@ -158,7 +165,8 @@ class WindowTitleBar extends StatelessWidget {
                     tooltip: 'Minimize',
                     onPressed: () => WindowService().minimize(),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    constraints:
+                        const BoxConstraints(minWidth: 26, minHeight: 26),
                     color: AppColors.textMuted,
                   ),
                   IconButton(
@@ -166,7 +174,8 @@ class WindowTitleBar extends StatelessWidget {
                     tooltip: 'Maximize / Restore',
                     onPressed: () => WindowService().maximizeOrRestore(),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    constraints:
+                        const BoxConstraints(minWidth: 26, minHeight: 26),
                     color: AppColors.textMuted,
                   ),
                   IconButton(
@@ -174,7 +183,8 @@ class WindowTitleBar extends StatelessWidget {
                     tooltip: 'Close to Tray',
                     onPressed: onClose ?? () => WindowService().close(),
                     padding: EdgeInsets.zero,
-                    constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                    constraints:
+                        const BoxConstraints(minWidth: 26, minHeight: 26),
                     color: AppColors.textMuted,
                   ),
                 ],
@@ -228,7 +238,8 @@ class _ModeTab extends StatelessWidget {
                 label,
                 style: AppTypography.caption.copyWith(
                   fontSize: 9.5,
-                  color: isSelected ? AppColors.textPrimary : AppColors.textMuted,
+                  color:
+                      isSelected ? AppColors.textPrimary : AppColors.textMuted,
                   fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
                 ),
               ),

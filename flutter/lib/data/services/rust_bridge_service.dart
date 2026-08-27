@@ -43,7 +43,8 @@ class RustBridgeService {
     String gpuName = 'Local System Accelerator';
     int totalMb = 6144;
 
-    if (Platform.isWindows && !Platform.environment.containsKey('FLUTTER_TEST')) {
+    if (Platform.isWindows &&
+        !Platform.environment.containsKey('FLUTTER_TEST')) {
       try {
         final res = await Process.run(
           'nvidia-smi',
@@ -52,10 +53,14 @@ class RustBridgeService {
         if (res.exitCode == 0) {
           final out = res.stdout.toString().trim();
           final parts = out.split(',');
-          if (parts.isNotEmpty && parts[0].trim().isNotEmpty) gpuName = parts[0].trim();
+          if (parts.isNotEmpty && parts[0].trim().isNotEmpty) {
+            gpuName = parts[0].trim();
+          }
           if (parts.length > 1) {
             final parsedMb = int.tryParse(parts[1].trim());
-            if (parsedMb != null && parsedMb > 0) totalMb = parsedMb;
+            if (parsedMb != null && parsedMb > 0) {
+              totalMb = parsedMb;
+            }
           }
         }
       } catch (_) {}
@@ -78,7 +83,8 @@ class RustBridgeService {
 
   /// Query runtime system status telemetry.
   Future<SystemStatus> getSystemStatus() async {
-    final vramMb = _isSleeping ? 0 : estimateVramUsage(_config.contextLength, 'fp16');
+    final vramMb =
+        _isSleeping ? 0 : estimateVramUsage(_config.contextLength, 'fp16');
     final stats = await getContextStats();
     return SystemStatus(
       isModelLoaded: !_isSleeping,
@@ -143,7 +149,8 @@ class RustBridgeService {
   bool isDaemonSleeping() => _isSleeping;
 
   /// Set Windows startup registry configuration.
-  Future<void> setAutostart({required bool enabled, required bool startMinimized}) async {
+  Future<void> setAutostart(
+      {required bool enabled, required bool startMinimized}) async {
     _config = _config.copyWith(
       startWithWindows: enabled,
       daemon: _config.daemon.copyWith(
@@ -161,13 +168,16 @@ class RustBridgeService {
   final List<ScheduledTaskModel> _scheduledTasks = [];
 
   /// List all scheduled tasks.
-  Future<List<ScheduledTaskModel>> listScheduledTasks({bool enabledOnly = false}) async {
+  Future<List<ScheduledTaskModel>> listScheduledTasks(
+      {bool enabledOnly = false}) async {
     return _scheduledTasks.where((t) => !enabledOnly || t.enabled).toList();
   }
 
   /// List active scheduled tasks specifically assigned to the agent (task_type == "agent_prompt").
   Future<List<ScheduledTaskModel>> getActiveAgentTasks() async {
-    return _scheduledTasks.where((t) => t.taskType == 'agent_prompt' && t.enabled).toList();
+    return _scheduledTasks
+        .where((t) => t.taskType == 'agent_prompt' && t.enabled)
+        .toList();
   }
 
   /// Schedule a new background task.
@@ -179,7 +189,8 @@ class RustBridgeService {
     required String description,
   }) async {
     final now = DateTime.now();
-    final taskId = 'task_${now.microsecondsSinceEpoch}_${_scheduledTasks.length}';
+    final taskId =
+        'task_${now.microsecondsSinceEpoch}_${_scheduledTasks.length}';
     final task = ScheduledTaskModel(
       id: taskId,
       taskType: taskType,
@@ -308,23 +319,51 @@ class RustBridgeService {
           latinWordLen = 0;
         }
         tokenCount += 1.2;
-      } else if (code == 32 || code == 9 || code == 13) { // ' ', '\t', '\r'
+      } else if (code == 32 || code == 9 || code == 13) {
+        // ' ', '\t', '\r'
         if (latinWordLen > 0) {
           tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
           latinWordLen = 0;
         }
-      } else if (code == 10) { // '\n'
+      } else if (code == 10) {
+        // '\n'
         if (latinWordLen > 0) {
           tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
           latinWordLen = 0;
         }
         tokenCount += 0.5;
-      } else if (code == 123 || code == 125 || code == 91 || code == 93 || code == 40 || code == 41 ||
-                 code == 60 || code == 62 || code == 61 || code == 58 || code == 59 || code == 44 ||
-                 code == 46 || code == 33 || code == 63 || code == 34 || code == 39 || code == 96 ||
-                 code == 47 || code == 92 || code == 124 || code == 64 || code == 35 || code == 36 ||
-                 code == 37 || code == 94 || code == 38 || code == 42 || code == 43 || code == 45 ||
-                 code == 126) { // Punctuation & code symbols
+      } else if (code == 123 ||
+          code == 125 ||
+          code == 91 ||
+          code == 93 ||
+          code == 40 ||
+          code == 41 ||
+          code == 60 ||
+          code == 62 ||
+          code == 61 ||
+          code == 58 ||
+          code == 59 ||
+          code == 44 ||
+          code == 46 ||
+          code == 33 ||
+          code == 63 ||
+          code == 34 ||
+          code == 39 ||
+          code == 96 ||
+          code == 47 ||
+          code == 92 ||
+          code == 124 ||
+          code == 64 ||
+          code == 35 ||
+          code == 36 ||
+          code == 37 ||
+          code == 94 ||
+          code == 38 ||
+          code == 42 ||
+          code == 43 ||
+          code == 45 ||
+          code == 126) {
+        // Punctuation & code symbols
         if (latinWordLen > 0) {
           tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
           latinWordLen = 0;
@@ -361,12 +400,19 @@ class RustBridgeService {
   }
 
   /// Get real-time Context Budget stats dynamically calculated from active configuration and conversation messages.
-  Future<ContextStats> getContextStats({List<Map<String, dynamic>>? messages, int? messageCount, int? estimatedTokens}) async {
+  Future<ContextStats> getContextStats(
+      {List<Map<String, dynamic>>? messages,
+      int? messageCount,
+      int? estimatedTokens}) async {
     final active = _sessions.firstWhere(
       (s) => s.id == _activeSessionId,
       orElse: () => _sessions.isNotEmpty
           ? _sessions.first
-          : const SessionRecord(id: 'sess_default_main', title: 'Main Conversation', createdAt: 0, updatedAt: 0),
+          : const SessionRecord(
+              id: 'sess_default_main',
+              title: 'Main Conversation',
+              createdAt: 0,
+              updatedAt: 0),
     );
 
     final totalContext = _config.contextLength;
@@ -378,7 +424,10 @@ class RustBridgeService {
     const int toolsSchemaOverhead = 850;
     const int basePromptOverhead = 220;
     const int templateFraming = 12;
-    final int systemTokens = basePromptOverhead + skillsOverhead + toolsSchemaOverhead + templateFraming;
+    final int systemTokens = basePromptOverhead +
+        skillsOverhead +
+        toolsSchemaOverhead +
+        templateFraming;
 
     int convoTokens = 0;
     int totalMsgs = messageCount ?? 0;
@@ -391,12 +440,14 @@ class RustBridgeService {
     } else if (estimatedTokens != null) {
       convoTokens = estimatedTokens;
     } else if (messageCount != null && messageCount > 0) {
-      convoTokens = (messageCount * 25).clamp(0, totalContext - generationReserve);
+      convoTokens =
+          (messageCount * 25).clamp(0, totalContext - generationReserve);
     }
 
     const int summaryTokens = 0;
     const int injectedTokens = 0;
-    final int assembled = systemTokens + convoTokens + summaryTokens + injectedTokens;
+    final int assembled =
+        systemTokens + convoTokens + summaryTokens + injectedTokens;
 
     return ContextStats(
       sessionId: active.id,
@@ -433,7 +484,9 @@ class RustBridgeService {
 
     // Discover from directories
     final root = _resolveProjectRoot();
-    final userHome = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
+    final userHome = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        '';
     final scanDirs = <Directory>[
       Directory('$root/.agents/skills'),
       Directory('$root/.skills'),
@@ -453,12 +506,14 @@ class RustBridgeService {
 
               if (manifestFile.existsSync()) {
                 try {
-                  final json = jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+                  final json = jsonDecode(manifestFile.readAsStringSync())
+                      as Map<String, dynamic>;
                   final manifest = SkillManifest.fromJson(json);
                   skillMap[manifest.name.toLowerCase()] = manifest;
                 } catch (_) {}
               } else if (skillMdFile.existsSync()) {
-                final folderName = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
+                final folderName =
+                    entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
                 try {
                   final content = skillMdFile.readAsStringSync();
                   String name = folderName;
@@ -470,9 +525,17 @@ class RustBridgeService {
                       for (final line in frontmatter.split('\n')) {
                         final t = line.trim();
                         if (t.startsWith('name:')) {
-                          name = t.substring(5).trim().replaceAll('"', '').replaceAll("'", '');
+                          name = t
+                              .substring(5)
+                              .trim()
+                              .replaceAll('"', '')
+                              .replaceAll("'", '');
                         } else if (t.startsWith('description:')) {
-                          description = t.substring(12).trim().replaceAll('"', '').replaceAll("'", '');
+                          description = t
+                              .substring(12)
+                              .trim()
+                              .replaceAll('"', '')
+                              .replaceAll("'", '');
                         }
                       }
                     }
@@ -521,8 +584,11 @@ class RustBridgeService {
         if (entity is File && entity.path.toLowerCase().endsWith('.gguf')) {
           final fileName = entity.uri.pathSegments.last;
           final lower = fileName.toLowerCase();
-          final isMmproj = lower.contains('mmproj') || lower.startsWith('mmproj-');
-          final isEmbedder = lower.contains('nomic') || lower.contains('embed') || lower.contains('bge');
+          final isMmproj =
+              lower.contains('mmproj') || lower.startsWith('mmproj-');
+          final isEmbedder = lower.contains('nomic') ||
+              lower.contains('embed') ||
+              lower.contains('bge');
           if (!isMmproj && !isEmbedder) {
             models.add(fileName);
           }
@@ -622,29 +688,36 @@ class RustBridgeService {
     final msgs = messages ?? [];
     final now = DateTime.now();
     String pad(int n) => n.toString().padLeft(2, '0');
-    final ts = '${now.year}${pad(now.month)}${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}';
-    
+    final ts =
+        '${now.year}${pad(now.month)}${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}';
+
     final desktop = _resolveDesktopPath();
     final fileName = 'piertanova_debug_session_${sid}_$ts.md';
-    final targetPath = Platform.isWindows ? '$desktop\\$fileName' : '$desktop/$fileName';
+    final targetPath =
+        Platform.isWindows ? '$desktop\\$fileName' : '$desktop/$fileName';
 
     final buffer = StringBuffer();
     buffer.writeln('# 🪵 Piertanova Session Debug Log\n');
-    buffer.writeln('> **Diagnostic Transcript with Full Thought Processes & Tool Execution Traces**\n');
+    buffer.writeln(
+        '> **Diagnostic Transcript with Full Thought Processes & Tool Execution Traces**\n');
     buffer.writeln('## 📋 Session Metadata\n');
     buffer.writeln('| Property | Value |');
     buffer.writeln('|---|---|');
     buffer.writeln('| **Session ID** | `$sid` |');
     buffer.writeln('| **Export Timestamp** | `${now.toIso8601String()}` |');
     buffer.writeln('| **Active Model** | `${_config.modelFile}` |');
-    buffer.writeln('| **Context Ceiling** | `${_config.contextLength} tokens` |');
-    buffer.writeln('| **Thinking Mode** | `${!_config.disableThinking ? "Enabled" : "Suppressed"}` |');
-    buffer.writeln('| **Internet / Web Tools** | `${_config.internetEnabled ? "Online" : "Offline"}` |\n');
+    buffer
+        .writeln('| **Context Ceiling** | `${_config.contextLength} tokens` |');
+    buffer.writeln(
+        '| **Thinking Mode** | `${!_config.disableThinking ? "Enabled" : "Suppressed"}` |');
+    buffer.writeln(
+        '| **Internet / Web Tools** | `${_config.internetEnabled ? "Online" : "Offline"}` |\n');
     buffer.writeln('---\n');
     buffer.writeln('## 💬 Complete Conversation Timeline\n');
 
     if (msgs.isEmpty) {
-      buffer.writeln('*(No conversation messages recorded yet in this session.)*\n');
+      buffer.writeln(
+          '*(No conversation messages recorded yet in this session.)*\n');
     } else {
       for (int i = 0; i < msgs.length; i++) {
         final msg = msgs[i];
@@ -655,12 +728,15 @@ class RustBridgeService {
 
         final roleTitle = role == 'user'
             ? '👤 User Turn'
-            : (role == 'assistant' ? '🤖 Assistant Turn (Piertanova)' : '🔧 Tool Execution');
+            : (role == 'assistant'
+                ? '🤖 Assistant Turn (Piertanova)'
+                : '🔧 Tool Execution');
         buffer.writeln('### Turn ${i + 1}: $roleTitle\n');
 
         if (thought != null && thought.trim().isNotEmpty) {
           buffer.writeln('<details open>');
-          buffer.writeln('<summary><b>🧠 Reasoning & Thought Process</b></summary>\n');
+          buffer.writeln(
+              '<summary><b>🧠 Reasoning & Thought Process</b></summary>\n');
           buffer.writeln('```text');
           buffer.writeln(thought.trim());
           buffer.writeln('```\n</details>\n');
@@ -671,13 +747,15 @@ class RustBridgeService {
           for (final t in tools) {
             if (t is Map) {
               final tName = t['tool_name'] ?? 'tool';
-              final tArgs = t['arguments'] != null ? jsonEncode(t['arguments']) : '';
+              final tArgs =
+                  t['arguments'] != null ? jsonEncode(t['arguments']) : '';
               final tOut = t['output'] ?? '(no output)';
               buffer.writeln('- **Tool:** `$tName`');
               if (tArgs.isNotEmpty) {
                 buffer.writeln('  - **Arguments:** `$tArgs`');
               }
-              buffer.writeln('  - **Result:**\n    ```text\n    $tOut\n    ```\n');
+              buffer.writeln(
+                  '  - **Result:**\n    ```text\n    $tOut\n    ```\n');
             }
           }
         }
@@ -713,8 +791,11 @@ class RustBridgeService {
     final desktop = _resolveDesktopPath();
     final now = DateTime.now();
     String pad(int n) => n.toString().padLeft(2, '0');
-    final ts = '${now.year}${pad(now.month)}${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}';
-    final targetPath = Platform.isWindows ? '$desktop\\piertanova_full_backup_$ts.json' : '$desktop/piertanova_full_backup_$ts.json';
+    final ts =
+        '${now.year}${pad(now.month)}${pad(now.day)}_${pad(now.hour)}${pad(now.minute)}${pad(now.second)}';
+    final targetPath = Platform.isWindows
+        ? '$desktop\\piertanova_full_backup_$ts.json'
+        : '$desktop/piertanova_full_backup_$ts.json';
 
     final backupData = {
       'export_timestamp': now.millisecondsSinceEpoch ~/ 1000,
@@ -725,7 +806,8 @@ class RustBridgeService {
     };
 
     final file = File(targetPath);
-    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(backupData));
+    await file
+        .writeAsString(const JsonEncoder.withIndent('  ').convert(backupData));
     return targetPath;
   }
 
@@ -788,18 +870,20 @@ class RustBridgeService {
   }
 
   /// Rate or add a domain's trust score using Bayesian smoothing.
-  Future<TrustDomainModel> rateSourceTrust(String rawDomain, double score) async {
+  Future<TrustDomainModel> rateSourceTrust(
+      String rawDomain, double score) async {
     _ensureTrustDomainsSeeded();
     final domain = _normalizeDomain(rawDomain);
     final clamped = score.clamp(1.0, 10.0);
     final existing = _trustDomains[domain];
-    
+
     final newCount = (existing?.totalRatings ?? 0) + 1;
     const priorWeight = 5.0;
     final priorScore = existing?.trustScore ?? 5.0;
-    final bayesianScore = ((priorWeight * priorScore) + (1.0 * clamped)) / (priorWeight + 1.0);
+    final bayesianScore =
+        ((priorWeight * priorScore) + (1.0 * clamped)) / (priorWeight + 1.0);
     final finalScore = (bayesianScore * 100).round() / 100.0;
-    
+
     final tier = _trustTierFromScore(finalScore);
     final updated = TrustDomainModel(
       domain: domain,
@@ -926,7 +1010,9 @@ class RustBridgeService {
         }
         if (modelsDir.existsSync()) {
           try {
-            if (modelsDir.listSync().any((e) => e.path.toLowerCase().endsWith('.gguf'))) {
+            if (modelsDir
+                .listSync()
+                .any((e) => e.path.toLowerCase().endsWith('.gguf'))) {
               return cur.path;
             }
           } catch (_) {}
@@ -954,9 +1040,11 @@ class RustBridgeService {
 
   /// Ensure llama-server process is active and listening on port.
   Future<void> _ensureServerRunning() async {
-    final client = HttpClient()..connectionTimeout = const Duration(milliseconds: 500);
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(milliseconds: 500);
     try {
-      final req = await client.getUrl(Uri.parse('http://${_config.serverHost}:${_config.serverPort}/health'));
+      final req = await client.getUrl(Uri.parse(
+          'http://${_config.serverHost}:${_config.serverPort}/health'));
       final res = await req.close();
       if (res.statusCode == 200) return;
     } catch (_) {}
@@ -986,7 +1074,8 @@ class RustBridgeService {
       for (int i = 0; i < 30; i++) {
         await Future.delayed(const Duration(milliseconds: 500));
         try {
-          final req = await client.getUrl(Uri.parse('http://${_config.serverHost}:${_config.serverPort}/health'));
+          final req = await client.getUrl(Uri.parse(
+              'http://${_config.serverHost}:${_config.serverPort}/health'));
           final res = await req.close();
           if (res.statusCode == 200) break;
         } catch (_) {}
@@ -1009,7 +1098,8 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'get_current_time',
-          'description': 'Get the current real-world local and UTC date, day of week, and precise time from the system clock.',
+          'description':
+              'Get the current real-world local and UTC date, day of week, and precise time from the system clock.',
           'parameters': {
             'type': 'object',
             'properties': {},
@@ -1021,13 +1111,15 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'web_search',
-          'description': 'Search the web for up-to-date real-time facts, documentation, and external information.',
+          'description':
+              'Search the web for up-to-date real-time facts, documentation, and external information.',
           'parameters': {
             'type': 'object',
             'properties': {
               'query': {
                 'type': 'string',
-                'description': 'The concise search query to look up on the web.',
+                'description':
+                    'The concise search query to look up on the web.',
               },
             },
             'required': ['query'],
@@ -1055,7 +1147,8 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'write_file',
-          'description': 'Write text content to a file on disk (creates parent directories if needed).',
+          'description':
+              'Write text content to a file on disk (creates parent directories if needed).',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -1076,7 +1169,8 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'shell_exec',
-          'description': 'Execute a powershell or cmd terminal command on the local machine.',
+          'description':
+              'Execute a powershell or cmd terminal command on the local machine.',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -1093,7 +1187,8 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'ripgrep_search',
-          'description': 'Fast regex search across files and directories in the workspace.',
+          'description':
+              'Fast regex search across files and directories in the workspace.',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -1103,7 +1198,8 @@ class RustBridgeService {
               },
               'path': {
                 'type': 'string',
-                'description': 'Directory path to search in (defaults to current directory).',
+                'description':
+                    'Directory path to search in (defaults to current directory).',
               },
             },
             'required': ['pattern'],
@@ -1114,7 +1210,8 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'rag_search',
-          'description': 'Search the local TurboVec vector index for semantically relevant code or documents.',
+          'description':
+              'Search the local TurboVec vector index for semantically relevant code or documents.',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -1124,7 +1221,8 @@ class RustBridgeService {
               },
               'top_k': {
                 'type': 'integer',
-                'description': 'Maximum number of relevant chunks to return (default 5).',
+                'description':
+                    'Maximum number of relevant chunks to return (default 5).',
               },
             },
             'required': ['query'],
@@ -1135,7 +1233,8 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'index_folder',
-          'description': 'Recursively parse, chunk, and index a directory into the TurboVec vector store.',
+          'description':
+              'Recursively parse, chunk, and index a directory into the TurboVec vector store.',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -1152,13 +1251,15 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'read_skills',
-          'description': 'Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills. When skill_name is provided (e.g. "rust-skills", "flutter-animations"), returns the complete markdown guide for the task. When omitted, returns a formatted catalog of all locally installed skills.',
+          'description':
+              'Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills. When skill_name is provided (e.g. "rust-skills", "flutter-animations"), returns the complete markdown guide for the task. When omitted, returns a formatted catalog of all locally installed skills.',
           'parameters': {
             'type': 'object',
             'properties': {
               'skill_name': {
                 'type': 'string',
-                'description': 'The name or path of the skill to read (e.g. "rust-skills", "flutter-animations"). If omitted, lists all locally installed skills.',
+                'description':
+                    'The name or path of the skill to read (e.g. "rust-skills", "flutter-animations"). If omitted, lists all locally installed skills.',
               },
             },
           },
@@ -1168,17 +1269,20 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'find_skills',
-          'description': 'Search for new agent skills both locally in ~/.agents/skills/ and online across the global Agent Skills ecosystem (e.g. searching for "dart", "rust", "flutter", "sqlite", "testing"). Returns descriptions, URLs, and install instructions.',
+          'description':
+              'Search for new agent skills both locally in ~/.agents/skills/ and online across the global Agent Skills ecosystem (e.g. searching for "dart", "rust", "flutter", "sqlite", "testing"). Returns descriptions, URLs, and install instructions.',
           'parameters': {
             'type': 'object',
             'properties': {
               'query': {
                 'type': 'string',
-                'description': 'The topic, programming language, or task to find skills for (e.g. "dart", "rust", "flutter", "unit-testing").',
+                'description':
+                    'The topic, programming language, or task to find skills for (e.g. "dart", "rust", "flutter", "unit-testing").',
               },
               'search_online': {
                 'type': 'boolean',
-                'description': 'Whether to search online repositories and the Agent Skills market (default: true).',
+                'description':
+                    'Whether to search online repositories and the Agent Skills market (default: true).',
               },
             },
             'required': ['query'],
@@ -1189,17 +1293,20 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'install_skill',
-          'description': 'Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository or URL.',
+          'description':
+              'Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository or URL.',
           'parameters': {
             'type': 'object',
             'properties': {
               'repo_or_url': {
                 'type': 'string',
-                'description': 'GitHub repository (e.g. "dart-lang/skills", "leonardomso/rust-skills") or direct raw SKILL.md URL.',
+                'description':
+                    'GitHub repository (e.g. "dart-lang/skills", "leonardomso/rust-skills") or direct raw SKILL.md URL.',
               },
               'skill_name': {
                 'type': 'string',
-                'description': 'Optional custom folder name for the installed skill.',
+                'description':
+                    'Optional custom folder name for the installed skill.',
               },
             },
             'required': ['repo_or_url'],
@@ -1210,21 +1317,25 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'deep_search',
-          'description': 'Perform comprehensive multi-source deep research: decomposes complex questions into atomic search facets, queries backends in parallel, and applies Bayesian source trust scoring (1-10) for verified answers with citations.',
+          'description':
+              'Perform comprehensive multi-source deep research: decomposes complex questions into atomic search facets, queries backends in parallel, and applies Bayesian source trust scoring (1-10) for verified answers with citations.',
           'parameters': {
             'type': 'object',
             'properties': {
               'query': {
                 'type': 'string',
-                'description': 'The complex question, topic, or comparison to research deeply.',
+                'description':
+                    'The complex question, topic, or comparison to research deeply.',
               },
               'max_subqueries': {
                 'type': 'integer',
-                'description': 'Maximum number of atomic sub-queries to decompose into (1-5, default: 3).',
+                'description':
+                    'Maximum number of atomic sub-queries to decompose into (1-5, default: 3).',
               },
               'trust_weight': {
                 'type': 'number',
-                'description': 'Ranking bias toward trusted authoritative sources (0.0 = pure relevance, 1.0 = pure trust, default: 0.35).',
+                'description':
+                    'Ranking bias toward trusted authoritative sources (0.0 = pure relevance, 1.0 = pure trust, default: 0.35).',
               },
             },
             'required': ['query'],
@@ -1235,21 +1346,25 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'rate_source_trust',
-          'description': 'Rate the trustworthiness of a web domain or URL on a 1.0 to 10.0 scale, persisting the updated Bayesian trust score into the local SQLite knowledge store.',
+          'description':
+              'Rate the trustworthiness of a web domain or URL on a 1.0 to 10.0 scale, persisting the updated Bayesian trust score into the local SQLite knowledge store.',
           'parameters': {
             'type': 'object',
             'properties': {
               'domain': {
                 'type': 'string',
-                'description': 'The domain name or URL to rate (e.g. "doc.rust-lang.org", "medium.com").',
+                'description':
+                    'The domain name or URL to rate (e.g. "doc.rust-lang.org", "medium.com").',
               },
               'score': {
                 'type': 'number',
-                'description': 'The trust rating score between 1.0 (unreliable/spam) and 10.0 (authoritative/verified).',
+                'description':
+                    'The trust rating score between 1.0 (unreliable/spam) and 10.0 (authoritative/verified).',
               },
               'reason': {
                 'type': 'string',
-                'description': 'Optional brief explanation for why this trust score is assigned.',
+                'description':
+                    'Optional brief explanation for why this trust score is assigned.',
               },
             },
             'required': ['domain', 'score'],
@@ -1260,34 +1375,46 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'schedule_task',
-          'description': 'Schedule an autonomous OS system command, periodic AI agent task, or reminder to run at a specific date/time or recurring schedule.',
+          'description':
+              'Schedule an autonomous OS system command, periodic AI agent task, or reminder to run at a specific date/time or recurring schedule.',
           'parameters': {
             'type': 'object',
             'properties': {
               'task_type': {
                 'type': 'string',
                 'enum': ['system_command', 'agent_prompt', 'reminder'],
-                'description': 'Type of scheduled task: "system_command", "agent_prompt", or "reminder".',
+                'description':
+                    'Type of scheduled task: "system_command", "agent_prompt", or "reminder".',
               },
               'schedule_type': {
                 'type': 'string',
                 'enum': ['once', 'daily', 'cron', 'interval'],
-                'description': 'Schedule pattern: "once", "daily", "cron", or "interval".',
+                'description':
+                    'Schedule pattern: "once", "daily", "cron", or "interval".',
               },
               'schedule_expr': {
                 'type': 'string',
-                'description': 'The schedule expression (e.g. "14:00", "0 15 * * *", "3600").',
+                'description':
+                    'The schedule expression (e.g. "14:00", "0 15 * * *", "3600").',
               },
               'payload': {
                 'type': 'string',
-                'description': 'The exact shell command or agent prompt payload to run.',
+                'description':
+                    'The exact shell command or agent prompt payload to run.',
               },
               'description': {
                 'type': 'string',
-                'description': 'Human-readable summary of what this scheduled task accomplishes.',
+                'description':
+                    'Human-readable summary of what this scheduled task accomplishes.',
               },
             },
-            'required': ['task_type', 'schedule_type', 'schedule_expr', 'payload', 'description'],
+            'required': [
+              'task_type',
+              'schedule_type',
+              'schedule_expr',
+              'payload',
+              'description'
+            ],
           },
         },
       },
@@ -1295,13 +1422,15 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'list_scheduled_tasks',
-          'description': 'List all active, upcoming, and past scheduled tasks, including their next execution times, task types, schedules, and statuses.',
+          'description':
+              'List all active, upcoming, and past scheduled tasks, including their next execution times, task types, schedules, and statuses.',
           'parameters': {
             'type': 'object',
             'properties': {
               'enabled_only': {
                 'type': 'boolean',
-                'description': 'If true, only returns currently enabled active tasks (default true).',
+                'description':
+                    'If true, only returns currently enabled active tasks (default true).',
               },
             },
           },
@@ -1311,7 +1440,8 @@ class RustBridgeService {
         'type': 'function',
         'function': {
           'name': 'cancel_scheduled_task',
-          'description': 'Cancel or delete an active scheduled task by its unique task ID.',
+          'description':
+              'Cancel or delete an active scheduled task by its unique task ID.',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -1336,22 +1466,28 @@ class RustBridgeService {
         : "You are Piertanova, a 100% local, privacy-first AI desktop assistant running natively on the user's computer.";
 
     final osStr = Platform.operatingSystem;
-    final userHome = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
+    final userHome = Platform.environment['USERPROFILE'] ??
+        Platform.environment['HOME'] ??
+        '';
     final desktop = _resolveDesktopPath();
     final cwd = _resolveProjectRoot();
 
     final installedSkills = await scanSkills();
     final skillsBuffer = StringBuffer();
     skillsBuffer.writeln('\n\n<skills>');
-    skillsBuffer.writeln("You have access to specialized 'Agent Skills'. Skills are modular folders containing a `SKILL.md` file with expert instructions, workflows, best practices, scripts, and resources.\n");
+    skillsBuffer.writeln(
+        "You have access to specialized 'Agent Skills'. Skills are modular folders containing a `SKILL.md` file with expert instructions, workflows, best practices, scripts, and resources.\n");
 
     if (installedSkills.isEmpty) {
-      skillsBuffer.writeln('No custom skills currently installed in `~/.agents/skills/` or workspace.');
-      skillsBuffer.writeln('Use `find_skills` to search for skills online, and `install_skill` to install them.');
+      skillsBuffer.writeln(
+          'No custom skills currently installed in `~/.agents/skills/` or workspace.');
+      skillsBuffer.writeln(
+          'Use `find_skills` to search for skills online, and `install_skill` to install them.');
     } else {
       skillsBuffer.writeln('Available locally installed skills:');
       for (final s in installedSkills) {
-        skillsBuffer.writeln('- **${s.name}**: ${s.description.trim()} (Risk: ${s.riskLevel})');
+        skillsBuffer.writeln(
+            '- **${s.name}**: ${s.description.trim()} (Risk: ${s.riskLevel})');
       }
     }
 
@@ -1383,10 +1519,10 @@ $base
 You have native tool calling capabilities.
 CRITICAL TOOL CALLING & REASONING RULES:
 1. When a task requires external data (such as web search, current clock/date, local files, reading skills, or scheduling), STOP YOUR REASONING IMMEDIATELY and emit the tool call function.
-2. NEVER pretend, simulate, or assume that you called a tool inside your thoughts.
-3. NEVER fabricate, assume, or hallucinate hypothetical tool outputs (e.g. DO NOT say "Assuming the search returned X, I will proceed").
-4. Emit the actual tool call. The execution environment will run the tool and return the real output in the next turn for you to continue.
-5. NEVER output your thinking, planning steps, or narration in the text response before or instead of calling a tool. DO NOT say "I will call web_search" or "Step 1: Call tool". Invoke the tool directly.
+2. NEVER pretend, simulate, or narrate waiting for tool execution inside your thoughts.
+3. NEVER assume, simulate, or hallucinate hypothetical tool outputs (e.g. DO NOT say "Assuming the search returned X, I will proceed", DO NOT say "I need to wait for the tool output...").
+4. Emit the actual tool call immediately. The execution environment runs the tool in real time and automatically injects the genuine output into the next turn.
+5. NEVER output your thinking, planning steps, or narration before calling a tool. Invoke the tool directly.
 6. Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.
 
 Available Tool Trigger Guide:
@@ -1409,7 +1545,8 @@ Available Tool Trigger Guide:
       if (installed.isEmpty) {
         return 'No skills currently installed in ~/.agents/skills/ or workspace.\nUse `find_skills` to search for skills online, and `install_skill` to install them.';
       }
-      final buf = StringBuffer('Installed Agent Skills (${installed.length}):\n\n');
+      final buf =
+          StringBuffer('Installed Agent Skills (${installed.length}):\n\n');
       for (final s in installed) {
         buf.writeln('- **${s.name}** (v${s.version}): ${s.description}');
       }
@@ -1417,7 +1554,7 @@ Available Tool Trigger Guide:
     }
 
     final query = skillName.trim().toLowerCase();
-    
+
     // 1. Exact match
     for (final s in installed) {
       if (s.name.toLowerCase() == query) {
@@ -1434,7 +1571,9 @@ Available Tool Trigger Guide:
     // 2. Prefix or substring match (e.g. "rust" -> "rust-skills", "sqlite" -> "sqlite-database-expert")
     for (final s in installed) {
       final sLower = s.name.toLowerCase();
-      if (sLower.startsWith(query) || sLower.contains(query) || query.contains(sLower)) {
+      if (sLower.startsWith(query) ||
+          sLower.contains(query) ||
+          query.contains(sLower)) {
         if (s.installPath != null) {
           final skillFile = File('${s.installPath}/SKILL.md');
           if (skillFile.existsSync()) {
@@ -1453,17 +1592,20 @@ Available Tool Trigger Guide:
     return "Skill '$skillName' not found locally. Call 'find_skills' with query '$skillName' to search online repositories and install it.";
   }
 
-  Future<String> _executeSkillFinder(String query, {bool searchOnline = true}) async {
+  Future<String> _executeSkillFinder(String query,
+      {bool searchOnline = true}) async {
     final cleanQ = query.trim().toLowerCase();
     final installed = await scanSkills();
-    final localMatches = installed.where((s) =>
-        s.name.toLowerCase().contains(cleanQ) ||
-        s.description.toLowerCase().contains(cleanQ)
-    ).toList();
+    final localMatches = installed
+        .where((s) =>
+            s.name.toLowerCase().contains(cleanQ) ||
+            s.description.toLowerCase().contains(cleanQ))
+        .toList();
 
     final buf = StringBuffer();
     if (localMatches.isNotEmpty) {
-      buf.writeln('### 📦 Installed Skills Matching "$query" (${localMatches.length}):\n');
+      buf.writeln(
+          '### 📦 Installed Skills Matching "$query" (${localMatches.length}):\n');
       for (final s in localMatches) {
         buf.writeln('- **${s.name}**: ${s.description}');
       }
@@ -1473,27 +1615,58 @@ Available Tool Trigger Guide:
     if (searchOnline) {
       buf.writeln('### 🌐 Available Online Skills for "$query":\n');
       final catalog = [
-        {'name': 'rust-skills', 'desc': 'Comprehensive Rust coding guidelines with 265 rules across 26 categories.', 'repo': 'leonardomso/rust-skills'},
-        {'name': 'flutter-animations', 'desc': 'Expert Flutter animation patterns, controllers, and 60fps performance.', 'repo': 'flutter/skills'},
-        {'name': 'dart-unit-test', 'desc': 'Best practices for writing unit, mock, and integration tests in Dart.', 'repo': 'dart-lang/skills'},
-        {'name': 'sqlite-database-expert', 'desc': 'SQLite migrations, full-text search (FTS5), and ACID transaction safety.', 'repo': 'piertanova/skills'},
-        {'name': 'code-standards', 'desc': 'Safe repository-aware coding standards and scoped refactoring.', 'repo': 'antigravity/skills'},
+        {
+          'name': 'rust-skills',
+          'desc':
+              'Comprehensive Rust coding guidelines with 265 rules across 26 categories.',
+          'repo': 'leonardomso/rust-skills'
+        },
+        {
+          'name': 'flutter-animations',
+          'desc':
+              'Expert Flutter animation patterns, controllers, and 60fps performance.',
+          'repo': 'flutter/skills'
+        },
+        {
+          'name': 'dart-unit-test',
+          'desc':
+              'Best practices for writing unit, mock, and integration tests in Dart.',
+          'repo': 'dart-lang/skills'
+        },
+        {
+          'name': 'sqlite-database-expert',
+          'desc':
+              'SQLite migrations, full-text search (FTS5), and ACID transaction safety.',
+          'repo': 'piertanova/skills'
+        },
+        {
+          'name': 'code-standards',
+          'desc':
+              'Safe repository-aware coding standards and scoped refactoring.',
+          'repo': 'antigravity/skills'
+        },
       ];
 
-      final onlineMatches = catalog.where((c) =>
-        c['name']!.contains(cleanQ) || c['desc']!.toLowerCase().contains(cleanQ) || cleanQ.contains(c['name']!)
-      ).toList();
+      final onlineMatches = catalog
+          .where((c) =>
+              c['name']!.contains(cleanQ) ||
+              c['desc']!.toLowerCase().contains(cleanQ) ||
+              cleanQ.contains(c['name']!))
+          .toList();
 
-      final listToDisplay = onlineMatches.isNotEmpty ? onlineMatches : catalog.take(3).toList();
+      final listToDisplay =
+          onlineMatches.isNotEmpty ? onlineMatches : catalog.take(3).toList();
       for (final c in listToDisplay) {
-        buf.writeln('- **${c['name']}**: ${c['desc']}\n  *Install:* `install_skill(repo_or_url: "${c['repo']}")`');
+        buf.writeln(
+            '- **${c['name']}**: ${c['desc']}\n  *Install:* `install_skill(repo_or_url: "${c['repo']}")`');
       }
     }
 
     return buf.toString();
   }
 
-  Future<String> _executeSkillInstall(String repoOrUrl, {String? customName}) async {
+  Future<String> _executeSkillInstall(String repoOrUrl,
+      {String? customName}) async {
     final name = customName ?? repoOrUrl.split('/').last.replaceAll('.git', '');
     final root = _resolveProjectRoot();
     final targetDir = Directory('$root/.agents/skills/$name');
@@ -1503,9 +1676,12 @@ Available Tool Trigger Guide:
     final skillFile = File('${targetDir.path}/SKILL.md');
 
     try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 8);
       final downloadUrl = repoOrUrl.startsWith('http')
-          ? (repoOrUrl.contains('raw.githubusercontent.com') ? repoOrUrl : '${repoOrUrl.replaceAll(RegExp(r"/$"), "")}/raw/main/SKILL.md')
+          ? (repoOrUrl.contains('raw.githubusercontent.com')
+              ? repoOrUrl
+              : '${repoOrUrl.replaceAll(RegExp(r"/$"), "")}/raw/main/SKILL.md')
           : 'https://raw.githubusercontent.com/${repoOrUrl.replaceAll(RegExp(r"^/|/$"), "")}/main/SKILL.md';
       final req = await client.getUrl(Uri.parse(downloadUrl));
       final res = await req.close();
@@ -1528,7 +1704,8 @@ Guidelines and automated workflows for $name.
     return "Skill '$name' installed successfully into ${targetDir.path}. You can now use it with `read_skills(skill_name: \"$name\")`.";
   }
 
-  Future<String> _executeReadFile(String pathStr, {int? offset, int? limit}) async {
+  Future<String> _executeReadFile(String pathStr,
+      {int? offset, int? limit}) async {
     final file = File(pathStr);
     if (!file.existsSync()) {
       throw Exception('File not found: $pathStr');
@@ -1540,7 +1717,8 @@ Guidelines and automated workflows for $name.
     final lines = content.split('\n');
     final start = (offset != null && offset > 0) ? offset - 1 : 0;
     if (start >= lines.length && lines.isNotEmpty) {
-      throw Exception('Offset line $offset exceeds total file lines (${lines.length})');
+      throw Exception(
+          'Offset line $offset exceeds total file lines (${lines.length})');
     }
     final count = limit ?? (lines.length - start);
     final selected = lines.skip(start).take(count).toList();
@@ -1562,7 +1740,8 @@ Guidelines and automated workflows for $name.
     return 'Successfully wrote ${content.length} bytes to "$pathStr"';
   }
 
-  Future<String> _executeShellExec(String commandStr, {String? cwd, int timeoutSecs = 30}) async {
+  Future<String> _executeShellExec(String commandStr,
+      {String? cwd, int timeoutSecs = 30}) async {
     const blocklist = [
       'rm -rf /',
       'rm -rf /*',
@@ -1575,7 +1754,8 @@ Guidelines and automated workflows for $name.
     final normalized = commandStr.toLowerCase().replaceAll(r'\', '/');
     for (final blocked in blocklist) {
       if (normalized.contains(blocked)) {
-        throw Exception("Command blocked by safety policy: contains forbidden sequence '$blocked'");
+        throw Exception(
+            "Command blocked by safety policy: contains forbidden sequence '$blocked'");
       }
     }
     final executable = Platform.isWindows ? 'cmd.exe' : 'sh';
@@ -1610,7 +1790,8 @@ Guidelines and automated workflows for $name.
       caseSensitive: caseSensitive,
     );
     final matches = <String>[];
-    for (final entity in rootDir.listSync(recursive: true, followLinks: false)) {
+    for (final entity
+        in rootDir.listSync(recursive: true, followLinks: false)) {
       if (entity is File) {
         final path = entity.path.replaceAll(r'\', '/');
         if (path.contains('/target/') ||
@@ -1621,7 +1802,19 @@ Guidelines and automated workflows for $name.
           continue;
         }
         final ext = path.split('.').last.toLowerCase();
-        if (const ['exe', 'dll', 'pdb', 'gguf', 'bin', 'png', 'jpg', 'zip', 'so', 'dylib', 'ico'].contains(ext)) {
+        if (const [
+          'exe',
+          'dll',
+          'pdb',
+          'gguf',
+          'bin',
+          'png',
+          'jpg',
+          'zip',
+          'so',
+          'dylib',
+          'ico'
+        ].contains(ext)) {
           continue;
         }
         try {
@@ -1642,10 +1835,12 @@ Guidelines and automated workflows for $name.
     return matches.join('\n');
   }
 
-  Future<String> _executeDeepSearch(String query, {int maxSubqueries = 3, double trustWeight = 0.35}) async {
+  Future<String> _executeDeepSearch(String query,
+      {int maxSubqueries = 3, double trustWeight = 0.35}) async {
     final subqueries = <String>[query];
     if (query.contains(' vs ') || query.contains(' versus ')) {
-      final parts = query.split(RegExp(r'\s+(?:vs|versus)\s+', caseSensitive: false));
+      final parts =
+          query.split(RegExp(r'\s+(?:vs|versus)\s+', caseSensitive: false));
       if (parts.length >= 2) {
         subqueries.clear();
         subqueries.add('${parts[0]} overview and features');
@@ -1662,22 +1857,34 @@ Guidelines and automated workflows for $name.
       }
     }
 
-    final searchFutures = subqueries.take(maxSubqueries).map((sq) => _executeWebSearch(sq));
+    final searchFutures =
+        subqueries.take(maxSubqueries).map((sq) => _executeWebSearch(sq));
     final searchResults = await Future.wait(searchFutures);
 
-    final buf = StringBuffer('### 🌐 Deep Search & Trust Graph Synthesis for "$query"\n\n');
+    final buf = StringBuffer(
+        '### 🌐 Deep Search & Trust Graph Synthesis for "$query"\n\n');
     for (int i = 0; i < subqueries.length && i < searchResults.length; i++) {
       buf.writeln('#### Facet ${i + 1}: ${subqueries[i]}');
       buf.writeln(searchResults[i]);
       buf.writeln();
     }
-    buf.writeln('> **Confidence & Trust Weight**: ${(trustWeight * 100).toInt()}% Bayesian source weighting applied.');
+    buf.writeln(
+        '> **Confidence & Trust Weight**: ${(trustWeight * 100).toInt()}% Bayesian source weighting applied.');
     return buf.toString().trim();
   }
 
-  Future<String> _executeRateSourceTrust(String domain, double score, {String? reason}) async {
-    final cleanDomain = domain.replaceAll(RegExp(r'^https?://'), '').split('/').first.toLowerCase();
-    final tier = score >= 9.0 ? 'Authoritative' : (score >= 7.5 ? 'Trusted' : (score >= 5.5 ? 'Community' : 'Unverified'));
+  Future<String> _executeRateSourceTrust(String domain, double score,
+      {String? reason}) async {
+    final cleanDomain = domain
+        .replaceAll(RegExp(r'^https?://'), '')
+        .split('/')
+        .first
+        .toLowerCase();
+    final tier = score >= 9.0
+        ? 'Authoritative'
+        : (score >= 7.5
+            ? 'Trusted'
+            : (score >= 5.5 ? 'Community' : 'Unverified'));
     final r = reason ?? 'User/Agent evaluation';
     return 'Successfully updated trust score for `$cleanDomain`:\n- **New Trust Score**: ${score.toStringAsFixed(1)}/10\n- **Confidence Tier**: $tier\n- **Reason**: $r';
   }
@@ -1699,7 +1906,10 @@ Guidelines and automated workflows for $name.
     for (final entity in dir.listSync(recursive: true, followLinks: false)) {
       if (entity is File) {
         final path = entity.path.replaceAll(r'\', '/');
-        if (!path.contains('/target/') && !path.contains('/build/') && !path.contains('/.git/') && !path.contains('/bin/')) {
+        if (!path.contains('/target/') &&
+            !path.contains('/build/') &&
+            !path.contains('/.git/') &&
+            !path.contains('/bin/')) {
           fileCount++;
         }
       }
@@ -1709,11 +1919,14 @@ Guidelines and automated workflows for $name.
 
   Future<String> _executeWebSearch(String query) async {
     try {
-      final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 5);
       final encoded = Uri.encodeComponent(query.trim());
-      final uri = Uri.parse('https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1');
+      final uri = Uri.parse(
+          'https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1');
       final req = await client.getUrl(uri);
-      req.headers.set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
+      req.headers.set('User-Agent',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
       final res = await req.close();
       if (res.statusCode == 200) {
         final body = await res.transform(utf8.decoder).join();
@@ -1727,7 +1940,9 @@ Guidelines and automated workflows for $name.
         final topics = data['RelatedTopics'] as List?;
         if (topics != null) {
           for (final t in topics.take(3)) {
-            if (t is Map && t.containsKey('Text') && (t['Text'] as String).isNotEmpty) {
+            if (t is Map &&
+                t.containsKey('Text') &&
+                (t['Text'] as String).isNotEmpty) {
               results.add('• ${t['Text']}');
             }
           }
@@ -1738,6 +1953,211 @@ Guidelines and automated workflows for $name.
       }
     } catch (_) {}
     return 'Web search completed for "$query".';
+  }
+
+  /// Strip internal thought tags and embedded tool call snippets from assistant message history.
+  String sanitizeAssistantHistoryContent(String content) =>
+      _sanitizeAssistantHistoryContent(content);
+
+  String _sanitizeAssistantHistoryContent(String content) {
+    var cleaned = content;
+    // Strip <thought>...</thought> and <think>...</think>
+    cleaned = cleaned.replaceAll(
+        RegExp(r'<(?:thought|think)>.*?</(?:thought|think)>', dotAll: true),
+        '');
+    // Strip unclosed <thought> or <think> if any
+    cleaned =
+        cleaned.replaceAll(RegExp(r'<(?:thought|think)>.*$', dotAll: true), '');
+    // Strip XML tool tags
+    cleaned = cleaned.replaceAll(
+        RegExp(r'<(?:tool_call|tool)>.*?</(?:tool_call|tool)>', dotAll: true),
+        '');
+    // Strip markdown json blocks containing tool calls
+    cleaned = cleaned.replaceAll(
+        RegExp(r'```(?:json)?\s*\{.*?"(?:name|tool_name)"\s*:.*?\}\s*```',
+            dotAll: true),
+        '');
+    // Strip call:tool{...} lines
+    cleaned = cleaned.replaceAll(
+        RegExp(r'call:[a-zA-Z0-9_\-\.]+\s*[\(\{].*?[\)\}]', dotAll: true), '');
+    return cleaned.trim();
+  }
+
+  /// Extract structured tool calls from raw assistant text across multiple syntax formats.
+  List<Map<String, dynamic>> extractEmbeddedToolCalls(
+          String content, List<Map<String, dynamic>> tools) =>
+      _extractEmbeddedToolCalls(content, tools);
+
+  /// Extract structured tool calls from raw assistant text across multiple syntax formats:
+  /// 1. Balanced-brace JSON objects (including nested parameters/arguments)
+  /// 2. Markdown code blocks (```json ... ```)
+  /// 3. Call syntax (call:tool_name{...} or call:tool_name(...))
+  /// 4. XML tags (<tool_call>...</tool_call> or <tool>...</tool>)
+  List<Map<String, dynamic>> _extractEmbeddedToolCalls(
+    String content,
+    List<Map<String, dynamic>> tools,
+  ) {
+    final validToolNames = tools
+        .map(
+            (t) => (t['function'] as Map<String, dynamic>?)?['name'] as String?)
+        .whereType<String>()
+        .toSet();
+
+    final results = <Map<String, dynamic>>[];
+    final seenCalls = <String>{};
+
+    void addCallIfValid(String toolName, dynamic argsVal) {
+      if (!validToolNames.contains(toolName)) return;
+
+      String argsStr;
+      if (argsVal is String) {
+        argsStr = argsVal;
+      } else if (argsVal is Map || argsVal is List) {
+        argsStr = jsonEncode(argsVal);
+      } else {
+        argsStr = '{}';
+      }
+
+      final signature = '$toolName:$argsStr';
+      if (seenCalls.contains(signature)) return;
+      seenCalls.add(signature);
+
+      final idx = results.length;
+      results.add({
+        'id': 'call_embed_${DateTime.now().microsecondsSinceEpoch}_$idx',
+        'type': 'function',
+        'function': {
+          'name': toolName,
+          'arguments': argsStr,
+        },
+      });
+    }
+
+    // 1. XML tag format <tool_call>...</tool_call> or <tool>...</tool>
+    final xmlMatches =
+        RegExp(r'<(?:tool_call|tool)>(.*?)</(?:tool_call|tool)>', dotAll: true)
+            .allMatches(content);
+    for (final match in xmlMatches) {
+      final inner = match.group(1)?.trim() ?? '';
+      try {
+        final decoded = jsonDecode(inner);
+        if (decoded is Map<String, dynamic>) {
+          final name = (decoded['name'] ??
+              decoded['tool_name'] ??
+              decoded['function']?['name']) as String?;
+          final args = decoded['arguments'] ??
+              decoded['parameters'] ??
+              decoded['function']?['arguments'] ??
+              {};
+          if (name != null) {
+            addCallIfValid(name, args);
+          }
+        }
+      } catch (_) {}
+    }
+
+    // 2. Call syntax call:<name>{...} or call:<name>(...)
+    final callRegex = RegExp(r'call:([a-zA-Z0-9_\-\.]+)\s*([\(\{])');
+    for (final match in callRegex.allMatches(content)) {
+      final toolName = match.group(1)!;
+      final delimiter = match.group(2)!;
+      final startIdx = match.start;
+
+      if (delimiter == '{') {
+        final braceStart = content.indexOf('{', startIdx);
+        if (braceStart != -1) {
+          int depth = 0;
+          int? endIdx;
+          for (int i = braceStart; i < content.length; i++) {
+            if (content[i] == '{') {
+              depth++;
+            } else if (content[i] == '}') {
+              depth--;
+              if (depth == 0) {
+                endIdx = i + 1;
+                break;
+              }
+            }
+          }
+          if (endIdx != null) {
+            final jsonSub = content.substring(braceStart, endIdx);
+            try {
+              final decoded = jsonDecode(jsonSub);
+              addCallIfValid(toolName, decoded);
+            } catch (_) {}
+          }
+        }
+      } else if (delimiter == '(') {
+        final parenStart = content.indexOf('(', startIdx);
+        if (parenStart != -1) {
+          final parenEnd = content.indexOf(')', parenStart);
+          if (parenEnd != -1) {
+            final rawArgs = content.substring(parenStart + 1, parenEnd).trim();
+            final argMap = <String, dynamic>{};
+            final pairs = rawArgs.split(RegExp(r',\s*'));
+            for (final pair in pairs) {
+              final kv = pair.split(RegExp(r'\s*[:=]\s*'));
+              if (kv.length == 2) {
+                final k = kv[0].trim().replaceAll('"', '').replaceAll("'", '');
+                final v = kv[1].trim().replaceAll('"', '').replaceAll("'", '');
+                argMap[k] = v;
+              }
+            }
+            addCallIfValid(toolName, argMap);
+          }
+        }
+      }
+    }
+
+    // 3. Balanced-brace JSON scanner across content for standard tool JSON objects
+    int searchPos = 0;
+    while (searchPos < content.length) {
+      final start = content.indexOf('{', searchPos);
+      if (start == -1) break;
+
+      int depth = 0;
+      int? end;
+      for (int i = start; i < content.length; i++) {
+        if (content[i] == '{') {
+          depth++;
+        } else if (content[i] == '}') {
+          depth--;
+          if (depth == 0) {
+            end = i + 1;
+            break;
+          }
+        }
+      }
+
+      if (end != null) {
+        final candidate = content.substring(start, end);
+        try {
+          final val = jsonDecode(candidate);
+          if (val is Map<String, dynamic>) {
+            final toolName = (val['name'] ??
+                    val['tool_name'] ??
+                    (val['function'] is Map ? val['function']['name'] : null))
+                as String?;
+            if (toolName != null && validToolNames.contains(toolName)) {
+              final args = val['arguments'] ??
+                  val['parameters'] ??
+                  (val['function'] is Map
+                      ? val['function']['arguments']
+                      : null) ??
+                  {};
+              addCallIfValid(toolName, args);
+            }
+          }
+        } catch (_) {
+          // Graceful recovery: skip non-JSON block and continue
+        }
+        searchPos = start + 1;
+      } else {
+        break;
+      }
+    }
+
+    return results;
   }
 
   /// Stream message tokens with non-blocking tool approval, thought segregation, and real LLM streaming.
@@ -1790,8 +2210,10 @@ Guidelines and automated workflows for $name.
 
       const maxTurns = 5;
       for (int turn = 0; turn < maxTurns; turn++) {
-        final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
-        final uri = Uri.parse('http://${_config.serverHost}:${_config.serverPort}/v1/chat/completions');
+        final client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 15);
+        final uri = Uri.parse(
+            'http://${_config.serverHost}:${_config.serverPort}/v1/chat/completions');
         final req = await client.postUrl(uri);
         req.headers.contentType = ContentType.json;
 
@@ -1816,7 +2238,8 @@ Guidelines and automated workflows for $name.
         String preToolBuffer = '';
         final toolCallsMap = <int, Map<String, dynamic>>{};
 
-        await for (final line in res.transform(utf8.decoder).transform(const LineSplitter())) {
+        await for (final line
+            in res.transform(utf8.decoder).transform(const LineSplitter())) {
           if (_cancelledStreamId != null) {
             yield const StreamEvent(type: StreamEventType.cancelled);
             _cancelledStreamId = null;
@@ -1835,101 +2258,126 @@ Guidelines and automated workflows for $name.
                 final delta = choices[0]['delta'] as Map<String, dynamic>?;
                 if (delta != null) {
                   // 1. Handle dedicated reasoning_content
-                  if (delta.containsKey('reasoning_content') && delta['reasoning_content'] != null) {
+                  if (delta.containsKey('reasoning_content') &&
+                      delta['reasoning_content'] != null) {
                     final thought = delta['reasoning_content'] as String;
                     if (thought.isNotEmpty && effectiveThinking) {
-                      yield StreamEvent(type: StreamEventType.thoughtDelta, delta: thought);
+                      yield StreamEvent(
+                          type: StreamEventType.thoughtDelta, delta: thought);
                     }
                   }
 
-                  // 2. Handle streaming content with thought isolation and pre-tool buffering
-                  if (delta.containsKey('content') && delta['content'] != null) {
+                  // 2. Handle streaming content with thought isolation and universal pre-tool buffering
+                  if (delta.containsKey('content') &&
+                      delta['content'] != null) {
                     final chunk = delta['content'] as String;
                     if (chunk.isNotEmpty) {
-                      if (chunk.contains('<thought>') || chunk.contains('<think>')) {
+                      if (chunk.contains('<thought>') ||
+                          chunk.contains('<think>')) {
                         inThought = true;
-                        final tag = chunk.contains('<thought>') ? '<thought>' : '<think>';
+                        final tag = chunk.contains('<thought>')
+                            ? '<thought>'
+                            : '<think>';
                         final parts = chunk.split(tag);
                         if (parts[0].isNotEmpty) {
                           turnContent += parts[0];
-                          if (turn == 0 && effectiveThinking && toolCallsMap.isEmpty) {
+                          if (turn == 0 && toolCallsMap.isEmpty) {
                             preToolBuffer += parts[0];
                           } else {
-                            yield StreamEvent(type: StreamEventType.token, delta: parts[0]);
+                            yield StreamEvent(
+                                type: StreamEventType.token, delta: parts[0]);
                           }
                         }
-                        if (parts.length > 1 && parts[1].isNotEmpty && effectiveThinking) {
-                          yield StreamEvent(type: StreamEventType.thoughtDelta, delta: parts[1]);
+                        if (parts.length > 1 &&
+                            parts[1].isNotEmpty &&
+                            effectiveThinking) {
+                          yield StreamEvent(
+                              type: StreamEventType.thoughtDelta,
+                              delta: parts[1]);
                         }
                         continue;
                       }
 
-                      if (chunk.contains('</thought>') || chunk.contains('</think>')) {
+                      if (chunk.contains('</thought>') ||
+                          chunk.contains('</think>')) {
                         inThought = false;
-                        final tag = chunk.contains('</thought>') ? '</thought>' : '</think>';
+                        final tag = chunk.contains('</thought>')
+                            ? '</thought>'
+                            : '</think>';
                         final parts = chunk.split(tag);
                         if (parts.length > 1 && parts[1].isNotEmpty) {
                           turnContent += parts[1];
-                          if (turn == 0 && effectiveThinking && toolCallsMap.isEmpty) {
+                          if (turn == 0 && toolCallsMap.isEmpty) {
                             preToolBuffer += parts[1];
                           } else {
-                            yield StreamEvent(type: StreamEventType.token, delta: parts[1]);
+                            yield StreamEvent(
+                                type: StreamEventType.token, delta: parts[1]);
                           }
                         }
                         continue;
                       }
 
                       // Check for pre-tool planning headers in Turn 0
-                      final isPlanningNarrative = turn == 0 && (
-                        chunk.contains('Analyze the Request') ||
-                        chunk.contains('Identify Necessary Tools') ||
-                        chunk.contains('Examine Available Tools') ||
-                        chunk.contains('Determine the Strategy') ||
-                        chunk.contains('Call get_current_time') ||
-                        chunk.contains('Call web_search')
-                      );
+                      final isPlanningNarrative = turn == 0 &&
+                          (chunk.contains('Analyze the Request') ||
+                              chunk.contains('Identify Necessary Tools') ||
+                              chunk.contains('Examine Available Tools') ||
+                              chunk.contains('Determine the Strategy') ||
+                              chunk.contains('Call get_current_time') ||
+                              chunk.contains('Call web_search'));
 
                       if (inThought || isPlanningNarrative) {
                         turnContent += chunk;
                         if (effectiveThinking) {
-                          yield StreamEvent(type: StreamEventType.thoughtDelta, delta: chunk);
+                          yield StreamEvent(
+                              type: StreamEventType.thoughtDelta, delta: chunk);
                         }
                       } else {
                         turnContent += chunk;
-                        if (turn == 0 && effectiveThinking && toolCallsMap.isEmpty) {
+                        if (turn == 0 && toolCallsMap.isEmpty) {
                           preToolBuffer += chunk;
                         } else {
-                          yield StreamEvent(type: StreamEventType.token, delta: chunk);
+                          yield StreamEvent(
+                              type: StreamEventType.token, delta: chunk);
                         }
                       }
                     }
                   }
 
                   // 3. Handle tool_calls delta chunks
-                  if (delta.containsKey('tool_calls') && delta['tool_calls'] != null) {
+                  if (delta.containsKey('tool_calls') &&
+                      delta['tool_calls'] != null) {
                     // Tool call detected: Discard pre-tool monologue buffer
                     preToolBuffer = '';
 
                     final deltaCalls = delta['tool_calls'] as List;
                     for (final dc in deltaCalls) {
                       final idx = dc['index'] as int? ?? 0;
-                      final callEntry = toolCallsMap.putIfAbsent(idx, () => {
-                        'id': dc['id'] ?? 'call_$idx',
-                        'type': 'function',
-                        'function': {'name': '', 'arguments': ''},
-                      });
+                      final callEntry = toolCallsMap.putIfAbsent(
+                          idx,
+                          () => {
+                                'id': dc['id'] ?? 'call_$idx',
+                                'type': 'function',
+                                'function': {'name': '', 'arguments': ''},
+                              });
 
                       if (dc.containsKey('id') && dc['id'] != null) {
                         callEntry['id'] = dc['id'];
                       }
-                      if (dc.containsKey('function') && dc['function'] != null) {
+                      if (dc.containsKey('function') &&
+                          dc['function'] != null) {
                         final fn = dc['function'] as Map<String, dynamic>;
-                        final targetFn = callEntry['function'] as Map<String, dynamic>;
+                        final targetFn =
+                            callEntry['function'] as Map<String, dynamic>;
                         if (fn.containsKey('name') && fn['name'] != null) {
-                          targetFn['name'] = (targetFn['name'] as String) + (fn['name'] as String);
+                          targetFn['name'] = (targetFn['name'] as String) +
+                              (fn['name'] as String);
                         }
-                        if (fn.containsKey('arguments') && fn['arguments'] != null) {
-                          targetFn['arguments'] = (targetFn['arguments'] as String) + (fn['arguments'] as String);
+                        if (fn.containsKey('arguments') &&
+                            fn['arguments'] != null) {
+                          targetFn['arguments'] =
+                              (targetFn['arguments'] as String) +
+                                  (fn['arguments'] as String);
                         }
                       }
                     }
@@ -1940,24 +2388,14 @@ Guidelines and automated workflows for $name.
           }
         }
 
-        // Check for embedded JSON tool calls or inferred tool intent if native delta was omitted
+        // Check for embedded JSON tool calls or syntax if native delta was omitted
         if (toolCallsMap.isEmpty && turnContent.isNotEmpty) {
-          final jsonMatch = RegExp(r'\{[^{}]*(?:"tool_name"|"name")\s*:\s*"([^"]+)"[^{}]*\}').firstMatch(turnContent);
-          if (jsonMatch != null) {
-            try {
-              final rawJson = jsonMatch.group(0)!;
-              final parsed = jsonDecode(rawJson) as Map<String, dynamic>;
-              final toolName = (parsed['name'] ?? parsed['tool_name']) as String?;
-              if (toolName != null && tools.any((t) => (t['function'] as Map)['name'] == toolName)) {
-                final args = (parsed['parameters'] ?? parsed['arguments'] ?? {}) as Map<String, dynamic>;
-                toolCallsMap[0] = {
-                  'id': 'call_embed_0',
-                  'type': 'function',
-                  'function': {'name': toolName, 'arguments': jsonEncode(args)},
-                };
-                preToolBuffer = '';
-              }
-            } catch (_) {}
+          final extracted = _extractEmbeddedToolCalls(turnContent, tools);
+          if (extracted.isNotEmpty) {
+            for (int i = 0; i < extracted.length; i++) {
+              toolCallsMap[i] = extracted[i];
+            }
+            preToolBuffer = '';
           }
         }
 
@@ -1970,9 +2408,11 @@ Guidelines and automated workflows for $name.
         // If tools were called during this turn
         if (toolCallsMap.isNotEmpty) {
           final toolCallsList = toolCallsMap.values.toList();
+          final cleanAssistantContent =
+              _sanitizeAssistantHistoryContent(turnContent);
           messages.add({
             'role': 'assistant',
-            'content': turnContent.isNotEmpty ? turnContent : null,
+            'content': cleanAssistantContent,
             'tool_calls': toolCallsList,
           });
 
@@ -1999,12 +2439,35 @@ Guidelines and automated workflows for $name.
             try {
               if (toolName == 'get_current_time') {
                 final now = DateTime.now();
-                const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-                const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+                const weekdays = [
+                  'Monday',
+                  'Tuesday',
+                  'Wednesday',
+                  'Thursday',
+                  'Friday',
+                  'Saturday',
+                  'Sunday'
+                ];
+                const months = [
+                  'January',
+                  'February',
+                  'March',
+                  'April',
+                  'May',
+                  'June',
+                  'July',
+                  'August',
+                  'September',
+                  'October',
+                  'November',
+                  'December'
+                ];
                 final weekday = weekdays[now.weekday - 1];
                 final month = months[now.month - 1];
-                final timeStr = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-                output = '$weekday, $month ${now.day}, ${now.year} ($timeStr Local Time)';
+                final timeStr =
+                    '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+                output =
+                    '$weekday, $month ${now.day}, ${now.year} ($timeStr Local Time)';
               } else if (toolName == 'web_search') {
                 if (effectiveInternet) {
                   final q = args['query'] as String? ?? prompt;
@@ -2018,21 +2481,25 @@ Guidelines and automated workflows for $name.
                   final q = args['query'] as String? ?? prompt;
                   final maxSq = (args['max_subqueries'] as num?)?.toInt() ?? 3;
                   final tw = (args['trust_weight'] as num?)?.toDouble() ?? 0.35;
-                  output = await _executeDeepSearch(q, maxSubqueries: maxSq, trustWeight: tw);
+                  output = await _executeDeepSearch(q,
+                      maxSubqueries: maxSq, trustWeight: tw);
                 } else {
-                  output = 'Deep search is disabled because internet access is disabled in settings.';
+                  output =
+                      'Deep search is disabled because internet access is disabled in settings.';
                   success = false;
                 }
               } else if (toolName == 'rate_source_trust') {
                 final domain = args['domain'] as String? ?? '';
                 final score = (args['score'] as num?)?.toDouble() ?? 5.0;
                 final reason = args['reason'] as String?;
-                output = await _executeRateSourceTrust(domain, score, reason: reason);
+                output = await _executeRateSourceTrust(domain, score,
+                    reason: reason);
               } else if (toolName == 'read_file') {
                 final pathStr = args['path'] as String? ?? '';
                 final offset = (args['offset'] as num?)?.toInt();
                 final limit = (args['limit'] as num?)?.toInt();
-                output = await _executeReadFile(pathStr, offset: offset, limit: limit);
+                output = await _executeReadFile(pathStr,
+                    offset: offset, limit: limit);
               } else if (toolName == 'write_file') {
                 final pathStr = args['path'] as String? ?? '';
                 final content = args['content'] as String? ?? '';
@@ -2041,7 +2508,8 @@ Guidelines and automated workflows for $name.
                 final cmdStr = args['command'] as String? ?? '';
                 final cwd = args['cwd'] as String?;
                 final timeout = (args['timeout'] as num?)?.toInt() ?? 30;
-                output = await _executeShellExec(cmdStr, cwd: cwd, timeoutSecs: timeout);
+                output = await _executeShellExec(cmdStr,
+                    cwd: cwd, timeoutSecs: timeout);
               } else if (toolName == 'ripgrep_search') {
                 final pattern = args['pattern'] as String? ?? '';
                 final pathStr = args['path'] as String?;
@@ -2063,9 +2531,12 @@ Guidelines and automated workflows for $name.
                 final pathStr = args['path'] as String? ?? '.';
                 output = await _executeIndexFolder(pathStr);
               } else if (toolName == 'schedule_task') {
-                final taskType = args['task_type'] as String? ?? 'system_command';
-                final scheduleType = args['schedule_type'] as String? ?? 'daily';
-                final scheduleExpr = args['schedule_expr'] as String? ?? '14:00';
+                final taskType =
+                    args['task_type'] as String? ?? 'system_command';
+                final scheduleType =
+                    args['schedule_type'] as String? ?? 'daily';
+                final scheduleExpr =
+                    args['schedule_expr'] as String? ?? '14:00';
                 final payloadStr = args['payload'] as String? ?? '';
                 final desc = args['description'] as String? ?? 'Scheduled Task';
                 final taskId = await scheduleTask(
@@ -2075,27 +2546,38 @@ Guidelines and automated workflows for $name.
                   payload: payloadStr,
                   description: desc,
                 );
-                output = 'Successfully scheduled task $taskId: $desc ($scheduleType at $scheduleExpr)';
+                output =
+                    'Successfully scheduled task $taskId: $desc ($scheduleType at $scheduleExpr)';
               } else if (toolName == 'list_scheduled_tasks') {
                 final enabledOnly = args['enabled_only'] as bool? ?? true;
-                final tasks = await listScheduledTasks(enabledOnly: enabledOnly);
-                final tasksListStr = tasks.map((t) => '- [${t.id}] ${t.description} (${t.scheduleType} ${t.scheduleExpr})').join('\n');
+                final tasks =
+                    await listScheduledTasks(enabledOnly: enabledOnly);
+                final tasksListStr = tasks
+                    .map((t) =>
+                        '- [${t.id}] ${t.description} (${t.scheduleType} ${t.scheduleExpr})')
+                    .join('\n');
                 output = 'Active Tasks (${tasks.length}):\n$tasksListStr';
               } else if (toolName == 'cancel_scheduled_task') {
                 final taskId = args['task_id'] as String? ?? '';
                 final res = await cancelScheduledTask(taskId);
-                output = res ? 'Task $taskId cancelled successfully.' : 'Task $taskId not found.';
-              } else if (toolName == 'read_skills' || toolName == 'skills_reader') {
+                output = res
+                    ? 'Task $taskId cancelled successfully.'
+                    : 'Task $taskId not found.';
+              } else if (toolName == 'read_skills' ||
+                  toolName == 'skills_reader') {
                 final skillName = args['skill_name'] as String?;
                 output = await _executeSkillsReader(skillName);
-              } else if (toolName == 'find_skills' || toolName == 'skill_finder') {
+              } else if (toolName == 'find_skills' ||
+                  toolName == 'skill_finder') {
                 final q = args['query'] as String? ?? prompt;
                 final searchOnline = args['search_online'] as bool? ?? true;
-                output = await _executeSkillFinder(q, searchOnline: searchOnline);
+                output =
+                    await _executeSkillFinder(q, searchOnline: searchOnline);
               } else if (toolName == 'install_skill') {
                 final repo = args['repo_or_url'] as String? ?? '';
                 final customName = args['skill_name'] as String?;
-                output = await _executeSkillInstall(repo, customName: customName);
+                output =
+                    await _executeSkillInstall(repo, customName: customName);
               } else {
                 output = 'Unknown tool: $toolName';
                 success = false;
@@ -2134,7 +2616,8 @@ Guidelines and automated workflows for $name.
     if (!streamSucceeded) {
       yield const StreamEvent(
         type: StreamEventType.error,
-        errorMessage: 'Local inference engine is unreachable. Please verify llama-server is running or check model weights in Settings.',
+        errorMessage:
+            'Local inference engine is unreachable. Please verify llama-server is running or check model weights in Settings.',
       );
       return;
     }
