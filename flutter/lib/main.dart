@@ -338,66 +338,63 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 ? AppColors.background
                 : Colors.transparent,
             body: SafeArea(
-              child: (mode == OverlayMode.inputBar || mode == OverlayMode.settings)
-                  ? Center(
-                      child: _buildActiveOverlayView(mode),
-                    )
-                  : Column(
-                      children: [
-                        // Draggable Title Bar (Hidden in InputBar mode for pure floating pill look)
-                        WindowTitleBar(
-                          currentMode: mode,
-                          onModeChanged: _handleModeChanged,
-                          onOpenSettings: _openSettings,
-                          onClose: _handleCloseToTray,
-                          isSleeping: _isSleeping,
-                          onToggleSleep: _toggleSleep,
-                        ),
-
-                        // Overlay Mode Transition Body with 60 FPS Curves
-                        Expanded(
-                          child: Center(
-                            child: AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 340),
-                              reverseDuration: const Duration(milliseconds: 240),
-                              switchInCurve: Curves.easeOutCubic,
-                              switchOutCurve: Curves.easeInCubic,
-                              transitionBuilder: (Widget child, Animation<double> animation) {
-                                final isWorking = child.key == const ValueKey('WorkingView');
-                                final isInputBar = child.key == const ValueKey('InputBarView');
-
-                                final offsetTween = isWorking
-                                    ? Tween<Offset>(begin: const Offset(0.2, 0.0), end: Offset.zero)
-                                    : (isInputBar
-                                        ? Tween<Offset>(begin: const Offset(0.0, -0.1), end: Offset.zero)
-                                        : Tween<Offset>(begin: const Offset(0.0, 0.04), end: Offset.zero));
-
-                                final curvedAnim = CurvedAnimation(
-                                  parent: animation,
-                                  curve: Curves.easeOutCubic,
-                                  reverseCurve: Curves.easeInCubic,
-                                );
-
-                                return SlideTransition(
-                                  position: offsetTween.animate(curvedAnim),
-                                  child: FadeTransition(
-                                    opacity: CurvedAnimation(
-                                      parent: animation,
-                                      curve: const Interval(0.0, 0.85, curve: Curves.easeOut),
-                                    ),
-                                    child: ScaleTransition(
-                                      scale: Tween<double>(begin: 0.97, end: 1.0).animate(curvedAnim),
-                                      child: child,
-                                    ),
-                                  ),
-                                );
-                              },
-                              child: _buildActiveOverlayView(mode),
-                            ),
-                          ),
-                        ),
-                      ],
+              child: Column(
+                children: [
+                  // Draggable Title Bar (Visible in Docked and Working modes)
+                  if (mode == OverlayMode.docked || mode == OverlayMode.working)
+                    WindowTitleBar(
+                      currentMode: mode,
+                      onModeChanged: _handleModeChanged,
+                      onOpenSettings: _openSettings,
+                      onClose: _handleCloseToTray,
+                      isSleeping: _isSleeping,
+                      onToggleSleep: _toggleSleep,
                     ),
+
+                  // Overlay Mode Transition Body with 60 FPS Curves
+                  Expanded(
+                    child: Center(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 260),
+                        reverseDuration: const Duration(milliseconds: 180),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        transitionBuilder: (Widget child, Animation<double> animation) {
+                          final isWorking = child.key == const ValueKey('WorkingView');
+                          final isInputBar = child.key == const ValueKey('InputBarView');
+
+                          final offsetTween = isWorking
+                              ? Tween<Offset>(begin: const Offset(0.08, 0.0), end: Offset.zero)
+                              : (isInputBar
+                                  ? Tween<Offset>(begin: const Offset(0.0, -0.06), end: Offset.zero)
+                                  : Tween<Offset>(begin: const Offset(0.0, 0.03), end: Offset.zero));
+
+                          final curvedAnim = CurvedAnimation(
+                            parent: animation,
+                            curve: Curves.easeOutCubic,
+                            reverseCurve: Curves.easeInCubic,
+                          );
+
+                          return SlideTransition(
+                            position: offsetTween.animate(curvedAnim),
+                            child: FadeTransition(
+                              opacity: CurvedAnimation(
+                                parent: animation,
+                                curve: const Interval(0.0, 0.9, curve: Curves.easeOut),
+                              ),
+                              child: ScaleTransition(
+                                scale: Tween<double>(begin: 0.98, end: 1.0).animate(curvedAnim),
+                                child: child,
+                              ),
+                            ),
+                          );
+                        },
+                        child: _buildActiveOverlayView(mode),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         );

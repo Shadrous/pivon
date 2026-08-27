@@ -172,58 +172,11 @@ bool FlutterWindow::OnCreate() {
             target_h = phys_h;
           }
 
-          RECT start_rect;
-          GetWindowRect(hwnd, &start_rect);
-          int start_x = start_rect.left;
-          int start_y = start_rect.top;
-          int start_w = start_rect.right - start_rect.left;
-          int start_h = start_rect.bottom - start_rect.top;
-
           bool is_docked = (position == "docked");
 
-          uint64_t anim_id = ++g_anim_counter;
-
-          if (start_x == target_x && start_y == target_y && start_w == target_w && start_h == target_h) {
-            SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
-                         target_x, target_y, target_w, target_h,
-                         SWP_SHOWWINDOW | SWP_FRAMECHANGED);
-          } else {
-            // Asynchronous non-blocking smooth window glide (240ms ease-out cubic) with atomic cancellation
-            std::thread([hwnd, is_docked, anim_id, start_x, start_y, start_w, start_h, target_x, target_y, target_w, target_h]() {
-              const int duration_ms = 240;
-              const int step_ms = 10;
-              auto start_time = std::chrono::steady_clock::now();
-
-              while (true) {
-                if (anim_id != g_anim_counter.load()) {
-                  return; // Superceded by newer window resize command
-                }
-                auto now = std::chrono::steady_clock::now();
-                double elapsed = static_cast<double>(
-                    std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time).count());
-                double progress = (std::min)(1.0, elapsed / duration_ms);
-                // Smooth ease-out cubic interpolation
-                double ease = 1.0 - std::pow(1.0 - progress, 3);
-
-                int cur_x = static_cast<int>(start_x + (target_x - start_x) * ease);
-                int cur_y = static_cast<int>(start_y + (target_y - start_y) * ease);
-                int cur_w = static_cast<int>(start_w + (target_w - start_w) * ease);
-                int cur_h = static_cast<int>(start_h + (target_h - start_h) * ease);
-
-                SetWindowPos(hwnd, nullptr, cur_x, cur_y, cur_w, cur_h,
-                             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
-
-                if (progress >= 1.0) break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(step_ms));
-              }
-
-              if (anim_id == g_anim_counter.load()) {
-                SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
-                             target_x, target_y, target_w, target_h,
-                             SWP_SHOWWINDOW | SWP_FRAMECHANGED | (is_docked ? 0 : SWP_NOACTIVATE));
-              }
-            }).detach();
-          }
+          SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
+                       target_x, target_y, target_w, target_h,
+                       SWP_SHOWWINDOW | SWP_FRAMECHANGED | (is_docked ? 0 : SWP_NOACTIVATE));
         }
       }
       result->Success();
