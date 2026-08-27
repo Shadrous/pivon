@@ -15,6 +15,7 @@ import 'ui/core/widgets/window_title_bar.dart';
 import 'ui/features/overlay/views/docked_view.dart';
 import 'ui/features/overlay/views/input_bar_view.dart';
 import 'ui/features/overlay/views/working_view.dart';
+import 'ui/features/overlay/widgets/quit_task_warning_dialog.dart';
 import 'ui/features/settings/views/settings_dialog.dart';
 
 void main(List<String> args) {
@@ -92,7 +93,31 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
   @override
   void initState() {
     super.initState();
+    _windowService.onQuitRequested = _handleQuitRequest;
+    _windowService.onTrayShow = () {
+      _windowService.show();
+      _handleModeChanged(_windowService.currentMode);
+    };
     _loadInitialData();
+  }
+
+  Future<void> _handleQuitRequest() async {
+    final activeAgentTasks = await _settingsRepo.getActiveAgentTasks();
+    if (!mounted) return;
+
+    if (activeAgentTasks.isNotEmpty) {
+      showDialog(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => QuitTaskWarningDialog(
+          activeTasks: activeAgentTasks,
+          onKeepRunning: () => _windowService.hide(),
+          onQuitConfirmed: () => _windowService.forceClose(),
+        ),
+      );
+    } else {
+      await _windowService.forceClose();
+    }
   }
 
   Future<void> _loadInitialData() async {
@@ -320,7 +345,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                           currentMode: mode,
                           onModeChanged: _handleModeChanged,
                           onOpenSettings: _openSettings,
-                          onClose: () => _windowService.close(),
+                          onClose: _handleQuitRequest,
                           isSleeping: _isSleeping,
                           onToggleSleep: _toggleSleep,
                         ),
@@ -391,7 +416,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
               },
               onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
               onOpenSettings: _openSettings,
-              onClose: () => _windowService.close(),
+              onClose: _handleQuitRequest,
             ),
           ),
         );

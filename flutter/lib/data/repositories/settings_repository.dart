@@ -33,6 +33,9 @@ class SettingsRepository {
   Future<List<ScheduledTaskModel>> listScheduledTasks({bool enabledOnly = false}) =>
       _bridge.listScheduledTasks(enabledOnly: enabledOnly);
 
+  Future<List<ScheduledTaskModel>> getActiveAgentTasks() =>
+      _bridge.getActiveAgentTasks();
+
   Future<String> scheduleTask({
     required String taskType,
     required String scheduleType,

@@ -162,6 +162,11 @@ class RustBridgeService {
     return _scheduledTasks.where((t) => !enabledOnly || t.enabled).toList();
   }
 
+  /// List active scheduled tasks specifically assigned to the agent (task_type == "agent_prompt").
+  Future<List<ScheduledTaskModel>> getActiveAgentTasks() async {
+    return _scheduledTasks.where((t) => t.taskType == 'agent_prompt' && t.enabled).toList();
+  }
+
   /// Schedule a new background task.
   Future<String> scheduleTask({
     required String taskType,

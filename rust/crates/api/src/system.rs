@@ -120,6 +120,16 @@ pub fn list_scheduled_tasks(
         .list_scheduled_tasks(enabled_only)
 }
 
+/// List active scheduled tasks specifically assigned to the agent (task_type == "agent_prompt").
+/// Used to warn the user before application shutdown.
+pub fn get_active_agent_tasks() -> Result<Vec<piertanova_memory::ScheduledTaskRecord>> {
+    let tasks = list_scheduled_tasks(true)?;
+    Ok(tasks
+        .into_iter()
+        .filter(|t| t.task_type == "agent_prompt" && t.enabled)
+        .collect())
+}
+
 /// Schedule a background task (system_command, agent_prompt, or reminder).
 pub fn schedule_task(
     task_type: &str,
@@ -214,5 +224,22 @@ mod tests {
 
         let deleted = cancel_scheduled_task(&task_id).expect("cancel succeeds");
         assert!(deleted);
+    }
+
+    #[test]
+    fn test_get_active_agent_tasks_filters_correctly() {
+        let agent_task_id = schedule_task(
+            "agent_prompt",
+            "daily",
+            "09:00",
+            "Summarize unread emails and leave note on desktop",
+            "Morning Email Briefing",
+        )
+        .expect("schedule agent task succeeds");
+
+        let agent_tasks = get_active_agent_tasks().expect("get_active_agent_tasks succeeds");
+        assert!(agent_tasks.iter().any(|t| t.id == agent_task_id && t.task_type == "agent_prompt"));
+
+        let _ = cancel_scheduled_task(&agent_task_id);
     }
 }

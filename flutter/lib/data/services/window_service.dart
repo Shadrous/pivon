@@ -13,7 +13,9 @@ enum OverlayMode {
 class WindowService extends ChangeNotifier {
   static final WindowService _instance = WindowService._internal();
   factory WindowService() => _instance;
-  WindowService._internal();
+  WindowService._internal() {
+    _channel.setMethodCallHandler(_handleNativeCall);
+  }
 
   static const MethodChannel _channel = MethodChannel('piertanova/window_control');
 
@@ -23,10 +25,42 @@ class WindowService extends ChangeNotifier {
   bool _isAlwaysOnTop = true;
   bool get isAlwaysOnTop => _isAlwaysOnTop;
 
+  VoidCallback? onQuitRequested;
+  VoidCallback? onTrayShow;
+
+  Future<dynamic> _handleNativeCall(MethodCall call) async {
+    switch (call.method) {
+      case 'requestQuit':
+        if (onQuitRequested != null) {
+          onQuitRequested!();
+        } else {
+          await forceClose();
+        }
+        break;
+      case 'trayShow':
+        onTrayShow?.call();
+        break;
+    }
+  }
+
   /// Start moving the desktop window via OS window manager.
   Future<void> startDrag() async {
     try {
       await _channel.invokeMethod('startDrag');
+    } catch (_) {}
+  }
+
+  /// Show and bring the desktop window to front.
+  Future<void> show() async {
+    try {
+      await _channel.invokeMethod('show');
+    } catch (_) {}
+  }
+
+  /// Hide the desktop window to the system tray.
+  Future<void> hide() async {
+    try {
+      await _channel.invokeMethod('hide');
     } catch (_) {}
   }
 
@@ -44,10 +78,17 @@ class WindowService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Close or dismiss the desktop window.
+  /// Close or request quit for the desktop window.
   Future<void> close() async {
     try {
       await _channel.invokeMethod('close');
+    } catch (_) {}
+  }
+
+  /// Force close the application immediately without confirmation.
+  Future<void> forceClose() async {
+    try {
+      await _channel.invokeMethod('forceClose');
     } catch (_) {}
   }
 

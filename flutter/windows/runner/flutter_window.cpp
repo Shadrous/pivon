@@ -16,6 +16,7 @@ static std::atomic<uint64_t> g_anim_counter{0};
 #include <flutter_windows.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "resource.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -57,6 +58,12 @@ bool FlutterWindow::OnCreate() {
       ReleaseCapture();
       SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
       result->Success();
+    } else if (call.method_name() == "show") {
+      RestoreAndShowWindow(hwnd);
+      result->Success();
+    } else if (call.method_name() == "hide") {
+      ShowWindow(hwnd, SW_HIDE);
+      result->Success();
     } else if (call.method_name() == "minimize") {
       ShowWindow(hwnd, SW_MINIMIZE);
       result->Success();
@@ -68,6 +75,17 @@ bool FlutterWindow::OnCreate() {
       }
       result->Success();
     } else if (call.method_name() == "close") {
+      if (flutter_controller_ && window_channel_ && !force_close_) {
+        window_channel_->InvokeMethod("requestQuit", nullptr);
+        result->Success();
+      } else {
+        force_close_ = true;
+        DestroyWindow(hwnd);
+        PostQuitMessage(0);
+        result->Success();
+      }
+    } else if (call.method_name() == "forceClose" || call.method_name() == "forceExit") {
+      force_close_ = true;
       DestroyWindow(hwnd);
       PostQuitMessage(0);
       result->Success();
@@ -223,10 +241,67 @@ bool FlutterWindow::OnCreate() {
   // window is shown. It is a no-op if the first frame hasn't completed yet.
   flutter_controller_->ForceRedraw();
 
+  // Initialize Windows System Tray icon
+  InitializeSystemTray(GetHandle());
+
   return true;
 }
 
+void FlutterWindow::InitializeSystemTray(HWND hwnd) {
+  if (tray_initialized_ || !hwnd) return;
+  memset(&nid_, 0, sizeof(NOTIFYICONDATAW));
+  nid_.cbSize = sizeof(NOTIFYICONDATAW);
+  nid_.hWnd = hwnd;
+  nid_.uID = 1;
+  nid_.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+  nid_.uCallbackMessage = WM_TRAYICON;
+  nid_.hIcon = LoadIcon(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON));
+  if (!nid_.hIcon) {
+    nid_.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+  }
+  wcscpy_s(nid_.szTip, L"Piertanova — Local AI Assistant");
+  Shell_NotifyIconW(NIM_ADD, &nid_);
+  tray_initialized_ = true;
+}
+
+void FlutterWindow::RemoveSystemTray() {
+  if (tray_initialized_) {
+    Shell_NotifyIconW(NIM_DELETE, &nid_);
+    tray_initialized_ = false;
+  }
+}
+
+void FlutterWindow::RestoreAndShowWindow(HWND hwnd) {
+  if (!hwnd) return;
+  if (IsIconic(hwnd)) {
+    ShowWindow(hwnd, SW_RESTORE);
+  } else {
+    ShowWindow(hwnd, SW_SHOW);
+  }
+  SetForegroundWindow(hwnd);
+}
+
+void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
+  if (!hwnd) return;
+  POINT pt;
+  GetCursorPos(&pt);
+  HMENU hMenu = CreatePopupMenu();
+  if (hMenu) {
+    AppendMenuW(hMenu, MF_STRING, ID_TRAY_SHOW, L"Show");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, ID_TRAY_QUIT, L"Quit");
+
+    // Ensure the menu disappears when clicking outside
+    SetForegroundWindow(hwnd);
+    TrackPopupMenu(hMenu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, hwnd, nullptr);
+    PostMessage(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(hMenu);
+  }
+}
+
 void FlutterWindow::OnDestroy() {
+  RemoveSystemTray();
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -250,8 +325,63 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
+
+    case WM_TRAYICON: {
+      switch (lparam) {
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+          RestoreAndShowWindow(hwnd);
+          if (window_channel_) {
+            window_channel_->InvokeMethod("trayShow", nullptr);
+          }
+          return 0;
+        case WM_RBUTTONUP:
+        case WM_CONTEXTMENU:
+          ShowTrayContextMenu(hwnd);
+          return 0;
+      }
+      break;
+    }
+
+    case WM_COMMAND: {
+      int wmId = LOWORD(wparam);
+      if (wmId == ID_TRAY_SHOW) {
+        RestoreAndShowWindow(hwnd);
+        if (window_channel_) {
+          window_channel_->InvokeMethod("trayShow", nullptr);
+        }
+        return 0;
+      } else if (wmId == ID_TRAY_QUIT) {
+        if (flutter_controller_ && window_channel_ && !force_close_) {
+          RestoreAndShowWindow(hwnd);
+          window_channel_->InvokeMethod("requestQuit", nullptr);
+        } else {
+          force_close_ = true;
+          DestroyWindow(hwnd);
+          PostQuitMessage(0);
+        }
+        return 0;
+      }
+      break;
+    }
+
+    case WM_CLOSE: {
+      // Re-entrancy guard
+      if (!flutter_controller_ || !window_channel_ || force_close_) {
+        force_close_ = true;
+        DestroyWindow(hwnd);
+        PostQuitMessage(0);
+        return 0;
+      }
+      // Intercept close (Alt+F4, Taskbar close, etc.) and prompt Flutter to inspect active agent tasks
+      RestoreAndShowWindow(hwnd);
+      window_channel_->InvokeMethod("requestQuit", nullptr);
+      return 0; // Prevent immediate destruction before confirmation
+    }
   }
 
   return Win32Window::MessageHandler(hwnd, message, wparam, lparam);
