@@ -144,7 +144,7 @@ impl Tool for WebSearchTool {
 
                     if !results.is_empty() {
                         return Ok(format!(
-                            "Web Search Results for '{}':\n\n{}",
+                            "Search Results for '{}':\n\n{}",
                             query,
                             results.join("\n\n")
                         ));
@@ -153,7 +153,54 @@ impl Tool for WebSearchTool {
             }
         }
 
-        // 2. Fallback: DuckDuckGo HTML Lite extraction
+        // 2. Secondary: Wikipedia Full Search API
+        let wiki_search_url = format!(
+            "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&utf8=1&format=json",
+            encoded
+        );
+        if let Ok(resp) = self.client.get(&wiki_search_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(json_data) = resp.json::<Value>().await {
+                    if let Some(search_list) = json_data
+                        .get("query")
+                        .and_then(|q| q.get("search"))
+                        .and_then(|s| s.as_array())
+                    {
+                        let mut results = Vec::new();
+                        for item in search_list.iter().take(5) {
+                            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                            let snippet = item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
+                            let clean_snippet = snippet
+                                .replace("<span class=\"searchmatch\">", "")
+                                .replace("</span>", "")
+                                .replace("&quot;", "\"")
+                                .replace("&#039;", "'")
+                                .replace("&amp;", "&");
+                            if !title.is_empty() && !clean_snippet.is_empty() {
+                                let wiki_url = format!(
+                                    "https://en.wikipedia.org/wiki/{}",
+                                    urlencoding::encode(title)
+                                );
+                                let trust_tag = self.format_trust_tag(&wiki_url);
+                                results.push(format!(
+                                    "• **{}**{}\n  {}",
+                                    title, trust_tag, clean_snippet
+                                ));
+                            }
+                        }
+                        if !results.is_empty() {
+                            return Ok(format!(
+                                "Search Results for '{}':\n\n{}",
+                                query,
+                                results.join("\n\n")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Tertiary: DuckDuckGo HTML Lite extraction
         let html_url = format!("https://html.duckduckgo.com/html/?q={}", encoded);
         if let Ok(resp) = self.client.get(&html_url).send().await {
             if resp.status().is_success() {
@@ -173,7 +220,7 @@ impl Tool for WebSearchTool {
 
                     if !snippets.is_empty() {
                         return Ok(format!(
-                            "Web Search Results for '{}':\n\n{}",
+                            "Search Results for '{}':\n\n{}",
                             query,
                             snippets.join("\n\n")
                         ));
@@ -182,10 +229,7 @@ impl Tool for WebSearchTool {
             }
         }
 
-        Ok(format!(
-            "Web Search for '{}' completed. No direct snippet found, but search was queried successfully.",
-            query
-        ))
+        Ok(format!("No search results found for '{}'.", query))
     }
 }
 

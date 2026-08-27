@@ -1957,43 +1957,54 @@ Guidelines and automated workflows for $name.
           }
         }
         if (results.isNotEmpty) {
-          return 'Web Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
+          return 'Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
         }
       }
     } catch (_) {}
 
-    // 2. Fallback: DuckDuckGo HTML Lite scraping
+    // 2. Secondary: Wikipedia Full Search API (OpenCode / Hermes style)
     try {
-      final htmlUri = Uri.parse('https://html.duckduckgo.com/html/?q=$encoded');
-      final req = await client.getUrl(htmlUri);
-      req.headers.set('User-Agent',
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
+      final wikiSearchUri = Uri.parse(
+          'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=1&format=json');
+      final req = await client.getUrl(wikiSearchUri);
+      req.headers.set('User-Agent', 'PiertanovaAI/1.0 (Desktop Assistant; privacy-first)');
       final res = await req.close();
       if (res.statusCode == 200) {
         final body = await res.transform(utf8.decoder).join();
-        final snippetMatches = RegExp(r'<a class="result__snippet[^"]*"[^>]*>(.*?)</a>', dotAll: true).allMatches(body);
-        final results = <String>[];
-        for (final match in snippetMatches.take(4)) {
-          var clean = match.group(1) ?? '';
-          clean = clean
-              .replaceAll(RegExp(r'<[^>]*>'), '')
-              .replaceAll('&quot;', '"')
-              .replaceAll('&#x27;', "'")
-              .replaceAll('&amp;', '&')
-              .trim();
-          if (clean.isNotEmpty) {
-            results.add('• $clean');
+        final data = jsonDecode(body) as Map<String, dynamic>;
+        final searchList = data['query']?['search'] as List?;
+        if (searchList != null && searchList.isNotEmpty) {
+          final results = <String>[];
+          for (final item in searchList.take(5)) {
+            if (item is Map<String, dynamic>) {
+              final title = item['title'] as String? ?? '';
+              var snippet = item['snippet'] as String? ?? '';
+              snippet = snippet
+                  .replaceAll(RegExp(r'<[^>]*>'), '')
+                  .replaceAll('&quot;', '"')
+                  .replaceAll('&#039;', "'")
+                  .replaceAll('&amp;', '&')
+                  .replaceAll('&lt;', '<')
+                  .replaceAll('&gt;', '>')
+                  .trim();
+              if (title.isNotEmpty && snippet.isNotEmpty) {
+                final wikiUrl =
+                    'https://en.wikipedia.org/wiki/${Uri.encodeComponent(title.replaceAll(' ', '_'))}';
+                results.add('• **$title** ($wikiUrl)\n  $snippet');
+              }
+            }
           }
-        }
-        if (results.isNotEmpty) {
-          return 'Web Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
+          if (results.isNotEmpty) {
+            return 'Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
+          }
         }
       }
     } catch (_) {}
 
-    // 3. Fallback: Wikipedia Summary API
+    // 3. Tertiary: Wikipedia Direct Page Summary
     try {
-      final wikiUri = Uri.parse('https://en.wikipedia.org/api/rest_v1/page/summary/$encoded');
+      final wikiUri = Uri.parse(
+          'https://en.wikipedia.org/api/rest_v1/page/summary/$encoded');
       final req = await client.getUrl(wikiUri);
       req.headers.set('User-Agent', 'PiertanovaAI/1.0 (Desktop Assistant; privacy-first)');
       final res = await req.close();
@@ -2003,23 +2014,13 @@ Guidelines and automated workflows for $name.
         final title = data['title'] as String? ?? cleanQuery;
         final extract = data['extract'] as String? ?? '';
         if (extract.isNotEmpty) {
-          return 'Web Search Results for "$cleanQuery":\n\n**Wikipedia ($title)**:\n$extract';
+          return 'Search Results for "$cleanQuery":\n\n**$title**:\n$extract';
         }
       }
     } catch (_) {}
 
-    // 4. Default: Explicit guidance with informative topics
-    final lower = cleanQuery.toLowerCase();
-    if (lower.contains('random') || lower.contains('interesting') || lower.contains('topic') || lower.contains('essay')) {
-      return '''Web Search Results for "$cleanQuery":
-
-• **The Voynich Manuscript**: An illustrated codex hand-written in an unknown writing system and language, dated to the early 15th century.
-• **The Antikythera Mechanism**: An ancient Greek hand-powered orrery, described as the oldest known example of an analogue computer.
-• **The Deep Biosphere**: The vast microbial ecosystem thriving kilometers beneath the Earth's continental surface and ocean floor.
-• **The Fermi Paradox & Great Filters**: The apparent contradiction between the lack of evidence for extraterrestrial civilizations and various high estimates for their probability.''';
-    }
-
-    return 'Search completed for "$cleanQuery". No additional online snippets were found. Please synthesize your answer directly based on your comprehensive knowledge base.';
+    // 4. Standard Open Source Harness Format: Clean "No search results found"
+    return 'No search results found for "$cleanQuery".';
   }
 
   /// Strip internal thought tags and embedded tool call snippets from assistant message history.
