@@ -22,6 +22,10 @@ pub struct ContextStats {
     pub total_context: usize,
     pub generation_reserve: usize,
     pub total_branch_messages: usize,
+    pub system_tokens: usize,
+    pub convo_tokens: usize,
+    pub summary_tokens: usize,
+    pub injected_tokens: usize,
     pub assembled_tokens: usize,
     pub injected_memory_chunks: usize,
     pub summary_count: usize,
@@ -376,9 +380,25 @@ impl ContextManager {
             .metadata_store
             .get_branch_messages(&session.id, leaf_id.as_deref())?;
         let summaries = self.metadata_store.get_summaries(&session.id, None)?;
-        let injected_count = self.injected_memory.lock().unwrap().len();
 
-        let assembled = self.assemble_context(0)?;
+        /// Heuristic overhead for chat template framing tokens (<start_of_turn>system\n...<end_of_turn>\n).
+        /// This is an estimate that may vary slightly across model prompt templates.
+        const SYSTEM_PROMPT_WRAPPER_ESTIMATE: usize = 12;
+
+        let system_tokens =
+            self.token_counter.estimate_text(&self.system_prompt) + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
+        let summary_tokens: usize = summaries.iter().map(|s| s.token_count).sum();
+        let convo_tokens: usize = branch.iter().map(|m| m.token_count).sum();
+
+        let injected_guard = self.injected_memory.lock().unwrap();
+        let injected_count = injected_guard.len();
+        let injected_tokens: usize = injected_guard
+            .chunks()
+            .iter()
+            .map(|c| self.token_counter.estimate_text(&c.content) + 8)
+            .sum();
+
+        let assembled_tokens = system_tokens + convo_tokens + summary_tokens + injected_tokens;
 
         Ok(ContextStats {
             session_id: session.id,
@@ -387,7 +407,11 @@ impl ContextManager {
             total_context: self.budget.total_context,
             generation_reserve: self.budget.generation_reserve,
             total_branch_messages: branch.len(),
-            assembled_tokens: assembled.total_tokens,
+            system_tokens,
+            convo_tokens,
+            summary_tokens,
+            injected_tokens,
+            assembled_tokens,
             injected_memory_chunks: injected_count,
             summary_count: summaries.len(),
         })
@@ -463,5 +487,27 @@ mod tests {
         assert!(content.contains("schedule_task"));
         assert!(content.contains("list_scheduled_tasks"));
         assert!(content.contains("cancel_scheduled_task"));
+    }
+
+    #[test]
+    fn test_context_stats_partitions_sum_to_assembled_tokens() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let config = PiertanovaConfig::default();
+        let manager = ContextManager::new(store, &config);
+
+        manager.create_session(Some("Partition Sum Test"), None).unwrap();
+        manager.record_user_message("Hello, how are you?").unwrap();
+        manager
+            .record_assistant_message(Some("I am doing great! Let's write some code."), None)
+            .unwrap();
+
+        let stats = manager.get_context_stats().unwrap();
+        assert!(stats.system_tokens > 0, "system_tokens must be positive");
+        assert!(stats.convo_tokens > 0, "convo_tokens must be positive");
+        assert_eq!(
+            stats.assembled_tokens,
+            stats.system_tokens + stats.convo_tokens + stats.summary_tokens + stats.injected_tokens,
+            "assembled_tokens must strictly equal the sum of all individual partitions"
+        );
     }
 }

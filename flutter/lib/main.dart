@@ -89,6 +89,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     summaryCount: 0,
   );
   List<SkillManifest> _skills = [];
+  bool _isQuitting = false;
 
   @override
   void initState() {
@@ -106,21 +107,49 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
   }
 
   Future<void> _handleQuitRequest() async {
-    final activeAgentTasks = await _settingsRepo.getActiveAgentTasks();
-    if (!mounted) return;
+    _isQuitting = true;
+    try {
+      final activeAgentTasks = await _settingsRepo.getActiveAgentTasks();
+      if (!mounted) return;
 
-    if (activeAgentTasks.isNotEmpty) {
-      showDialog(
-        context: context,
-        barrierDismissible: false,
-        builder: (ctx) => QuitTaskWarningDialog(
-          activeTasks: activeAgentTasks,
-          onKeepRunning: () => _windowService.hide(),
-          onQuitConfirmed: () => _windowService.forceClose(),
-        ),
-      );
-    } else {
-      await _windowService.forceClose();
+      if (activeAgentTasks.isNotEmpty) {
+        final prevMode = _windowService.currentMode;
+        if (prevMode == OverlayMode.inputBar) {
+          try {
+            await _windowService.latchWindow('settings', width: 560, height: 480);
+          } catch (glideError) {
+            debugPrint('Animated glide failed ($glideError), executing immediate fallback snap.');
+            try {
+              await _windowService.latchWindow('settings', width: 560, height: 480, immediate: true);
+            } catch (snapError) {
+              debugPrint('Fallback snap failed ($snapError), proceeding with dialog.');
+            }
+          }
+        }
+
+        if (!mounted) return;
+
+        await showDialog(
+          context: context,
+          barrierDismissible: false,
+          builder: (ctx) => QuitTaskWarningDialog(
+            activeTasks: activeAgentTasks,
+            onKeepRunning: () {
+              _windowService.hide();
+              _windowService.setMode(prevMode);
+              _windowService.latchWindow(
+                prevMode == OverlayMode.inputBar ? 'center' : 'docked',
+                immediate: true,
+              );
+            },
+            onQuitConfirmed: () => _windowService.forceClose(),
+          ),
+        );
+      } else {
+        await _windowService.forceClose();
+      }
+    } finally {
+      _isQuitting = false;
     }
   }
 
@@ -247,6 +276,9 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 _streamingResponse = '';
                 _thoughtStream = '';
                 _toolEvents.clear();
+                _chatRepo.getContextStats(messageCount: _messages.length).then((s) {
+                  if (mounted) setState(() => _contextStats = s);
+                });
               }
               break;
             case StreamEventType.error:
@@ -273,6 +305,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
   OverlayMode _prevModeBeforeSettings = OverlayMode.inputBar;
 
   void _handleModeChanged(OverlayMode mode) {
+    if (_isQuitting) return;
     if (mode == OverlayMode.inputBar) {
       _windowService.latchWindow('center', width: 660, height: 82);
     } else if (mode == OverlayMode.working) {

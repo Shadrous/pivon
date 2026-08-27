@@ -1,15 +1,9 @@
 #include "flutter_window.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <optional>
-#include <thread>
-
-namespace {
-static std::atomic<uint64_t> g_anim_counter{0};
-}  // namespace
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
@@ -18,10 +12,133 @@ static std::atomic<uint64_t> g_anim_counter{0};
 #include "flutter/generated_plugin_registrant.h"
 #include "resource.h"
 
+RECT CalculateGlideRect(const RECT& start_rect, const RECT& target_rect, double elapsed_ms, double duration_ms) {
+  double progress = 0.0;
+  if (duration_ms > 0.0) {
+    progress = (std::max)(0.0, (std::min)(1.0, elapsed_ms / duration_ms));
+  } else {
+    progress = 1.0;
+  }
+  // Ease-out cubic curve
+  double ease = 1.0 - std::pow(1.0 - progress, 3.0);
+
+  RECT cur{};
+  cur.left = static_cast<LONG>(std::round(start_rect.left + (target_rect.left - start_rect.left) * ease));
+  cur.top = static_cast<LONG>(std::round(start_rect.top + (target_rect.top - start_rect.top) * ease));
+  cur.right = static_cast<LONG>(std::round(start_rect.right + (target_rect.right - start_rect.right) * ease));
+  cur.bottom = static_cast<LONG>(std::round(start_rect.bottom + (target_rect.bottom - start_rect.bottom) * ease));
+  return cur;
+}
+
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 FlutterWindow::~FlutterWindow() {}
+
+bool FlutterWindow::ShouldBypassWindowAnimation(HWND hwnd) {
+  if (!hwnd || !IsWindowVisible(hwnd)) {
+    return true;
+  }
+
+  // 1. Remote Desktop / RDP Session
+  if (GetSystemMetrics(SM_REMOTESESSION) != 0) {
+    return true;
+  }
+
+  // 2. OS "Turn off all unnecessary animations" / Reduce Motion Accessibility
+  BOOL anim_enabled = TRUE;
+  if (SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, &anim_enabled, 0) && !anim_enabled) {
+    return true;
+  }
+
+  // 3. Windows Battery Saver & Low Battery Throttling
+  SYSTEM_POWER_STATUS pwr{};
+  if (GetSystemPowerStatus(&pwr)) {
+    // Battery Saver is actively enabled
+    if (pwr.SystemStatusFlag == 1) {
+      return true;
+    }
+    // Battery is critical (0x04) or low (0x02) and discharging
+    if ((pwr.ACLineStatus == 0) && ((pwr.BatteryFlag & 0x04) || (pwr.BatteryFlag & 0x02))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+void FlutterWindow::SnapWindowGeometry(HWND hwnd, const RECT& target_rect, bool is_docked) {
+  if (!hwnd) return;
+  int target_w = target_rect.right - target_rect.left;
+  int target_h = target_rect.bottom - target_rect.top;
+  SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
+               target_rect.left, target_rect.top, target_w, target_h,
+               SWP_SHOWWINDOW | SWP_FRAMECHANGED | (is_docked ? 0 : SWP_NOACTIVATE));
+}
+
+void FlutterWindow::CancelGlide(const char* reason) {
+  HWND hwnd = GetHandle();
+  if (hwnd) {
+    KillTimer(hwnd, TIMER_ID_GLIDE);
+  }
+  if (pending_latch_result_) {
+    pending_latch_result_->Error("SUPERSEDED", reason ? reason : "Window glide was superseded");
+    pending_latch_result_ = nullptr;
+  }
+}
+
+void FlutterWindow::ProcessGlideTick(HWND hwnd) {
+  if (!hwnd) return;
+  LARGE_INTEGER qpc_now;
+  QueryPerformanceCounter(&qpc_now);
+
+  double elapsed_ms = 0.0;
+  if (qpc_freq_.QuadPart > 0) {
+    elapsed_ms = static_cast<double>(qpc_now.QuadPart - qpc_start_.QuadPart) * 1000.0 /
+                 static_cast<double>(qpc_freq_.QuadPart);
+  }
+
+  double progress = (GLIDE_DURATION_MS > 0.0) ? (elapsed_ms / GLIDE_DURATION_MS) : 1.0;
+
+#ifdef _DEBUG
+  OutputDebugStringA(("[Piertanova Glide] Tick elapsed=" + std::to_string(elapsed_ms) +
+                      "ms, progress=" + std::to_string(progress) + "\n")
+                         .c_str());
+#endif
+
+  if (progress >= 1.0) {
+    KillTimer(hwnd, TIMER_ID_GLIDE);
+
+    // Revalidate target_rect against monitor DPI in case topology changed mid-glide
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (monitor) {
+      MONITORINFO info{};
+      info.cbSize = sizeof(MONITORINFO);
+      if (GetMonitorInfo(monitor, &info)) {
+        if (glide_is_docked_) {
+          int phys_w = (std::min)(glide_target_rect_.right - glide_target_rect_.left,
+                                  static_cast<LONG>(info.rcWork.right - info.rcWork.left));
+          int phys_h = (std::min)(glide_target_rect_.bottom - glide_target_rect_.top,
+                                  static_cast<LONG>(info.rcWork.bottom - info.rcWork.top));
+          glide_target_rect_.left = info.rcWork.left + (info.rcWork.right - info.rcWork.left - phys_w) / 2;
+          glide_target_rect_.top = info.rcWork.top + (info.rcWork.bottom - info.rcWork.top - phys_h) / 2;
+          glide_target_rect_.right = glide_target_rect_.left + phys_w;
+          glide_target_rect_.bottom = glide_target_rect_.top + phys_h;
+        }
+      }
+    }
+
+    SnapWindowGeometry(hwnd, glide_target_rect_, glide_is_docked_);
+    if (pending_latch_result_) {
+      pending_latch_result_->Success();
+      pending_latch_result_ = nullptr;
+    }
+  } else {
+    RECT cur = CalculateGlideRect(glide_start_rect_, glide_target_rect_, elapsed_ms, GLIDE_DURATION_MS);
+    SetWindowPos(hwnd, nullptr, cur.left, cur.top, cur.right - cur.left, cur.bottom - cur.top,
+                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+  }
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -55,6 +172,7 @@ bool FlutterWindow::OnCreate() {
     }
 
     if (call.method_name() == "startDrag") {
+      CancelGlide("USER_DRAG");
       ReleaseCapture();
       SendMessage(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
       result->Success();
@@ -95,6 +213,7 @@ bool FlutterWindow::OnCreate() {
       std::string position = "right";
       int target_w_arg = 0;
       int target_h_arg = 0;
+      bool immediate = false;
 
       if (call.arguments() && std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
         const auto& args = std::get<flutter::EncodableMap>(*call.arguments());
@@ -109,6 +228,10 @@ bool FlutterWindow::OnCreate() {
         auto h_it = args.find(flutter::EncodableValue("height"));
         if (h_it != args.end() && std::holds_alternative<int>(h_it->second)) {
           target_h_arg = std::get<int>(h_it->second);
+        }
+        auto imm_it = args.find(flutter::EncodableValue("immediate"));
+        if (imm_it != args.end() && std::holds_alternative<bool>(imm_it->second)) {
+          immediate = std::get<bool>(imm_it->second);
         }
       }
 
@@ -173,13 +296,32 @@ bool FlutterWindow::OnCreate() {
           }
 
           bool is_docked = (position == "docked");
+          RECT target_rect{target_x, target_y, target_x + target_w, target_y + target_h};
 
-          SetWindowPos(hwnd, is_docked ? HWND_NOTOPMOST : HWND_TOPMOST,
-                       target_x, target_y, target_w, target_h,
-                       SWP_SHOWWINDOW | SWP_FRAMECHANGED | (is_docked ? 0 : SWP_NOACTIVATE));
+          // Cancel any in-flight glide
+          CancelGlide("SUPERSEDED");
+
+          RECT cur_rect{};
+          GetWindowRect(hwnd, &cur_rect);
+
+          bool same_rect = (cur_rect.left == target_rect.left && cur_rect.top == target_rect.top &&
+                            cur_rect.right == target_rect.right && cur_rect.bottom == target_rect.bottom);
+
+          if (immediate || same_rect || ShouldBypassWindowAnimation(hwnd)) {
+            SnapWindowGeometry(hwnd, target_rect, is_docked);
+            result->Success();
+          } else {
+            glide_start_rect_ = cur_rect;
+            glide_target_rect_ = target_rect;
+            glide_is_docked_ = is_docked;
+            pending_latch_result_ = std::move(result);
+
+            QueryPerformanceFrequency(&qpc_freq_);
+            QueryPerformanceCounter(&qpc_start_);
+            SetTimer(hwnd, TIMER_ID_GLIDE, 16, nullptr);
+          }
         }
       }
-      result->Success();
     } else {
       result->NotImplemented();
     }
@@ -253,6 +395,7 @@ void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
 }
 
 void FlutterWindow::OnDestroy() {
+  CancelGlide("WINDOW_DESTROYED");
   RemoveSystemTray();
 
   if (flutter_controller_) {
@@ -277,6 +420,19 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_TIMER: {
+      if (wparam == TIMER_ID_GLIDE) {
+        ProcessGlideTick(hwnd);
+        return 0;
+      }
+      break;
+    }
+
+    case WM_ENTERSIZEMOVE: {
+      CancelGlide("USER_DRAG");
+      break;
+    }
+
     case WM_FONTCHANGE:
       if (flutter_controller_) {
         flutter_controller_->engine()->ReloadSystemFonts();

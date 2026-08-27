@@ -298,7 +298,13 @@ class RustBridgeService {
 
     final totalContext = _config.contextLength;
     final generationReserve = (totalContext * 0.25).clamp(2048, 8192).toInt();
-    final assembled = estimatedTokens ?? ((messageCount ?? 0) * 120).clamp(0, totalContext - generationReserve);
+
+    // Baseline system prompt token estimation including template framing overhead
+    const systemTokens = 350;
+    final convoTokens = estimatedTokens ?? ((messageCount ?? 0) * 120).clamp(0, totalContext - generationReserve);
+    const summaryTokens = 0;
+    const injectedTokens = 0;
+    final assembled = systemTokens + convoTokens + summaryTokens + injectedTokens;
 
     return ContextStats(
       sessionId: active.id,
@@ -307,6 +313,10 @@ class RustBridgeService {
       totalContext: totalContext,
       generationReserve: generationReserve,
       totalBranchMessages: messageCount ?? 0,
+      systemTokens: systemTokens,
+      convoTokens: convoTokens,
+      summaryTokens: summaryTokens,
+      injectedTokens: injectedTokens,
       assembledTokens: assembled,
       injectedMemoryChunks: 0,
       summaryCount: 0,

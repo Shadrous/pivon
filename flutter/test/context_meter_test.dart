@@ -1,0 +1,72 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:piertanova/data/models/session_model.dart';
+import 'package:piertanova/ui/core/widgets/context_meter.dart';
+
+void main() {
+  group('ContextMeter Widget Tests', () {
+    testWidgets('renders exact backend systemTokens value without hardcoded clamp', (tester) async {
+      const stats = ContextStats(
+        sessionId: 'sess_test',
+        sessionTitle: 'Test Session',
+        isSummarizing: false,
+        totalContext: 16384,
+        generationReserve: 4096,
+        totalBranchMessages: 4,
+        systemTokens: 412, // Distinct non-350 backend value
+        convoTokens: 850,
+        summaryTokens: 0,
+        injectedTokens: 0,
+        assembledTokens: 1262,
+        injectedMemoryChunks: 0,
+        summaryCount: 0,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: ContextMeter(stats: stats, isCompact: false),
+          ),
+        ),
+      );
+
+      // Verify exact system token match
+      expect(find.text('System (~412)'), findsOneWidget);
+      expect(find.text('Chat (~850)'), findsOneWidget);
+      expect(find.text('CONTEXT BUDGET'), findsOneWidget);
+
+      // Verify header ratio calculation: 1262 / 16K (7.7%)
+      expect(find.textContaining('1262 / 16K tokens (7.7%)'), findsOneWidget);
+    });
+
+    testWidgets('renders summarizing indicator when isSummarizing is true', (tester) async {
+      const stats = ContextStats(
+        sessionId: 'sess_test',
+        sessionTitle: 'Test Session',
+        isSummarizing: true,
+        totalContext: 16384,
+        generationReserve: 4096,
+        totalBranchMessages: 12,
+        systemTokens: 350,
+        convoTokens: 4200,
+        summaryTokens: 800,
+        injectedTokens: 300,
+        assembledTokens: 5650,
+        injectedMemoryChunks: 1,
+        summaryCount: 2,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: ContextMeter(stats: stats, isCompact: false),
+          ),
+        ),
+      );
+
+      expect(find.text('Compacting...'), findsOneWidget);
+      expect(find.text('Summaries (~800)'), findsOneWidget);
+      expect(find.text('RAG (~300)'), findsOneWidget);
+    });
+  });
+}

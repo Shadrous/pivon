@@ -93,14 +93,19 @@ class WindowService extends ChangeNotifier {
   }
 
   /// Reposition or latch the window to desktop edges or center.
-  Future<void> latchWindow(String position, {int? width, int? height}) async {
+  /// If [immediate] is true, bypasses the 200ms glide and snaps directly to the target bounds.
+  Future<void> latchWindow(String position, {int? width, int? height, bool immediate = false}) async {
     try {
       await _channel.invokeMethod('latchWindow', {
         'position': position,
         'width': width ?? (position == 'center' ? 720 : (position == 'docked' ? 1080 : 460)),
         'height': height ?? 0,
+        'immediate': immediate,
       });
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('WindowService.latchWindow error: $e');
+      rethrow;
+    }
   }
 
   /// Set the window overlay mode and notify listeners.

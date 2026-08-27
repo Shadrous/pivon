@@ -114,6 +114,10 @@ class ContextStats {
   final int totalContext;
   final int generationReserve;
   final int totalBranchMessages;
+  final int systemTokens;
+  final int convoTokens;
+  final int summaryTokens;
+  final int injectedTokens;
   final int assembledTokens;
   final int injectedMemoryChunks;
   final int summaryCount;
@@ -125,6 +129,10 @@ class ContextStats {
     required this.totalContext,
     required this.generationReserve,
     required this.totalBranchMessages,
+    this.systemTokens = 0,
+    this.convoTokens = 0,
+    this.summaryTokens = 0,
+    this.injectedTokens = 0,
     required this.assembledTokens,
     required this.injectedMemoryChunks,
     required this.summaryCount,
@@ -135,9 +143,15 @@ class ContextStats {
       sessionId: json['session_id'] as String? ?? '',
       sessionTitle: json['session_title'] as String? ?? 'Untitled Session',
       isSummarizing: json['is_summarizing'] as bool? ?? false,
-      totalContext: json['total_context'] as int? ?? 16384,
+      totalContext: (json['total_context'] as int? ?? 0) > 0
+          ? (json['total_context'] as int)
+          : 16384,
       generationReserve: json['generation_reserve'] as int? ?? 4096,
       totalBranchMessages: json['total_branch_messages'] as int? ?? 0,
+      systemTokens: json['system_tokens'] as int? ?? 0,
+      convoTokens: json['convo_tokens'] as int? ?? 0,
+      summaryTokens: json['summary_tokens'] as int? ?? 0,
+      injectedTokens: json['injected_tokens'] as int? ?? 0,
       assembledTokens: json['assembled_tokens'] as int? ?? 0,
       injectedMemoryChunks: json['injected_memory_chunks'] as int? ?? 0,
       summaryCount: json['summary_count'] as int? ?? 0,

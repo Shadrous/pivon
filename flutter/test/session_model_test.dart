@@ -20,20 +20,40 @@ void main() {
       expect(deserialized.isSummarizing, isTrue);
     });
 
-    test('ContextStats utilization ratio calculation', () {
-      const stats = ContextStats(
-        sessionId: 'sess_123',
-        sessionTitle: 'Test Session',
-        isSummarizing: false,
-        totalContext: 16384,
-        generationReserve: 4096,
-        totalBranchMessages: 10,
-        assembledTokens: 8192,
-        injectedMemoryChunks: 1,
-        summaryCount: 1,
-      );
+    test('ContextStats JSON deserialization with full partitions', () {
+      final json = {
+        'session_id': 'sess_123',
+        'session_title': 'Test Session',
+        'is_summarizing': false,
+        'total_context': 16384,
+        'generation_reserve': 4096,
+        'total_branch_messages': 10,
+        'system_tokens': 362,
+        'convo_tokens': 1200,
+        'summary_tokens': 400,
+        'injected_tokens': 300,
+        'assembled_tokens': 2262,
+        'injected_memory_chunks': 1,
+        'summary_count': 1,
+      };
 
-      expect(stats.utilizationRatio, 0.5);
+      final stats = ContextStats.fromJson(json);
+
+      expect(stats.systemTokens, 362);
+      expect(stats.convoTokens, 1200);
+      expect(stats.summaryTokens, 400);
+      expect(stats.injectedTokens, 300);
+      expect(stats.assembledTokens, 2262);
+      expect(stats.totalContext, 16384);
+      expect(stats.utilizationRatio, closeTo(2262 / 16384, 0.001));
+    });
+
+    test('ContextStats totalContext fallback for null or zero', () {
+      final nullContext = ContextStats.fromJson({});
+      expect(nullContext.totalContext, 16384);
+
+      final zeroContext = ContextStats.fromJson({'total_context': 0});
+      expect(zeroContext.totalContext, 16384);
     });
   });
 }

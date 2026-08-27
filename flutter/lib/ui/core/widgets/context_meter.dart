@@ -17,15 +17,15 @@ class ContextMeter extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final total = stats.totalContext > 0 ? stats.totalContext : 16384;
-    final used = stats.assembledTokens;
+    final systemTokens = stats.systemTokens > 0 ? stats.systemTokens : 350;
+    final summaryTokens = stats.summaryTokens;
+    final injectedTokens = stats.injectedTokens;
+    final convoTokens = stats.convoTokens;
+    final used = stats.assembledTokens > 0
+        ? stats.assembledTokens
+        : (systemTokens + summaryTokens + injectedTokens + convoTokens);
     final usedRatio = (used / total).clamp(0.0, 1.0);
     final freeTokens = (total - used).clamp(0, total);
-
-    // Partitions
-    const systemTokens = 350;
-    final summaryTokens = (stats.summaryCount * 400).clamp(0, stats.generationReserve);
-    final injectedTokens = (stats.injectedMemoryChunks * 300).clamp(0, 1200);
-    final convoTokens = (used - systemTokens - summaryTokens - injectedTokens).clamp(0, used);
 
     return Container(
       padding: EdgeInsets.all(isCompact ? 8 : 12),

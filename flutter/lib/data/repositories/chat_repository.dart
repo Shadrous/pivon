@@ -40,7 +40,8 @@ class ChatRepository {
   Future<List<SessionTreeNode>> getSessionTree() => _bridge.getSessionTree();
 
   /// Fetch real-time Context Budget stats.
-  Future<ContextStats> getContextStats() => _bridge.getContextStats();
+  Future<ContextStats> getContextStats({int? messageCount, int? estimatedTokens}) =>
+      _bridge.getContextStats(messageCount: messageCount, estimatedTokens: estimatedTokens);
 
   /// List stored sessions.
   Future<List<SessionRecord>> listSessions() => _bridge.listSessions();
