@@ -385,8 +385,13 @@ impl ContextManager {
         /// This is an estimate that may vary slightly across model prompt templates.
         const SYSTEM_PROMPT_WRAPPER_ESTIMATE: usize = 12;
 
+        let system_prompt_tokens = self.token_counter.estimate_text(&self.system_prompt);
+        let tools_schema = piertanova_tools::default_native_tools_schemas();
+        let tools_schema_json = serde_json::to_string(&tools_schema).unwrap_or_default();
+        let tools_schema_tokens = self.token_counter.estimate_text(&tools_schema_json);
+
         let system_tokens =
-            self.token_counter.estimate_text(&self.system_prompt) + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
+            system_prompt_tokens + tools_schema_tokens + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
         let summary_tokens: usize = summaries.iter().map(|s| s.token_count).sum();
         let convo_tokens: usize = branch.iter().map(|m| m.token_count).sum();
 
@@ -509,5 +514,24 @@ mod tests {
             stats.system_tokens + stats.convo_tokens + stats.summary_tokens + stats.injected_tokens,
             "assembled_tokens must strictly equal the sum of all individual partitions"
         );
+    }
+
+    #[test]
+    fn test_context_stats_includes_tools_schema_and_skills_overhead() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let config = PiertanovaConfig::default();
+        let manager = ContextManager::new(store, &config);
+
+        manager.create_session(Some("Harness Overhead Test"), None).unwrap();
+        let stats = manager.get_context_stats().unwrap();
+
+        // System overhead must include system prompt + skills catalog + 16 tools schemas + template framing
+        assert!(
+            stats.system_tokens >= 800,
+            "system_tokens ({}) must be >= 800 to account for prompt, skills, and tools schemas",
+            stats.system_tokens
+        );
+        assert_eq!(stats.convo_tokens, 0);
+        assert_eq!(stats.assembled_tokens, stats.system_tokens);
     }
 }

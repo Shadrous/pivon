@@ -39,6 +39,36 @@ void main() {
       expect(find.textContaining('1262 / 16K tokens (7.7%)'), findsOneWidget);
     });
 
+    testWidgets('renders full harness and skills footprint accurately (>1000 tokens)', (tester) async {
+      const stats = ContextStats(
+        sessionId: 'sess_harness',
+        sessionTitle: 'Full Harness Session',
+        isSummarizing: false,
+        totalContext: 16384,
+        generationReserve: 4096,
+        totalBranchMessages: 2,
+        systemTokens: 1320, // Real grounded prompt + skills + tools schema footprint
+        convoTokens: 380,
+        summaryTokens: 0,
+        injectedTokens: 0,
+        assembledTokens: 1700,
+        injectedMemoryChunks: 0,
+        summaryCount: 0,
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: ContextMeter(stats: stats, isCompact: false),
+          ),
+        ),
+      );
+
+      expect(find.text('System (~1320)'), findsOneWidget);
+      expect(find.text('Chat (~380)'), findsOneWidget);
+      expect(find.textContaining('1700 / 16K tokens (10.4%)'), findsOneWidget);
+    });
+
     testWidgets('renders summarizing indicator when isSummarizing is true', (tester) async {
       const stats = ContextStats(
         sessionId: 'sess_test',

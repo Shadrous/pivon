@@ -66,3 +66,22 @@ pub fn default_native_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(IndexFolderTool::default()),
     ]
 }
+
+/// Returns the full list of OpenAI-compatible function definition schemas for all default native tools.
+pub fn default_native_tools_schemas() -> serde_json::Value {
+    let tools = default_native_tools();
+    let definitions: Vec<serde_json::Value> = tools
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": t.name(),
+                    "description": t.description(),
+                    "parameters": t.parameters_schema(),
+                }
+            })
+        })
+        .collect();
+    serde_json::Value::Array(definitions)
+}

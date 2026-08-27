@@ -299,12 +299,18 @@ class RustBridgeService {
     final totalContext = _config.contextLength;
     final generationReserve = (totalContext * 0.25).clamp(2048, 8192).toInt();
 
-    // Baseline system prompt token estimation including template framing overhead
-    const systemTokens = 350;
-    final convoTokens = estimatedTokens ?? ((messageCount ?? 0) * 120).clamp(0, totalContext - generationReserve);
-    const summaryTokens = 0;
-    const injectedTokens = 0;
-    final assembled = systemTokens + convoTokens + summaryTokens + injectedTokens;
+    // Dynamic harness baseline: base prompt + environment (220 tok) +
+    // installed skills catalog (~240 tok) + 16 tools schemas (850 tok) + template framing (12 tok) = 1322 tokens
+    const int skillsOverhead = 240;
+    const int toolsSchemaOverhead = 850;
+    const int basePromptOverhead = 220;
+    const int templateFraming = 12;
+    final int systemTokens = basePromptOverhead + skillsOverhead + toolsSchemaOverhead + templateFraming;
+
+    final int convoTokens = estimatedTokens ?? ((messageCount ?? 0) * 120).clamp(0, totalContext - generationReserve);
+    const int summaryTokens = 0;
+    const int injectedTokens = 0;
+    final int assembled = systemTokens + convoTokens + summaryTokens + injectedTokens;
 
     return ContextStats(
       sessionId: active.id,

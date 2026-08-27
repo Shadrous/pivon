@@ -209,7 +209,7 @@ impl Tool for SkillFinderTool {
     }
 
     fn description(&self) -> &str {
-        "Search for skills both locally and online across the global Agent Skills ecosystem (e.g. searching for Dart, Rust, Flutter, Python skills). Returns descriptions, URLs, and install instructions."
+        "Search for new agent skills both locally in ~/.agents/skills/ and online across the global Agent Skills ecosystem (e.g. searching for 'dart', 'rust', 'flutter', 'sqlite', 'testing'). Returns descriptions, URLs, and install instructions. Use when asked to find or discover skills for specific technologies."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -354,7 +354,7 @@ impl Tool for SkillsReaderTool {
     }
 
     fn description(&self) -> &str {
-        "Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills."
+        "Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills. When skill_name is provided (e.g. 'rust-skills', 'flutter-animations'), returns the complete markdown guide for the task. When omitted, returns a formatted catalog of all locally installed skills with descriptions and file paths."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -363,7 +363,7 @@ impl Tool for SkillsReaderTool {
             "properties": {
                 "skill_name": {
                     "type": "string",
-                    "description": "The name or path of the skill to read. If omitted, lists all locally installed skills."
+                    "description": "The name or path of the skill to read (e.g. 'rust-skills', 'flutter-animations'). If omitted, lists all locally installed skills."
                 }
             }
         })
@@ -442,7 +442,7 @@ impl Tool for SkillInstallTool {
     }
 
     fn description(&self) -> &str {
-        "Download and install a skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository or raw URL."
+        "Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
