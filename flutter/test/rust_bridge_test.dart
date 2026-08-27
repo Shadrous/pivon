@@ -118,5 +118,34 @@ void main() {
       final finalTasks = await bridge.listScheduledTasks();
       expect(finalTasks.any((t) => t.id == taskId), isFalse);
     });
+
+    test('All 16 native tools are defined in OpenAI tool definitions', () async {
+      final tools = await bridge.fetchToolDefinitions();
+      expect(tools.length, equals(16));
+
+      final toolNames = tools.map((t) => (t['function'] as Map<String, dynamic>)['name']).toSet();
+      const expectedTools = {
+        'get_current_time',
+        'web_search',
+        'read_file',
+        'write_file',
+        'shell_exec',
+        'ripgrep_search',
+        'rag_search',
+        'index_folder',
+        'read_skills',
+        'find_skills',
+        'install_skill',
+        'deep_search',
+        'rate_source_trust',
+        'schedule_task',
+        'list_scheduled_tasks',
+        'cancel_scheduled_task',
+      };
+
+      for (final expected in expectedTools) {
+        expect(toolNames.contains(expected), isTrue, reason: 'Missing tool: $expected');
+      }
+    });
   });
 }

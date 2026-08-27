@@ -209,9 +209,9 @@ where
         return Ok("Inference cancelled.".to_string());
     }
 
-    // 5. In production/test: execute or mock streaming
-    let config = PiertanovaConfig::default();
-    let is_server_reachable = reqwest::Client::new()
+    // 5. In production/test: execute or wake daemon and stream
+    let config = crate::settings::get_config();
+    let mut is_server_reachable = reqwest::Client::new()
         .get(format!(
             "http://{}:{}/health",
             config.server_host, config.server_port
@@ -220,6 +220,19 @@ where
         .await
         .map(|r| r.status().is_success())
         .unwrap_or(false);
+
+    if !is_server_reachable && crate::system::is_daemon_sleeping() {
+        let _ = crate::system::trigger_wake().await;
+        is_server_reachable = reqwest::Client::new()
+            .get(format!(
+                "http://{}:{}/health",
+                config.server_host, config.server_port
+            ))
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false);
+    }
 
     let final_content = if is_server_reachable {
         let engine = InferenceEngine::load(&config).await?;

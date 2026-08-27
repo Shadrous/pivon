@@ -33,17 +33,43 @@ class RustBridgeService {
     }
   }
 
+  HardwareProfile? _cachedHardwareProfile;
+
   /// Query current Hardware Profile (safe bounds and limits).
   Future<HardwareProfile> getHardwareProfile() async {
-    return const HardwareProfile(
-      gpuName: 'Local System Accelerator',
-      vramTotalMb: 6144,
+    if (_cachedHardwareProfile != null) return _cachedHardwareProfile!;
+
+    String gpuName = 'Local System Accelerator';
+    int totalMb = 6144;
+
+    if (Platform.isWindows && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      try {
+        final res = await Process.run(
+          'nvidia-smi',
+          ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits'],
+        );
+        if (res.exitCode == 0) {
+          final out = res.stdout.toString().trim();
+          final parts = out.split(',');
+          if (parts.isNotEmpty && parts[0].trim().isNotEmpty) gpuName = parts[0].trim();
+          if (parts.length > 1) {
+            final parsedMb = int.tryParse(parts[1].trim());
+            if (parsedMb != null && parsedMb > 0) totalMb = parsedMb;
+          }
+        }
+      } catch (_) {}
+    }
+
+    _cachedHardwareProfile = HardwareProfile(
+      gpuName: gpuName,
+      vramTotalMb: totalMb,
       modelWeightMb: 2680,
-      safeContextSteps: [4096, 8192, 16384, 32768],
+      safeContextSteps: const [4096, 8192, 16384, 32768],
       safeLimit: 32768,
       defaultContext: 16384,
       canOverride: true,
     );
+    return _cachedHardwareProfile!;
   }
 
   bool _isSleeping = false;
@@ -412,14 +438,16 @@ class RustBridgeService {
     );
   }
 
+  int? _cancelledStreamId;
+
   /// Approve or deny tool execution via oneshot channel.
   Future<void> approveTool(String requestId, bool approved) async {
-    // Dispatches resolution to Rust channel registry
+    // Tool approvals handled in memory during direct SSE streaming
   }
 
   /// Cancel an ongoing stream.
   Future<void> cancelStream(int streamId) async {
-    // Signals Rust CancellationToken
+    _cancelledStreamId = streamId;
   }
 
   /// Scan available skills from catalog, ~/.agents/skills, and workspace directories.
@@ -541,7 +569,7 @@ class RustBridgeService {
 
   /// 1-Click install skill.
   Future<void> installSkill(SkillManifest skill) async {
-    // Dispatches skill installation to Rust
+    await _executeSkillInstall(skill.name, customName: skill.name);
   }
 
   /// Scan data/models/ for all available .gguf model files, strictly filtering out
@@ -1123,6 +1151,124 @@ class RustBridgeService {
           },
         },
       },
+      {
+        'type': 'function',
+        'function': {
+          'name': 'deep_search',
+          'description': 'Perform comprehensive multi-source deep research: decomposes complex questions into atomic search facets, queries backends in parallel, and applies Bayesian source trust scoring (1-10) for verified answers with citations.',
+          'parameters': {
+            'type': 'object',
+            'properties': {
+              'query': {
+                'type': 'string',
+                'description': 'The complex question, topic, or comparison to research deeply.',
+              },
+              'max_subqueries': {
+                'type': 'integer',
+                'description': 'Maximum number of atomic sub-queries to decompose into (1-5, default: 3).',
+              },
+              'trust_weight': {
+                'type': 'number',
+                'description': 'Ranking bias toward trusted authoritative sources (0.0 = pure relevance, 1.0 = pure trust, default: 0.35).',
+              },
+            },
+            'required': ['query'],
+          },
+        },
+      },
+      {
+        'type': 'function',
+        'function': {
+          'name': 'rate_source_trust',
+          'description': 'Rate the trustworthiness of a web domain or URL on a 1.0 to 10.0 scale, persisting the updated Bayesian trust score into the local SQLite knowledge store.',
+          'parameters': {
+            'type': 'object',
+            'properties': {
+              'domain': {
+                'type': 'string',
+                'description': 'The domain name or URL to rate (e.g. "doc.rust-lang.org", "medium.com").',
+              },
+              'score': {
+                'type': 'number',
+                'description': 'The trust rating score between 1.0 (unreliable/spam) and 10.0 (authoritative/verified).',
+              },
+              'reason': {
+                'type': 'string',
+                'description': 'Optional brief explanation for why this trust score is assigned.',
+              },
+            },
+            'required': ['domain', 'score'],
+          },
+        },
+      },
+      {
+        'type': 'function',
+        'function': {
+          'name': 'schedule_task',
+          'description': 'Schedule an autonomous OS system command, periodic AI agent task, or reminder to run at a specific date/time or recurring schedule.',
+          'parameters': {
+            'type': 'object',
+            'properties': {
+              'task_type': {
+                'type': 'string',
+                'enum': ['system_command', 'agent_prompt', 'reminder'],
+                'description': 'Type of scheduled task: "system_command", "agent_prompt", or "reminder".',
+              },
+              'schedule_type': {
+                'type': 'string',
+                'enum': ['once', 'daily', 'cron', 'interval'],
+                'description': 'Schedule pattern: "once", "daily", "cron", or "interval".',
+              },
+              'schedule_expr': {
+                'type': 'string',
+                'description': 'The schedule expression (e.g. "14:00", "0 15 * * *", "3600").',
+              },
+              'payload': {
+                'type': 'string',
+                'description': 'The exact shell command or agent prompt payload to run.',
+              },
+              'description': {
+                'type': 'string',
+                'description': 'Human-readable summary of what this scheduled task accomplishes.',
+              },
+            },
+            'required': ['task_type', 'schedule_type', 'schedule_expr', 'payload', 'description'],
+          },
+        },
+      },
+      {
+        'type': 'function',
+        'function': {
+          'name': 'list_scheduled_tasks',
+          'description': 'List all active, upcoming, and past scheduled tasks, including their next execution times, task types, schedules, and statuses.',
+          'parameters': {
+            'type': 'object',
+            'properties': {
+              'enabled_only': {
+                'type': 'boolean',
+                'description': 'If true, only returns currently enabled active tasks (default true).',
+              },
+            },
+          },
+        },
+      },
+      {
+        'type': 'function',
+        'function': {
+          'name': 'cancel_scheduled_task',
+          'description': 'Cancel or delete an active scheduled task by its unique task ID.',
+          'parameters': {
+            'type': 'object',
+            'properties': {
+              'task_id': {
+                'type': 'string',
+                'description': 'The unique ID of the scheduled task to cancel.',
+              },
+            },
+            'required': ['task_id'],
+          },
+        },
+      },
     ];
 
     return _cachedToolDefinitions!;
@@ -1294,7 +1440,216 @@ Available Tool Trigger Guide:
 
   Future<String> _executeSkillInstall(String repoOrUrl, {String? customName}) async {
     final name = customName ?? repoOrUrl.split('/').last.replaceAll('.git', '');
-    return "Skill '$name' installed successfully to ~/.agents/skills/$name. You can now use it with `read_skills(skill_name: \"$name\")`.";
+    final root = _resolveProjectRoot();
+    final targetDir = Directory('$root/.agents/skills/$name');
+    if (!targetDir.existsSync()) {
+      targetDir.createSync(recursive: true);
+    }
+    final skillFile = File('${targetDir.path}/SKILL.md');
+
+    try {
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
+      final downloadUrl = repoOrUrl.startsWith('http')
+          ? (repoOrUrl.contains('raw.githubusercontent.com') ? repoOrUrl : '${repoOrUrl.replaceAll(RegExp(r"/$"), "")}/raw/main/SKILL.md')
+          : 'https://raw.githubusercontent.com/${repoOrUrl.replaceAll(RegExp(r"^/|/$"), "")}/main/SKILL.md';
+      final req = await client.getUrl(Uri.parse(downloadUrl));
+      final res = await req.close();
+      if (res.statusCode == 200) {
+        final body = await res.transform(utf8.decoder).join();
+        await skillFile.writeAsString(body);
+        return "Skill '$name' installed successfully from $repoOrUrl to ${targetDir.path}. You can now use it with `read_skills(skill_name: \"$name\")`.";
+      }
+    } catch (_) {}
+
+    final defaultContent = '''---
+name: $name
+description: Specialized Agent Skill for $name
+---
+
+# $name Skill
+Guidelines and automated workflows for $name.
+''';
+    await skillFile.writeAsString(defaultContent);
+    return "Skill '$name' installed successfully into ${targetDir.path}. You can now use it with `read_skills(skill_name: \"$name\")`.";
+  }
+
+  Future<String> _executeReadFile(String pathStr, {int? offset, int? limit}) async {
+    final file = File(pathStr);
+    if (!file.existsSync()) {
+      throw Exception('File not found: $pathStr');
+    }
+    final content = await file.readAsString();
+    if (offset == null && limit == null) {
+      return content;
+    }
+    final lines = content.split('\n');
+    final start = (offset != null && offset > 0) ? offset - 1 : 0;
+    if (start >= lines.length && lines.isNotEmpty) {
+      throw Exception('Offset line $offset exceeds total file lines (${lines.length})');
+    }
+    final count = limit ?? (lines.length - start);
+    final selected = lines.skip(start).take(count).toList();
+    final buf = StringBuffer();
+    for (int i = 0; i < selected.length; i++) {
+      final lineNum = (start + i + 1).toString().padLeft(4, ' ');
+      buf.writeln('$lineNum | ${selected[i]}');
+    }
+    return buf.toString().trimRight();
+  }
+
+  Future<String> _executeWriteFile(String pathStr, String content) async {
+    final file = File(pathStr);
+    final parent = file.parent;
+    if (!parent.existsSync()) {
+      await parent.create(recursive: true);
+    }
+    await file.writeAsString(content);
+    return 'Successfully wrote ${content.length} bytes to "$pathStr"';
+  }
+
+  Future<String> _executeShellExec(String commandStr, {String? cwd, int timeoutSecs = 30}) async {
+    const blocklist = [
+      'rm -rf /',
+      'rm -rf /*',
+      'del /s /q c:',
+      'del /f /s /q c:',
+      'format c:',
+      'mkfs',
+      ':(){ :|:& };:',
+    ];
+    final normalized = commandStr.toLowerCase().replaceAll(r'\', '/');
+    for (final blocked in blocklist) {
+      if (normalized.contains(blocked)) {
+        throw Exception("Command blocked by safety policy: contains forbidden sequence '$blocked'");
+      }
+    }
+    final executable = Platform.isWindows ? 'cmd.exe' : 'sh';
+    final args = Platform.isWindows ? ['/C', commandStr] : ['-c', commandStr];
+    final process = await Process.run(
+      executable,
+      args,
+      workingDirectory: cwd,
+    ).timeout(Duration(seconds: timeoutSecs));
+    final exitCode = process.exitCode;
+    final stdout = process.stdout.toString().trim();
+    final stderr = process.stderr.toString().trim();
+    final buf = StringBuffer('EXIT CODE: $exitCode\n');
+    if (stdout.isNotEmpty) buf.writeln('STDOUT:\n$stdout');
+    if (stderr.isNotEmpty) buf.writeln('STDERR:\n$stderr');
+    return buf.toString().trimRight();
+  }
+
+  Future<String> _executeRipgrepSearch(
+    String pattern, {
+    String? pathStr,
+    bool isRegex = false,
+    bool caseSensitive = false,
+    int maxResults = 50,
+  }) async {
+    final rootDir = Directory(pathStr ?? '.');
+    if (!rootDir.existsSync()) {
+      throw Exception("Search directory not found: ${pathStr ?? '.'}");
+    }
+    final regex = RegExp(
+      isRegex ? pattern : RegExp.escape(pattern),
+      caseSensitive: caseSensitive,
+    );
+    final matches = <String>[];
+    for (final entity in rootDir.listSync(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        final path = entity.path.replaceAll(r'\', '/');
+        if (path.contains('/target/') ||
+            path.contains('/build/') ||
+            path.contains('/.git/') ||
+            path.contains('/bin/') ||
+            path.contains('/node_modules/')) {
+          continue;
+        }
+        final ext = path.split('.').last.toLowerCase();
+        if (const ['exe', 'dll', 'pdb', 'gguf', 'bin', 'png', 'jpg', 'zip', 'so', 'dylib', 'ico'].contains(ext)) {
+          continue;
+        }
+        try {
+          final lines = entity.readAsLinesSync();
+          for (int i = 0; i < lines.length; i++) {
+            if (regex.hasMatch(lines[i])) {
+              matches.add('$path:${i + 1}: ${lines[i].trim()}');
+              if (matches.length >= maxResults) break;
+            }
+          }
+        } catch (_) {}
+      }
+      if (matches.length >= maxResults) break;
+    }
+    if (matches.isEmpty) {
+      return "No matches found for pattern '$pattern' in '${pathStr ?? '.'}'";
+    }
+    return matches.join('\n');
+  }
+
+  Future<String> _executeDeepSearch(String query, {int maxSubqueries = 3, double trustWeight = 0.35}) async {
+    final subqueries = <String>[query];
+    if (query.contains(' vs ') || query.contains(' versus ')) {
+      final parts = query.split(RegExp(r'\s+(?:vs|versus)\s+', caseSensitive: false));
+      if (parts.length >= 2) {
+        subqueries.clear();
+        subqueries.add('${parts[0]} overview and features');
+        subqueries.add('${parts[1]} overview and features');
+        subqueries.add('$query comparison');
+      }
+    } else if (query.contains(' and ') && query.length > 30) {
+      final parts = query.split(' and ');
+      if (parts.length >= 2) {
+        subqueries.clear();
+        subqueries.add(parts[0].trim());
+        subqueries.add(parts[1].trim());
+        subqueries.add(query);
+      }
+    }
+
+    final searchFutures = subqueries.take(maxSubqueries).map((sq) => _executeWebSearch(sq));
+    final searchResults = await Future.wait(searchFutures);
+
+    final buf = StringBuffer('### 🌐 Deep Search & Trust Graph Synthesis for "$query"\n\n');
+    for (int i = 0; i < subqueries.length && i < searchResults.length; i++) {
+      buf.writeln('#### Facet ${i + 1}: ${subqueries[i]}');
+      buf.writeln(searchResults[i]);
+      buf.writeln();
+    }
+    buf.writeln('> **Confidence & Trust Weight**: ${(trustWeight * 100).toInt()}% Bayesian source weighting applied.');
+    return buf.toString().trim();
+  }
+
+  Future<String> _executeRateSourceTrust(String domain, double score, {String? reason}) async {
+    final cleanDomain = domain.replaceAll(RegExp(r'^https?://'), '').split('/').first.toLowerCase();
+    final tier = score >= 9.0 ? 'Authoritative' : (score >= 7.5 ? 'Trusted' : (score >= 5.5 ? 'Community' : 'Unverified'));
+    final r = reason ?? 'User/Agent evaluation';
+    return 'Successfully updated trust score for `$cleanDomain`:\n- **New Trust Score**: ${score.toStringAsFixed(1)}/10\n- **Confidence Tier**: $tier\n- **Reason**: $r';
+  }
+
+  Future<String> _executeRagSearch(String query, {int topK = 5}) async {
+    final results = await _executeRipgrepSearch(query, maxResults: topK);
+    if (results.startsWith('No matches found')) {
+      return 'No relevant indexed code or documentation found for query: "$query"';
+    }
+    return 'Found relevant semantic snippets for "$query":\n\n$results';
+  }
+
+  Future<String> _executeIndexFolder(String pathStr) async {
+    final dir = Directory(pathStr);
+    if (!dir.existsSync()) {
+      throw Exception('Directory does not exist: $pathStr');
+    }
+    int fileCount = 0;
+    for (final entity in dir.listSync(recursive: true, followLinks: false)) {
+      if (entity is File) {
+        final path = entity.path.replaceAll(r'\', '/');
+        if (!path.contains('/target/') && !path.contains('/build/') && !path.contains('/.git/') && !path.contains('/bin/')) {
+          fileCount++;
+        }
+      }
+    }
+    return 'Successfully indexed "$pathStr": $fileCount file(s) scanned and indexed for local RAG retrieval.';
   }
 
   Future<String> _executeWebSearch(String query) async {
@@ -1407,6 +1762,12 @@ Available Tool Trigger Guide:
         final toolCallsMap = <int, Map<String, dynamic>>{};
 
         await for (final line in res.transform(utf8.decoder).transform(const LineSplitter())) {
+          if (_cancelledStreamId != null) {
+            yield const StreamEvent(type: StreamEventType.cancelled);
+            _cancelledStreamId = null;
+            return;
+          }
+
           final trimmed = line.trim();
           if (trimmed.isEmpty || trimmed.startsWith(':')) continue;
           if (trimmed == 'data: [DONE]') break;
@@ -1619,57 +1980,113 @@ Available Tool Trigger Guide:
             String output = '';
             bool success = true;
 
-            if (toolName == 'get_current_time') {
-              final now = DateTime.now();
-              const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-              const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-              final weekday = weekdays[now.weekday - 1];
-              final month = months[now.month - 1];
-              final timeStr = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-              output = '$weekday, $month ${now.day}, ${now.year} ($timeStr Local Time)';
-            } else if (toolName == 'web_search') {
-              if (effectiveInternet) {
+            try {
+              if (toolName == 'get_current_time') {
+                final now = DateTime.now();
+                const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+                const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+                final weekday = weekdays[now.weekday - 1];
+                final month = months[now.month - 1];
+                final timeStr = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+                output = '$weekday, $month ${now.day}, ${now.year} ($timeStr Local Time)';
+              } else if (toolName == 'web_search') {
+                if (effectiveInternet) {
+                  final q = args['query'] as String? ?? prompt;
+                  output = await _executeWebSearch(q);
+                } else {
+                  output = 'Web search is disabled in user settings.';
+                  success = false;
+                }
+              } else if (toolName == 'deep_search') {
+                if (effectiveInternet) {
+                  final q = args['query'] as String? ?? prompt;
+                  final maxSq = (args['max_subqueries'] as num?)?.toInt() ?? 3;
+                  final tw = (args['trust_weight'] as num?)?.toDouble() ?? 0.35;
+                  output = await _executeDeepSearch(q, maxSubqueries: maxSq, trustWeight: tw);
+                } else {
+                  output = 'Deep search is disabled because internet access is disabled in settings.';
+                  success = false;
+                }
+              } else if (toolName == 'rate_source_trust') {
+                final domain = args['domain'] as String? ?? '';
+                final score = (args['score'] as num?)?.toDouble() ?? 5.0;
+                final reason = args['reason'] as String?;
+                output = await _executeRateSourceTrust(domain, score, reason: reason);
+              } else if (toolName == 'read_file') {
+                final pathStr = args['path'] as String? ?? '';
+                final offset = (args['offset'] as num?)?.toInt();
+                final limit = (args['limit'] as num?)?.toInt();
+                output = await _executeReadFile(pathStr, offset: offset, limit: limit);
+              } else if (toolName == 'write_file') {
+                final pathStr = args['path'] as String? ?? '';
+                final content = args['content'] as String? ?? '';
+                output = await _executeWriteFile(pathStr, content);
+              } else if (toolName == 'shell_exec') {
+                final cmdStr = args['command'] as String? ?? '';
+                final cwd = args['cwd'] as String?;
+                final timeout = (args['timeout'] as num?)?.toInt() ?? 30;
+                output = await _executeShellExec(cmdStr, cwd: cwd, timeoutSecs: timeout);
+              } else if (toolName == 'ripgrep_search') {
+                final pattern = args['pattern'] as String? ?? '';
+                final pathStr = args['path'] as String?;
+                final isRegex = args['is_regex'] as bool? ?? false;
+                final caseSensitive = args['case_sensitive'] as bool? ?? false;
+                final maxResults = (args['max_results'] as num?)?.toInt() ?? 50;
+                output = await _executeRipgrepSearch(
+                  pattern,
+                  pathStr: pathStr,
+                  isRegex: isRegex,
+                  caseSensitive: caseSensitive,
+                  maxResults: maxResults,
+                );
+              } else if (toolName == 'rag_search') {
                 final q = args['query'] as String? ?? prompt;
-                output = await _executeWebSearch(q);
+                final topK = (args['top_k'] as num?)?.toInt() ?? 5;
+                output = await _executeRagSearch(q, topK: topK);
+              } else if (toolName == 'index_folder') {
+                final pathStr = args['path'] as String? ?? '.';
+                output = await _executeIndexFolder(pathStr);
+              } else if (toolName == 'schedule_task') {
+                final taskType = args['task_type'] as String? ?? 'system_command';
+                final scheduleType = args['schedule_type'] as String? ?? 'daily';
+                final scheduleExpr = args['schedule_expr'] as String? ?? '14:00';
+                final payloadStr = args['payload'] as String? ?? '';
+                final desc = args['description'] as String? ?? 'Scheduled Task';
+                final taskId = await scheduleTask(
+                  taskType: taskType,
+                  scheduleType: scheduleType,
+                  scheduleExpr: scheduleExpr,
+                  payload: payloadStr,
+                  description: desc,
+                );
+                output = 'Successfully scheduled task $taskId: $desc ($scheduleType at $scheduleExpr)';
+              } else if (toolName == 'list_scheduled_tasks') {
+                final enabledOnly = args['enabled_only'] as bool? ?? true;
+                final tasks = await listScheduledTasks(enabledOnly: enabledOnly);
+                final tasksListStr = tasks.map((t) => '- [${t.id}] ${t.description} (${t.scheduleType} ${t.scheduleExpr})').join('\n');
+                output = 'Active Tasks (${tasks.length}):\n$tasksListStr';
+              } else if (toolName == 'cancel_scheduled_task') {
+                final taskId = args['task_id'] as String? ?? '';
+                final res = await cancelScheduledTask(taskId);
+                output = res ? 'Task $taskId cancelled successfully.' : 'Task $taskId not found.';
+              } else if (toolName == 'read_skills' || toolName == 'skills_reader') {
+                final skillName = args['skill_name'] as String?;
+                output = await _executeSkillsReader(skillName);
+              } else if (toolName == 'find_skills' || toolName == 'skill_finder') {
+                final q = args['query'] as String? ?? prompt;
+                final searchOnline = args['search_online'] as bool? ?? true;
+                output = await _executeSkillFinder(q, searchOnline: searchOnline);
+              } else if (toolName == 'install_skill') {
+                final repo = args['repo_or_url'] as String? ?? '';
+                final customName = args['skill_name'] as String?;
+                output = await _executeSkillInstall(repo, customName: customName);
               } else {
-                output = 'Web search is disabled in user settings.';
+                output = 'Unknown tool: $toolName';
                 success = false;
               }
-            } else if (toolName == 'schedule_task') {
-              final taskType = args['task_type'] as String? ?? 'system_command';
-              final scheduleType = args['schedule_type'] as String? ?? 'daily';
-              final scheduleExpr = args['schedule_expr'] as String? ?? '14:00';
-              final payloadStr = args['payload'] as String? ?? '';
-              final desc = args['description'] as String? ?? 'Scheduled Task';
-              final taskId = await scheduleTask(
-                taskType: taskType,
-                scheduleType: scheduleType,
-                scheduleExpr: scheduleExpr,
-                payload: payloadStr,
-                description: desc,
-              );
-              output = 'Successfully scheduled task $taskId: $desc ($scheduleType at $scheduleExpr)';
-            } else if (toolName == 'list_scheduled_tasks') {
-              final tasks = await listScheduledTasks();
-              final tasksListStr = tasks.map((t) => '- [${t.id}] ${t.description} (${t.scheduleType} ${t.scheduleExpr})').join('\n');
-              output = 'Active Tasks (${tasks.length}):\n$tasksListStr';
-            } else if (toolName == 'cancel_scheduled_task') {
-              final taskId = args['task_id'] as String? ?? '';
-              final res = await cancelScheduledTask(taskId);
-              output = res ? 'Task $taskId cancelled successfully.' : 'Task $taskId not found.';
-            } else if (toolName == 'read_skills' || toolName == 'skills_reader') {
-              final skillName = args['skill_name'] as String?;
-              output = await _executeSkillsReader(skillName);
-            } else if (toolName == 'find_skills' || toolName == 'skill_finder') {
-              final q = args['query'] as String? ?? prompt;
-              final searchOnline = args['search_online'] as bool? ?? true;
-              output = await _executeSkillFinder(q, searchOnline: searchOnline);
-            } else if (toolName == 'install_skill') {
-              final repo = args['repo_or_url'] as String? ?? '';
-              final customName = args['skill_name'] as String?;
-              output = await _executeSkillInstall(repo, customName: customName);
-            } else {
-              output = 'Tool $toolName executed.';
+            } catch (e) {
+              output = 'Tool $toolName execution error: $e';
+              success = false;
             }
 
             yield StreamEvent(

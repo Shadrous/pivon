@@ -1,4 +1,3 @@
-pub mod code_analysis;
 pub mod deep_search;
 pub mod file_ops;
 pub mod rag;
