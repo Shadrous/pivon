@@ -101,6 +101,10 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
     _loadInitialData();
   }
 
+  void _handleCloseToTray() {
+    _windowService.hide();
+  }
+
   Future<void> _handleQuitRequest() async {
     final activeAgentTasks = await _settingsRepo.getActiveAgentTasks();
     if (!mounted) return;
@@ -345,7 +349,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                           currentMode: mode,
                           onModeChanged: _handleModeChanged,
                           onOpenSettings: _openSettings,
-                          onClose: _handleQuitRequest,
+                          onClose: _handleCloseToTray,
                           isSleeping: _isSleeping,
                           onToggleSleep: _toggleSleep,
                         ),
@@ -416,7 +420,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
               },
               onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
               onOpenSettings: _openSettings,
-              onClose: _handleQuitRequest,
+              onClose: _handleCloseToTray,
             ),
           ),
         );

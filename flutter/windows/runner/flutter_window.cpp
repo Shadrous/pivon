@@ -370,17 +370,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
 
     case WM_CLOSE: {
-      // Re-entrancy guard
-      if (!flutter_controller_ || !window_channel_ || force_close_) {
-        force_close_ = true;
+      if (force_close_) {
         DestroyWindow(hwnd);
         PostQuitMessage(0);
         return 0;
       }
-      // Intercept close (Alt+F4, Taskbar close, etc.) and prompt Flutter to inspect active agent tasks
-      RestoreAndShowWindow(hwnd);
-      window_channel_->InvokeMethod("requestQuit", nullptr);
-      return 0; // Prevent immediate destruction before confirmation
+      // Closing the app window from any view hides it into the system tray
+      ShowWindow(hwnd, SW_HIDE);
+      return 0;
     }
   }
 

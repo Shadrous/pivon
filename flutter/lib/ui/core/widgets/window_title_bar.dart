@@ -171,7 +171,7 @@ class WindowTitleBar extends StatelessWidget {
                   ),
                   IconButton(
                     icon: const Icon(Icons.close, size: 14),
-                    tooltip: 'Close',
+                    tooltip: 'Close to Tray',
                     onPressed: onClose ?? () => WindowService().close(),
                     padding: EdgeInsets.zero,
                     constraints: const BoxConstraints(minWidth: 26, minHeight: 26),

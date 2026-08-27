@@ -78,10 +78,10 @@ class WindowService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Close or request quit for the desktop window.
+  /// Close or dismiss the desktop window into the system tray.
   Future<void> close() async {
     try {
-      await _channel.invokeMethod('close');
+      await _channel.invokeMethod('hide');
     } catch (_) {}
   }
 
