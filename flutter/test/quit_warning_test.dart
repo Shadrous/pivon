@@ -18,6 +18,21 @@ void main() {
     });
 
     test('getActiveAgentTasks filters strictly for enabled agent_prompt tasks', () async {
+      await bridge.scheduleTask(
+        taskType: 'system_command',
+        scheduleType: 'daily',
+        scheduleExpr: '14:00',
+        payload: 'shutdown /s /t 0',
+        description: 'Test System Shutdown',
+      );
+      await bridge.scheduleTask(
+        taskType: 'agent_prompt',
+        scheduleType: 'daily',
+        scheduleExpr: '15:00',
+        payload: 'Summarize news',
+        description: 'Test Agent News',
+      );
+
       final activeAgentTasks = await repository.getActiveAgentTasks();
 
       // Verify that all returned tasks are enabled and of type agent_prompt

@@ -52,6 +52,11 @@ class _InputBarViewState extends State<InputBarView> {
     if (text.isNotEmpty) {
       widget.onSubmit(text);
       _controller.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _focusNode.requestFocus();
+        }
+      });
     }
   }
 
@@ -89,6 +94,7 @@ class _InputBarViewState extends State<InputBarView> {
                 child: TextField(
                   controller: _controller,
                   focusNode: _focusNode,
+                  autofocus: true,
                   style: AppTypography.bodyRegular,
                   decoration: const InputDecoration(
                     hintText: 'Ask Piertanova anything... (Ctrl+Shift+Space to toggle)',

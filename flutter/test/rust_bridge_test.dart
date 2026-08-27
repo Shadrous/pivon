@@ -97,7 +97,7 @@ void main() {
 
     test('Scheduled tasks lifecycle and registration', () async {
       final initialTasks = await bridge.listScheduledTasks();
-      expect(initialTasks, isNotEmpty);
+      expect(initialTasks, isEmpty);
 
       final taskId = await bridge.scheduleTask(
         taskType: 'system_command',

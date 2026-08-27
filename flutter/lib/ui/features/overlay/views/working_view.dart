@@ -46,11 +46,36 @@ class WorkingView extends StatefulWidget {
 
 class _WorkingViewState extends State<WorkingView> {
   final TextEditingController _followUpController = TextEditingController();
+  final FocusNode _followUpFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _followUpFocusNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant WorkingView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Desktop ergonomics: Automatically refocus the text field when streaming concludes
+    if (oldWidget.isGenerating && !widget.isGenerating) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _followUpFocusNode.requestFocus();
+        }
+      });
+    }
+  }
 
   @override
   void dispose() {
     _followUpController.dispose();
+    _followUpFocusNode.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -60,6 +85,11 @@ class _WorkingViewState extends State<WorkingView> {
     if (text.isNotEmpty) {
       widget.onFollowUpSubmit?.call(text);
       _followUpController.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _followUpFocusNode.requestFocus();
+        }
+      });
     }
   }
 
@@ -414,6 +444,8 @@ class _WorkingViewState extends State<WorkingView> {
                         Expanded(
                           child: TextField(
                             controller: _followUpController,
+                            focusNode: _followUpFocusNode,
+                            autofocus: true,
                             style: AppTypography.bodyRegular.copyWith(fontSize: 12),
                             decoration: const InputDecoration(
                               hintText: 'Type follow-up... (Enter to send)',

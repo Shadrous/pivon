@@ -152,36 +152,7 @@ class RustBridgeService {
     return _config.daemon.autostartOnBoot || _config.startWithWindows;
   }
 
-  final List<ScheduledTaskModel> _scheduledTasks = [
-    ScheduledTaskModel(
-      id: 'task_shutdown_sample',
-      taskType: 'system_command',
-      scheduleType: 'daily',
-      scheduleExpr: '14:00',
-      nextRunAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 7200,
-      payload: 'shutdown /s /t 0',
-      description: 'Daily Automatic System Shutdown',
-      enabled: true,
-      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400,
-      lastRunAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400,
-      lastStatus: 'success (exit code 0)',
-      runCount: 1,
-    ),
-    ScheduledTaskModel(
-      id: 'task_dinner_recipes_sample',
-      taskType: 'agent_prompt',
-      scheduleType: 'daily',
-      scheduleExpr: '15:00',
-      nextRunAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 10800,
-      payload: 'Search for healthy dinner recipes and leave note on Desktop',
-      description: 'Daily 3 PM Healthy Dinner Recipes Note',
-      enabled: true,
-      createdAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400,
-      lastRunAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 - 86400,
-      lastStatus: 'success (written to Desktop/piertanova_scheduled_note.md)',
-      runCount: 1,
-    ),
-  ];
+  final List<ScheduledTaskModel> _scheduledTasks = [];
 
   /// List all scheduled tasks.
   Future<List<ScheduledTaskModel>> listScheduledTasks({bool enabledOnly = false}) async {

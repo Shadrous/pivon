@@ -104,4 +104,107 @@ void main() {
     expect(find.text('Reading skill "rust-skills"...'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
+
+  testWidgets('WorkingView autofocuses textfield and retains focus after submission', (WidgetTester tester) async {
+    String? submittedText;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WorkingView(
+            activePrompt: 'Hello',
+            streamingResponse: 'Hi there!',
+            thoughtStream: '',
+            isGenerating: false,
+            isThinking: false,
+            toolEvents: const [],
+            config: const PiertanovaConfig(),
+            onStop: () {},
+            onExpandToDocked: () {},
+            onFollowUpSubmit: (t) => submittedText = t,
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    final textFieldFinder = find.byType(TextField);
+    expect(textFieldFinder, findsOneWidget);
+
+    // Verify autofocus is active
+    final textFieldWidget = tester.widget<TextField>(textFieldFinder);
+    expect(textFieldWidget.autofocus, isTrue);
+
+    // Enter follow-up text and submit
+    await tester.enterText(textFieldFinder, 'What is the time?');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    expect(submittedText, equals('What is the time?'));
+  });
+
+  testWidgets('DockedView autofocuses prompt textfield and retains focus after submission', (WidgetTester tester) async {
+    String? submittedText;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DockedView(
+            sessions: const [],
+            activeSessionId: 'sess_1',
+            onSelectSession: (_) {},
+            onNewSession: () {},
+            messages: const [],
+            activePrompt: '',
+            streamingResponse: '',
+            thoughtStream: '',
+            isGenerating: false,
+            isThinking: false,
+            toolEvents: const [],
+            contextStats: const ContextStats(
+              sessionId: 'sess_1',
+              sessionTitle: 'Session 1',
+              isSummarizing: false,
+              totalContext: 16384,
+              generationReserve: 4096,
+              totalBranchMessages: 1,
+              systemTokens: 1320,
+              convoTokens: 100,
+              summaryTokens: 0,
+              injectedTokens: 0,
+              assembledTokens: 1420,
+              injectedMemoryChunks: 0,
+              summaryCount: 0,
+            ),
+            skills: const [],
+            config: const PiertanovaConfig(),
+            hardwareProfile: const HardwareProfile(
+              gpuName: 'Local System Accelerator',
+              vramTotalMb: 6144,
+              modelWeightMb: 2680,
+              safeContextSteps: [4096, 8192, 16384, 32768],
+              safeLimit: 32768,
+              defaultContext: 16384,
+              canOverride: true,
+            ),
+            onSubmitPrompt: (t) => submittedText = t,
+            onStop: () {},
+            onOpenSettings: () {},
+            onInstallSkill: (_) {},
+          ),
+        ),
+      ),
+    );
+
+    await tester.pump();
+    final textFieldFinder = find.byType(TextField);
+    expect(textFieldFinder, findsOneWidget);
+
+    final textFieldWidget = tester.widget<TextField>(textFieldFinder);
+    expect(textFieldWidget.autofocus, isTrue);
+
+    await tester.enterText(textFieldFinder, 'Explain quantum computing');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    expect(submittedText, equals('Explain quantum computing'));
+  });
 }

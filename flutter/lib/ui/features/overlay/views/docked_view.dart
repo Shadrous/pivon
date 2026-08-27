@@ -65,14 +65,50 @@ class DockedView extends StatefulWidget {
 
 class _DockedViewState extends State<DockedView> {
   final TextEditingController _promptController = TextEditingController();
+  final FocusNode _promptFocusNode = FocusNode();
   bool _isSidebarCollapsed = false;
   bool _isInspectorCollapsed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _promptFocusNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant DockedView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Desktop ergonomics: Automatically refocus the prompt field when streaming finishes
+    if (oldWidget.isGenerating && !widget.isGenerating) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _promptFocusNode.requestFocus();
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _promptController.dispose();
+    _promptFocusNode.dispose();
+    super.dispose();
+  }
 
   void _handleSend() {
     final text = _promptController.text.trim();
     if (text.isNotEmpty) {
       widget.onSubmitPrompt(text);
       _promptController.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _promptFocusNode.requestFocus();
+        }
+      });
     }
   }
 
@@ -147,12 +183,6 @@ class _DockedViewState extends State<DockedView> {
         );
       }
     }
-  }
-
-  @override
-  void dispose() {
-    _promptController.dispose();
-    super.dispose();
   }
 
   @override
@@ -492,6 +522,8 @@ class _DockedViewState extends State<DockedView> {
                           Expanded(
                             child: TextField(
                               controller: _promptController,
+                              focusNode: _promptFocusNode,
+                              autofocus: true,
                               style: AppTypography.bodyRegular,
                               decoration: InputDecoration(
                                 hintText: 'Message Piertanova...',
