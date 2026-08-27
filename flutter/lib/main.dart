@@ -276,7 +276,7 @@ class _PiertanovaOverlayContainerState extends State<PiertanovaOverlayContainer>
                 _streamingResponse = '';
                 _thoughtStream = '';
                 _toolEvents.clear();
-                _chatRepo.getContextStats(messageCount: _messages.length).then((s) {
+                _chatRepo.getContextStats(messages: _messages).then((s) {
                   if (mounted) setState(() => _contextStats = s);
                 });
               }

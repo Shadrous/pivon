@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piertanova/data/models/session_model.dart';
+import 'package:piertanova/data/services/rust_bridge_service.dart';
 import 'package:piertanova/ui/core/widgets/context_meter.dart';
 
 void main() {
@@ -97,6 +98,35 @@ void main() {
       expect(find.text('Compacting...'), findsOneWidget);
       expect(find.text('Summaries (~800)'), findsOneWidget);
       expect(find.text('RAG (~300)'), findsOneWidget);
+    });
+
+    test('RustBridgeService computes dynamic token counts based on actual message content', () async {
+      final bridge = RustBridgeService();
+
+      // Short greeting message (1-2 words)
+      final shortMessages = [
+        {'role': 'user', 'content': 'Hi'},
+        {'role': 'assistant', 'content': 'Hello!'},
+      ];
+      final shortStats = await bridge.getContextStats(messages: shortMessages);
+
+      // Long message with code and markdown
+      final longMessages = [
+        {'role': 'user', 'content': 'Write a 2000 word essay with code samples and complex punctuation.'},
+        {
+          'role': 'assistant',
+          'content': 'Here is the detailed essay: ' * 100 + '```rust\nfn main() { println!("Hello world!"); }\n```',
+          'thought': 'Planning and structuring paragraphs carefully across 10 sections...',
+        },
+      ];
+      final longStats = await bridge.getContextStats(messages: longMessages);
+
+      // Verify token counts are dynamic and not fixed at 240
+      expect(shortStats.convoTokens, lessThan(30)); // Short message ~10 tokens
+      expect(longStats.convoTokens, greaterThan(500)); // Long message >500 tokens
+      expect(shortStats.convoTokens, isNot(equals(longStats.convoTokens)));
+      expect(shortStats.totalBranchMessages, 2);
+      expect(longStats.totalBranchMessages, 2);
     });
   });
 }

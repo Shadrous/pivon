@@ -287,8 +287,78 @@ class RustBridgeService {
     return roots;
   }
 
-  /// Get real-time Context Budget stats dynamically calculated from active configuration.
-  Future<ContextStats> getContextStats({int? messageCount, int? estimatedTokens}) async {
+  /// Fast, multilingual, code-aware token estimator matching Rust TokenCounter.
+  int estimateText(String text) {
+    if (text.isEmpty) return 0;
+    double tokenCount = 0.0;
+    int latinWordLen = 0;
+
+    for (int i = 0; i < text.length; i++) {
+      final code = text.codeUnitAt(i);
+      // CJK Unified Ideographs & Hangul/Kana ranges
+      if ((code >= 0x4e00 && code <= 0x9fff) ||
+          (code >= 0x3400 && code <= 0x4dbf) ||
+          (code >= 0x3040 && code <= 0x30ff) ||
+          (code >= 0xac00 && code <= 0xd7af)) {
+        if (latinWordLen > 0) {
+          tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
+          latinWordLen = 0;
+        }
+        tokenCount += 1.2;
+      } else if (code == 32 || code == 9 || code == 13) { // ' ', '\t', '\r'
+        if (latinWordLen > 0) {
+          tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
+          latinWordLen = 0;
+        }
+      } else if (code == 10) { // '\n'
+        if (latinWordLen > 0) {
+          tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
+          latinWordLen = 0;
+        }
+        tokenCount += 0.5;
+      } else if (code == 123 || code == 125 || code == 91 || code == 93 || code == 40 || code == 41 ||
+                 code == 60 || code == 62 || code == 61 || code == 58 || code == 59 || code == 44 ||
+                 code == 46 || code == 33 || code == 63 || code == 34 || code == 39 || code == 96 ||
+                 code == 47 || code == 92 || code == 124 || code == 64 || code == 35 || code == 36 ||
+                 code == 37 || code == 94 || code == 38 || code == 42 || code == 43 || code == 45 ||
+                 code == 126) { // Punctuation & code symbols
+        if (latinWordLen > 0) {
+          tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
+          latinWordLen = 0;
+        }
+        tokenCount += 0.75;
+      } else {
+        latinWordLen++;
+      }
+    }
+
+    if (latinWordLen > 0) {
+      tokenCount += (latinWordLen / 3.8).clamp(1.0, 999.0);
+    }
+
+    return tokenCount.ceil().clamp(1, 1000000);
+  }
+
+  /// Estimate tokens for a single message map including role wrapper, content, thought, and tools.
+  int estimateMessage(Map<String, dynamic> msg) {
+    int tokens = 4; // Chat template framing (<|im_start|>role\n ... <|im_end|>)
+    final content = msg['content'] as String?;
+    if (content != null && content.isNotEmpty) {
+      tokens += estimateText(content);
+    }
+    final thought = msg['thought'] as String?;
+    if (thought != null && thought.isNotEmpty) {
+      tokens += estimateText(thought);
+    }
+    final tools = msg['tools'] as List?;
+    if (tools != null && tools.isNotEmpty) {
+      tokens += estimateText(jsonEncode(tools));
+    }
+    return tokens;
+  }
+
+  /// Get real-time Context Budget stats dynamically calculated from active configuration and conversation messages.
+  Future<ContextStats> getContextStats({List<Map<String, dynamic>>? messages, int? messageCount, int? estimatedTokens}) async {
     final active = _sessions.firstWhere(
       (s) => s.id == _activeSessionId,
       orElse: () => _sessions.isNotEmpty
@@ -307,7 +377,20 @@ class RustBridgeService {
     const int templateFraming = 12;
     final int systemTokens = basePromptOverhead + skillsOverhead + toolsSchemaOverhead + templateFraming;
 
-    final int convoTokens = estimatedTokens ?? ((messageCount ?? 0) * 120).clamp(0, totalContext - generationReserve);
+    int convoTokens = 0;
+    int totalMsgs = messageCount ?? 0;
+
+    if (messages != null && messages.isNotEmpty) {
+      totalMsgs = messages.length;
+      for (final m in messages) {
+        convoTokens += estimateMessage(m);
+      }
+    } else if (estimatedTokens != null) {
+      convoTokens = estimatedTokens;
+    } else if (messageCount != null && messageCount > 0) {
+      convoTokens = (messageCount * 25).clamp(0, totalContext - generationReserve);
+    }
+
     const int summaryTokens = 0;
     const int injectedTokens = 0;
     final int assembled = systemTokens + convoTokens + summaryTokens + injectedTokens;
@@ -318,7 +401,7 @@ class RustBridgeService {
       isSummarizing: false,
       totalContext: totalContext,
       generationReserve: generationReserve,
-      totalBranchMessages: messageCount ?? 0,
+      totalBranchMessages: totalMsgs,
       systemTokens: systemTokens,
       convoTokens: convoTokens,
       summaryTokens: summaryTokens,
@@ -1672,7 +1755,7 @@ Available Tool Trigger Guide:
 
     yield StreamEvent(
       type: StreamEventType.contextUpdate,
-      stats: await getContextStats(),
+      stats: await getContextStats(messages: messages),
     );
 
     yield const StreamEvent(
