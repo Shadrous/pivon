@@ -76,6 +76,33 @@ class _DockedViewState extends State<DockedView> {
     }
   }
 
+  String _getActiveActionLabel() {
+    final activeTool = widget.toolEvents.firstWhere(
+      (t) => t['output'] == null,
+      orElse: () => const {},
+    );
+    if (activeTool.isNotEmpty) {
+      final name = activeTool['tool_name'] as String? ?? 'tool';
+      if (name == 'web_search') {
+        final q = activeTool['arguments']?['query'] as String?;
+        return q != null && q.isNotEmpty ? 'Searching web for "$q"...' : 'Searching the web...';
+      } else if (name == 'read_skills') {
+        final sn = activeTool['arguments']?['skill_name'] as String?;
+        return sn != null ? 'Reading skill "$sn"...' : 'Discovering agent skills...';
+      } else if (name == 'find_skills') {
+        return 'Searching agent skills catalog...';
+      } else if (name == 'deep_search') {
+        return 'Conducting deep multi-source research...';
+      } else if (name == 'get_current_time') {
+        return 'Checking system clock...';
+      }
+      return 'Executing $name...';
+    }
+    if (widget.isThinking) return 'Reasoning & planning...';
+    if (widget.isGenerating) return 'Generating response...';
+    return 'Working...';
+  }
+
   Future<void> _exportDesktopDebugLog() async {
     try {
       final path = await RustBridgeService().exportDebugLogToDesktop(
@@ -170,22 +197,31 @@ class _DockedViewState extends State<DockedView> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          IconButton(
-                            icon: Icon(
-                              _isSidebarCollapsed ? Icons.menu_open_rounded : Icons.menu_rounded,
-                              size: 16,
-                              color: AppColors.textSecondary,
+                      Flexible(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              icon: Icon(
+                                _isSidebarCollapsed ? Icons.menu_open_rounded : Icons.menu_rounded,
+                                size: 16,
+                                color: AppColors.textSecondary,
+                              ),
+                              tooltip: _isSidebarCollapsed ? 'Expand Sessions' : 'Collapse Sessions',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
                             ),
-                            tooltip: _isSidebarCollapsed ? 'Expand Sessions' : 'Collapse Sessions',
-                            padding: EdgeInsets.zero,
-                            constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                            onPressed: () => setState(() => _isSidebarCollapsed = !_isSidebarCollapsed),
-                          ),
-                          const SizedBox(width: 8),
-                          Text('Conversation', style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600)),
-                        ],
+                            const SizedBox(width: 8),
+                            Flexible(
+                              child: Text(
+                                'Conversation',
+                                style: AppTypography.caption.copyWith(fontWeight: FontWeight.w600),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       Row(
                         mainAxisSize: MainAxisSize.min,
@@ -403,6 +439,54 @@ class _DockedViewState extends State<DockedView> {
                           ),
                         ),
                       ],
+                      // Active Action / Waiting Indicator above the text box
+                      if (widget.isGenerating || widget.isThinking || widget.toolEvents.any((t) => t['output'] == null)) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.surfaceHover,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: AppColors.primary.withValues(alpha: 0.35),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const SizedBox(
+                                        width: 10,
+                                        height: 10,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 1.5,
+                                          valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          _getActiveActionLabel(),
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTypography.monoSmall.copyWith(
+                                            fontSize: 10,
+                                            color: AppColors.primary,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                       Row(
                         children: [
                           Expanded(
@@ -462,12 +546,21 @@ class _DockedViewState extends State<DockedView> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.extension_outlined, size: 15, color: AppColors.primary),
-                            const SizedBox(width: 6),
-                            Text('SKILLS STORE', style: AppTypography.caption),
-                          ],
+                        Flexible(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.extension_outlined, size: 15, color: AppColors.primary),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  'SKILLS STORE',
+                                  style: AppTypography.caption,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                         Text('${widget.skills.length} available', style: AppTypography.monoSmall),
                       ],

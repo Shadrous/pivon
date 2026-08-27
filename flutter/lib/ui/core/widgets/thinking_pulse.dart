@@ -56,11 +56,14 @@ class _ThinkingPulseState extends State<ThinkingPulse>
           ),
         ),
         const SizedBox(width: 8),
-        Text(
-          widget.label,
-          style: AppTypography.caption.copyWith(
-            color: AppColors.warning,
-            fontWeight: FontWeight.w600,
+        Flexible(
+          child: Text(
+            widget.label,
+            overflow: TextOverflow.ellipsis,
+            style: AppTypography.caption.copyWith(
+              color: AppColors.warning,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ],

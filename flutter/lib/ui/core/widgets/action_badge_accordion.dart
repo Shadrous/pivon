@@ -68,7 +68,7 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (widget.isRunning)
-                    ThinkingPulse(label: widget.title, isThinking: true)
+                    Flexible(child: ThinkingPulse(label: widget.title, isThinking: true))
                   else ...[
                     Icon(
                       widget.icon ?? Icons.auto_awesome,
@@ -76,11 +76,14 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                       color: widget.badgeColor,
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      widget.title,
-                      style: AppTypography.caption.copyWith(
-                        color: widget.badgeColor,
-                        fontWeight: FontWeight.w600,
+                    Flexible(
+                      child: Text(
+                        widget.title,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.caption.copyWith(
+                          color: widget.badgeColor,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                   ],
@@ -88,8 +91,8 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                     const SizedBox(width: 8),
                     Icon(
                       _isExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
-                      size: 16,
-                      color: AppColors.textMuted,
+                      size: 14,
+                      color: widget.badgeColor.withValues(alpha: 0.8),
                     ),
                   ],
                 ],

@@ -1291,6 +1291,7 @@ Available Tool Trigger Guide:
         streamSucceeded = true;
         bool inThought = false;
         String turnContent = '';
+        String preToolBuffer = '';
         final toolCallsMap = <int, Map<String, dynamic>>{};
 
         await for (final line in res.transform(utf8.decoder).transform(const LineSplitter())) {
@@ -1313,7 +1314,7 @@ Available Tool Trigger Guide:
                     }
                   }
 
-                  // 2. Handle streaming content with thought isolation
+                  // 2. Handle streaming content with thought isolation and pre-tool buffering
                   if (delta.containsKey('content') && delta['content'] != null) {
                     final chunk = delta['content'] as String;
                     if (chunk.isNotEmpty) {
@@ -1323,7 +1324,11 @@ Available Tool Trigger Guide:
                         final parts = chunk.split(tag);
                         if (parts[0].isNotEmpty) {
                           turnContent += parts[0];
-                          yield StreamEvent(type: StreamEventType.token, delta: parts[0]);
+                          if (turn == 0 && effectiveThinking && toolCallsMap.isEmpty) {
+                            preToolBuffer += parts[0];
+                          } else {
+                            yield StreamEvent(type: StreamEventType.token, delta: parts[0]);
+                          }
                         }
                         if (parts.length > 1 && parts[1].isNotEmpty && effectiveThinking) {
                           yield StreamEvent(type: StreamEventType.thoughtDelta, delta: parts[1]);
@@ -1337,7 +1342,11 @@ Available Tool Trigger Guide:
                         final parts = chunk.split(tag);
                         if (parts.length > 1 && parts[1].isNotEmpty) {
                           turnContent += parts[1];
-                          yield StreamEvent(type: StreamEventType.token, delta: parts[1]);
+                          if (turn == 0 && effectiveThinking && toolCallsMap.isEmpty) {
+                            preToolBuffer += parts[1];
+                          } else {
+                            yield StreamEvent(type: StreamEventType.token, delta: parts[1]);
+                          }
                         }
                         continue;
                       }
@@ -1359,13 +1368,20 @@ Available Tool Trigger Guide:
                         }
                       } else {
                         turnContent += chunk;
-                        yield StreamEvent(type: StreamEventType.token, delta: chunk);
+                        if (turn == 0 && effectiveThinking && toolCallsMap.isEmpty) {
+                          preToolBuffer += chunk;
+                        } else {
+                          yield StreamEvent(type: StreamEventType.token, delta: chunk);
+                        }
                       }
                     }
                   }
 
                   // 3. Handle tool_calls delta chunks
                   if (delta.containsKey('tool_calls') && delta['tool_calls'] != null) {
+                    // Tool call detected: Discard pre-tool monologue buffer
+                    preToolBuffer = '';
+
                     final deltaCalls = delta['tool_calls'] as List;
                     for (final dc in deltaCalls) {
                       final idx = dc['index'] as int? ?? 0;
@@ -1411,6 +1427,7 @@ Available Tool Trigger Guide:
                   'type': 'function',
                   'function': {'name': toolName, 'arguments': jsonEncode(args)},
                 };
+                preToolBuffer = '';
               }
             } catch (_) {}
           } else if (turnContent.contains('get_current_time') && (turnContent.contains('1.') || turnContent.contains('Call') || turnContent.contains('Identify') || turnContent.contains('Analyze'))) {
@@ -1419,13 +1436,21 @@ Available Tool Trigger Guide:
               'type': 'function',
               'function': {'name': 'get_current_time', 'arguments': '{}'},
             };
+            preToolBuffer = '';
           } else if (turnContent.contains('web_search') && (turnContent.contains('1.') || turnContent.contains('Call') || turnContent.contains('Identify') || turnContent.contains('Analyze'))) {
             toolCallsMap[0] = {
               'id': 'call_inferred_1',
               'type': 'function',
               'function': {'name': 'web_search', 'arguments': jsonEncode({'query': prompt})},
             };
+            preToolBuffer = '';
           }
+        }
+
+        // If turn concluded without any tool calls, flush the buffered pre-tool response
+        if (toolCallsMap.isEmpty && preToolBuffer.isNotEmpty) {
+          yield StreamEvent(type: StreamEventType.token, delta: preToolBuffer);
+          preToolBuffer = '';
         }
 
         // If tools were called during this turn
