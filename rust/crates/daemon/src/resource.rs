@@ -72,7 +72,8 @@ impl ResourceMonitor {
         self.vram_pressure_threshold_mb
     }
 
-    /// Configure a synthetic mock snapshot for automated testing or non-NVIDIA fallback.
+    /// Internal test helper: Configure a synthetic mock snapshot for automated unit testing.
+    #[doc(hidden)]
     pub async fn set_mock_snapshot(&self, snapshot: Option<VramSnapshot>) {
         let mut lock = self.mock_snapshot.lock().await;
         *lock = snapshot;

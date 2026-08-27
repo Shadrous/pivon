@@ -220,7 +220,7 @@ mod tests {
         assert!(task_id.starts_with("task_"));
 
         let tasks = list_scheduled_tasks(false).expect("list_scheduled_tasks succeeds");
-        assert!(!tasks.is_empty());
+        assert!(tasks.iter().any(|t| t.id == task_id));
 
         let deleted = cancel_scheduled_task(&task_id).expect("cancel succeeds");
         assert!(deleted);

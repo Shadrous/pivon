@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../../../data/models/trust_domain_model.dart';
 import '../../overlay/widgets/trust_badge.dart';
 
+import '../../../../data/services/rust_bridge_service.dart';
+
 /// Settings subpanel for managing the Search & Trust Graph engine.
 class TrustGraphSettingsView extends StatefulWidget {
   const TrustGraphSettingsView({super.key});
@@ -11,33 +13,30 @@ class TrustGraphSettingsView extends StatefulWidget {
 }
 
 class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
+  final RustBridgeService _bridge = RustBridgeService();
   final TextEditingController _searchController = TextEditingController();
   final TextEditingController _addDomainController = TextEditingController();
   double _trustWeight = 0.35;
   String _searchFilter = '';
+  List<TrustDomainModel> _domains = [];
+  bool _isLoading = true;
 
-  // In-memory UI domain list (synced with Rust backend SQLite)
-  final List<TrustDomainModel> _domains = [
-    const TrustDomainModel(domain: 'doc.rust-lang.org', trustScore: 10.0, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'docs.rs', trustScore: 9.9, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'developer.mozilla.org', trustScore: 9.8, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'docs.flutter.dev', trustScore: 9.8, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'dart.dev', trustScore: 9.7, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'arxiv.org', trustScore: 9.6, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'en.wikipedia.org', trustScore: 9.2, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'github.com', trustScore: 9.1, totalRatings: 45, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'ietf.org', trustScore: 9.5, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'w3.org', trustScore: 9.5, totalRatings: 50, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'stackoverflow.com', trustScore: 8.8, totalRatings: 40, tier: 'Trusted', badgeColorHex: '#4A9EFF'),
-    const TrustDomainModel(domain: 'arstechnica.com', trustScore: 8.5, totalRatings: 30, tier: 'Trusted', badgeColorHex: '#4A9EFF'),
-    const TrustDomainModel(domain: 'news.ycombinator.com', trustScore: 8.5, totalRatings: 35, tier: 'Trusted', badgeColorHex: '#4A9EFF'),
-    const TrustDomainModel(domain: 'crates.io', trustScore: 9.0, totalRatings: 40, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'pub.dev', trustScore: 9.0, totalRatings: 40, tier: 'Authoritative', badgeColorHex: '#22C55E'),
-    const TrustDomainModel(domain: 'dev.to', trustScore: 7.0, totalRatings: 20, tier: 'Community', badgeColorHex: '#F59E0B'),
-    const TrustDomainModel(domain: 'reddit.com', trustScore: 6.5, totalRatings: 30, tier: 'Community', badgeColorHex: '#F59E0B'),
-    const TrustDomainModel(domain: 'medium.com', trustScore: 6.2, totalRatings: 25, tier: 'Community', badgeColorHex: '#F59E0B'),
-    const TrustDomainModel(domain: 'x.com', trustScore: 5.0, totalRatings: 15, tier: 'Unverified', badgeColorHex: '#9CA3AF'),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _loadDomains();
+  }
+
+  Future<void> _loadDomains() async {
+    setState(() => _isLoading = true);
+    final list = await _bridge.listTrustedDomains(search: _searchFilter);
+    if (mounted) {
+      setState(() {
+        _domains = list;
+        _isLoading = false;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -92,23 +91,13 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
             ),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4A9EFF)),
-              onPressed: () {
+              onPressed: () async {
                 final domain = _addDomainController.text.trim();
                 if (domain.isNotEmpty) {
-                  setState(() {
-                    _domains.insert(
-                      0,
-                      TrustDomainModel(
-                        domain: domain,
-                        trustScore: newScore,
-                        totalRatings: 10,
-                        tier: newScore >= 9.0 ? 'Authoritative' : newScore >= 7.5 ? 'Trusted' : newScore >= 5.5 ? 'Community' : 'Unverified',
-                        badgeColorHex: newScore >= 9.0 ? '#22C55E' : newScore >= 7.5 ? '#4A9EFF' : newScore >= 5.5 ? '#F59E0B' : '#9CA3AF',
-                      ),
-                    );
-                  });
+                  await _bridge.rateSourceTrust(domain, newScore);
                   _addDomainController.clear();
-                  Navigator.pop(ctx);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  _loadDomains();
                 }
               },
               child: const Text('Add Domain', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
@@ -121,8 +110,6 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
 
   @override
   Widget build(BuildContext context) {
-    final filtered = _domains.where((d) => d.domain.toLowerCase().contains(_searchFilter.toLowerCase())).toList();
-
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -175,7 +162,10 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
               Expanded(
                 child: TextField(
                   controller: _searchController,
-                  onChanged: (v) => setState(() => _searchFilter = v),
+                  onChanged: (v) {
+                    _searchFilter = v;
+                    _loadDomains();
+                  },
                   style: const TextStyle(color: Colors.white, fontSize: 12),
                   decoration: InputDecoration(
                     hintText: 'Search domain reputations...',
@@ -200,43 +190,68 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
           ),
           const SizedBox(height: 12),
 
-          // Domain List
-          ListView.separated(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: filtered.length,
-            separatorBuilder: (_, __) => const Divider(color: Color(0xFF222222), height: 1),
-            itemBuilder: (context, idx) {
-              final d = filtered[idx];
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      flex: 4,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(d.domain, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
-                          const SizedBox(height: 2),
-                          Text('${d.totalRatings} verified citations', style: const TextStyle(color: Colors.grey, fontSize: 10)),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      flex: 3,
-                      child: TrustBadge.fromModel(d),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.delete_outline, size: 16, color: Colors.grey),
-                      tooltip: 'Remove',
-                      onPressed: () => setState(() => _domains.remove(d)),
-                    ),
-                  ],
+          // Domain List / Loading / Empty
+          if (_isLoading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF4A9EFF)),
                 ),
-              );
-            },
-          ),
+              ),
+            )
+          else if (_domains.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 24),
+              child: Center(
+                child: Text(
+                  'No domain reputations found.',
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
+              ),
+            )
+          else
+            ListView.separated(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: _domains.length,
+              separatorBuilder: (_, __) => const Divider(color: Color(0xFF222222), height: 1),
+              itemBuilder: (context, idx) {
+                final d = _domains[idx];
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        flex: 4,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(d.domain, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+                            const SizedBox(height: 2),
+                            Text('${d.totalRatings} verified citations', style: const TextStyle(color: Colors.grey, fontSize: 10)),
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: TrustBadge.fromModel(d),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, size: 16, color: Colors.grey),
+                        tooltip: 'Remove',
+                        onPressed: () async {
+                          await _bridge.deleteTrustedDomain(d.domain);
+                          _loadDomains();
+                        },
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
         ],
       ),
     );

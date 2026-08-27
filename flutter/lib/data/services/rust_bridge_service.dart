@@ -7,6 +7,7 @@ import '../models/session_model.dart';
 import '../models/skill_model.dart';
 import '../models/storage_stats_model.dart';
 import '../models/stream_event.dart';
+import '../models/trust_domain_model.dart';
 
 /// Communication bridge connecting Flutter GUI to the Rust `piertanova-api` layer.
 class RustBridgeService {
@@ -78,11 +79,12 @@ class RustBridgeService {
   /// Query runtime system status telemetry.
   Future<SystemStatus> getSystemStatus() async {
     final vramMb = _isSleeping ? 0 : estimateVramUsage(_config.contextLength, 'fp16');
+    final stats = await getContextStats();
     return SystemStatus(
       isModelLoaded: !_isSleeping,
       activeStreamsCount: 0,
       vramAllocatedMb: vramMb,
-      contextTokensUsed: 1420,
+      contextTokensUsed: stats.assembledTokens,
       isSummarizing: false,
       safeLimitTokens: _config.contextLength,
       isSleeping: _isSleeping,
@@ -106,6 +108,7 @@ class RustBridgeService {
 
   /// Trigger sub-10ms Sleep mode, immediately unloading model weights and freeing GPU VRAM.
   Future<int> triggerSleep() async {
+    final sw = Stopwatch()..start();
     _isSleeping = true;
     _vramSnapshot = VramSnapshotModel(
       totalMb: _vramSnapshot.totalMb,
@@ -115,11 +118,13 @@ class RustBridgeService {
       llamaServerUsedMb: 0,
       gpuUtilizationPct: _vramSnapshot.gpuUtilizationPct,
     );
-    return 6;
+    sw.stop();
+    return sw.elapsedMilliseconds.clamp(1, 10000);
   }
 
   /// Trigger Wake mode, reloading model weights into GPU VRAM in <1s.
   Future<int> triggerWake() async {
+    final sw = Stopwatch()..start();
     _isSleeping = false;
     await _ensureServerRunning();
     _vramSnapshot = VramSnapshotModel(
@@ -130,7 +135,8 @@ class RustBridgeService {
       llamaServerUsedMb: 2680,
       gpuUtilizationPct: _vramSnapshot.gpuUtilizationPct,
     );
-    return 320;
+    sw.stop();
+    return sw.elapsedMilliseconds.clamp(1, 10000);
   }
 
   /// Check if the daemon is currently sleeping.
@@ -173,7 +179,7 @@ class RustBridgeService {
     required String description,
   }) async {
     final now = DateTime.now();
-    final taskId = 'task_${now.millisecondsSinceEpoch}';
+    final taskId = 'task_${now.microsecondsSinceEpoch}_${_scheduledTasks.length}';
     final task = ScheduledTaskModel(
       id: taskId,
       taskType: taskType,
@@ -421,54 +427,11 @@ class RustBridgeService {
     _cancelledStreamId = streamId;
   }
 
-  /// Scan available skills from catalog, ~/.agents/skills, and workspace directories.
+  /// Scan available skills strictly from ~/.agents/skills, .agents/skills, and workspace directories.
   Future<List<SkillManifest>> scanSkills() async {
     final Map<String, SkillManifest> skillMap = {};
 
-    // 1. Built-in defaults
-    final defaultSkills = [
-      const SkillManifest(
-        name: 'git-commit-helper',
-        version: '1.0.0',
-        description: 'Automated git commit messages adhering to Conventional Commits standard.',
-        author: 'Piertanova Core Team',
-        tools: ['shell_exec', 'read_file'],
-        permissions: ['git-read'],
-        scripts: ['commit_helper.sh'],
-        riskLevel: 'low',
-        verified: true,
-        isInstalled: true,
-      ),
-      const SkillManifest(
-        name: 'doc-generator',
-        version: '1.2.0',
-        description: 'Generates clean API documentation and markdown guides from Rust / Dart code.',
-        author: 'Piertanova Community',
-        tools: ['read_file', 'write_file'],
-        permissions: ['filesystem-write'],
-        scripts: [],
-        riskLevel: 'low',
-        verified: true,
-        isInstalled: true,
-      ),
-      const SkillManifest(
-        name: 'web-research-agent',
-        version: '0.9.0',
-        description: 'Deep web research and technical documentation summarization tool.',
-        author: 'Community (Unverified)',
-        tools: ['http_get', 'read_file'],
-        permissions: ['network'],
-        scripts: ['fetch.py'],
-        riskLevel: 'medium',
-        verified: false,
-        isInstalled: false,
-      ),
-    ];
-    for (final s in defaultSkills) {
-      skillMap[s.name.toLowerCase()] = s;
-    }
-
-    // 2. Discover from directories
+    // Discover from directories
     final root = _resolveProjectRoot();
     final userHome = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
     final scanDirs = <Directory>[
@@ -766,6 +729,96 @@ class RustBridgeService {
     return targetPath;
   }
 
+  final Map<String, TrustDomainModel> _trustDomains = {};
+
+  void _ensureTrustDomainsSeeded() {
+    if (_trustDomains.isNotEmpty) return;
+    const seeds = [
+      ('doc.rust-lang.org', 10.0, 50, 'Authoritative', '#22C55E'),
+      ('rust-lang.org', 9.8, 40, 'Authoritative', '#22C55E'),
+      ('developer.mozilla.org', 9.8, 50, 'Authoritative', '#22C55E'),
+      ('w3.org', 9.7, 40, 'Authoritative', '#22C55E'),
+      ('ietf.org', 9.7, 40, 'Authoritative', '#22C55E'),
+      ('rfc-editor.org', 9.8, 40, 'Authoritative', '#22C55E'),
+      ('arxiv.org', 9.6, 50, 'Authoritative', '#22C55E'),
+      ('kernel.org', 9.8, 40, 'Authoritative', '#22C55E'),
+      ('gnu.org', 9.5, 40, 'Authoritative', '#22C55E'),
+      ('apache.org', 9.5, 40, 'Authoritative', '#22C55E'),
+      ('docs.flutter.dev', 9.8, 50, 'Authoritative', '#22C55E'),
+      ('dart.dev', 9.7, 40, 'Authoritative', '#22C55E'),
+      ('en.wikipedia.org', 9.2, 50, 'Authoritative', '#22C55E'),
+      ('wikipedia.org', 9.2, 50, 'Authoritative', '#22C55E'),
+      ('github.com', 9.1, 45, 'Authoritative', '#22C55E'),
+      ('crates.io', 9.0, 40, 'Authoritative', '#22C55E'),
+      ('pub.dev', 9.0, 40, 'Authoritative', '#22C55E'),
+      ('docs.rs', 9.9, 50, 'Authoritative', '#22C55E'),
+      ('stackoverflow.com', 8.8, 40, 'Trusted', '#4A9EFF'),
+      ('stackexchange.com', 8.6, 35, 'Trusted', '#4A9EFF'),
+      ('arstechnica.com', 8.5, 30, 'Trusted', '#4A9EFF'),
+      ('news.ycombinator.com', 8.5, 35, 'Trusted', '#4A9EFF'),
+      ('phoronix.com', 8.2, 25, 'Trusted', '#4A9EFF'),
+      ('anandtech.com', 8.4, 25, 'Trusted', '#4A9EFF'),
+      ('dev.to', 7.0, 20, 'Community', '#F59E0B'),
+      ('reddit.com', 6.5, 30, 'Community', '#F59E0B'),
+      ('medium.com', 6.2, 25, 'Community', '#F59E0B'),
+      ('x.com', 5.0, 15, 'Unverified', '#9CA3AF'),
+      ('twitter.com', 5.0, 15, 'Unverified', '#9CA3AF'),
+    ];
+    for (final s in seeds) {
+      _trustDomains[s.$1] = TrustDomainModel(
+        domain: s.$1,
+        trustScore: s.$2,
+        totalRatings: s.$3,
+        tier: s.$4,
+        badgeColorHex: s.$5,
+      );
+    }
+  }
+
+  /// List all trusted domains with optional search filtering and score sorting.
+  Future<List<TrustDomainModel>> listTrustedDomains({String? search}) async {
+    _ensureTrustDomainsSeeded();
+    var list = _trustDomains.values.toList();
+    if (search != null && search.trim().isNotEmpty) {
+      final q = search.trim().toLowerCase();
+      list = list.where((d) => d.domain.toLowerCase().contains(q)).toList();
+    }
+    list.sort((a, b) => b.trustScore.compareTo(a.trustScore));
+    return list;
+  }
+
+  /// Rate or add a domain's trust score using Bayesian smoothing.
+  Future<TrustDomainModel> rateSourceTrust(String rawDomain, double score) async {
+    _ensureTrustDomainsSeeded();
+    final domain = _normalizeDomain(rawDomain);
+    final clamped = score.clamp(1.0, 10.0);
+    final existing = _trustDomains[domain];
+    
+    final newCount = (existing?.totalRatings ?? 0) + 1;
+    const priorWeight = 5.0;
+    final priorScore = existing?.trustScore ?? 5.0;
+    final bayesianScore = ((priorWeight * priorScore) + (1.0 * clamped)) / (priorWeight + 1.0);
+    final finalScore = (bayesianScore * 100).round() / 100.0;
+    
+    final tier = _trustTierFromScore(finalScore);
+    final updated = TrustDomainModel(
+      domain: domain,
+      trustScore: finalScore,
+      totalRatings: newCount,
+      tier: tier.$1,
+      badgeColorHex: tier.$2,
+    );
+    _trustDomains[domain] = updated;
+    return updated;
+  }
+
+  /// Delete a trusted domain record.
+  Future<bool> deleteTrustedDomain(String rawDomain) async {
+    _ensureTrustDomainsSeeded();
+    final domain = _normalizeDomain(rawDomain);
+    return _trustDomains.remove(domain) != null;
+  }
+
   /// Query live storage stats.
   Future<StorageStatsModel> getStorageStats() async {
     final root = _resolveProjectRoot();
@@ -785,11 +838,13 @@ class RustBridgeService {
       } catch (_) {}
     }
 
+    final domains = await listTrustedDomains();
+
     return StorageStatsModel(
       sessionCount: _sessions.length,
-      messageCount: _sessions.length * 4,
+      messageCount: _sessions.length * 2,
       summaryCount: _sessions.length,
-      trustDomainCount: 52,
+      trustDomainCount: domains.length,
       scheduledTaskCount: _scheduledTasks.length,
       chunkCount: chunkCount,
       databaseSizeBytes: dbSize > 0 ? dbSize : 65536,
@@ -816,7 +871,36 @@ class RustBridgeService {
 
   /// Reset source trust scores to curated seeds.
   Future<int> resetTrustScores() async {
-    return 52;
+    _trustDomains.clear();
+    _ensureTrustDomainsSeeded();
+    return _trustDomains.length;
+  }
+
+  String _normalizeDomain(String input) {
+    var s = input.trim().toLowerCase();
+    if (s.contains('://')) {
+      s = s.substring(s.indexOf('://') + 3);
+    }
+    final slashIdx = s.indexOf('/');
+    if (slashIdx != -1) {
+      s = s.substring(0, slashIdx);
+    }
+    final colonIdx = s.indexOf(':');
+    if (colonIdx != -1) {
+      s = s.substring(0, colonIdx);
+    }
+    if (s.startsWith('www.')) {
+      s = s.substring(4);
+    }
+    return s;
+  }
+
+  (String, String) _trustTierFromScore(double score) {
+    if (score >= 9.0) return ('Authoritative', '#22C55E');
+    if (score >= 7.5) return ('Trusted', '#4A9EFF');
+    if (score >= 5.5) return ('Community', '#F59E0B');
+    if (score >= 4.0) return ('Unverified', '#9CA3AF');
+    return ('Low Trust', '#EF4444');
   }
 
   /// Clear all sessions.
@@ -1874,45 +1958,6 @@ Guidelines and automated workflows for $name.
                 preToolBuffer = '';
               }
             } catch (_) {}
-          } else if (turnContent.contains('get_current_time') && (turnContent.contains('1.') || turnContent.contains('Call') || turnContent.contains('Identify') || turnContent.contains('Analyze'))) {
-            toolCallsMap[0] = {
-              'id': 'call_inferred_0',
-              'type': 'function',
-              'function': {'name': 'get_current_time', 'arguments': '{}'},
-            };
-            preToolBuffer = '';
-          } else if (turnContent.contains('web_search') && (turnContent.contains('1.') || turnContent.contains('Call') || turnContent.contains('Identify') || turnContent.contains('Analyze'))) {
-            toolCallsMap[0] = {
-              'id': 'call_inferred_1',
-              'type': 'function',
-              'function': {'name': 'web_search', 'arguments': jsonEncode({'query': prompt})},
-            };
-            preToolBuffer = '';
-          } else if (turnContent.contains('read_skills') ||
-                     (turnContent.contains('rust-skills') && (turnContent.contains('Call') || turnContent.contains('read') || turnContent.contains('1.'))) ||
-                     (turnContent.contains('flutter') && turnContent.contains('skill') && (turnContent.contains('Call') || turnContent.contains('read') || turnContent.contains('1.'))) ||
-                     (turnContent.contains('sqlite') && turnContent.contains('skill') && (turnContent.contains('Call') || turnContent.contains('read') || turnContent.contains('1.')))) {
-            String skillArg = '';
-            if (turnContent.contains('rust')) {
-              skillArg = 'rust-skills';
-            } else if (turnContent.contains('flutter-animations')) {
-              skillArg = 'flutter-animations';
-            } else if (turnContent.contains('flutter')) {
-              skillArg = 'flutter-apply-architecture-best-practices';
-            } else if (turnContent.contains('sqlite')) {
-              skillArg = 'sqlite-database-expert';
-            } else if (turnContent.contains('code-standards')) {
-              skillArg = 'code-standards';
-            }
-            toolCallsMap[0] = {
-              'id': 'call_inferred_2',
-              'type': 'function',
-              'function': {
-                'name': 'read_skills',
-                'arguments': jsonEncode(skillArg.isNotEmpty ? {'skill_name': skillArg} : {}),
-              },
-            };
-            preToolBuffer = '';
           }
         }
 
@@ -2086,59 +2131,12 @@ Guidelines and automated workflows for $name.
       streamSucceeded = false;
     }
 
-    // Natural fallback greeting/answer if server connection was unavailable
     if (!streamSucceeded) {
-      if (effectiveThinking) {
-        yield const StreamEvent(
-          type: StreamEventType.thoughtDelta,
-          delta: 'Formulating optimal response based on local context...\n',
-        );
-        await Future.delayed(const Duration(milliseconds: 30));
-      }
-
-      String fallbackResponse;
-      if (prompt.toLowerCase().contains('time') || prompt.toLowerCase().contains('date') || prompt.toLowerCase().contains('day')) {
-        yield const StreamEvent(
-          type: StreamEventType.toolStarted,
-          toolName: 'get_current_time',
-          arguments: {},
-        );
-        final now = DateTime.now();
-        final timeOutput = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-        yield StreamEvent(
-          type: StreamEventType.toolFinished,
-          toolName: 'get_current_time',
-          output: 'Current System Clock: $timeOutput (Local Time)',
-          success: true,
-        );
-        fallbackResponse = "The current time is $timeOutput.";
-      } else if (prompt.toLowerCase().contains('search') || prompt.toLowerCase().contains('google')) {
-        yield StreamEvent(
-          type: StreamEventType.toolStarted,
-          toolName: 'web_search',
-          arguments: {'query': prompt},
-        );
-        final searchResult = effectiveInternet
-            ? await _executeWebSearch(prompt)
-            : 'Web search is offline in user settings.';
-        yield StreamEvent(
-          type: StreamEventType.toolFinished,
-          toolName: 'web_search',
-          output: searchResult,
-          success: effectiveInternet,
-        );
-        fallbackResponse = "Here is what I found:\n$searchResult";
-      } else {
-        fallbackResponse = "Hello! I am Piertanova, your 100% local AI assistant running directly on your hardware. How can I assist you today?";
-      }
-
-      for (final word in fallbackResponse.split(' ')) {
-        yield StreamEvent(
-          type: StreamEventType.token,
-          delta: '$word ',
-        );
-        await Future.delayed(const Duration(milliseconds: 25));
-      }
+      yield const StreamEvent(
+        type: StreamEventType.error,
+        errorMessage: 'Local inference engine is unreachable. Please verify llama-server is running or check model weights in Settings.',
+      );
+      return;
     }
 
     yield StreamEvent(

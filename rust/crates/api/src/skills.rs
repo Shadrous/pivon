@@ -66,58 +66,11 @@ impl SkillCatalog {
         PathBuf::from(".agents/skills")
     }
 
-    /// Scan all discovered skill directories and parse manifests.
+    /// Scan all discovered skill directories (~/.agents/skills and workspace .agents/skills) and parse manifests.
     pub fn scan_skills() -> Vec<SkillManifest> {
         let mut manifests = Vec::new();
 
-        // 1. Built-in default skills
-        manifests.push(SkillManifest {
-            name: "git-commit-helper".to_string(),
-            version: "1.0.0".to_string(),
-            description: "Automated git commit messages adhering to Conventional Commits standard."
-                .to_string(),
-            author: Some("Piertanova Core Team".to_string()),
-            tools: vec!["shell_exec".to_string(), "read_file".to_string()],
-            permissions: vec!["git-read".to_string()],
-            scripts: vec!["commit_helper.sh".to_string()],
-            risk_level: "low".to_string(),
-            verified: true,
-            is_installed: true,
-            install_path: None,
-        });
-
-        manifests.push(SkillManifest {
-            name: "doc-generator".to_string(),
-            version: "1.2.0".to_string(),
-            description:
-                "Generates clean API documentation and markdown guides from Rust / Dart code."
-                    .to_string(),
-            author: Some("Piertanova Community".to_string()),
-            tools: vec!["read_file".to_string(), "write_file".to_string()],
-            permissions: vec!["filesystem-write".to_string()],
-            scripts: vec![],
-            risk_level: "low".to_string(),
-            verified: true,
-            is_installed: true,
-            install_path: None,
-        });
-
-        manifests.push(SkillManifest {
-            name: "web-research-agent".to_string(),
-            version: "0.9.0".to_string(),
-            description: "Deep web research and technical documentation summarization tool."
-                .to_string(),
-            author: Some("Community (Unverified)".to_string()),
-            tools: vec!["http_get".to_string(), "read_file".to_string()],
-            permissions: vec!["network".to_string()],
-            scripts: vec!["fetch.py".to_string()],
-            risk_level: "medium".to_string(),
-            verified: false,
-            is_installed: false,
-            install_path: None,
-        });
-
-        // 2. Scan global and workspace paths if they exist
+        // Scan global and workspace paths if they exist
         let scan_paths = vec![
             Self::global_skills_dir(),
             Some(Self::workspace_skills_dir()),
@@ -212,9 +165,13 @@ mod tests {
     }
 
     #[test]
-    fn test_scan_skills_returns_defaults() {
+    fn test_scan_skills_scans_directories() {
         let skills = SkillCatalog::scan_skills();
-        assert!(!skills.is_empty());
-        assert!(skills.iter().any(|s| s.name == "git-commit-helper"));
+        // Discovered skills are valid manifests with paths
+        for s in &skills {
+            assert!(!s.name.is_empty());
+            assert!(s.is_installed);
+            assert!(s.install_path.is_some());
+        }
     }
 }

@@ -72,7 +72,8 @@ impl LlamaServerProcess {
         })
     }
 
-    /// Construct a mock instance for testing without launching an executable.
+    /// Internal test helper to construct a mock instance for unit and cross-crate testing without launching an executable.
+    #[doc(hidden)]
     pub fn mock(pid: Option<u32>) -> Self {
         Self {
             child: None,

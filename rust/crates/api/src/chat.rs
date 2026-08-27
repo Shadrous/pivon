@@ -304,19 +304,14 @@ where
             }
         }
     } else {
-        // High-fidelity fallback / simulated streaming token response for UI testing
-        let simulated = format!("Piertanova response to: {}", message);
-        for chunk in simulated.split_whitespace() {
-            if cancel_token.is_cancelled() {
-                on_event(StreamEvent::Cancelled);
-                return Ok("Inference cancelled.".to_string());
-            }
-            on_event(StreamEvent::Token {
-                delta: format!("{} ", chunk),
-            });
-            tokio::time::sleep(tokio::time::Duration::from_millis(30)).await;
-        }
-        simulated
+        let err_msg = format!(
+            "Local inference engine unreachable at {}:{}. Ensure llama-server is running.",
+            config.server_host, config.server_port
+        );
+        on_event(StreamEvent::Error {
+            message: err_msg.clone(),
+        });
+        bail!(err_msg);
     };
 
     // 6. Record assistant response in ContextManager
@@ -382,17 +377,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_send_message_stream_simulated() {
-        let mut tokens = Vec::new();
+    async fn test_send_message_stream_deterministic() {
+        let mut events = Vec::new();
         let res = send_message_stream("Hello test".to_string(), None, |evt| {
-            if let StreamEvent::Token { delta } = evt {
-                tokens.push(delta);
-            }
+            events.push(evt);
         })
-        .await
-        .unwrap();
+        .await;
 
-        assert!(!tokens.is_empty());
-        assert!(!res.is_empty());
+        match res {
+            Ok(content) => {
+                assert!(!content.is_empty());
+                assert!(events.iter().any(|e| matches!(e, StreamEvent::Completed { .. })));
+            }
+            Err(err) => {
+                assert!(events.iter().any(|e| matches!(e, StreamEvent::Error { .. })));
+                assert!(err.to_string().contains("unreachable") || err.to_string().contains("error"));
+            }
+        }
     }
 }

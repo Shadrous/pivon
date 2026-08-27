@@ -171,6 +171,7 @@ impl McpTransport for StdioProcessTransport {
 }
 
 /// In-memory Mock Transport for fast, isolated, and deterministic unit testing.
+#[doc(hidden)]
 pub struct MockMcpTransport {
     responses: Arc<Mutex<HashMap<String, Result<Value, String>>>>,
     received_notifications: Arc<Mutex<Vec<String>>>,

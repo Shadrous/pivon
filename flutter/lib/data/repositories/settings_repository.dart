@@ -1,5 +1,6 @@
 import '../models/config_model.dart';
 import '../models/hardware_model.dart';
+import '../models/trust_domain_model.dart';
 import '../services/rust_bridge_service.dart';
 
 /// Repository managing application settings, hardware profiling, safe bounds, and daemon controls.
@@ -55,4 +56,15 @@ class SettingsRepository {
 
   int estimateVramUsage(int contextLength, String kvQuant) =>
       _bridge.estimateVramUsage(contextLength, kvQuant);
+
+  Future<List<TrustDomainModel>> listTrustedDomains({String? search}) =>
+      _bridge.listTrustedDomains(search: search);
+
+  Future<TrustDomainModel> rateSourceTrust(String domain, double score) =>
+      _bridge.rateSourceTrust(domain, score);
+
+  Future<bool> deleteTrustedDomain(String domain) =>
+      _bridge.deleteTrustedDomain(domain);
+
+  Future<int> resetTrustScores() => _bridge.resetTrustScores();
 }

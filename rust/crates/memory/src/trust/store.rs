@@ -81,8 +81,10 @@ impl TrustStore {
 
         // Initialize schema
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "PRAGMA foreign_keys = ON;
+             PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
              CREATE TABLE IF NOT EXISTS source_trust (
                  domain TEXT PRIMARY KEY,
                  trust_score REAL NOT NULL,
