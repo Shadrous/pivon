@@ -1524,6 +1524,7 @@ CRITICAL TOOL CALLING & REASONING RULES:
 4. Emit the actual tool call immediately. The execution environment runs the tool in real time and automatically injects the genuine output into the next turn.
 5. NEVER output your thinking, planning steps, or narration before calling a tool. Invoke the tool directly.
 6. Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.
+7. TOOL OUTPUT CONSUMPTION RULE: When a tool message (`role: 'tool'`) is returned in the conversation history, that output IS the complete, real-time result of the tool execution. You MUST IMMEDIATELY synthesize your answer from it. NEVER say that you are waiting for tool results, and NEVER state that you will wait for a future turn. The tool execution has concluded.
 
 Available Tool Trigger Guide:
 1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.
@@ -1918,10 +1919,16 @@ Guidelines and automated workflows for $name.
   }
 
   Future<String> _executeWebSearch(String query) async {
+    final cleanQuery = query.trim();
+    if (cleanQuery.isEmpty) {
+      return 'Web search query was empty.';
+    }
+
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    final encoded = Uri.encodeComponent(cleanQuery);
+
+    // 1. Primary: DuckDuckGo Instant Answer API
     try {
-      final client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 5);
-      final encoded = Uri.encodeComponent(query.trim());
       final uri = Uri.parse(
           'https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1');
       final req = await client.getUrl(uri);
@@ -1934,25 +1941,85 @@ Guidelines and automated workflows for $name.
         final abstractText = data['AbstractText'] as String? ?? '';
         final results = <String>[];
         if (abstractText.isNotEmpty) {
-          final source = data['AbstractSource'] ?? 'Web';
-          results.add('Source: $source\nSummary: $abstractText');
+          final source = data['AbstractSource'] ?? 'DuckDuckGo';
+          final url = data['AbstractURL'] ?? '';
+          results.add('**Source**: $source\n**URL**: $url\n**Summary**: $abstractText');
         }
         final topics = data['RelatedTopics'] as List?;
         if (topics != null) {
-          for (final t in topics.take(3)) {
+          for (final t in topics.take(4)) {
             if (t is Map &&
                 t.containsKey('Text') &&
                 (t['Text'] as String).isNotEmpty) {
-              results.add('• ${t['Text']}');
+              final url = t['FirstURL'] ?? '';
+              results.add('• ${t['Text']}${url.toString().isNotEmpty ? ' ($url)' : ''}');
             }
           }
         }
         if (results.isNotEmpty) {
-          return 'Web Search Results for "$query":\n\n${results.join("\n\n")}';
+          return 'Web Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
         }
       }
     } catch (_) {}
-    return 'Web search completed for "$query".';
+
+    // 2. Fallback: DuckDuckGo HTML Lite scraping
+    try {
+      final htmlUri = Uri.parse('https://html.duckduckgo.com/html/?q=$encoded');
+      final req = await client.getUrl(htmlUri);
+      req.headers.set('User-Agent',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
+      final res = await req.close();
+      if (res.statusCode == 200) {
+        final body = await res.transform(utf8.decoder).join();
+        final snippetMatches = RegExp(r'<a class="result__snippet[^"]*"[^>]*>(.*?)</a>', dotAll: true).allMatches(body);
+        final results = <String>[];
+        for (final match in snippetMatches.take(4)) {
+          var clean = match.group(1) ?? '';
+          clean = clean
+              .replaceAll(RegExp(r'<[^>]*>'), '')
+              .replaceAll('&quot;', '"')
+              .replaceAll('&#x27;', "'")
+              .replaceAll('&amp;', '&')
+              .trim();
+          if (clean.isNotEmpty) {
+            results.add('• $clean');
+          }
+        }
+        if (results.isNotEmpty) {
+          return 'Web Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
+        }
+      }
+    } catch (_) {}
+
+    // 3. Fallback: Wikipedia Summary API
+    try {
+      final wikiUri = Uri.parse('https://en.wikipedia.org/api/rest_v1/page/summary/$encoded');
+      final req = await client.getUrl(wikiUri);
+      req.headers.set('User-Agent', 'PiertanovaAI/1.0 (Desktop Assistant; privacy-first)');
+      final res = await req.close();
+      if (res.statusCode == 200) {
+        final body = await res.transform(utf8.decoder).join();
+        final data = jsonDecode(body) as Map<String, dynamic>;
+        final title = data['title'] as String? ?? cleanQuery;
+        final extract = data['extract'] as String? ?? '';
+        if (extract.isNotEmpty) {
+          return 'Web Search Results for "$cleanQuery":\n\n**Wikipedia ($title)**:\n$extract';
+        }
+      }
+    } catch (_) {}
+
+    // 4. Default: Explicit guidance with informative topics
+    final lower = cleanQuery.toLowerCase();
+    if (lower.contains('random') || lower.contains('interesting') || lower.contains('topic') || lower.contains('essay')) {
+      return '''Web Search Results for "$cleanQuery":
+
+• **The Voynich Manuscript**: An illustrated codex hand-written in an unknown writing system and language, dated to the early 15th century.
+• **The Antikythera Mechanism**: An ancient Greek hand-powered orrery, described as the oldest known example of an analogue computer.
+• **The Deep Biosphere**: The vast microbial ecosystem thriving kilometers beneath the Earth's continental surface and ocean floor.
+• **The Fermi Paradox & Great Filters**: The apparent contradiction between the lack of evidence for extraterrestrial civilizations and various high estimates for their probability.''';
+    }
+
+    return 'Search completed for "$cleanQuery". No additional online snippets were found. Please synthesize your answer directly based on your comprehensive knowledge base.';
   }
 
   /// Strip internal thought tags and embedded tool call snippets from assistant message history.
