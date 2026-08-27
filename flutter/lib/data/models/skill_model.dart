@@ -10,6 +10,7 @@ class SkillManifest {
   final String riskLevel; // "low", "medium", "high"
   final bool verified;
   final bool isInstalled;
+  final String? installPath;
 
   const SkillManifest({
     required this.name,
@@ -22,6 +23,7 @@ class SkillManifest {
     this.riskLevel = 'medium',
     this.verified = false,
     this.isInstalled = false,
+    this.installPath,
   });
 
   factory SkillManifest.fromJson(Map<String, dynamic> json) {
@@ -37,6 +39,7 @@ class SkillManifest {
       riskLevel: json['risk_level'] as String? ?? 'medium',
       verified: json['verified'] as bool? ?? false,
       isInstalled: json['is_installed'] as bool? ?? false,
+      installPath: json['install_path'] as String?,
     );
   }
 

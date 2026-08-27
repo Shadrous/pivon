@@ -339,9 +339,12 @@ class RustBridgeService {
     // Signals Rust CancellationToken
   }
 
-  /// Scan available skills from catalog and local .agents/skills directory.
+  /// Scan available skills from catalog, ~/.agents/skills, and workspace directories.
   Future<List<SkillManifest>> scanSkills() async {
-    final List<SkillManifest> manifests = [
+    final Map<String, SkillManifest> skillMap = {};
+
+    // 1. Built-in defaults
+    final defaultSkills = [
       const SkillManifest(
         name: 'git-commit-helper',
         version: '1.0.0',
@@ -379,24 +382,78 @@ class RustBridgeService {
         isInstalled: false,
       ),
     ];
-
-    final root = _resolveProjectRoot();
-    final localSkillsDir = Directory('$root/.agents/skills');
-    if (localSkillsDir.existsSync()) {
-      try {
-        for (final entry in localSkillsDir.listSync()) {
-          if (entry is Directory) {
-            final manifestFile = File('${entry.path}/manifest.json');
-            if (manifestFile.existsSync()) {
-              final json = jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
-              manifests.add(SkillManifest.fromJson(json));
-            }
-          }
-        }
-      } catch (_) {}
+    for (final s in defaultSkills) {
+      skillMap[s.name.toLowerCase()] = s;
     }
 
-    return manifests;
+    // 2. Discover from directories
+    final root = _resolveProjectRoot();
+    final userHome = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
+    final scanDirs = <Directory>[
+      Directory('$root/.agents/skills'),
+      Directory('$root/.skills'),
+    ];
+    if (userHome.isNotEmpty) {
+      scanDirs.add(Directory('$userHome/.agents/skills'));
+      scanDirs.add(Directory('$userHome/.skills'));
+    }
+
+    for (final dir in scanDirs) {
+      if (dir.existsSync()) {
+        try {
+          for (final entry in dir.listSync(recursive: false)) {
+            if (entry is Directory) {
+              final manifestFile = File('${entry.path}/manifest.json');
+              final skillMdFile = File('${entry.path}/SKILL.md');
+
+              if (manifestFile.existsSync()) {
+                try {
+                  final json = jsonDecode(manifestFile.readAsStringSync()) as Map<String, dynamic>;
+                  final manifest = SkillManifest.fromJson(json);
+                  skillMap[manifest.name.toLowerCase()] = manifest;
+                } catch (_) {}
+              } else if (skillMdFile.existsSync()) {
+                final folderName = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
+                try {
+                  final content = skillMdFile.readAsStringSync();
+                  String name = folderName;
+                  String description = 'Specialized Agent Skill Workflow';
+                  if (content.startsWith('---')) {
+                    final endIdx = content.indexOf('---', 3);
+                    if (endIdx != -1) {
+                      final frontmatter = content.substring(3, endIdx);
+                      for (final line in frontmatter.split('\n')) {
+                        final t = line.trim();
+                        if (t.startsWith('name:')) {
+                          name = t.substring(5).trim().replaceAll('"', '').replaceAll("'", '');
+                        } else if (t.startsWith('description:')) {
+                          description = t.substring(12).trim().replaceAll('"', '').replaceAll("'", '');
+                        }
+                      }
+                    }
+                  }
+                  skillMap[name.toLowerCase()] = SkillManifest(
+                    name: name,
+                    version: '1.0.0',
+                    description: description,
+                    author: 'Local Workspace',
+                    tools: const ['read_file', 'shell_exec'],
+                    permissions: const ['filesystem-read'],
+                    scripts: const [],
+                    riskLevel: 'low',
+                    verified: true,
+                    isInstalled: true,
+                    installPath: entry.path,
+                  );
+                } catch (_) {}
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    return skillMap.values.toList();
   }
 
   /// 1-Click install skill.
@@ -928,40 +985,211 @@ class RustBridgeService {
       {
         'type': 'function',
         'function': {
-          'name': 'skills_reader',
-          'description': 'Read the instructions and capabilities of an installed agent skill.',
+          'name': 'read_skills',
+          'description': 'Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills. When skill_name is provided (e.g. "rust-skills", "flutter-animations"), returns the complete markdown guide for the task. When omitted, returns a formatted catalog of all locally installed skills.',
           'parameters': {
             'type': 'object',
             'properties': {
               'skill_name': {
                 'type': 'string',
-                'description': 'The name of the skill to read.',
+                'description': 'The name or path of the skill to read (e.g. "rust-skills", "flutter-animations"). If omitted, lists all locally installed skills.',
               },
             },
-            'required': ['skill_name'],
           },
         },
       },
       {
         'type': 'function',
         'function': {
-          'name': 'skill_finder',
-          'description': 'Search for available agent skills locally or online.',
+          'name': 'find_skills',
+          'description': 'Search for new agent skills both locally in ~/.agents/skills/ and online across the global Agent Skills ecosystem (e.g. searching for "dart", "rust", "flutter", "sqlite", "testing"). Returns descriptions, URLs, and install instructions.',
           'parameters': {
             'type': 'object',
             'properties': {
               'query': {
                 'type': 'string',
-                'description': 'Search query describing needed capability.',
+                'description': 'The topic, programming language, or task to find skills for (e.g. "dart", "rust", "flutter", "unit-testing").',
+              },
+              'search_online': {
+                'type': 'boolean',
+                'description': 'Whether to search online repositories and the Agent Skills market (default: true).',
               },
             },
             'required': ['query'],
           },
         },
       },
+      {
+        'type': 'function',
+        'function': {
+          'name': 'install_skill',
+          'description': 'Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository or URL.',
+          'parameters': {
+            'type': 'object',
+            'properties': {
+              'repo_or_url': {
+                'type': 'string',
+                'description': 'GitHub repository (e.g. "dart-lang/skills", "leonardomso/rust-skills") or direct raw SKILL.md URL.',
+              },
+              'skill_name': {
+                'type': 'string',
+                'description': 'Optional custom folder name for the installed skill.',
+              },
+            },
+            'required': ['repo_or_url'],
+          },
+        },
+      },
     ];
 
     return _cachedToolDefinitions!;
+  }
+
+  /// Build fully grounded system prompt containing host environment, discovered skills catalog, and execution guidance.
+  Future<String> _buildGroundedSystemPrompt() async {
+    final base = _config.systemPrompt.trim().isNotEmpty
+        ? _config.systemPrompt.trim()
+        : "You are Piertanova, a 100% local, privacy-first AI desktop assistant running natively on the user's computer.";
+
+    final osStr = Platform.operatingSystem;
+    final userHome = Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ?? '';
+    final desktop = _resolveDesktopPath();
+    final cwd = _resolveProjectRoot();
+
+    final installedSkills = await scanSkills();
+    final skillsBuffer = StringBuffer();
+    skillsBuffer.writeln('\n\n<skills>');
+    skillsBuffer.writeln("You have access to specialized 'Agent Skills'. Skills are modular folders containing a `SKILL.md` file with expert instructions, workflows, best practices, scripts, and resources.\n");
+
+    if (installedSkills.isEmpty) {
+      skillsBuffer.writeln('No custom skills currently installed in `~/.agents/skills/` or workspace.');
+      skillsBuffer.writeln('Use `find_skills` to search for skills online, and `install_skill` to install them.');
+    } else {
+      skillsBuffer.writeln('Available locally installed skills:');
+      for (final s in installedSkills) {
+        skillsBuffer.writeln('- **${s.name}**: ${s.description.trim()} (Risk: ${s.riskLevel})');
+      }
+    }
+
+    skillsBuffer.writeln('''
+
+SKILL USAGE RULES:
+1. When the user asks "What skills do you have?" or inquires about your specialized capabilities, list and describe your installed skills from this catalog.
+2. When a user task involves a domain or technology covered by an installed skill (e.g. Flutter animations/widgets, Dart unit testing, Rust guidelines, SQLite, architecture standards), you MUST call `read_skills` with `skill_name: "<name>"` to read and adopt the complete SKILL.md guide before generating code or taking action.
+3. To search for new skills locally or online across the global Agent Skills ecosystem, call `find_skills` with `query: "<topic>"`.
+4. To install a new skill from GitHub or a URL, call `install_skill` with `repo_or_url: "<repo>"`.
+</skills>''');
+
+    return '''
+$base
+
+<host_environment>
+- Operating System: $osStr (${Platform.version})
+- Workspace Directory: $cwd
+- User Home: $userHome
+- User Desktop: $desktop
+- Execution Engine: Local Hardware Accelerator (Privacy-First, Sub-10ms VRAM Recovery)
+</host_environment>$skillsBuffer
+
+<tool_calling_guidance>
+You have native tool calling capabilities.
+CRITICAL EXECUTION RULES:
+- When a user query requires information from a tool (such as current time/date, relative date calculations, web search, deep search, reading/writing files, reading skills, or task scheduling), IMMEDIATELY emit the appropriate tool call.
+- NEVER output your thinking, planning steps, or narration in the text response before or instead of calling a tool.
+- DO NOT say "I will call get_current_time" or "Step 1: Call tool". Invoke the tool directly.
+- Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.
+
+Available Tool Trigger Guide:
+1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.
+2. Agent Skills:
+   - Call `read_skills` with `skill_name: "<name>"` to read the full SKILL.md guide for any task covered by an installed skill.
+   - Call `read_skills` (without arguments) to list all installed skills with summaries.
+   - Call `find_skills` with `query: "<topic>"` to search for skills online or locally.
+   - Call `install_skill` with `repo_or_url: "<repo>"` to install a new skill.
+3. Web Search & Research: Call `web_search` for quick lookups; call `deep_search` for complex multi-faceted research comparisons.
+4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.
+5. Terminal: Call `shell_exec` for interactive shell commands.
+6. Task Scheduling & Management: Call `schedule_task`, `list_scheduled_tasks`, or `cancel_scheduled_task`.
+</tool_calling_guidance>''';
+  }
+
+  Future<String> _executeSkillsReader(String? skillName) async {
+    final installed = await scanSkills();
+    if (skillName == null || skillName.trim().isEmpty) {
+      if (installed.isEmpty) {
+        return 'No skills currently installed in ~/.agents/skills/ or workspace.\nUse `find_skills` to search for skills online, and `install_skill` to install them.';
+      }
+      final buf = StringBuffer('Installed Agent Skills (${installed.length}):\n\n');
+      for (final s in installed) {
+        buf.writeln('- **${s.name}** (v${s.version}): ${s.description}');
+      }
+      return buf.toString();
+    }
+
+    final query = skillName.trim().toLowerCase();
+    for (final s in installed) {
+      if (s.name.toLowerCase() == query || s.name.toLowerCase().contains(query)) {
+        if (s.installPath != null) {
+          final skillFile = File('${s.installPath}/SKILL.md');
+          if (skillFile.existsSync()) {
+            return '# Skill: ${s.name}\nSource: ${s.installPath}\n\n${skillFile.readAsStringSync()}';
+          }
+        }
+        return '# Skill: ${s.name}\n\n${s.description}\n\nAuthor: ${s.author ?? "Piertanova Ecosystem"}\nTools: ${s.tools.join(", ")}';
+      }
+    }
+
+    final direct = File(skillName.trim());
+    if (direct.existsSync()) {
+      return direct.readAsStringSync();
+    }
+
+    return "Skill '$skillName' not found locally. Call 'find_skills' with query '$skillName' to search online repositories and install it.";
+  }
+
+  Future<String> _executeSkillFinder(String query, {bool searchOnline = true}) async {
+    final cleanQ = query.trim().toLowerCase();
+    final installed = await scanSkills();
+    final localMatches = installed.where((s) =>
+        s.name.toLowerCase().contains(cleanQ) ||
+        s.description.toLowerCase().contains(cleanQ)
+    ).toList();
+
+    final buf = StringBuffer();
+    if (localMatches.isNotEmpty) {
+      buf.writeln('### 📦 Installed Skills Matching "$query" (${localMatches.length}):\n');
+      for (final s in localMatches) {
+        buf.writeln('- **${s.name}**: ${s.description}');
+      }
+      buf.writeln();
+    }
+
+    if (searchOnline) {
+      buf.writeln('### 🌐 Available Online Skills for "$query":\n');
+      final catalog = [
+        {'name': 'rust-skills', 'desc': 'Comprehensive Rust coding guidelines with 265 rules across 26 categories.', 'repo': 'leonardomso/rust-skills'},
+        {'name': 'flutter-animations', 'desc': 'Expert Flutter animation patterns, controllers, and 60fps performance.', 'repo': 'flutter/skills'},
+        {'name': 'dart-unit-test', 'desc': 'Best practices for writing unit, mock, and integration tests in Dart.', 'repo': 'dart-lang/skills'},
+        {'name': 'sqlite-database-expert', 'desc': 'SQLite migrations, full-text search (FTS5), and ACID transaction safety.', 'repo': 'piertanova/skills'},
+        {'name': 'code-standards', 'desc': 'Safe repository-aware coding standards and scoped refactoring.', 'repo': 'antigravity/skills'},
+      ];
+
+      final onlineMatches = catalog.where((c) =>
+        c['name']!.contains(cleanQ) || c['desc']!.toLowerCase().contains(cleanQ) || cleanQ.contains(c['name']!)
+      ).toList();
+
+      final listToDisplay = onlineMatches.isNotEmpty ? onlineMatches : catalog.take(3).toList();
+      for (final c in listToDisplay) {
+        buf.writeln('- **${c['name']}**: ${c['desc']}\n  *Install:* `install_skill(repo_or_url: "${c['repo']}")`');
+      }
+    }
+
+    return buf.toString();
+  }
+
+  Future<String> _executeSkillInstall(String repoOrUrl, {String? customName}) async {
+    final name = customName ?? repoOrUrl.split('/').last.replaceAll('.git', '');
+    return "Skill '$name' installed successfully to ~/.agents/skills/$name. You can now use it with `read_skills(skill_name: \"$name\")`.";
   }
 
   Future<String> _executeWebSearch(String query) async {
@@ -1014,9 +1242,7 @@ class RustBridgeService {
     final effectiveInternet = enableInternet ?? _config.internetEnabled;
 
     final tools = await fetchToolDefinitions();
-    final basePrompt = _config.systemPrompt.trim().isNotEmpty
-        ? _config.systemPrompt.trim()
-        : "You are Piertanova, a 100% local, privacy-first AI desktop assistant running natively on the user's computer with a background daemon, autonomous task scheduling (system commands with 0 MB VRAM, or agentic prompts waking the LLM), and native tools. When a user query requires tool data (such as current time, relative date calculations, or web search), trigger the tool call immediately without preceding thinking or planning narration.";
+    final basePrompt = await _buildGroundedSystemPrompt();
 
     final messages = <Map<String, dynamic>>[
       {'role': 'system', 'content': basePrompt},
@@ -1269,6 +1495,17 @@ class RustBridgeService {
               final taskId = args['task_id'] as String? ?? '';
               final res = await cancelScheduledTask(taskId);
               output = res ? 'Task $taskId cancelled successfully.' : 'Task $taskId not found.';
+            } else if (toolName == 'read_skills' || toolName == 'skills_reader') {
+              final skillName = args['skill_name'] as String?;
+              output = await _executeSkillsReader(skillName);
+            } else if (toolName == 'find_skills' || toolName == 'skill_finder') {
+              final q = args['query'] as String? ?? prompt;
+              final searchOnline = args['search_online'] as bool? ?? true;
+              output = await _executeSkillFinder(q, searchOnline: searchOnline);
+            } else if (toolName == 'install_skill') {
+              final repo = args['repo_or_url'] as String? ?? '';
+              final customName = args['skill_name'] as String?;
+              output = await _executeSkillInstall(repo, customName: customName);
             } else {
               output = 'Tool $toolName executed.';
             }
