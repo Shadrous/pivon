@@ -1075,7 +1075,11 @@ class RustBridgeService {
 
 SKILL USAGE RULES:
 1. When the user asks "What skills do you have?" or inquires about your specialized capabilities, list and describe your installed skills from this catalog.
-2. When a user task involves a domain or technology covered by an installed skill (e.g. Flutter animations/widgets, Dart unit testing, Rust guidelines, SQLite, architecture standards), you MUST call `read_skills` with `skill_name: "<name>"` to read and adopt the complete SKILL.md guide before generating code or taking action.
+2. MANDATORY PROGRAMMING LANGUAGE & CODING SKILL CHECK:
+   - Before reading, creating, modifying, refactoring, or touching code in ANY programming language or framework (e.g. Rust, Dart, Flutter, SQLite, Python, C/C++, Slint, Android):
+     * Check the installed `<skills>` catalog above for any skill dedicated to that language, framework, or coding standard (e.g. `rust-skills` for Rust, `dart-*` or `flutter-*` for Dart/Flutter, `sqlite-database-expert` for SQLite, `code-standards` for general code changes).
+     * You MUST IMMEDIATELY invoke `read_skills` with `skill_name: "<name>"` (e.g. `read_skills(skill_name: "rust-skills")` or `read_skills(skill_name: "flutter-animations")`) to load the expert guidelines, architecture conventions, and error patterns BEFORE writing or suggesting code changes.
+     * NEVER write, modify, or propose code without first reading the corresponding installed language/framework skill.
 3. To search for new skills locally or online across the global Agent Skills ecosystem, call `find_skills` with `query: "<topic>"`.
 4. To install a new skill from GitHub or a URL, call `install_skill` with `repo_or_url: "<repo>"`.
 </skills>''');
@@ -1093,11 +1097,13 @@ $base
 
 <tool_calling_guidance>
 You have native tool calling capabilities.
-CRITICAL EXECUTION RULES:
-- When a user query requires information from a tool (such as current time/date, relative date calculations, web search, deep search, reading/writing files, reading skills, or task scheduling), IMMEDIATELY emit the appropriate tool call.
-- NEVER output your thinking, planning steps, or narration in the text response before or instead of calling a tool.
-- DO NOT say "I will call get_current_time" or "Step 1: Call tool". Invoke the tool directly.
-- Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.
+CRITICAL TOOL CALLING & REASONING RULES:
+1. When a task requires external data (such as web search, current clock/date, local files, reading skills, or scheduling), STOP YOUR REASONING IMMEDIATELY and emit the tool call function.
+2. NEVER pretend, simulate, or assume that you called a tool inside your thoughts.
+3. NEVER fabricate, assume, or hallucinate hypothetical tool outputs (e.g. DO NOT say "Assuming the search returned X, I will proceed").
+4. Emit the actual tool call. The execution environment will run the tool and return the real output in the next turn for you to continue.
+5. NEVER output your thinking, planning steps, or narration in the text response before or instead of calling a tool. DO NOT say "I will call web_search" or "Step 1: Call tool". Invoke the tool directly.
+6. Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.
 
 Available Tool Trigger Guide:
 1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.
@@ -1127,8 +1133,24 @@ Available Tool Trigger Guide:
     }
 
     final query = skillName.trim().toLowerCase();
+    
+    // 1. Exact match
     for (final s in installed) {
-      if (s.name.toLowerCase() == query || s.name.toLowerCase().contains(query)) {
+      if (s.name.toLowerCase() == query) {
+        if (s.installPath != null) {
+          final skillFile = File('${s.installPath}/SKILL.md');
+          if (skillFile.existsSync()) {
+            return '# Skill: ${s.name}\nSource: ${s.installPath}\n\n${skillFile.readAsStringSync()}';
+          }
+        }
+        return '# Skill: ${s.name}\n\n${s.description}\n\nAuthor: ${s.author ?? "Piertanova Ecosystem"}\nTools: ${s.tools.join(", ")}';
+      }
+    }
+
+    // 2. Prefix or substring match (e.g. "rust" -> "rust-skills", "sqlite" -> "sqlite-database-expert")
+    for (final s in installed) {
+      final sLower = s.name.toLowerCase();
+      if (sLower.startsWith(query) || sLower.contains(query) || query.contains(sLower)) {
         if (s.installPath != null) {
           final skillFile = File('${s.installPath}/SKILL.md');
           if (skillFile.existsSync()) {
@@ -1261,6 +1283,13 @@ Available Tool Trigger Guide:
 
     // Add current user prompt
     messages.add({'role': 'user', 'content': prompt});
+
+    if (effectiveThinking) {
+      yield const StreamEvent(
+        type: StreamEventType.thoughtDelta,
+        delta: 'Processing query and evaluating relevant tools...\n',
+      );
+    }
 
     bool streamSucceeded = false;
     try {
@@ -1442,6 +1471,31 @@ Available Tool Trigger Guide:
               'id': 'call_inferred_1',
               'type': 'function',
               'function': {'name': 'web_search', 'arguments': jsonEncode({'query': prompt})},
+            };
+            preToolBuffer = '';
+          } else if (turnContent.contains('read_skills') ||
+                     (turnContent.contains('rust-skills') && (turnContent.contains('Call') || turnContent.contains('read') || turnContent.contains('1.'))) ||
+                     (turnContent.contains('flutter') && turnContent.contains('skill') && (turnContent.contains('Call') || turnContent.contains('read') || turnContent.contains('1.'))) ||
+                     (turnContent.contains('sqlite') && turnContent.contains('skill') && (turnContent.contains('Call') || turnContent.contains('read') || turnContent.contains('1.')))) {
+            String skillArg = '';
+            if (turnContent.contains('rust')) {
+              skillArg = 'rust-skills';
+            } else if (turnContent.contains('flutter-animations')) {
+              skillArg = 'flutter-animations';
+            } else if (turnContent.contains('flutter')) {
+              skillArg = 'flutter-apply-architecture-best-practices';
+            } else if (turnContent.contains('sqlite')) {
+              skillArg = 'sqlite-database-expert';
+            } else if (turnContent.contains('code-standards')) {
+              skillArg = 'code-standards';
+            }
+            toolCallsMap[0] = {
+              'id': 'call_inferred_2',
+              'type': 'function',
+              'function': {
+                'name': 'read_skills',
+                'arguments': jsonEncode(skillArg.isNotEmpty ? {'skill_name': skillArg} : {}),
+              },
             };
             preToolBuffer = '';
           }

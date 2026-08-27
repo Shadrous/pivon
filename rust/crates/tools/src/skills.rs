@@ -380,16 +380,25 @@ impl Tool for SkillsReaderTool {
                 return Ok(content);
             }
 
-            // 2. Lookup in discovered skills
+            // 2. Lookup in discovered skills (exact, parent dirname, prefix, or substring)
             let skills = discover_skills(self.search_dirs.as_deref());
-            let target = skills.into_iter().find(|s| {
-                s.name.eq_ignore_ascii_case(skill_name)
-                    || s.path
-                        .parent()
-                        .and_then(|p| p.file_name())
-                        .map(|n| n.to_string_lossy().eq_ignore_ascii_case(skill_name))
-                        .unwrap_or(false)
-            });
+            let target = skills
+                .iter()
+                .find(|s| {
+                    s.name.eq_ignore_ascii_case(skill_name)
+                        || s.path
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().eq_ignore_ascii_case(skill_name))
+                            .unwrap_or(false)
+                })
+                .or_else(|| {
+                    let q_lower = skill_name.trim().to_lowercase();
+                    skills.iter().find(|s| {
+                        let s_lower = s.name.to_lowercase();
+                        s_lower.starts_with(&q_lower) || s_lower.contains(&q_lower)
+                    })
+                });
 
             if let Some(skill) = target {
                 let content = fs::read_to_string(&skill.path)?;
@@ -586,6 +595,38 @@ Use package:test
         assert!(search_res.contains("dart-test-skill"));
         assert!(search_res.contains("Online Skills Market"));
         assert!(search_res.contains("dart-lang/skills"));
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[tokio::test]
+    async fn test_skills_reader_fuzzy_language_match() {
+        let temp_dir = std::env::temp_dir().join("piertanova_test_skills_fuzzy");
+        let skill_dir = temp_dir.join("rust-skills");
+        let _ = fs::create_dir_all(&skill_dir);
+
+        let skill_content = r#"---
+name: rust-skills
+description: Comprehensive Rust coding guidelines with 265 rules
+---
+
+# Rust Guidelines
+Follow safe ownership.
+"#;
+        fs::write(skill_dir.join("SKILL.md"), skill_content).unwrap();
+
+        let reader = SkillsReaderTool {
+            search_dirs: Some(vec![temp_dir.clone()]),
+        };
+
+        // Reading with language name "rust" should resolve "rust-skills"
+        let res = reader
+            .execute(json!({ "skill_name": "rust" }))
+            .await
+            .expect("reader should resolve 'rust' to 'rust-skills'");
+
+        assert!(res.contains("rust-skills"));
+        assert!(res.contains("Comprehensive Rust coding guidelines"));
 
         let _ = fs::remove_dir_all(temp_dir);
     }

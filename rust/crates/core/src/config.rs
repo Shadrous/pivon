@@ -287,7 +287,11 @@ impl PiertanovaConfig {
         skills_block.push_str(
             "\nSKILL USAGE RULES:\n\
             1. When the user asks 'What skills do you have?' or inquires about your specialized capabilities, reference the installed skills listed above.\n\
-            2. When a user task involves a domain or technology covered by an installed skill (e.g. Flutter animations/widgets, Dart unit testing, Rust guidelines, SQLite, architecture standards), you MUST call `read_skills` with `skill_name: \"<name>\"` to read and adopt the complete SKILL.md guide before generating code or taking action.\n\
+            2. MANDATORY PROGRAMMING LANGUAGE & CODING SKILL CHECK:\n\
+               - Before reading, creating, modifying, refactoring, or touching code in ANY programming language or framework (e.g. Rust, Dart, Flutter, SQLite, Python, C/C++, Slint, Android):\n\
+                 * Check the installed `<skills>` catalog above for any skill dedicated to that language, framework, or coding standard (e.g. `rust-skills` for Rust, `dart-*` or `flutter-*` for Dart/Flutter, `sqlite-database-expert` for SQLite, `code-standards` for general code changes).\n\
+                 * You MUST IMMEDIATELY invoke `read_skills` with `skill_name: \"<name>\"` (e.g. `read_skills(skill_name: \"rust-skills\")` or `read_skills(skill_name: \"flutter-animations\")`) to load the expert guidelines, architecture conventions, and error patterns BEFORE writing or suggesting code changes.\n\
+                 * NEVER write, modify, or propose code without first reading the corresponding installed language/framework skill.\n\
             3. To search for new skills locally or online across the global Agent Skills ecosystem, call `find_skills` with `query: \"<topic>\"`.\n\
             4. To install a new skill from GitHub or a URL, call `install_skill` with `repo_or_url: \"<repo>\"`.\n\
             </skills>",
