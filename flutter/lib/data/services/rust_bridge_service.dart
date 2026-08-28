@@ -1516,11 +1516,10 @@ $base
 </host_environment>$skillsBuffer
 
 <tool_calling_guidance>
-Tool Execution & Multi-Turn Rules:
-1. When external information or actions are needed (such as web search, date/time, local files, skills, or scheduling), emit the tool call directly.
-2. Do NOT tell the user to wait or narrate waiting in text (e.g. NEVER say "Please wait while I retrieve..." or "I have called the tool..."). Emit the tool call so the runtime harness can execute it and return the data.
-3. Iterative Retrieval & Refinement: If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again across turns before concluding.
-4. Gather all necessary facts across turns, then formulate your final synthesized response.
+Iterative Tool Calling & Multi-Turn Refinement Rules:
+1. You can call tools multiple times across successive turns before providing your final answer to the user.
+2. If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), do NOT give up or invent data. Analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again.
+3. Gather all necessary facts across turns, then formulate your final synthesized response.
 
 Available Tool Trigger Guide:
 1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.
