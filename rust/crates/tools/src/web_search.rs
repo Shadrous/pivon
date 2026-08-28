@@ -62,7 +62,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web for up-to-date real-time facts, documentation, and external information with domain trust ratings."
+        "Search the web for up-to-date real-time facts, documentation, and external information with domain trust ratings. If initial results are incomplete or ambiguous, you may call this tool multiple times with refined keywords."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -71,7 +71,7 @@ impl Tool for WebSearchTool {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "The concise search query to look up on the web."
+                    "description": "The concise search query to look up on the web. Can be reformulated across turns with more specific keywords if initial results are ambiguous."
                 }
             },
             "required": ["query"]

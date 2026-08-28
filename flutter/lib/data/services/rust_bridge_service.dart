@@ -1112,14 +1112,14 @@ class RustBridgeService {
         'function': {
           'name': 'web_search',
           'description':
-              'Search the web for up-to-date real-time facts, documentation, and external information.',
+              'Search the web for up-to-date real-time facts, documentation, and external information with domain trust ratings. If initial results are incomplete or ambiguous, you may call this tool multiple times with refined keywords.',
           'parameters': {
             'type': 'object',
             'properties': {
               'query': {
                 'type': 'string',
                 'description':
-                    'The concise search query to look up on the web.',
+                    'The concise search query to look up on the web. Can be reformulated across turns with more specific keywords if initial results are ambiguous.',
               },
             },
             'required': ['query'],
@@ -1516,15 +1516,10 @@ $base
 </host_environment>$skillsBuffer
 
 <tool_calling_guidance>
-You have native tool calling capabilities.
-CRITICAL TOOL CALLING & REASONING RULES:
-1. When a task requires external data (such as web search, current clock/date, local files, reading skills, or scheduling), STOP YOUR REASONING IMMEDIATELY and emit the tool call function.
-2. NEVER pretend, simulate, or narrate waiting for tool execution inside your thoughts.
-3. NEVER assume, simulate, or hallucinate hypothetical tool outputs (e.g. DO NOT say "Assuming the search returned X, I will proceed", DO NOT say "I need to wait for the tool output...").
-4. Emit the actual tool call immediately. The execution environment runs the tool in real time and automatically injects the genuine output into the next turn.
-5. NEVER output your thinking, planning steps, or narration before calling a tool. Invoke the tool directly.
-6. Only respond with conversational text after the tool has executed and returned its result, or when no tool is required.
-7. TOOL OUTPUT CONSUMPTION RULE: When a tool message (`role: 'tool'`) is returned in the conversation history, that output IS the complete, real-time result of the tool execution. You MUST IMMEDIATELY synthesize your answer from it. NEVER say that you are waiting for tool results, and NEVER state that you will wait for a future turn. The tool execution has concluded.
+Iterative Tool Calling & Multi-Turn Refinement Rules:
+1. You can call tools multiple times across successive turns before providing your final answer to the user.
+2. If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), do NOT give up or invent data. Analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again.
+3. Gather all necessary facts across turns, then formulate your final synthesized response.
 
 Available Tool Trigger Guide:
 1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.
@@ -1533,7 +1528,7 @@ Available Tool Trigger Guide:
    - Call `read_skills` (without arguments) to list all installed skills with summaries.
    - Call `find_skills` with `query: "<topic>"` to search for skills online or locally.
    - Call `install_skill` with `repo_or_url: "<repo>"` to install a new skill.
-3. Web Search & Research: Call `web_search` for quick lookups; call `deep_search` for complex multi-faceted research comparisons.
+3. Web Search & Research: Call `web_search` for quick lookups; call `deep_search` for multi-faceted research queries with domain trust scores.
 4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.
 5. Terminal: Call `shell_exec` for interactive shell commands.
 6. Task Scheduling & Management: Call `schedule_task`, `list_scheduled_tasks`, or `cancel_scheduled_task`.
