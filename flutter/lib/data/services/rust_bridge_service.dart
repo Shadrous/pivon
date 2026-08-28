@@ -2333,8 +2333,10 @@ Guidelines and automated workflows for $name.
         streamSucceeded = true;
         bool inThought = false;
         String turnContent = '';
+        String turnThought = '';
         String preToolBuffer = '';
         final toolCallsMap = <int, Map<String, dynamic>>{};
+        final executedToolsDebug = <Map<String, dynamic>>[];
 
         await for (final line
             in res.transform(utf8.decoder).transform(const LineSplitter())) {
@@ -2359,6 +2361,7 @@ Guidelines and automated workflows for $name.
                   if (delta.containsKey('reasoning_content') &&
                       delta['reasoning_content'] != null) {
                     final thought = delta['reasoning_content'] as String;
+                    turnThought += thought;
                     if (thought.isNotEmpty && effectiveThinking) {
                       yield StreamEvent(
                           type: StreamEventType.thoughtDelta, delta: thought);
@@ -2683,6 +2686,13 @@ Guidelines and automated workflows for $name.
               success = false;
             }
 
+            executedToolsDebug.add({
+              'tool_name': toolName,
+              'arguments': args,
+              'output': output,
+              'success': success,
+            });
+
             yield StreamEvent(
               type: StreamEventType.toolFinished,
               toolName: toolName,
@@ -2698,9 +2708,49 @@ Guidelines and automated workflows for $name.
             });
           }
 
+          // Write debug dump for intermediate turn
+          try {
+            final debugDump = {
+              'turn': turn + 1,
+              'timestamp': DateTime.now().toUtc().toIso8601String(),
+              'thought': turnThought,
+              'content': turnContent,
+              'tool_calls': toolCallsList,
+              'executed_tools': executedToolsDebug,
+              'messages': messages,
+            };
+            final logsDir = Directory('data/logs');
+            if (!logsDir.existsSync()) {
+              logsDir.createSync(recursive: true);
+            }
+            File('data/logs/last_inference_dump.json').writeAsStringSync(
+              const JsonEncoder.withIndent('  ').convert(debugDump),
+            );
+          } catch (_) {}
+
           // Continue multi-turn loop for final answer generation
           continue;
         }
+
+        // Write debug dump for final conclusion turn
+        try {
+          final debugDump = {
+            'turn': turn + 1,
+            'timestamp': DateTime.now().toUtc().toIso8601String(),
+            'thought': turnThought,
+            'content': turnContent,
+            'tool_calls': [],
+            'executed_tools': executedToolsDebug,
+            'messages': messages,
+          };
+          final logsDir = Directory('data/logs');
+          if (!logsDir.existsSync()) {
+            logsDir.createSync(recursive: true);
+          }
+          File('data/logs/last_inference_dump.json').writeAsStringSync(
+            const JsonEncoder.withIndent('  ').convert(debugDump),
+          );
+        } catch (_) {}
 
         // Response concluding naturally
         break;

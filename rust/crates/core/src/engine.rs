@@ -115,17 +115,17 @@ struct ChatCompletionRequest<'a> {
     tool_choice: Option<&'a str>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ChatCompletionResponse {
     choices: Vec<ChatChoice>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ChatChoice {
     message: ChatResponseMessage,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct ChatResponseMessage {
     content: Option<String>,
     tool_calls: Option<Vec<ToolCall>>,
@@ -621,6 +621,22 @@ impl InferenceEngine {
                 .json()
                 .await
                 .context("Failed to parse chat completion response from llama-server")?;
+
+            // Debug dump full JSON of what was sent and what was acquired
+            let debug_dump = json!({
+                "turn": turn + 1,
+                "timestamp": chrono::Utc::now().to_rfc3339(),
+                "request": {
+                    "messages": &prepared_messages,
+                    "tools": &tools_schema,
+                },
+                "response": &parsed,
+            });
+            let _ = std::fs::create_dir_all("data/logs");
+            let _ = std::fs::write(
+                "data/logs/last_inference_dump.json",
+                serde_json::to_string_pretty(&debug_dump).unwrap_or_default(),
+            );
 
             let choice = parsed
                 .choices
