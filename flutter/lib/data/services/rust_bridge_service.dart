@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated_io.dart';
+import 'package:piertanova/bridge/generated/bridge.dart' as rust_bridge;
+import 'package:piertanova/bridge/generated/frb_generated.dart';
 import 'package:path/path.dart' as p;
 import '../models/config_model.dart';
 import '../models/hardware_model.dart';
@@ -17,11 +20,50 @@ class RustBridgeService {
   RustBridgeService._internal();
 
   PiertanovaConfig _config = const PiertanovaConfig();
+  bool _rustInitialized = false;
+  int? _activeRustStreamId;
   final List<SessionRecord> _sessions = [];
   String? _activeSessionId;
 
   /// Initialize and load saved configuration & active sessions.
   Future<void> initialize() async {
+    if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+      final executableDir = File(Platform.resolvedExecutable).parent.path;
+      final candidates = [
+        p.join(executableDir, 'piertanova_api.dll'),
+        p.join(Directory.current.path, 'rust', 'target', 'release',
+            'piertanova_api.dll'),
+        p.join(Directory.current.path, 'rust', 'target', 'debug',
+            'piertanova_api.dll'),
+        p.join(Directory.current.path, '..', 'rust', 'target', 'release',
+            'piertanova_api.dll'),
+      ];
+      final dllPath = candidates
+          .map(File.new)
+          .firstWhere((file) => file.existsSync(), orElse: () => File(''));
+      if (dllPath.path.isEmpty) {
+        throw StateError(
+            'piertanova_api.dll was not found. Build the Rust API before starting the GUI.');
+      }
+      await RustLib.init(externalLibrary: ExternalLibrary.open(dllPath.path));
+      _rustInitialized = true;
+      final rustConfig = rust_bridge.getBridgeConfig();
+      _config = _config.copyWith(
+        modelPath: rustConfig.modelPath,
+        modelFile: rustConfig.modelFile,
+        serverHost: rustConfig.serverHost,
+        serverPort: rustConfig.serverPort,
+        contextLength: rustConfig.contextLength,
+        temperature: rustConfig.temperature,
+        systemPrompt: rustConfig.systemPrompt,
+        maxTokens: rustConfig.maxTokens,
+        disableThinking: rustConfig.disableThinking,
+        internetEnabled: rustConfig.internetEnabled,
+        requireToolConfirmation: rustConfig.requireToolConfirmation,
+        safeMode: rustConfig.safeMode,
+        debugMode: rustConfig.debugMode,
+      );
+    }
     // Setup initial default session if empty
     if (_sessions.isEmpty) {
       final defaultSession = SessionRecord(
@@ -232,6 +274,35 @@ class RustBridgeService {
   /// Save updated config.
   Future<void> saveConfig(PiertanovaConfig config) async {
     _config = config;
+    if (_rustInitialized) {
+      final current = rust_bridge.getBridgeConfig();
+      await rust_bridge.saveBridgeConfig(
+          config: _toBridgeConfig(config, current));
+    }
+  }
+
+  rust_bridge.BridgeConfig _toBridgeConfig(
+      PiertanovaConfig config, rust_bridge.BridgeConfig current) {
+    return rust_bridge.BridgeConfig(
+      modelPath: config.modelPath,
+      modelFile: config.modelFile,
+      serverPath: current.serverPath,
+      serverHost: config.serverHost,
+      serverPort: config.serverPort,
+      gpuLayers: current.gpuLayers,
+      disableThinking: config.disableThinking,
+      contextLength: config.contextLength,
+      temperature: config.temperature,
+      systemPrompt: config.systemPrompt,
+      dataDir: current.dataDir,
+      maxTokens: config.maxTokens,
+      maxToolTurns: current.maxToolTurns,
+      requireToolConfirmation: config.requireToolConfirmation,
+      safeMode: config.safeMode,
+      ragEnabled: current.ragEnabled,
+      internetEnabled: config.internetEnabled,
+      debugMode: config.debugMode,
+    );
   }
 
   /// List all sessions.
@@ -471,12 +542,33 @@ class RustBridgeService {
 
   /// Approve or deny tool execution via oneshot channel.
   Future<void> approveTool(String requestId, bool approved) async {
-    // Tool approvals handled in memory during direct SSE streaming
+    if (_rustInitialized) {
+      rust_bridge.approveBridgeTool(requestId: requestId, approved: approved);
+    }
   }
 
   /// Cancel an ongoing stream.
   Future<void> cancelStream(int streamId) async {
-    _cancelledStreamId = streamId;
+    if (_rustInitialized) {
+      final activeId = _activeRustStreamId;
+      if (activeId != null) {
+        rust_bridge.cancelBridgeStream(streamId: activeId);
+      }
+    } else {
+      _cancelledStreamId = streamId;
+    }
+  }
+
+  /// Read the persisted diagnostic switch.
+  bool getDebugMode() =>
+      _rustInitialized ? rust_bridge.getDebugMode() : _config.debugMode;
+
+  /// Persist the diagnostic switch through Rust.
+  Future<void> setDebugMode(bool enabled) async {
+    _config = _config.copyWith(debugMode: enabled);
+    if (_rustInitialized) {
+      rust_bridge.setDebugMode(enabled: enabled);
+    }
   }
 
   /// Scan available skills strictly from ~/.agents/skills, .agents/skills, and workspace directories.
@@ -1928,7 +2020,8 @@ Guidelines and automated workflows for $name.
 
     // 1. Primary: SearXNG Native Windows Instance (127.0.0.1:8888)
     try {
-      final searxUri = Uri.parse('http://127.0.0.1:8888/search?q=$encoded&format=json');
+      final searxUri =
+          Uri.parse('http://127.0.0.1:8888/search?q=$encoded&format=json');
       final req = await client.getUrl(searxUri);
       final res = await req.close();
       if (res.statusCode == 200) {
@@ -1970,7 +2063,8 @@ Guidelines and automated workflows for $name.
         if (abstractText.isNotEmpty) {
           final source = data['AbstractSource'] ?? 'DuckDuckGo';
           final url = data['AbstractURL'] ?? '';
-          results.add('**Source**: $source\n**URL**: $url\n**Summary**: $abstractText');
+          results.add(
+              '**Source**: $source\n**URL**: $url\n**Summary**: $abstractText');
         }
         final topics = data['RelatedTopics'] as List?;
         if (topics != null) {
@@ -1979,7 +2073,8 @@ Guidelines and automated workflows for $name.
                 t.containsKey('Text') &&
                 (t['Text'] as String).isNotEmpty) {
               final url = t['FirstURL'] ?? '';
-              results.add('• ${t['Text']}${url.toString().isNotEmpty ? ' ($url)' : ''}');
+              results.add(
+                  '• ${t['Text']}${url.toString().isNotEmpty ? ' ($url)' : ''}');
             }
           }
         }
@@ -1991,8 +2086,7 @@ Guidelines and automated workflows for $name.
 
     // 3. Secondary Fallback B: DuckDuckGo HTML Lite Scraper (Authentic Live Web Search)
     try {
-      final htmlUri =
-          Uri.parse('https://html.duckduckgo.com/html/?q=$encoded');
+      final htmlUri = Uri.parse('https://html.duckduckgo.com/html/?q=$encoded');
       final req = await client.getUrl(htmlUri);
       req.headers.set('User-Agent',
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
@@ -2020,8 +2114,7 @@ Guidelines and automated workflows for $name.
         final urls = urlRegex.allMatches(body).take(5).map((m) {
           final raw = m.group(1)!.trim();
           if (raw.contains('uddg=')) {
-            final uriPart =
-                Uri.decodeFull(raw.split('uddg=')[1].split('&')[0]);
+            final uriPart = Uri.decodeFull(raw.split('uddg=')[1].split('&')[0]);
             return uriPart;
           }
           return raw;
@@ -2047,7 +2140,8 @@ Guidelines and automated workflows for $name.
       final wikiSearchUri = Uri.parse(
           'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=1&format=json');
       final req = await client.getUrl(wikiSearchUri);
-      req.headers.set('User-Agent', 'PiertanovaAI/1.0 (Desktop Assistant; privacy-first)');
+      req.headers.set(
+          'User-Agent', 'PiertanovaAI/1.0 (Desktop Assistant; privacy-first)');
       final res = await req.close();
       if (res.statusCode == 200) {
         final body = await res.transform(utf8.decoder).join();
@@ -2250,8 +2344,10 @@ Guidelines and automated workflows for $name.
               for (final pair in pairs) {
                 final kv = pair.split(RegExp(r'\s*[:=]\s*'));
                 if (kv.length == 2) {
-                  final k = kv[0].trim().replaceAll('"', '').replaceAll("'", '');
-                  final v = kv[1].trim().replaceAll('"', '').replaceAll("'", '');
+                  final k =
+                      kv[0].trim().replaceAll('"', '').replaceAll("'", '');
+                  final v =
+                      kv[1].trim().replaceAll('"', '').replaceAll("'", '');
                   argMap[k] = v;
                 }
               }
@@ -2351,7 +2447,7 @@ Guidelines and automated workflows for $name.
       );
 
   /// Stream message tokens with non-blocking tool approval, thought segregation, and real LLM streaming.
-  Stream<StreamEvent> sendMessageStream(
+  Stream<StreamEvent> sendMessageStreamLegacy(
     String prompt, {
     String? sessionId,
     List<Map<String, dynamic>>? history,
@@ -2822,8 +2918,109 @@ Guidelines and automated workflows for $name.
 
     yield StreamEvent(
       type: StreamEventType.completed,
-      fullContent:
-          finalCleanContent.isNotEmpty ? finalCleanContent : 'Done.',
+      fullContent: finalCleanContent.isNotEmpty ? finalCleanContent : 'Done.',
+    );
+  }
+
+  /// Stream a prompt through the Rust inference engine and its authoritative tool loop.
+  Stream<StreamEvent> sendMessageStream(
+    String prompt, {
+    String? sessionId,
+    List<Map<String, dynamic>>? history,
+    bool? enableThinking,
+    int? thinkingLevel,
+    bool? enableInternet,
+  }) async* {
+    if (!_rustInitialized) {
+      if (Platform.environment.containsKey('FLUTTER_TEST')) {
+        yield* sendMessageStreamLegacy(
+          prompt,
+          sessionId: sessionId,
+          history: history,
+          enableThinking: enableThinking,
+          thinkingLevel: thinkingLevel,
+          enableInternet: enableInternet,
+        );
+      } else {
+        yield const StreamEvent(
+          type: StreamEventType.error,
+          errorMessage: 'Rust inference bridge is not initialized.',
+        );
+      }
+      return;
+    }
+
+    final streamId = rust_bridge.allocateBridgeStreamId();
+    _activeRustStreamId = streamId;
+    final options = rust_bridge.BridgeChatOptions(
+      enableThinking: enableThinking,
+      thinkingLevel: thinkingLevel,
+      enableInternet: enableInternet,
+    );
+
+    try {
+      await for (final event in rust_bridge.startChatStream(
+        streamId: streamId,
+        message: prompt,
+        sessionId: sessionId,
+        options: options,
+      )) {
+        yield _fromRustStreamEvent(event);
+      }
+    } catch (error) {
+      yield StreamEvent(
+        type: StreamEventType.error,
+        errorMessage: 'Rust inference bridge failed: $error',
+      );
+    } finally {
+      if (_activeRustStreamId == streamId) {
+        _activeRustStreamId = null;
+      }
+    }
+  }
+
+  StreamEvent _fromRustStreamEvent(rust_bridge.BridgeStreamEvent event) {
+    Map<String, dynamic>? arguments;
+    if (event.argumentsJson != null) {
+      final decoded = jsonDecode(event.argumentsJson!);
+      if (decoded is Map) {
+        arguments = Map<String, dynamic>.from(decoded);
+      }
+    }
+
+    ContextStats? stats;
+    if (event.contextStatsJson != null) {
+      final decoded = jsonDecode(event.contextStatsJson!);
+      if (decoded is Map) {
+        stats = ContextStats.fromJson(Map<String, dynamic>.from(decoded));
+      }
+    }
+
+    final type = switch (event.kind) {
+      'token' => StreamEventType.token,
+      'thoughtDelta' => StreamEventType.thoughtDelta,
+      'toolApprovalRequired' => StreamEventType.toolApprovalRequired,
+      'toolStarted' => StreamEventType.toolStarted,
+      'toolFinished' => StreamEventType.toolFinished,
+      'contextUpdate' => StreamEventType.contextUpdate,
+      'completed' => StreamEventType.completed,
+      'cancelled' => StreamEventType.cancelled,
+      'error' => StreamEventType.error,
+      _ => StreamEventType.error,
+    };
+
+    return StreamEvent(
+      type: type,
+      delta: event.delta,
+      fullContent: event.fullContent,
+      requestId: event.requestId,
+      toolName: event.toolName,
+      arguments: arguments,
+      output: event.output,
+      success: event.success,
+      stats: stats,
+      errorMessage:
+          event.errorMessage ?? 'Unknown Rust stream event: ${event.kind}',
     );
   }
 }
@@ -2903,8 +3100,8 @@ class StreamingTagParser {
           if (turn == 0 && !hasToolCalls) {
             preToolBuffer += emitText;
           } else {
-            events.add(
-                StreamEvent(type: StreamEventType.token, delta: emitText));
+            events
+                .add(StreamEvent(type: StreamEventType.token, delta: emitText));
           }
           break;
         } else if (prefixLen == _buffer.length) {
@@ -2915,8 +3112,8 @@ class StreamingTagParser {
           if (turn == 0 && !hasToolCalls) {
             preToolBuffer += _buffer;
           } else {
-            events.add(
-                StreamEvent(type: StreamEventType.token, delta: _buffer));
+            events
+                .add(StreamEvent(type: StreamEventType.token, delta: _buffer));
           }
           _buffer = '';
           break;
@@ -2988,16 +3185,15 @@ class StreamingTagParser {
       if (inThought) {
         turnThought += _buffer;
         if (effectiveThinking) {
-          events.add(StreamEvent(
-              type: StreamEventType.thoughtDelta, delta: _buffer));
+          events.add(
+              StreamEvent(type: StreamEventType.thoughtDelta, delta: _buffer));
         }
       } else {
         turnContent += _buffer;
         if (turn == 0 && !hasToolCalls) {
           preToolBuffer += _buffer;
         } else {
-          events.add(
-              StreamEvent(type: StreamEventType.token, delta: _buffer));
+          events.add(StreamEvent(type: StreamEventType.token, delta: _buffer));
         }
       }
       _buffer = '';

@@ -7,6 +7,7 @@ import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/safe_slider.dart';
 import 'package:piertanova/ui/features/settings/widgets/data_privacy_settings.dart';
+import 'package:piertanova/ui/features/settings/widgets/debug_settings.dart';
 import 'package:piertanova/ui/features/settings/widgets/trust_graph_settings.dart';
 
 /// Layered Settings Dialog with General, Hardware, Daemon & Sleep, Advanced, and Experimental tabs.
@@ -43,7 +44,7 @@ class _SettingsDialogState extends State<SettingsDialog>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 7, vsync: this);
+    _tabController = TabController(length: 8, vsync: this);
     _draftConfig = widget.config;
     _isSleeping = RustBridgeService().isDaemonSleeping();
     _loadModels();
@@ -226,6 +227,7 @@ class _SettingsDialogState extends State<SettingsDialog>
               Tab(text: 'DATA & PRIVACY'),
               Tab(text: 'ADVANCED'),
               Tab(text: 'EXPERIMENTAL'),
+              Tab(text: 'DEBUG'),
             ],
           ),
           const SizedBox(height: 16),
@@ -242,6 +244,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                 const DataPrivacySettingsView(),
                 _buildAdvancedTab(),
                 _buildExperimentalTab(),
+                const DebugSettingsView(),
               ],
             ),
           ),

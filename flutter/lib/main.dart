@@ -9,6 +9,7 @@ import 'data/repositories/chat_repository.dart';
 import 'data/repositories/settings_repository.dart';
 import 'data/repositories/skills_repository.dart';
 import 'data/services/window_service.dart';
+import 'data/services/rust_bridge_service.dart';
 import 'ui/core/theme/app_colors.dart';
 import 'ui/core/theme/app_theme.dart';
 import 'ui/core/widgets/window_title_bar.dart';
@@ -159,6 +160,7 @@ class _PiertanovaOverlayContainerState
   }
 
   Future<void> _loadInitialData() async {
+    await RustBridgeService().initialize();
     _config = _settingsRepo.getConfig();
     _hardwareProfile = await _settingsRepo.getHardwareProfile();
     _isSleeping = _settingsRepo.isDaemonSleeping();
@@ -336,7 +338,7 @@ class _PiertanovaOverlayContainerState
   }
 
   void _handleStop() {
-    _chatRepo.cancelStream(1);
+    _chatRepo.cancelStream(0);
     setState(() {
       _isGenerating = false;
       _isThinking = false;

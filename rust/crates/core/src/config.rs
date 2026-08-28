@@ -85,6 +85,10 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_false")]
     pub internet_enabled: bool,
 
+    /// Whether detailed diagnostic capture is enabled for the debug settings panel.
+    #[serde(default = "default_false")]
+    pub debug_mode: bool,
+
     /// Minutes to delay an autonomous scheduled task if heavy VRAM usage/gaming is detected.
     #[serde(default = "default_vram_retry_minutes")]
     pub scheduled_task_vram_retry_minutes: u64,
@@ -168,6 +172,7 @@ impl Default for PiertanovaConfig {
             chunk_size_chars: default_chunk_chars(),
             chunk_overlap_chars: default_overlap_chars(),
             internet_enabled: false,
+            debug_mode: false,
             scheduled_task_vram_retry_minutes: 15,
         }
     }

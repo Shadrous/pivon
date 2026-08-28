@@ -39,4 +39,5 @@ embedding_model_file = "nomic-embed-text-v2-moe.Q4_K_M.gguf"
 chunk_size_chars = 1500
 chunk_overlap_chars = 200
 internet_enabled = true
+debug_mode = false
 

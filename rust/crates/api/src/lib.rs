@@ -1,14 +1,18 @@
+#![allow(unexpected_cfgs)]
+
+pub mod bridge;
 pub mod chat;
 pub mod export;
+mod frb_generated; /* AUTO INJECTED BY flutter_rust_bridge. This line may not be accurate, and you can change it according to your needs. */
 pub mod search;
 pub mod settings;
 pub mod skills;
 pub mod system;
 
 pub use chat::{
-    approve_tool, branch_session, cancel_stream, create_session, get_all_tool_definitions,
-    get_context_stats, get_session_tree, list_sessions, send_message_stream, switch_session,
-    StreamEvent,
+    allocate_stream_id, approve_tool, branch_session, cancel_stream, create_session,
+    get_all_tool_definitions, get_context_stats, get_session_tree, list_sessions,
+    send_message_stream, switch_session, StreamEvent,
 };
 pub use export::{
     clear_all_conversations, export_debug_log_to_desktop, export_full_backup_to_file,

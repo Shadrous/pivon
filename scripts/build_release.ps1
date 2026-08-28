@@ -105,6 +105,16 @@ if (Test-Path $RustCliExe) {
     Write-TechSuccess "Bundled piertanova-cli.exe into distribution root."
 }
 
+# Copy the generated Flutter Rust Bridge library beside the GUI executable.
+# RustLib.init loads this DLL from the executable directory in packaged builds.
+$RustApiDll = Join-Path $ProjectRoot "rust\target\release\piertanova_api.dll"
+if (Test-Path $RustApiDll) {
+    Copy-Item -Path $RustApiDll -Destination $BundlePath -Force
+    Write-TechSuccess "Bundled piertanova_api.dll for the generated Flutter Rust Bridge."
+} else {
+    Write-TechWarn "Generated Rust API DLL not found at $RustApiDll"
+}
+
 # Copy bin/llama/ runtime DLLs and llama-server.exe
 $LlamaBinDir = Join-Path $ProjectRoot "bin\llama"
 $DestLlamaBin = Join-Path $BundlePath "bin\llama"

@@ -149,6 +149,7 @@ struct ChatStreamDelta {
 /// Events emitted during multi-turn tool calling.
 pub enum ToolEngineEvent<'a> {
     CallingTool {
+        call_id: &'a str,
         name: &'a str,
         arguments: &'a Value,
     },
@@ -529,7 +530,7 @@ impl InferenceEngine {
         self.chat_with_tools_async_approval(
             messages,
             dispatcher,
-            |tool, args| {
+            |_call_id, tool, args| {
                 let approved = should_approve(&tool, &args);
                 async move { approved }
             },
@@ -549,7 +550,7 @@ impl InferenceEngine {
         cancel_token: Option<CancellationToken>,
     ) -> Result<String>
     where
-        F: Fn(String, Value) -> Fut + Send + Sync,
+        F: Fn(String, String, Value) -> Fut + Send + Sync,
         Fut: std::future::Future<Output = bool> + Send,
         E: FnMut(ToolEngineEvent) + Send,
     {
@@ -622,7 +623,7 @@ impl InferenceEngine {
                 .await
                 .context("Failed to parse chat completion response from llama-server")?;
 
-            // Debug dump full JSON of what was sent and what was acquired
+            // Diagnostics are isolated and gated by the persisted debug setting.
             let debug_dump = json!({
                 "turn": turn + 1,
                 "timestamp": chrono::Utc::now().to_rfc3339(),
@@ -632,20 +633,7 @@ impl InferenceEngine {
                 },
                 "response": &parsed,
             });
-            let dump_dir = if std::path::Path::new("data").exists() || std::path::Path::new("rust").exists() {
-                std::path::PathBuf::from("data/logs")
-            } else if std::path::Path::new("../../data").exists() {
-                std::path::PathBuf::from("../../data/logs")
-            } else if std::path::Path::new("../data").exists() {
-                std::path::PathBuf::from("../data/logs")
-            } else {
-                std::path::PathBuf::from("data/logs")
-            };
-            let _ = std::fs::create_dir_all(&dump_dir);
-            let _ = std::fs::write(
-                dump_dir.join("last_inference_dump.json"),
-                serde_json::to_string_pretty(&debug_dump).unwrap_or_default(),
-            );
+            crate::debug::record_inference_turn(&self.config, &debug_dump);
 
             let choice = parsed
                 .choices
@@ -688,6 +676,7 @@ impl InferenceEngine {
                             .unwrap_or(json!({ "raw": call.function.arguments }));
 
                         on_event(ToolEngineEvent::CallingTool {
+                            call_id: &call.id,
                             name: &tool_name,
                             arguments: &args_val,
                         });
@@ -702,13 +691,14 @@ impl InferenceEngine {
                         } else if self.config.require_tool_confirmation && is_mutating {
                             let approved = if let Some(ref token) = cancel_token {
                                 tokio::select! {
-                                    app = should_approve(tool_name.clone(), args_val.clone()) => app,
+                                    app = should_approve(call.id.clone(), tool_name.clone(), args_val.clone()) => app,
                                     _ = token.cancelled() => {
                                         anyhow::bail!("Inference cancelled by user while awaiting tool approval.");
                                     }
                                 }
                             } else {
-                                should_approve(tool_name.clone(), args_val.clone()).await
+                                should_approve(call.id.clone(), tool_name.clone(), args_val.clone())
+                                    .await
                             };
 
                             if !approved {
@@ -1186,7 +1176,8 @@ mod tests {
         assert!(ext5[0].function.arguments.contains("deep research topic"));
 
         // Vector 6: Python kwargs syntax: web_search(query="height of Atatürk")
-        let v6 = "I need to run the tool:\n* `web_search(query=\"height of Atatürk\")`\nNow waiting...";
+        let v6 =
+            "I need to run the tool:\n* `web_search(query=\"height of Atatürk\")`\nNow waiting...";
         let ext6 = try_extract_embedded_tool_call(v6, &dispatcher).expect("Vector 6 failed");
         assert_eq!(ext6[0].function.name, "web_search");
         assert!(ext6[0].function.arguments.contains("height of Atatürk"));

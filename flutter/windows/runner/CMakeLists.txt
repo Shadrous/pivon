@@ -38,3 +38,21 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
 add_dependencies(${BINARY_NAME} flutter_assemble)
+
+# Build and place the Rust API beside the Flutter executable. The generated
+# FRB loader intentionally opens this DLL from the executable directory, so
+# debug and release builds cannot accidentally run with a stale/missing API.
+set(PIERTANOVA_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
+set(PIERTANOVA_RUST_MANIFEST "${PIERTANOVA_PROJECT_ROOT}/rust/Cargo.toml")
+set(PIERTANOVA_RUST_DLL_DEBUG
+    "${PIERTANOVA_PROJECT_ROOT}/rust/target/debug/piertanova_api.dll")
+set(PIERTANOVA_RUST_DLL_RELEASE
+    "${PIERTANOVA_PROJECT_ROOT}/rust/target/release/piertanova_api.dll")
+add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
+  COMMAND cargo build --manifest-path "${PIERTANOVA_RUST_MANIFEST}"
+    -p piertanova-api $<$<CONFIG:Release>:--release>
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "$<IF:$<CONFIG:Release>,${PIERTANOVA_RUST_DLL_RELEASE},${PIERTANOVA_RUST_DLL_DEBUG}>"
+    "$<TARGET_FILE_DIR:${BINARY_NAME}>/piertanova_api.dll"
+  COMMENT "Building and bundling the Rust Flutter bridge library"
+  VERBATIM)

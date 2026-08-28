@@ -116,6 +116,7 @@ class PiertanovaConfig {
   final bool disableThinking;
   final int thinkingLevel; // 1 (low/quick), 2 (medium), 3 (deep reasoning)
   final bool internetEnabled; // Internet / Web search kill switch
+  final bool debugMode; // Optional full inference diagnostics
   final bool requireToolConfirmation;
   final bool safeMode;
   final bool allowExperimentalOverride;
@@ -140,6 +141,7 @@ class PiertanovaConfig {
     this.disableThinking = false,
     this.thinkingLevel = 2,
     this.internetEnabled = true,
+    this.debugMode = false,
     this.requireToolConfirmation = true,
     this.safeMode = false,
     this.allowExperimentalOverride = false,
@@ -165,6 +167,7 @@ class PiertanovaConfig {
       disableThinking: json['disable_thinking'] as bool? ?? false,
       thinkingLevel: json['thinking_level'] as int? ?? 2,
       internetEnabled: json['internet_enabled'] as bool? ?? true,
+      debugMode: json['debug_mode'] as bool? ?? false,
       requireToolConfirmation:
           json['require_tool_confirmation'] as bool? ?? true,
       safeMode: json['safe_mode'] as bool? ?? false,
@@ -192,6 +195,7 @@ class PiertanovaConfig {
         'disable_thinking': disableThinking,
         'thinking_level': thinkingLevel,
         'internet_enabled': internetEnabled,
+        'debug_mode': debugMode,
         'require_tool_confirmation': requireToolConfirmation,
         'safe_mode': safeMode,
         'allow_experimental_override': allowExperimentalOverride,
@@ -214,6 +218,7 @@ class PiertanovaConfig {
     bool? disableThinking,
     int? thinkingLevel,
     bool? internetEnabled,
+    bool? debugMode,
     bool? requireToolConfirmation,
     bool? safeMode,
     bool? allowExperimentalOverride,
@@ -235,6 +240,7 @@ class PiertanovaConfig {
       disableThinking: disableThinking ?? this.disableThinking,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
       internetEnabled: internetEnabled ?? this.internetEnabled,
+      debugMode: debugMode ?? this.debugMode,
       requireToolConfirmation:
           requireToolConfirmation ?? this.requireToolConfirmation,
       safeMode: safeMode ?? this.safeMode,

@@ -9,11 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
-use uuid::Uuid;
 
 static CONTEXT_MGR: OnceLock<Mutex<ContextManager>> = OnceLock::new();
 static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
@@ -25,7 +24,7 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
         return Ok(mgr);
     }
 
-    let config = PiertanovaConfig::default();
+    let config = crate::settings::get_config();
     let db_path = config.data_dir.join("db").join("piertanova.db");
     let store = MetadataStore::open(&db_path).or_else(|_| MetadataStore::open_in_memory())?;
 
@@ -152,22 +151,50 @@ pub fn cancel_stream(stream_id: u64) -> Result<()> {
     }
 }
 
+/// Allocate a cancellable stream ID before starting asynchronous FFI work.
+pub fn allocate_stream_id() -> u64 {
+    let stream_id = STREAM_COUNTER.fetch_add(1, Ordering::SeqCst);
+    get_active_streams()
+        .lock()
+        .unwrap()
+        .insert(stream_id, CancellationToken::new());
+    stream_id
+}
+
+pub(crate) type EventEmitter = Arc<Mutex<Box<dyn FnMut(StreamEvent) + Send>>>;
+
+fn emit_event(emitter: &EventEmitter, event: StreamEvent) {
+    if let Ok(mut callback) = emitter.lock() {
+        callback(event);
+    }
+}
+
 /// Send a streaming chat message with live token events, tool approval suspension, and cancellation.
 pub async fn send_message_stream<F>(
     message: String,
     session_id: Option<String>,
-    mut on_event: F,
+    on_event: F,
 ) -> Result<String>
 where
-    F: FnMut(StreamEvent) + Send,
+    F: FnMut(StreamEvent) + Send + 'static,
 {
-    let stream_id = STREAM_COUNTER.fetch_add(1, Ordering::SeqCst);
-    let cancel_token = CancellationToken::new();
+    let stream_id = allocate_stream_id();
+    let emitter: EventEmitter = Arc::new(Mutex::new(Box::new(on_event)));
+    send_message_stream_to_emitter(stream_id, message, session_id, None, emitter).await
+}
 
-    {
+/// Shared implementation used by the handwritten Rust API and generated FRB boundary.
+pub(crate) async fn send_message_stream_to_emitter(
+    stream_id: u64,
+    message: String,
+    session_id: Option<String>,
+    config_override: Option<PiertanovaConfig>,
+    emitter: EventEmitter,
+) -> Result<String> {
+    let cancel_token = {
         let mut streams = get_active_streams().lock().unwrap();
-        streams.insert(stream_id, cancel_token.clone());
-    }
+        streams.entry(stream_id).or_default().clone()
+    };
 
     // Ensure cleanup of stream on exit
     struct StreamGuard(u64);
@@ -205,12 +232,12 @@ where
 
     // 4. Check if cancellation fired early
     if cancel_token.is_cancelled() {
-        on_event(StreamEvent::Cancelled);
+        emit_event(&emitter, StreamEvent::Cancelled);
         return Ok("Inference cancelled.".to_string());
     }
 
     // 5. In production/test: execute or wake daemon and stream
-    let config = crate::settings::get_config();
+    let config = config_override.unwrap_or_else(crate::settings::get_config);
     let mut is_server_reachable = reqwest::Client::new()
         .get(format!(
             "http://{}:{}/health",
@@ -238,13 +265,23 @@ where
         let engine = InferenceEngine::load(&config).await?;
 
         let tool_cancel = cancel_token.clone();
-        let should_approve = move |_tool_name: String, _args: Value| {
-            let req_id = Uuid::new_v4().to_string();
+        let approval_emitter = emitter.clone();
+        let should_approve = move |call_id: String, tool_name: String, args: Value| {
+            let req_id = format!("{}:{}", stream_id, call_id);
             let (tx, rx) = oneshot::channel();
             {
                 let mut map = get_tool_approvals().lock().unwrap();
                 map.insert(req_id.clone(), tx);
             }
+
+            emit_event(
+                &approval_emitter,
+                StreamEvent::ToolApprovalRequired {
+                    request_id: req_id,
+                    tool_name,
+                    arguments: args,
+                },
+            );
 
             let cancel = tool_cancel.clone();
             async move {
@@ -261,22 +298,30 @@ where
                 &dispatcher,
                 should_approve,
                 |evt| match evt {
-                    ToolEngineEvent::CallingTool { name, arguments } => {
-                        on_event(StreamEvent::ToolStarted {
-                            tool_name: name.to_string(),
-                            arguments: arguments.clone(),
-                        });
+                    ToolEngineEvent::CallingTool {
+                        name, arguments, ..
+                    } => {
+                        emit_event(
+                            &emitter,
+                            StreamEvent::ToolStarted {
+                                tool_name: name.to_string(),
+                                arguments: arguments.clone(),
+                            },
+                        );
                     }
                     ToolEngineEvent::ToolResult {
                         name,
                         output,
                         success,
                     } => {
-                        on_event(StreamEvent::ToolFinished {
-                            tool_name: name.to_string(),
-                            output: output.to_string(),
-                            success,
-                        });
+                        emit_event(
+                            &emitter,
+                            StreamEvent::ToolFinished {
+                                tool_name: name.to_string(),
+                                output: output.to_string(),
+                                success,
+                            },
+                        );
                     }
                 },
                 Some(cancel_token.clone()),
@@ -285,20 +330,26 @@ where
         {
             Ok(content) => {
                 for word in content.split_whitespace() {
-                    on_event(StreamEvent::Token {
-                        delta: format!("{} ", word),
-                    });
+                    emit_event(
+                        &emitter,
+                        StreamEvent::Token {
+                            delta: format!("{} ", word),
+                        },
+                    );
                 }
                 content
             }
             Err(e) => {
                 if cancel_token.is_cancelled() {
-                    on_event(StreamEvent::Cancelled);
+                    emit_event(&emitter, StreamEvent::Cancelled);
                     return Ok("Inference cancelled.".to_string());
                 } else {
-                    on_event(StreamEvent::Error {
-                        message: e.to_string(),
-                    });
+                    emit_event(
+                        &emitter,
+                        StreamEvent::Error {
+                            message: e.to_string(),
+                        },
+                    );
                     return Err(e);
                 }
             }
@@ -308,9 +359,12 @@ where
             "Local inference engine unreachable at {}:{}. Ensure llama-server is running.",
             config.server_host, config.server_port
         );
-        on_event(StreamEvent::Error {
-            message: err_msg.clone(),
-        });
+        emit_event(
+            &emitter,
+            StreamEvent::Error {
+                message: err_msg.clone(),
+            },
+        );
         bail!(err_msg);
     };
 
@@ -321,12 +375,15 @@ where
     }
 
     // 7. Emit Completed and updated ContextStats
-    on_event(StreamEvent::Completed {
-        full_content: final_content.clone(),
-    });
+    emit_event(
+        &emitter,
+        StreamEvent::Completed {
+            full_content: final_content.clone(),
+        },
+    );
 
     if let Ok(stats) = get_context_stats() {
-        on_event(StreamEvent::ContextUpdate { stats });
+        emit_event(&emitter, StreamEvent::ContextUpdate { stats });
     }
 
     Ok(final_content)
@@ -378,11 +435,13 @@ mod tests {
 
     #[tokio::test]
     async fn test_send_message_stream_deterministic() {
-        let mut events = Vec::new();
-        let res = send_message_stream("Hello test".to_string(), None, |evt| {
-            events.push(evt);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let event_sink = events.clone();
+        let res = send_message_stream("Hello test".to_string(), None, move |evt| {
+            event_sink.lock().unwrap().push(evt);
         })
         .await;
+        let events = events.lock().unwrap();
 
         match res {
             Ok(content) => {

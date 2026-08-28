@@ -2,8 +2,7 @@ import 'package:flutter/material.dart';
 import '../../../../data/models/storage_stats_model.dart';
 import '../../../../data/services/rust_bridge_service.dart';
 
-/// Settings sub-panel for data management, privacy, full backups,
-/// and 1-click debug log exports to Desktop.
+/// Settings sub-panel for data management, privacy, and full backups.
 class DataPrivacySettingsView extends StatefulWidget {
   const DataPrivacySettingsView({super.key});
 
@@ -58,15 +57,6 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
       _showFeedback('Full database backup exported to: $path');
     } catch (e) {
       _showFeedback('Backup failed: $e', isSuccess: false);
-    }
-  }
-
-  Future<void> _exportDebugLog() async {
-    try {
-      final path = await _bridge.exportDebugLogToDesktop();
-      _showFeedback('Debug log (.md) with thoughts written to Desktop: $path');
-    } catch (e) {
-      _showFeedback('Debug log export failed: $e', isSuccess: false);
     }
   }
 
@@ -335,49 +325,6 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                     onPressed: () => _bridge.openDataDirectory(),
                     icon: const Icon(Icons.folder_open_outlined, size: 16),
                     label: const Text('Open App Data Folder'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFFCCCCCC),
-                      side: const BorderSide(color: Color(0xFF333333)),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(6)),
-                    ),
-                  ),
-                ],
-              ),
-              const Divider(color: Color(0xFF222222), height: 28),
-              const Text(
-                '1-Click Desktop Debug Log Exporter',
-                style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: 13,
-                    color: Colors.white),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Generates a comprehensive Markdown (.md) log of the active session on your Desktop, capturing every reasoning thought stream, tool call arguments, and execution outputs for diagnostic inspection.',
-                style: TextStyle(fontSize: 12, color: Color(0xFF8E8E93)),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  ElevatedButton.icon(
-                    onPressed: _exportDebugLog,
-                    icon: const Icon(Icons.bug_report_outlined, size: 16),
-                    label: const Text('Export Debug Log to Desktop (.md)'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF064E3B),
-                      foregroundColor: const Color(0xFF34D399),
-                      elevation: 0,
-                      side: const BorderSide(color: Color(0xFF059669)),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(6)),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  OutlinedButton.icon(
-                    onPressed: () => _bridge.openDesktopDirectory(),
-                    icon: const Icon(Icons.desktop_windows_outlined, size: 16),
-                    label: const Text('Open Desktop'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFFCCCCCC),
                       side: const BorderSide(color: Color(0xFF333333)),

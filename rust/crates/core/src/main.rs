@@ -165,7 +165,9 @@ async fn main() -> Result<()> {
     };
 
     let event_handler = |event: ToolEngineEvent| match event {
-        ToolEngineEvent::CallingTool { name, arguments } => {
+        ToolEngineEvent::CallingTool {
+            name, arguments, ..
+        } => {
             println!(
                 "\n\x1b[33m🔧 [Tool Request] \x1b[1m{}\x1b[0m\x1b[33m({})\x1b[0m",
                 name, arguments

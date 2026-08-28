@@ -192,11 +192,13 @@ impl Tool for WebSearchTool {
         if let Ok(resp) = self.client.get(&html_url).send().await {
             if resp.status().is_success() {
                 if let Ok(body) = resp.text().await {
-                    let snippet_re = regex::Regex::new(r#"<a class="result__snippet[^"]*"[^>]*>(.*?)</a>"#)
-                        .unwrap_or_else(|_| regex::Regex::new("").unwrap());
-                    let url_re =
-                        regex::Regex::new(r#"<a class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+                    let snippet_re =
+                        regex::Regex::new(r#"<a class="result__snippet[^"]*"[^>]*>(.*?)</a>"#)
                             .unwrap_or_else(|_| regex::Regex::new("").unwrap());
+                    let url_re = regex::Regex::new(
+                        r#"<a class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#,
+                    )
+                    .unwrap_or_else(|_| regex::Regex::new("").unwrap());
 
                     let snippets: Vec<String> = snippet_re
                         .captures_iter(&body)

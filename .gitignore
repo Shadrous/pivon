@@ -11,6 +11,8 @@ bin/
 
 # Rust build artifacts
 rust/target/
+rust/crates/api/src/frb_generated.rs
+rust/crates/api/src/frb_generated.h
 
 # Flutter build artifacts
 flutter/build/
@@ -33,4 +35,3 @@ desktop.ini
 
 # Model files
 *.gguf
-

@@ -66,6 +66,9 @@ If vendored dependencies or models are missing:
 - **✅ M13: Anti-Narration System Prompt Alignment & Stateful Streaming Tag Parser** — Complete elimination of simulated waiting hallucinations and tool planning narration in conversational prose. Authoritative anti-narration and anti-waiting directives synchronized across Rust (`config.rs`) and Flutter (`config_model.dart`, `_buildGroundedSystemPrompt`), stateful chunk-sliding `StreamingTagParser` preventing split `<thought>` / `<think>` tag token leakage and reasoning lock, Vector 8 prose-formulated tool extraction, and resilient stream event completion fallback.  
   *Verification:* 108 Rust unit tests passing across all 6 workspace crates and 56 Flutter unit/widget tests passing (100% pass rate). 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
 
+- **✅ M14: Generated Flutter ↔ Rust API Convergence & Modular Diagnostics** — Production Flutter inference now uses generated `flutter_rust_bridge` 2.13 bindings (`flutter/lib/bridge/generated/`) and a narrow primitive DTO facade (`rust/crates/api/src/bridge.rs`) over the Rust-owned context/tool/approval/cancellation engine. The GUI initializes persisted Rust configuration, allocates exact stream IDs, forwards tool approvals and cancellation, and no longer runs its own production SSE/tool/search loop. Rust diagnostics are isolated in `core/src/debug.rs`, disabled by default, persisted through Settings, and exposed in a dedicated Flutter Debug settings tab/repository. Windows CMake and release packaging place `piertanova_api.dll` beside the executable.
+  *Verification:* Live generated-Dart-to-Rust probe answered “What was the height of Atatürk?” with `1.74 m (5 ft 8.5 in)` after a Rust-owned `web_search` tool turn; 109 Rust tests passing across 6 crates; 57 Flutter tests passing; `dart analyze` and clippy clean.
+
 ### Technical Code Contracts
 
 ```rust
@@ -246,6 +249,22 @@ pub fn get_storage_stats() -> anyhow::Result<StorageStats>;
 pub fn wipe_vector_cache() -> anyhow::Result<usize>;
 pub fn reset_trust_scores() -> anyhow::Result<usize>;
 pub fn clear_all_conversations() -> anyhow::Result<()>;
+
+// 13. Generated Flutter bridge contract (rust/crates/api/src/bridge.rs)
+pub fn allocate_bridge_stream_id() -> u64;
+pub async fn start_chat_stream(
+    stream_id: u64,
+    message: String,
+    session_id: Option<String>,
+    options: BridgeChatOptions,
+    sink: StreamSink<BridgeStreamEvent>,
+) -> anyhow::Result<String>;
+pub fn approve_bridge_tool(request_id: String, approved: bool) -> anyhow::Result<()>;
+pub fn cancel_bridge_stream(stream_id: u64) -> anyhow::Result<()>;
+pub fn get_bridge_config() -> BridgeConfig;
+pub fn save_bridge_config(config: BridgeConfig) -> anyhow::Result<()>;
+pub fn get_debug_mode() -> bool;
+pub fn set_debug_mode(enabled: bool) -> anyhow::Result<()>;
 ```
 
 ---
@@ -271,7 +290,8 @@ cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings
 cargo run --manifest-path rust/Cargo.toml -p piertanova-core --bin piertanova-cli
 
 # Run Flutter Frontend (M5+)
-flutter_rust_bridge_codegen generate
+flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+cargo build --manifest-path rust/Cargo.toml -p piertanova-api --release
 cd flutter && flutter run -d windows
 
 # Background Service & Autostart Management (M8)
