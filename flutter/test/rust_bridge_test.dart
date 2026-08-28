@@ -219,7 +219,24 @@ void main() {
       expect(
           ext5.first['function']['arguments'], contains('deep research topic'));
 
-      // Vector 6: Normal text with no tool calls
+      // Vector 6: Python kwargs syntax: web_search(query="height of Atatürk")
+      const v6 =
+          'I need to run the tool:\n* `web_search(query="height of Atatürk")`\nNow waiting...';
+      final ext6 = bridge.extractEmbeddedToolCalls(v6, tools);
+      expect(ext6, isNotEmpty);
+      expect(ext6.first['function']['name'], equals('web_search'));
+      expect(
+          ext6.first['function']['arguments'], contains('height of Atatürk'));
+
+      // Vector 7: Single positional string literal: web_search("height of Atatürk")
+      const v7 = 'Let us call web_search("height of Atatürk") to check.';
+      final ext7 = bridge.extractEmbeddedToolCalls(v7, tools);
+      expect(ext7, isNotEmpty);
+      expect(ext7.first['function']['name'], equals('web_search'));
+      expect(
+          ext7.first['function']['arguments'], contains('height of Atatürk'));
+
+      // Vector 8: Normal text with no tool calls
       const textNone = 'Just a normal response with no tool calls.';
       final extNone = bridge.extractEmbeddedToolCalls(textNone, tools);
       expect(extNone, isEmpty);

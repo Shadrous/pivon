@@ -961,55 +961,128 @@ fn try_extract_embedded_tool_call(
     }
 
     // 3. Balanced-brace JSON scanner across content
-    if !content.contains('{') || !content.contains('}') {
-        return None;
-    }
+    if content.contains('{') && content.contains('}') {
+        let start_indices: Vec<_> = content.match_indices('{').map(|(i, _)| i).collect();
+        for &start in &start_indices {
+            let mut depth = 0;
+            let mut end = None;
+            for (i, c) in content[start..].char_indices() {
+                if c == '{' {
+                    depth += 1;
+                } else if c == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(start + i + 1);
+                        break;
+                    }
+                }
+            }
 
-    let start_indices: Vec<_> = content.match_indices('{').map(|(i, _)| i).collect();
-    for &start in &start_indices {
-        let mut depth = 0;
-        let mut end = None;
-        for (i, c) in content[start..].char_indices() {
-            if c == '{' {
-                depth += 1;
-            } else if c == '}' {
-                depth -= 1;
-                if depth == 0 {
-                    end = Some(start + i + 1);
-                    break;
+            if let Some(end_idx) = end {
+                let candidate = &content[start..end_idx];
+                if let Ok(val) = serde_json::from_str::<Value>(candidate) {
+                    let tool_name_opt = val
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .or_else(|| val.get("tool_name").and_then(|v| v.as_str()))
+                        .or_else(|| {
+                            val.get("function")
+                                .and_then(|v| v.get("name"))
+                                .and_then(|v| v.as_str())
+                        });
+
+                    if let Some(tool_name) = tool_name_opt {
+                        if dispatcher.get(tool_name).is_some() {
+                            let args_str = if let Some(args) =
+                                val.get("arguments").or_else(|| val.get("parameters"))
+                            {
+                                if args.is_string() {
+                                    args.as_str().unwrap().to_string()
+                                } else {
+                                    args.to_string()
+                                }
+                            } else {
+                                "{}".to_string()
+                            };
+
+                            return Some(vec![make_tool_call(tool_name, &args_str)]);
+                        }
+                    }
                 }
             }
         }
+    }
 
-        if let Some(end_idx) = end {
-            let candidate = &content[start..end_idx];
-            if let Ok(val) = serde_json::from_str::<Value>(candidate) {
-                let tool_name_opt = val
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| val.get("tool_name").and_then(|v| v.as_str()))
-                    .or_else(|| {
-                        val.get("function")
-                            .and_then(|v| v.get("name"))
-                            .and_then(|v| v.as_str())
-                    });
+    // 4. Check for Python/Functional call syntax: tool_name(key="val", ...) or tool_name("val")
+    for tool_name in dispatcher.list_tools() {
+        let pattern = format!("{}(", tool_name);
+        if let Some(pos) = content.find(&pattern) {
+            let start = pos + pattern.len();
+            if let Some(close_paren) = content[start..].find(')') {
+                let args_raw = content[start..start + close_paren].trim();
+                let mut args_map = serde_json::Map::new();
 
-                if let Some(tool_name) = tool_name_opt {
-                    if dispatcher.get(tool_name).is_some() {
-                        let args_str = if let Some(args) =
-                            val.get("arguments").or_else(|| val.get("parameters"))
+                if args_raw.is_empty() {
+                    return Some(vec![make_tool_call(&tool_name, "{}")]);
+                }
+
+                // Check for single string literal: tool_name("query") or tool_name('query')
+                if (args_raw.starts_with('"') && args_raw.ends_with('"'))
+                    || (args_raw.starts_with('\'') && args_raw.ends_with('\''))
+                {
+                    let unquoted = &args_raw[1..args_raw.len() - 1];
+                    let key = if tool_name == "web_search"
+                        || tool_name == "deep_search"
+                        || tool_name == "rag_search"
+                    {
+                        "query"
+                    } else if tool_name == "read_file"
+                        || tool_name == "write_file"
+                        || tool_name == "index_folder"
+                    {
+                        "path"
+                    } else if tool_name == "read_skills" {
+                        "skill_name"
+                    } else {
+                        "query"
+                    };
+                    args_map.insert(key.to_string(), Value::String(unquoted.to_string()));
+                    return Some(vec![make_tool_call(
+                        &tool_name,
+                        &Value::Object(args_map).to_string(),
+                    )]);
+                }
+
+                // Parse key=value pairs: query="height of Atatürk", path="foo.txt"
+                let mut parsed_any = false;
+                for part in args_raw.split(',') {
+                    if let Some((k, v)) = part.split_once('=') {
+                        let k = k.trim().trim_matches(|c| c == '\'' || c == '"');
+                        let mut v = v.trim();
+                        if (v.starts_with('"') && v.ends_with('"'))
+                            || (v.starts_with('\'') && v.ends_with('\''))
                         {
-                            if args.is_string() {
-                                args.as_str().unwrap().to_string()
-                            } else {
-                                args.to_string()
-                            }
+                            v = &v[1..v.len() - 1];
+                            args_map.insert(k.to_string(), Value::String(v.to_string()));
+                            parsed_any = true;
+                        } else if let Ok(num) = v.parse::<i64>() {
+                            args_map.insert(k.to_string(), json!(num));
+                            parsed_any = true;
+                        } else if let Ok(b) = v.parse::<bool>() {
+                            args_map.insert(k.to_string(), json!(b));
+                            parsed_any = true;
                         } else {
-                            "{}".to_string()
-                        };
-
-                        return Some(vec![make_tool_call(tool_name, &args_str)]);
+                            args_map.insert(k.to_string(), Value::String(v.to_string()));
+                            parsed_any = true;
+                        }
                     }
+                }
+
+                if parsed_any {
+                    return Some(vec![make_tool_call(
+                        &tool_name,
+                        &Value::Object(args_map).to_string(),
+                    )]);
                 }
             }
         }
@@ -1086,6 +1159,18 @@ mod tests {
         let ext5 = try_extract_embedded_tool_call(v5, &dispatcher).expect("Vector 5 failed");
         assert_eq!(ext5[0].function.name, "web_search");
         assert!(ext5[0].function.arguments.contains("deep research topic"));
+
+        // Vector 6: Python kwargs syntax: web_search(query="height of Atatürk")
+        let v6 = "I need to run the tool:\n* `web_search(query=\"height of Atatürk\")`\nNow waiting...";
+        let ext6 = try_extract_embedded_tool_call(v6, &dispatcher).expect("Vector 6 failed");
+        assert_eq!(ext6[0].function.name, "web_search");
+        assert!(ext6[0].function.arguments.contains("height of Atatürk"));
+
+        // Vector 7: Single positional string literal: web_search("height of Atatürk")
+        let v7 = "Let's call web_search(\"height of Atatürk\") to check.";
+        let ext7 = try_extract_embedded_tool_call(v7, &dispatcher).expect("Vector 7 failed");
+        assert_eq!(ext7[0].function.name, "web_search");
+        assert!(ext7[0].function.arguments.contains("height of Atatürk"));
 
         let text_none = "Just a normal response with no tool calls.";
         assert!(try_extract_embedded_tool_call(text_none, &dispatcher).is_none());

@@ -2129,12 +2129,14 @@ Guidelines and automated workflows for $name.
       } catch (_) {}
     }
 
-    // 2. Call syntax call:<name>{...} or call:<name>(...)
-    final callRegex = RegExp(r'call:([a-zA-Z0-9_\-\.]+)\s*([\(\{])');
+    // 2. Call syntax call:<name>{...}, call:<name>(...), or direct <name>(...)
+    final callRegex = RegExp(r'(?:call:)?([a-zA-Z0-9_\-\.]+)\s*([\(\{])');
     for (final match in callRegex.allMatches(content)) {
       final toolName = match.group(1)!;
       final delimiter = match.group(2)!;
       final startIdx = match.start;
+
+      if (!validToolNames.contains(toolName)) continue;
 
       if (delimiter == '{') {
         final braceStart = content.indexOf('{', startIdx);
@@ -2167,16 +2169,39 @@ Guidelines and automated workflows for $name.
           if (parenEnd != -1) {
             final rawArgs = content.substring(parenStart + 1, parenEnd).trim();
             final argMap = <String, dynamic>{};
-            final pairs = rawArgs.split(RegExp(r',\s*'));
-            for (final pair in pairs) {
-              final kv = pair.split(RegExp(r'\s*[:=]\s*'));
-              if (kv.length == 2) {
-                final k = kv[0].trim().replaceAll('"', '').replaceAll("'", '');
-                final v = kv[1].trim().replaceAll('"', '').replaceAll("'", '');
-                argMap[k] = v;
+
+            if (rawArgs.isEmpty) {
+              addCallIfValid(toolName, argMap);
+            } else if ((rawArgs.startsWith('"') && rawArgs.endsWith('"')) ||
+                (rawArgs.startsWith("'") && rawArgs.endsWith("'"))) {
+              final unquoted = rawArgs.substring(1, rawArgs.length - 1);
+              final key = (toolName == 'web_search' ||
+                      toolName == 'deep_search' ||
+                      toolName == 'rag_search')
+                  ? 'query'
+                  : (toolName == 'read_file' ||
+                          toolName == 'write_file' ||
+                          toolName == 'index_folder')
+                      ? 'path'
+                      : (toolName == 'read_skills')
+                          ? 'skill_name'
+                          : 'query';
+              argMap[key] = unquoted;
+              addCallIfValid(toolName, argMap);
+            } else {
+              final pairs = rawArgs.split(RegExp(r',\s*'));
+              for (final pair in pairs) {
+                final kv = pair.split(RegExp(r'\s*[:=]\s*'));
+                if (kv.length == 2) {
+                  final k = kv[0].trim().replaceAll('"', '').replaceAll("'", '');
+                  final v = kv[1].trim().replaceAll('"', '').replaceAll("'", '');
+                  argMap[k] = v;
+                }
+              }
+              if (argMap.isNotEmpty) {
+                addCallIfValid(toolName, argMap);
               }
             }
-            addCallIfValid(toolName, argMap);
           }
         }
       }
