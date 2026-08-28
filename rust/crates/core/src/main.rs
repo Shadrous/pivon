@@ -30,7 +30,7 @@ async fn main() -> Result<()> {
     // Parse CLI args
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Piertanova CLI v0.4.0 - Local AI Assistant with Persistent Context Manager");
+        println!("Piertanova CLI v0.5.0 - 100% Local AI Assistant with Tools, RAG & Search Graph");
         println!();
         println!("Usage:");
         println!("  piertanova-cli                      # Interactive chat with default config");
@@ -112,8 +112,8 @@ async fn main() -> Result<()> {
     }
 
     println!("\n╔══════════════════════════════════════════════════════════╗");
-    println!("║           🌟 Piertanova CLI v0.4.0 (M4 Context)          ║");
-    println!("║    Local AI Assistant with Tools, RAG & Session Trees    ║");
+    println!("║       🌟 Piertanova CLI v0.5.0 (M12 SearXNG & Tools)     ║");
+    println!("║   100% Local Assistant with Tools, RAG & Search Graph    ║");
     println!("╠══════════════════════════════════════════════════════════╣");
     println!("║  Model: {:<48} ║", truncate_str(&config.model_file, 48));
     println!(
@@ -131,7 +131,8 @@ async fn main() -> Result<()> {
         "║  Active Tools: {:<43} ║",
         format!("{} loaded", dispatcher.len())
     );
-    println!("║  Commands: /session, /rag, /index, /tools, /safe, quit  ║");
+    println!("║  Commands: /session, /rag, /index, /tools, /skills,      ║");
+    println!("║            /deepsearch, /trust, /tasks, /storage, /safe  ║");
     println!("╚══════════════════════════════════════════════════════════╝\n");
 
     // Load the model
@@ -434,6 +435,27 @@ async fn main() -> Result<()> {
                         t.name(),
                         mut_tag,
                         t.description()
+                    );
+                }
+            }
+            println!();
+            continue;
+        }
+
+        if input.starts_with("/skills") {
+            let skills = piertanova_tools::skills::discover_skills(None);
+            println!(
+                "\n🧩 \x1b[1mInstalled Agent Skills ({}):\x1b[0m",
+                skills.len()
+            );
+            if skills.is_empty() {
+                println!("  (No custom skills found in ~/.agents/skills/ or workspace)");
+            } else {
+                for s in skills {
+                    println!(
+                        "  - \x1b[36m{:<26}\x1b[0m: {}",
+                        s.name,
+                        s.description.trim()
                     );
                 }
             }
