@@ -187,7 +187,68 @@ impl Tool for WebSearchTool {
             }
         }
 
-        // 3. Secondary Fallback B: Wikipedia Full Search API
+        // 3. Secondary Fallback B: DuckDuckGo HTML Lite Scraper (Authentic Live Web Search)
+        let html_url = format!("https://html.duckduckgo.com/html/?q={}", encoded);
+        if let Ok(resp) = self.client.get(&html_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.text().await {
+                    let snippet_re = regex::Regex::new(r#"<a class="result__snippet[^"]*"[^>]*>(.*?)</a>"#)
+                        .unwrap_or_else(|_| regex::Regex::new("").unwrap());
+                    let url_re =
+                        regex::Regex::new(r#"<a class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#)
+                            .unwrap_or_else(|_| regex::Regex::new("").unwrap());
+
+                    let snippets: Vec<String> = snippet_re
+                        .captures_iter(&body)
+                        .take(5)
+                        .map(|c| {
+                            c[1].replace("<b>", "")
+                                .replace("</b>", "")
+                                .replace("&quot;", "\"")
+                                .replace("&#x27;", "'")
+                                .replace("&#039;", "'")
+                                .replace("&amp;", "&")
+                                .trim()
+                                .to_string()
+                        })
+                        .collect();
+
+                    let urls: Vec<String> = url_re
+                        .captures_iter(&body)
+                        .take(5)
+                        .map(|c| c[1].trim().to_string())
+                        .collect();
+
+                    let mut results = Vec::new();
+                    for (i, snippet) in snippets.into_iter().enumerate() {
+                        if !snippet.is_empty() {
+                            let raw_u = urls.get(i).cloned().unwrap_or_default();
+                            let clean_u = if let Some(idx) = raw_u.find("uddg=") {
+                                let after = &raw_u[idx + 5..];
+                                let end_idx = after.find('&').unwrap_or(after.len());
+                                urlencoding::decode(&after[..end_idx])
+                                    .map(|s| s.into_owned())
+                                    .unwrap_or(raw_u)
+                            } else {
+                                raw_u
+                            };
+                            let trust_tag = self.format_trust_tag(&clean_u);
+                            results.push(format!("• {}{}\n  URL: {}", snippet, trust_tag, clean_u));
+                        }
+                    }
+
+                    if !results.is_empty() {
+                        return Ok(format!(
+                            "Search Results for '{}':\n\n{}",
+                            query,
+                            results.join("\n\n")
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 4. Secondary Fallback C: Wikipedia Full Search API
         let wiki_search_url = format!(
             "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&utf8=1&format=json",
             encoded

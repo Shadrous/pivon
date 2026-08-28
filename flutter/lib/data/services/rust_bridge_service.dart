@@ -1989,7 +1989,60 @@ Guidelines and automated workflows for $name.
       }
     } catch (_) {}
 
-    // 3. Secondary Fallback B: Wikipedia Full Search API (OpenCode / Hermes style)
+    // 3. Secondary Fallback B: DuckDuckGo HTML Lite Scraper (Authentic Live Web Search)
+    try {
+      final htmlUri =
+          Uri.parse('https://html.duckduckgo.com/html/?q=$encoded');
+      final req = await client.getUrl(htmlUri);
+      req.headers.set('User-Agent',
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
+      final res = await req.close();
+      if (res.statusCode == 200) {
+        final body = await res.transform(utf8.decoder).join();
+        final snippetRegex = RegExp(
+            r'<a class="result__snippet[^"]*"[^>]*>(.*?)</a>',
+            dotAll: true);
+        final urlRegex = RegExp(
+            r'<a class="result__url"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+            dotAll: true);
+
+        final snippets = snippetRegex.allMatches(body).take(5).map((m) {
+          return m
+              .group(1)!
+              .replaceAll(RegExp(r'<[^>]*>'), '')
+              .replaceAll('&quot;', '"')
+              .replaceAll('&#x27;', "'")
+              .replaceAll('&#039;', "'")
+              .replaceAll('&amp;', '&')
+              .trim();
+        }).toList();
+
+        final urls = urlRegex.allMatches(body).take(5).map((m) {
+          final raw = m.group(1)!.trim();
+          if (raw.contains('uddg=')) {
+            final uriPart =
+                Uri.decodeFull(raw.split('uddg=')[1].split('&')[0]);
+            return uriPart;
+          }
+          return raw;
+        }).toList();
+
+        final results = <String>[];
+        for (int i = 0; i < snippets.length; i++) {
+          final snip = snippets[i];
+          final u = i < urls.length ? urls[i] : '';
+          if (snip.isNotEmpty) {
+            results.add('• $snip${u.isNotEmpty ? ' (URL: $u)' : ''}');
+          }
+        }
+
+        if (results.isNotEmpty) {
+          return 'Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
+        }
+      }
+    } catch (_) {}
+
+    // 4. Secondary Fallback C: Wikipedia Full Search API (OpenCode / Hermes style)
     try {
       final wikiSearchUri = Uri.parse(
           'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=1&format=json');
