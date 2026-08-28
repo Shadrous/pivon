@@ -632,9 +632,18 @@ impl InferenceEngine {
                 },
                 "response": &parsed,
             });
-            let _ = std::fs::create_dir_all("data/logs");
+            let dump_dir = if std::path::Path::new("data").exists() || std::path::Path::new("rust").exists() {
+                std::path::PathBuf::from("data/logs")
+            } else if std::path::Path::new("../../data").exists() {
+                std::path::PathBuf::from("../../data/logs")
+            } else if std::path::Path::new("../data").exists() {
+                std::path::PathBuf::from("../data/logs")
+            } else {
+                std::path::PathBuf::from("data/logs")
+            };
+            let _ = std::fs::create_dir_all(&dump_dir);
             let _ = std::fs::write(
-                "data/logs/last_inference_dump.json",
+                dump_dir.join("last_inference_dump.json"),
                 serde_json::to_string_pretty(&debug_dump).unwrap_or_default(),
             );
 

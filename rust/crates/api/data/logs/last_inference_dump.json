@@ -9,6 +9,200 @@
     "tools": [
       {
         "function": {
+          "description": "Cancel or delete an active scheduled task by its unique task ID.",
+          "name": "cancel_scheduled_task",
+          "parameters": {
+            "properties": {
+              "task_id": {
+                "description": "The unique ID of the scheduled task to cancel (e.g. 'task_1724678123456').",
+                "type": "string"
+              }
+            },
+            "required": [
+              "task_id"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills. When skill_name is provided (e.g. 'rust-skills', 'flutter-animations'), returns the complete markdown guide for the task. When omitted, returns a formatted catalog of all locally installed skills with descriptions and file paths.",
+          "name": "read_skills",
+          "parameters": {
+            "properties": {
+              "skill_name": {
+                "description": "The name or path of the skill to read (e.g. 'rust-skills', 'flutter-animations'). If omitted, lists all locally installed skills.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Search indexed project knowledge base, codebase, and documentation using semantic vector similarity.",
+          "name": "rag_search",
+          "parameters": {
+            "properties": {
+              "min_score": {
+                "description": "Minimum similarity score between 0.0 and 1.0 (default: 0.15).",
+                "type": "number"
+              },
+              "query": {
+                "description": "Natural language or keyword search query.",
+                "type": "string"
+              },
+              "top_k": {
+                "description": "Maximum number of matched snippets to return (default: 5).",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Get the current real-world local and UTC date, day of week, and precise time from the system clock.",
+          "name": "get_current_time",
+          "parameters": {
+            "properties": {},
+            "required": [],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL.",
+          "name": "install_skill",
+          "parameters": {
+            "properties": {
+              "repo_or_url": {
+                "description": "GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL.",
+                "type": "string"
+              },
+              "skill_name": {
+                "description": "Optional name for the installed skill directory.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "repo_or_url"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Execute a shell command on the host system. Returns stdout, stderr, and exit status.",
+          "name": "shell_exec",
+          "parameters": {
+            "properties": {
+              "command": {
+                "description": "The shell command string to execute.",
+                "type": "string"
+              },
+              "cwd": {
+                "description": "Optional working directory in which to execute the command.",
+                "type": "string"
+              },
+              "timeout_secs": {
+                "description": "Optional maximum execution time in seconds (default: 30).",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Rate the trustworthiness of a web domain or URL on a 1.0 to 10.0 scale, persisting the updated Bayesian trust score into the local SQLite knowledge store.",
+          "name": "rate_source_trust",
+          "parameters": {
+            "properties": {
+              "domain": {
+                "description": "The domain name or URL to rate (e.g. 'doc.rust-lang.org', 'medium.com').",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Optional brief explanation for why this trust score is assigned.",
+                "type": "string"
+              },
+              "score": {
+                "description": "The trust rating score between 1.0 (unreliable/spam) and 10.0 (authoritative/verified).",
+                "type": "number"
+              }
+            },
+            "required": [
+              "domain",
+              "score"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Search for new agent skills both locally in ~/.agents/skills/ and online across the global Agent Skills ecosystem (e.g. searching for 'dart', 'rust', 'flutter', 'sqlite', 'testing'). Returns descriptions, URLs, and install instructions. Use when asked to find or discover skills for specific technologies.",
+          "name": "find_skills",
+          "parameters": {
+            "properties": {
+              "query": {
+                "description": "The topic, programming language, or task to find skills for (e.g. 'dart', 'rust', 'flutter', 'unit-testing').",
+                "type": "string"
+              },
+              "search_online": {
+                "description": "Whether to search online repositories and the Agent Skills market (default: true).",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "Search the web for up-to-date real-time facts, documentation, and external information with domain trust ratings. If initial results are incomplete or ambiguous, you may call this tool multiple times with refined keywords.",
+          "name": "web_search",
+          "parameters": {
+            "properties": {
+              "query": {
+                "description": "The concise search query to look up on the web. Can be reformulated across turns with more specific keywords if initial results are ambiguous.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "query"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
           "description": "Read contents of a file on disk. Supports optional line offset and limit.",
           "name": "read_file",
           "parameters": {
@@ -36,25 +230,33 @@
       },
       {
         "function": {
-          "description": "Perform comprehensive multi-source deep research: decomposes complex questions into atomic search facets, queries backends in parallel, and applies Bayesian source trust scoring (1-10) for verified answers with citations.",
-          "name": "deep_search",
+          "description": "Search for a pattern or regular expression across text files in a directory.",
+          "name": "ripgrep_search",
           "parameters": {
             "properties": {
-              "max_subqueries": {
-                "description": "Maximum number of atomic sub-queries to decompose into (1-5, default: 3).",
+              "case_sensitive": {
+                "description": "Whether the search is case-sensitive (default: false).",
+                "type": "boolean"
+              },
+              "is_regex": {
+                "description": "Whether to treat the pattern as a regular expression (default: false).",
+                "type": "boolean"
+              },
+              "max_results": {
+                "description": "Maximum number of matching lines to return (default: 50).",
                 "type": "integer"
               },
-              "query": {
-                "description": "The complex question, topic, or comparison to research deeply.",
+              "path": {
+                "description": "Root directory to search within (default: current directory).",
                 "type": "string"
               },
-              "trust_weight": {
-                "description": "Ranking bias toward trusted authoritative sources (0.0 = pure relevance, 1.0 = pure trust, default: 0.35).",
-                "type": "number"
+              "pattern": {
+                "description": "Text substring or regular expression to search for.",
+                "type": "string"
               }
             },
             "required": [
-              "query"
+              "pattern"
             ],
             "type": "object"
           }
@@ -87,27 +289,15 @@
       },
       {
         "function": {
-          "description": "Rate the trustworthiness of a web domain or URL on a 1.0 to 10.0 scale, persisting the updated Bayesian trust score into the local SQLite knowledge store.",
-          "name": "rate_source_trust",
+          "description": "List all active, upcoming, and past scheduled tasks, including their next execution times, task types (system_command vs agent_prompt), schedules, and statuses.",
+          "name": "list_scheduled_tasks",
           "parameters": {
             "properties": {
-              "domain": {
-                "description": "The domain name or URL to rate (e.g. 'doc.rust-lang.org', 'medium.com').",
-                "type": "string"
-              },
-              "reason": {
-                "description": "Optional brief explanation for why this trust score is assigned.",
-                "type": "string"
-              },
-              "score": {
-                "description": "The trust rating score between 1.0 (unreliable/spam) and 10.0 (authoritative/verified).",
-                "type": "number"
+              "enabled_only": {
+                "description": "If true, only returns currently enabled active tasks. Defaults to true.",
+                "type": "boolean"
               }
             },
-            "required": [
-              "domain",
-              "score"
-            ],
             "type": "object"
           }
         },
@@ -165,216 +355,26 @@
       },
       {
         "function": {
-          "description": "Search the web for up-to-date real-time facts, documentation, and external information with domain trust ratings. If initial results are incomplete or ambiguous, you may call this tool multiple times with refined keywords.",
-          "name": "web_search",
+          "description": "Perform comprehensive multi-source deep research: decomposes complex questions into atomic search facets, queries backends in parallel, and applies Bayesian source trust scoring (1-10) for verified answers with citations.",
+          "name": "deep_search",
           "parameters": {
             "properties": {
-              "query": {
-                "description": "The concise search query to look up on the web. Can be reformulated across turns with more specific keywords if initial results are ambiguous.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "query"
-            ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Execute a shell command on the host system. Returns stdout, stderr, and exit status.",
-          "name": "shell_exec",
-          "parameters": {
-            "properties": {
-              "command": {
-                "description": "The shell command string to execute.",
-                "type": "string"
-              },
-              "cwd": {
-                "description": "Optional working directory in which to execute the command.",
-                "type": "string"
-              },
-              "timeout_secs": {
-                "description": "Optional maximum execution time in seconds (default: 30).",
+              "max_subqueries": {
+                "description": "Maximum number of atomic sub-queries to decompose into (1-5, default: 3).",
                 "type": "integer"
-              }
-            },
-            "required": [
-              "command"
-            ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Get the current real-world local and UTC date, day of week, and precise time from the system clock.",
-          "name": "get_current_time",
-          "parameters": {
-            "properties": {},
-            "required": [],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Search indexed project knowledge base, codebase, and documentation using semantic vector similarity.",
-          "name": "rag_search",
-          "parameters": {
-            "properties": {
-              "min_score": {
-                "description": "Minimum similarity score between 0.0 and 1.0 (default: 0.15).",
+              },
+              "query": {
+                "description": "The complex question, topic, or comparison to research deeply.",
+                "type": "string"
+              },
+              "trust_weight": {
+                "description": "Ranking bias toward trusted authoritative sources (0.0 = pure relevance, 1.0 = pure trust, default: 0.35).",
                 "type": "number"
-              },
-              "query": {
-                "description": "Natural language or keyword search query.",
-                "type": "string"
-              },
-              "top_k": {
-                "description": "Maximum number of matched snippets to return (default: 5).",
-                "type": "integer"
               }
             },
             "required": [
               "query"
             ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills. When skill_name is provided (e.g. 'rust-skills', 'flutter-animations'), returns the complete markdown guide for the task. When omitted, returns a formatted catalog of all locally installed skills with descriptions and file paths.",
-          "name": "read_skills",
-          "parameters": {
-            "properties": {
-              "skill_name": {
-                "description": "The name or path of the skill to read (e.g. 'rust-skills', 'flutter-animations'). If omitted, lists all locally installed skills.",
-                "type": "string"
-              }
-            },
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Cancel or delete an active scheduled task by its unique task ID.",
-          "name": "cancel_scheduled_task",
-          "parameters": {
-            "properties": {
-              "task_id": {
-                "description": "The unique ID of the scheduled task to cancel (e.g. 'task_1724678123456').",
-                "type": "string"
-              }
-            },
-            "required": [
-              "task_id"
-            ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Search for new agent skills both locally in ~/.agents/skills/ and online across the global Agent Skills ecosystem (e.g. searching for 'dart', 'rust', 'flutter', 'sqlite', 'testing'). Returns descriptions, URLs, and install instructions. Use when asked to find or discover skills for specific technologies.",
-          "name": "find_skills",
-          "parameters": {
-            "properties": {
-              "query": {
-                "description": "The topic, programming language, or task to find skills for (e.g. 'dart', 'rust', 'flutter', 'unit-testing').",
-                "type": "string"
-              },
-              "search_online": {
-                "description": "Whether to search online repositories and the Agent Skills market (default: true).",
-                "type": "boolean"
-              }
-            },
-            "required": [
-              "query"
-            ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Search for a pattern or regular expression across text files in a directory.",
-          "name": "ripgrep_search",
-          "parameters": {
-            "properties": {
-              "case_sensitive": {
-                "description": "Whether the search is case-sensitive (default: false).",
-                "type": "boolean"
-              },
-              "is_regex": {
-                "description": "Whether to treat the pattern as a regular expression (default: false).",
-                "type": "boolean"
-              },
-              "max_results": {
-                "description": "Maximum number of matching lines to return (default: 50).",
-                "type": "integer"
-              },
-              "path": {
-                "description": "Root directory to search within (default: current directory).",
-                "type": "string"
-              },
-              "pattern": {
-                "description": "Text substring or regular expression to search for.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "pattern"
-            ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL.",
-          "name": "install_skill",
-          "parameters": {
-            "properties": {
-              "repo_or_url": {
-                "description": "GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL.",
-                "type": "string"
-              },
-              "skill_name": {
-                "description": "Optional name for the installed skill directory.",
-                "type": "string"
-              }
-            },
-            "required": [
-              "repo_or_url"
-            ],
-            "type": "object"
-          }
-        },
-        "type": "function"
-      },
-      {
-        "function": {
-          "description": "List all active, upcoming, and past scheduled tasks, including their next execution times, task types (system_command vs agent_prompt), schedules, and statuses.",
-          "name": "list_scheduled_tasks",
-          "parameters": {
-            "properties": {
-              "enabled_only": {
-                "description": "If true, only returns currently enabled active tasks. Defaults to true.",
-                "type": "boolean"
-              }
-            },
             "type": "object"
           }
         },
@@ -405,12 +405,12 @@
     "choices": [
       {
         "message": {
-          "content": "Hello. I am Piertanova, a fast, accurate 100% local AI assistant running natively on your computer. I have access to a wide range of specialized Agent Skills to handle tasks related to code, development, and system operations.\n\nHow can I help you today?",
+          "content": "Hello. I am Piertanova, a fast and accurate local AI assistant running natively on your computer. I am ready to assist you with your tasks. How may I help you today?",
           "tool_calls": null
         }
       }
     ]
   },
-  "timestamp": "2026-08-28T22:39:53.673774700+00:00",
+  "timestamp": "2026-08-28T22:45:44.231813300+00:00",
   "turn": 1
 }

@@ -2719,11 +2719,13 @@ Guidelines and automated workflows for $name.
               'executed_tools': executedToolsDebug,
               'messages': messages,
             };
-            final logsDir = Directory('data/logs');
+            final root = _resolveProjectRoot();
+            final logsDir = Directory(path.join(root, 'data', 'logs'));
             if (!logsDir.existsSync()) {
               logsDir.createSync(recursive: true);
             }
-            File('data/logs/last_inference_dump.json').writeAsStringSync(
+            File(path.join(logsDir.path, 'last_inference_dump.json'))
+                .writeAsStringSync(
               const JsonEncoder.withIndent('  ').convert(debugDump),
             );
           } catch (_) {}
@@ -2743,11 +2745,13 @@ Guidelines and automated workflows for $name.
             'executed_tools': executedToolsDebug,
             'messages': messages,
           };
-          final logsDir = Directory('data/logs');
+          final root = _resolveProjectRoot();
+          final logsDir = Directory(path.join(root, 'data', 'logs'));
           if (!logsDir.existsSync()) {
             logsDir.createSync(recursive: true);
           }
-          File('data/logs/last_inference_dump.json').writeAsStringSync(
+          File(path.join(logsDir.path, 'last_inference_dump.json'))
+              .writeAsStringSync(
             const JsonEncoder.withIndent('  ').convert(debugDump),
           );
         } catch (_) {}
