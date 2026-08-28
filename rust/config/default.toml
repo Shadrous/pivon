@@ -26,10 +26,7 @@ temperature = 0.7
 max_tokens = 4096
 
 # System prompt prepended to every conversation.
-system_prompt = """You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. \
-When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. \
-NEVER narrate your planning steps or explain what you plan to do before calling a tool. \
-Provide your conversational response only after receiving tool results."""
+system_prompt = "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer."
 
 # Directory for user data (SQLite DB, vector index, logs).
 # Relative paths are resolved from the workspace root.

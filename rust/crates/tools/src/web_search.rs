@@ -235,7 +235,10 @@ impl Tool for WebSearchTool {
             }
         }
 
-        Ok(format!("No search results found for '{}'.", query))
+        Ok(format!(
+            "No search results found for '{}'. Consider refining your search keywords or using broader terms.",
+            query
+        ))
     }
 }
 

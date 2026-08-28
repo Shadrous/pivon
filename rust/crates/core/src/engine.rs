@@ -638,17 +638,11 @@ impl InferenceEngine {
 
             if let Some(tool_calls) = detected_tool_calls {
                 if !tool_calls.is_empty() {
-                    // Record assistant message with tool calls (sanitizing thoughts to prevent multi-turn loop contamination)
-                    let sanitized_content = choice
-                        .message
-                        .content
-                        .as_deref()
-                        .map(strip_thought_tags)
-                        .unwrap_or_default();
-
+                    // Record assistant message with tool calls — immediate truncation (empty content)
+                    // ensuring no trailing monologue or simulated waiting leaks into the history
                     messages.push(ChatMessage {
                         role: MessageRole::Assistant,
-                        content: Some(sanitized_content),
+                        content: Some(String::new()),
                         name: None,
                         tool_call_id: None,
                         tool_calls: Some(tool_calls.clone()),
@@ -723,7 +717,7 @@ impl InferenceEngine {
                                     idx,
                                     call_id,
                                     tool_name,
-                                    "[Safe Mode Active] Mutating tool execution skipped."
+                                    "[Safe Mode Active] Mutating tool execution was skipped. Please inform the user."
                                         .to_string(),
                                     false,
                                 )
@@ -732,7 +726,8 @@ impl InferenceEngine {
                                     idx,
                                     call_id,
                                     tool_name,
-                                    "Tool execution rejected by user.".to_string(),
+                                    "Tool execution was rejected by the user. Please inform the user."
+                                        .to_string(),
                                     false,
                                 )
                             } else if tool_name == "web_search" && !internet_enabled {
@@ -740,15 +735,23 @@ impl InferenceEngine {
                                     idx,
                                     call_id,
                                     tool_name,
-                                    "Web search is disabled by the user in settings.".to_string(),
+                                    "Web search is currently disabled by the user in settings. Please inform the user."
+                                        .to_string(),
                                     false,
                                 )
                             } else {
                                 match disp.dispatch(&tool_name, args_val).await {
-                                    Ok(out) => (idx, call_id, tool_name, out, true),
+                                    Ok(out) => {
+                                        let clean_out = if out.trim().is_empty() {
+                                            format!("No results returned by tool '{}'. Consider adjusting your query or parameters.", tool_name)
+                                        } else {
+                                            out
+                                        };
+                                        (idx, call_id, tool_name, clean_out, true)
+                                    }
                                     Err(err) => {
                                         let err_msg = format!(
-                                            "Error executing tool '{}': {}",
+                                            "Error executing tool '{}': {}. You may try with different arguments or an alternative approach.",
                                             tool_name, err
                                         );
                                         (idx, call_id, tool_name, err_msg, false)

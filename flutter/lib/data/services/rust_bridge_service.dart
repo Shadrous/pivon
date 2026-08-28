@@ -2486,11 +2486,9 @@ Guidelines and automated workflows for $name.
         // If tools were called during this turn
         if (toolCallsMap.isNotEmpty) {
           final toolCallsList = toolCallsMap.values.toList();
-          final cleanAssistantContent =
-              _sanitizeAssistantHistoryContent(turnContent);
           messages.add({
             'role': 'assistant',
-            'content': cleanAssistantContent,
+            'content': '',
             'tool_calls': toolCallsList,
           });
 
@@ -2657,11 +2655,11 @@ Guidelines and automated workflows for $name.
                 output =
                     await _executeSkillInstall(repo, customName: customName);
               } else {
-                output = 'Unknown tool: $toolName';
+                output = 'Unknown tool "$toolName". Please use only the tools provided in your schema.';
                 success = false;
               }
             } catch (e) {
-              output = 'Tool $toolName execution error: $e';
+              output = 'Error executing tool $toolName: $e. You may try with different arguments or an alternative approach.';
               success = false;
             }
 
