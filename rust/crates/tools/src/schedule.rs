@@ -262,7 +262,9 @@ impl Tool for ScheduleTaskTool {
         } else {
             None
         };
-        let task_id = format!("task_{}", chrono::Utc::now().timestamp_millis());
+        static TASK_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let count = TASK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let task_id = format!("task_{}_{}", chrono::Utc::now().timestamp_millis(), count);
 
         let record = ScheduledTaskRecord {
             id: task_id.clone(),

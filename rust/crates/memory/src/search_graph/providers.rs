@@ -262,6 +262,13 @@ impl SearxngProvider {
             .unwrap_or_default();
         Self { client, endpoint }
     }
+
+    pub fn default_local() -> Self {
+        Self::new(
+            "http://127.0.0.1:8888".to_string(),
+            Duration::from_millis(3500),
+        )
+    }
 }
 
 #[async_trait]

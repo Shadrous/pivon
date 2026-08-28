@@ -1,7 +1,6 @@
 use crate::search_graph::models::{AtomicQuery, SearchNode};
 use crate::search_graph::providers::{
-    DuckDuckGoApiProvider, DuckDuckGoHtmlProvider, RawSearchResult, SearchProvider,
-    WikipediaProvider,
+    DuckDuckGoApiProvider, RawSearchResult, SearchProvider, SearxngProvider, WikipediaProvider,
 };
 use crate::trust::store::{normalize_domain, TrustStore};
 use std::collections::HashSet;
@@ -22,8 +21,8 @@ impl FanoutEngine {
     pub fn new(trust_store: TrustStore) -> Self {
         let timeout = Duration::from_millis(3500);
         let providers: Vec<Arc<dyn SearchProvider>> = vec![
+            Arc::new(SearxngProvider::default_local()),
             Arc::new(DuckDuckGoApiProvider::new(timeout)),
-            Arc::new(DuckDuckGoHtmlProvider::new(timeout)),
             Arc::new(WikipediaProvider::new(timeout)),
         ];
 

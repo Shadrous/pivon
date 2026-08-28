@@ -93,9 +93,43 @@ impl Tool for WebSearchTool {
         }
 
         info!("Executing web search for: '{}'", query);
-
-        // 1. Query DuckDuckGo Instant Answer API (Free, JSON format, no bot blocks)
         let encoded = urlencoding::encode(query.trim());
+
+        // 1. Primary: SearXNG Native Windows Instance (127.0.0.1:8888)
+        let searx_url = format!("http://127.0.0.1:8888/search?q={}&format=json", encoded);
+        if let Ok(resp) = self.client.get(&searx_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(json_data) = resp.json::<Value>().await {
+                    if let Some(items) = json_data.get("results").and_then(|v| v.as_array()) {
+                        let mut results = Vec::new();
+                        for item in items.iter().take(5) {
+                            let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+                            let content =
+                                item.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                            let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
+
+                            if !content.is_empty() {
+                                let trust_tag = self.format_trust_tag(url);
+                                results.push(format!(
+                                    "• **{}**{}\n  {}\n  URL: {}",
+                                    title, trust_tag, content, url
+                                ));
+                            }
+                        }
+
+                        if !results.is_empty() {
+                            return Ok(format!(
+                                "Search Results for '{}':\n\n{}",
+                                query,
+                                results.join("\n\n")
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Secondary Fallback A: DuckDuckGo Instant Answer API (Free, JSON format, no bot blocks)
         let api_url = format!(
             "https://api.duckduckgo.com/?q={}&format=json&no_html=1&skip_disambig=1",
             encoded
@@ -153,7 +187,7 @@ impl Tool for WebSearchTool {
             }
         }
 
-        // 2. Secondary: Wikipedia Full Search API
+        // 3. Secondary Fallback B: Wikipedia Full Search API
         let wiki_search_url = format!(
             "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&utf8=1&format=json",
             encoded
@@ -169,7 +203,8 @@ impl Tool for WebSearchTool {
                         let mut results = Vec::new();
                         for item in search_list.iter().take(5) {
                             let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
-                            let snippet = item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
+                            let snippet =
+                                item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
                             let clean_snippet = snippet
                                 .replace("<span class=\"searchmatch\">", "")
                                 .replace("</span>", "")
@@ -195,35 +230,6 @@ impl Tool for WebSearchTool {
                                 results.join("\n\n")
                             ));
                         }
-                    }
-                }
-            }
-        }
-
-        // 3. Tertiary: DuckDuckGo HTML Lite extraction
-        let html_url = format!("https://html.duckduckgo.com/html/?q={}", encoded);
-        if let Ok(resp) = self.client.get(&html_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
-                    let re = regex::Regex::new(r#"<a class="result__snippet[^"]*"[^>]*>(.*?)</a>"#)
-                        .unwrap_or_else(|_| regex::Regex::new("").unwrap());
-                    let mut snippets = Vec::new();
-                    for cap in re.captures_iter(&body).take(3) {
-                        let clean = cap[1]
-                            .replace("<b>", "")
-                            .replace("</b>", "")
-                            .replace("&quot;", "\"")
-                            .replace("&#x27;", "'")
-                            .replace("&amp;", "&");
-                        snippets.push(format!("• {}", clean.trim()));
-                    }
-
-                    if !snippets.is_empty() {
-                        return Ok(format!(
-                            "Search Results for '{}':\n\n{}",
-                            query,
-                            snippets.join("\n\n")
-                        ));
                     }
                 }
             }

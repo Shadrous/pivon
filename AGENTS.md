@@ -13,6 +13,7 @@
 - **Inference:** Subprocess `bin/llama/llama-server.exe` (CUDA 13.3) via OpenAI-compatible SSE streaming (`127.0.0.1:8080`).
 - **Primary Model:** `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` (2.62 GB, text-only, thinking user-configurable via quick toggle and settings with collapsible reasoning inspection).
 - **Embeddings:** `nomic-embed-text-v2` (~80 MB GGUF) run strictly on **CPU** (zero VRAM footprint).
+- **Web Search Engine:** SearXNG Native Windows (Waitress WSGI on `127.0.0.1:8888`, ~80 MB RAM overhead, **0 MB GPU VRAM** CPU-only). Secondary fallbacks: DuckDuckGo API & Wikipedia Search API.
 
 ---
 
@@ -60,6 +61,8 @@ If vendored dependencies or models are missing:
   *Verification:* 108 Rust unit tests passing across all 6 workspace crates and 52 Flutter tests passing (100% pass rate). 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
 - **✅ M11: Robust Tool Call Extraction & Multi-Turn Reasoning Stream** — Complete elimination of reasoning loops and tool call drops for thinking models. Mirrored 5-vector tool extractors in Dart (`_extractEmbeddedToolCalls`) and Rust (`try_extract_embedded_tool_call`) supporting balanced-brace nested JSON, markdown blocks, `call:<name>{...}` syntax, `<tool_call>` XML tags, and thought-embedded tool calls. Safe empty-string (`content: ""`) assistant history sanitization preventing schema rejection, thought block and preamble stripping across turns, universal Turn 0 preamble buffering with 0% token leakage, and desktop autofocus retention across turns.  
   *Verification:* 108 Rust unit tests and 54 Flutter unit/integration tests passing (100% pass rate). 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
+- **✅ M12: SearXNG Native Windows Primary Provider & Search Hardening** — Full integration of SearXNG Native Windows (`http://127.0.0.1:8888`) as primary search provider across Rust backend (`WebSearchTool`, `FanoutEngine`) and Flutter bridge (`_executeWebSearch`), complete removal of brittle tertiary DuckDuckGo HTML scraper fallback, strict empty API answer reporting preventing model hallucinations, and Bayesian domain trust tags.  
+  *Verification:* 100% passing tests across all 6 crates in `rust` workspace and full Flutter test suite. 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
 
 ### Technical Code Contracts
 

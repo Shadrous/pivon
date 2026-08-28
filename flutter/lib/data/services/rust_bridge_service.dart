@@ -1927,7 +1927,35 @@ Guidelines and automated workflows for $name.
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
     final encoded = Uri.encodeComponent(cleanQuery);
 
-    // 1. Primary: DuckDuckGo Instant Answer API
+    // 1. Primary: SearXNG Native Windows Instance (127.0.0.1:8888)
+    try {
+      final searxUri = Uri.parse('http://127.0.0.1:8888/search?q=$encoded&format=json');
+      final req = await client.getUrl(searxUri);
+      final res = await req.close();
+      if (res.statusCode == 200) {
+        final body = await res.transform(utf8.decoder).join();
+        final data = jsonDecode(body) as Map<String, dynamic>;
+        final items = data['results'] as List?;
+        if (items != null && items.isNotEmpty) {
+          final results = <String>[];
+          for (final item in items.take(5)) {
+            if (item is Map<String, dynamic>) {
+              final title = item['title'] as String? ?? '';
+              final content = item['content'] as String? ?? '';
+              final url = item['url'] as String? ?? '';
+              if (content.isNotEmpty) {
+                results.add('• **$title**\n  $content\n  URL: $url');
+              }
+            }
+          }
+          if (results.isNotEmpty) {
+            return 'Search Results for "$cleanQuery":\n\n${results.join("\n\n")}';
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 2. Secondary Fallback A: DuckDuckGo Instant Answer API
     try {
       final uri = Uri.parse(
           'https://api.duckduckgo.com/?q=$encoded&format=json&no_html=1&skip_disambig=1');
@@ -1962,7 +1990,7 @@ Guidelines and automated workflows for $name.
       }
     } catch (_) {}
 
-    // 2. Secondary: Wikipedia Full Search API (OpenCode / Hermes style)
+    // 3. Secondary Fallback B: Wikipedia Full Search API (OpenCode / Hermes style)
     try {
       final wikiSearchUri = Uri.parse(
           'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$encoded&utf8=1&format=json');
@@ -2001,25 +2029,7 @@ Guidelines and automated workflows for $name.
       }
     } catch (_) {}
 
-    // 3. Tertiary: Wikipedia Direct Page Summary
-    try {
-      final wikiUri = Uri.parse(
-          'https://en.wikipedia.org/api/rest_v1/page/summary/$encoded');
-      final req = await client.getUrl(wikiUri);
-      req.headers.set('User-Agent', 'PiertanovaAI/1.0 (Desktop Assistant; privacy-first)');
-      final res = await req.close();
-      if (res.statusCode == 200) {
-        final body = await res.transform(utf8.decoder).join();
-        final data = jsonDecode(body) as Map<String, dynamic>;
-        final title = data['title'] as String? ?? cleanQuery;
-        final extract = data['extract'] as String? ?? '';
-        if (extract.isNotEmpty) {
-          return 'Search Results for "$cleanQuery":\n\n**$title**:\n$extract';
-        }
-      }
-    } catch (_) {}
-
-    // 4. Standard Open Source Harness Format: Clean "No search results found"
+    // 4. Clean "No search results found" on empty API responses
     return 'No search results found for "$cleanQuery".';
   }
 
