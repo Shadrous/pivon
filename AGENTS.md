@@ -63,6 +63,8 @@ If vendored dependencies or models are missing:
   *Verification:* 108 Rust unit tests and 54 Flutter unit/integration tests passing (100% pass rate). 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
 - **✅ M12: SearXNG Native Windows Primary Provider & Search Hardening** — Full integration of SearXNG Native Windows (`http://127.0.0.1:8888`) as primary search provider across Rust backend (`WebSearchTool`, `FanoutEngine`) and Flutter bridge (`_executeWebSearch`), complete removal of brittle tertiary DuckDuckGo HTML scraper fallback, strict empty API answer reporting preventing model hallucinations, and Bayesian domain trust tags.  
   *Verification:* 100% passing tests across all 6 crates in `rust` workspace and full Flutter test suite. 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
+- **✅ M13: Anti-Narration System Prompt Alignment & Stateful Streaming Tag Parser** — Complete elimination of simulated waiting hallucinations and tool planning narration in conversational prose. Authoritative anti-narration and anti-waiting directives synchronized across Rust (`config.rs`) and Flutter (`config_model.dart`, `_buildGroundedSystemPrompt`), stateful chunk-sliding `StreamingTagParser` preventing split `<thought>` / `<think>` tag token leakage and reasoning lock, Vector 8 prose-formulated tool extraction, and resilient stream event completion fallback.  
+  *Verification:* 108 Rust unit tests passing across all 6 workspace crates and 56 Flutter unit/widget tests passing (100% pass rate). 0 compiler warnings, 0 clippy warnings, 0 dart analyze issues.
 
 ### Technical Code Contracts
 

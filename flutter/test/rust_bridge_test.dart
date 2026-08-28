@@ -236,7 +236,16 @@ void main() {
       expect(
           ext7.first['function']['arguments'], contains('height of Atatürk'));
 
-      // Vector 8: Normal text with no tool calls
+      // Vector 8: Prose tool declaration: "I should use the `web_search` tool... I will formulate a search query like 'height of Atatürk'."
+      const v8 =
+          'I should use the `web_search` tool to find this information. I will formulate a search query like "height of Atatürk".';
+      final ext8 = bridge.extractEmbeddedToolCalls(v8, tools);
+      expect(ext8, isNotEmpty);
+      expect(ext8.first['function']['name'], equals('web_search'));
+      expect(
+          ext8.first['function']['arguments'], contains('height of Atatürk'));
+
+      // Vector 9: Normal text with no tool calls
       const textNone = 'Just a normal response with no tool calls.';
       final extNone = bridge.extractEmbeddedToolCalls(textNone, tools);
       expect(extNone, isEmpty);
@@ -252,6 +261,82 @@ void main() {
       final sanitizedEmpty =
           bridge.sanitizeAssistantHistoryContent(pureThought);
       expect(sanitizedEmpty, isEmpty);
+    });
+
+    test('StreamingTagParser handles split tags across arbitrary token boundaries', () {
+      final parser = bridge.createStreamingTagParser(
+        effectiveThinking: true,
+        turn: 1, // Turn 1 (after tool execution)
+      );
+
+      // Stream tokens split at boundary seams
+      final chunks = [
+        '<',
+        'th',
+        'ought>',
+        'Thinking about the ',
+        'height of Atatürk...',
+        '<',
+        '/th',
+        'ought>',
+        'Mustafa Kemal ',
+        'Atatürk was approximately ',
+        '1.74 m (5 ft 8.5 in) tall.',
+      ];
+
+      final tokenEvents = <StreamEvent>[];
+      final thoughtEvents = <StreamEvent>[];
+
+      for (final c in chunks) {
+        final events = parser.processChunk(c);
+        for (final ev in events) {
+          if (ev.type == StreamEventType.token) {
+            tokenEvents.add(ev);
+          } else if (ev.type == StreamEventType.thoughtDelta) {
+            thoughtEvents.add(ev);
+          }
+        }
+      }
+
+      final remaining = parser.flushRemaining();
+      for (final ev in remaining) {
+        if (ev.type == StreamEventType.token) {
+          tokenEvents.add(ev);
+        } else if (ev.type == StreamEventType.thoughtDelta) {
+          thoughtEvents.add(ev);
+        }
+      }
+
+      expect(parser.inThought, isFalse);
+      expect(parser.turnThought, contains('height of Atatürk'));
+      expect(parser.turnContent, contains('1.74 m'));
+
+      final emittedTokens = tokenEvents.map((e) => e.delta).join();
+      expect(emittedTokens, equals('Mustafa Kemal Atatürk was approximately 1.74 m (5 ft 8.5 in) tall.'));
+
+      final emittedThoughts = thoughtEvents.map((e) => e.delta).join();
+      expect(emittedThoughts, equals('Thinking about the height of Atatürk...'));
+    });
+
+    test('StreamingTagParser correctly buffers and discards Turn 0 pre-tool monologue', () {
+      final parser = bridge.createStreamingTagParser(
+        effectiveThinking: true,
+        turn: 0,
+      );
+
+      // Monologue arriving before tool call
+      final eventsBeforeTool = parser.processChunk('Let me find the height. ');
+      expect(eventsBeforeTool, isEmpty); // Buffered in preToolBuffer
+      expect(parser.preToolBuffer, equals('Let me find the height. '));
+
+      // Tool call arrives
+      parser.markToolCallPresent();
+      expect(parser.preToolBuffer, isEmpty); // Discarded!
+
+      // Remaining stream in Turn 0 after tool call is emitted
+      final eventsAfterTool = parser.processChunk('Searching now...');
+      expect(eventsAfterTool, isNotEmpty);
+      expect(eventsAfterTool.first.type, equals(StreamEventType.token));
     });
   });
 }

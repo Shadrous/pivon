@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:path/path.dart' as p;
 import '../models/config_model.dart';
 import '../models/hardware_model.dart';
 import '../models/session_model.dart';
@@ -1516,10 +1517,13 @@ $base
 </host_environment>$skillsBuffer
 
 <tool_calling_guidance>
-Iterative Tool Calling & Multi-Turn Refinement Rules:
-1. You can call tools multiple times across successive turns before providing your final answer to the user.
-2. If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), do NOT give up or invent data. Analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again.
-3. Gather all necessary facts across turns, then formulate your final synthesized response.
+Iterative Tool Calling & Multi-Turn Execution Rules:
+1. When answering questions that require external facts, web search, files, system operations, or clock time, you MUST invoke the appropriate tool directly using function calling.
+2. CRITICAL ANTI-NARRATION RULE: NEVER narrate what you plan to do, explain your search query, or describe your reasoning steps in conversational prose before calling a tool.
+3. CRITICAL ANTI-WAITING RULE: NEVER simulate waiting for tool results or ask the user to provide search results (e.g. saying "I have called web_search... please provide search results"). If you need information, generate the tool call directly.
+4. Output your conversational answer to the user ONLY AFTER you have received the actual tool execution output in a subsequent turn.
+5. If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), do NOT give up or invent data. Analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again.
+6. Gather all necessary facts across turns, then formulate your final synthesized response.
 
 Available Tool Trigger Guide:
 1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.
@@ -1532,7 +1536,7 @@ Available Tool Trigger Guide:
 4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.
 5. Terminal: Call `shell_exec` for interactive shell commands.
 6. Task Scheduling & Management: Call `schedule_task`, `list_scheduled_tasks`, or `cancel_scheduled_task`.
-</tool_calling_guidance>''';
+</tool_calling_guidance>${_config.disableThinking ? " Respond directly and concisely. Do not use <thought> tags." : ""}''';
   }
 
   Future<String> _executeSkillsReader(String? skillName) async {
@@ -2255,8 +2259,43 @@ Guidelines and automated workflows for $name.
       }
     }
 
+    // 4. Prose tool declarations:
+    // e.g. "I should use the `web_search` tool... I will formulate a search query like "height of Atatürk"."
+    final proseRegex = RegExp(
+      r'(?:use|call|invoke|formulate|search for)\s+(?:the\s+)?(?:tool\s+)?`?([a-zA-Z0-9_\-\.]+)`?\s+.*?["“]([^"”\n\r]+)["”]',
+      caseSensitive: false,
+    );
+    for (final match in proseRegex.allMatches(content)) {
+      final candidateTool = match.group(1)!;
+      final queryParam = match.group(2)!.trim();
+      if (validToolNames.contains(candidateTool) && queryParam.isNotEmpty) {
+        final key = (candidateTool == 'web_search' ||
+                candidateTool == 'deep_search' ||
+                candidateTool == 'rag_search')
+            ? 'query'
+            : (candidateTool == 'read_file' ||
+                    candidateTool == 'write_file' ||
+                    candidateTool == 'index_folder')
+                ? 'path'
+                : (candidateTool == 'read_skills')
+                    ? 'skill_name'
+                    : 'query';
+        addCallIfValid(candidateTool, {key: queryParam});
+      }
+    }
+
     return results;
   }
+
+  /// Public factory for unit testing the stateful streaming tag parser.
+  StreamingTagParser createStreamingTagParser({
+    bool effectiveThinking = true,
+    int turn = 0,
+  }) =>
+      StreamingTagParser(
+        effectiveThinking: effectiveThinking,
+        turn: turn,
+      );
 
   /// Stream message tokens with non-blocking tool approval, thought segregation, and real LLM streaming.
   Stream<StreamEvent> sendMessageStream(
@@ -2303,6 +2342,7 @@ Guidelines and automated workflows for $name.
     }
 
     bool streamSucceeded = false;
+    String finalCleanContent = '';
     try {
       await _ensureServerRunning();
 
@@ -2331,10 +2371,10 @@ Guidelines and automated workflows for $name.
         }
 
         streamSucceeded = true;
-        bool inThought = false;
-        String turnContent = '';
-        String turnThought = '';
-        String preToolBuffer = '';
+        final parser = StreamingTagParser(
+          effectiveThinking: effectiveThinking,
+          turn: turn,
+        );
         final toolCallsMap = <int, Map<String, dynamic>>{};
         final executedToolsDebug = <Map<String, dynamic>>[];
 
@@ -2361,86 +2401,22 @@ Guidelines and automated workflows for $name.
                   if (delta.containsKey('reasoning_content') &&
                       delta['reasoning_content'] != null) {
                     final thought = delta['reasoning_content'] as String;
-                    turnThought += thought;
+                    parser.turnThought += thought;
                     if (thought.isNotEmpty && effectiveThinking) {
                       yield StreamEvent(
                           type: StreamEventType.thoughtDelta, delta: thought);
                     }
                   }
 
-                  // 2. Handle streaming content with thought isolation and universal pre-tool buffering
+                  // 2. Handle streaming content with robust sliding tag parser
                   if (delta.containsKey('content') &&
                       delta['content'] != null) {
                     final chunk = delta['content'] as String;
                     if (chunk.isNotEmpty) {
-                      if (chunk.contains('<thought>') ||
-                          chunk.contains('<think>')) {
-                        inThought = true;
-                        final tag = chunk.contains('<thought>')
-                            ? '<thought>'
-                            : '<think>';
-                        final parts = chunk.split(tag);
-                        if (parts[0].isNotEmpty) {
-                          turnContent += parts[0];
-                          if (turn == 0 && toolCallsMap.isEmpty) {
-                            preToolBuffer += parts[0];
-                          } else {
-                            yield StreamEvent(
-                                type: StreamEventType.token, delta: parts[0]);
-                          }
-                        }
-                        if (parts.length > 1 &&
-                            parts[1].isNotEmpty &&
-                            effectiveThinking) {
-                          yield StreamEvent(
-                              type: StreamEventType.thoughtDelta,
-                              delta: parts[1]);
-                        }
-                        continue;
-                      }
-
-                      if (chunk.contains('</thought>') ||
-                          chunk.contains('</think>')) {
-                        inThought = false;
-                        final tag = chunk.contains('</thought>')
-                            ? '</thought>'
-                            : '</think>';
-                        final parts = chunk.split(tag);
-                        if (parts.length > 1 && parts[1].isNotEmpty) {
-                          turnContent += parts[1];
-                          if (turn == 0 && toolCallsMap.isEmpty) {
-                            preToolBuffer += parts[1];
-                          } else {
-                            yield StreamEvent(
-                                type: StreamEventType.token, delta: parts[1]);
-                          }
-                        }
-                        continue;
-                      }
-
-                      // Check for pre-tool planning headers in Turn 0
-                      final isPlanningNarrative = turn == 0 &&
-                          (chunk.contains('Analyze the Request') ||
-                              chunk.contains('Identify Necessary Tools') ||
-                              chunk.contains('Examine Available Tools') ||
-                              chunk.contains('Determine the Strategy') ||
-                              chunk.contains('Call get_current_time') ||
-                              chunk.contains('Call web_search'));
-
-                      if (inThought || isPlanningNarrative) {
-                        turnContent += chunk;
-                        if (effectiveThinking) {
-                          yield StreamEvent(
-                              type: StreamEventType.thoughtDelta, delta: chunk);
-                        }
-                      } else {
-                        turnContent += chunk;
-                        if (turn == 0 && toolCallsMap.isEmpty) {
-                          preToolBuffer += chunk;
-                        } else {
-                          yield StreamEvent(
-                              type: StreamEventType.token, delta: chunk);
-                        }
+                      final events = parser.processChunk(chunk,
+                          isToolCallPresent: toolCallsMap.isNotEmpty);
+                      for (final ev in events) {
+                        yield ev;
                       }
                     }
                   }
@@ -2448,9 +2424,7 @@ Guidelines and automated workflows for $name.
                   // 3. Handle tool_calls delta chunks
                   if (delta.containsKey('tool_calls') &&
                       delta['tool_calls'] != null) {
-                    // Tool call detected: Discard pre-tool monologue buffer
-                    preToolBuffer = '';
-
+                    parser.markToolCallPresent();
                     final deltaCalls = delta['tool_calls'] as List;
                     for (final dc in deltaCalls) {
                       final idx = dc['index'] as int? ?? 0;
@@ -2489,21 +2463,32 @@ Guidelines and automated workflows for $name.
           }
         }
 
-        // Check for embedded JSON tool calls or syntax if native delta was omitted
-        if (toolCallsMap.isEmpty && turnContent.isNotEmpty) {
-          final extracted = _extractEmbeddedToolCalls(turnContent, tools);
+        // Flush any remaining buffered tokens in parser
+        final remainingEvents = parser.flushRemaining();
+        for (final ev in remainingEvents) {
+          yield ev;
+        }
+
+        final turnContent = parser.turnContent;
+        final turnThought = parser.turnThought;
+
+        // Check for embedded JSON or prose tool calls if native delta was omitted
+        if (toolCallsMap.isEmpty && parser.rawContentAccumulator.isNotEmpty) {
+          final extracted =
+              _extractEmbeddedToolCalls(parser.rawContentAccumulator, tools);
           if (extracted.isNotEmpty) {
             for (int i = 0; i < extracted.length; i++) {
               toolCallsMap[i] = extracted[i];
             }
-            preToolBuffer = '';
+            parser.preToolBuffer = '';
           }
         }
 
-        // If turn concluded without any tool calls, flush the buffered pre-tool response
-        if (toolCallsMap.isEmpty && preToolBuffer.isNotEmpty) {
-          yield StreamEvent(type: StreamEventType.token, delta: preToolBuffer);
-          preToolBuffer = '';
+        // If turn concluded without any tool calls, flush any buffered pre-tool response
+        if (toolCallsMap.isEmpty && parser.preToolBuffer.isNotEmpty) {
+          yield StreamEvent(
+              type: StreamEventType.token, delta: parser.preToolBuffer);
+          parser.preToolBuffer = '';
         }
 
         // If tools were called during this turn
@@ -2678,11 +2663,13 @@ Guidelines and automated workflows for $name.
                 output =
                     await _executeSkillInstall(repo, customName: customName);
               } else {
-                output = 'Unknown tool "$toolName". Please use only the tools provided in your schema.';
+                output =
+                    'Unknown tool "$toolName". Please use only the tools provided in your schema.';
                 success = false;
               }
             } catch (e) {
-              output = 'Error executing tool $toolName: $e. You may try with different arguments or an alternative approach.';
+              output =
+                  'Error executing tool $toolName: $e. You may try with different arguments or an alternative approach.';
               success = false;
             }
 
@@ -2720,11 +2707,11 @@ Guidelines and automated workflows for $name.
               'messages': messages,
             };
             final root = _resolveProjectRoot();
-            final logsDir = Directory(path.join(root, 'data', 'logs'));
+            final logsDir = Directory(p.join(root, 'data', 'logs'));
             if (!logsDir.existsSync()) {
               logsDir.createSync(recursive: true);
             }
-            File(path.join(logsDir.path, 'last_inference_dump.json'))
+            File(p.join(logsDir.path, 'last_inference_dump.json'))
                 .writeAsStringSync(
               const JsonEncoder.withIndent('  ').convert(debugDump),
             );
@@ -2733,6 +2720,9 @@ Guidelines and automated workflows for $name.
           // Continue multi-turn loop for final answer generation
           continue;
         }
+
+        // Final turn content
+        finalCleanContent = turnContent.trim();
 
         // Write debug dump for final conclusion turn
         try {
@@ -2746,11 +2736,11 @@ Guidelines and automated workflows for $name.
             'messages': messages,
           };
           final root = _resolveProjectRoot();
-          final logsDir = Directory(path.join(root, 'data', 'logs'));
+          final logsDir = Directory(p.join(root, 'data', 'logs'));
           if (!logsDir.existsSync()) {
             logsDir.createSync(recursive: true);
           }
-          File(path.join(logsDir.path, 'last_inference_dump.json'))
+          File(p.join(logsDir.path, 'last_inference_dump.json'))
               .writeAsStringSync(
             const JsonEncoder.withIndent('  ').convert(debugDump),
           );
@@ -2777,9 +2767,214 @@ Guidelines and automated workflows for $name.
       stats: await getContextStats(messages: messages),
     );
 
-    yield const StreamEvent(
+    yield StreamEvent(
       type: StreamEventType.completed,
-      fullContent: 'Generation concluded successfully.',
+      fullContent:
+          finalCleanContent.isNotEmpty ? finalCleanContent : 'Done.',
     );
+  }
+}
+
+/// Stateful tag and token accumulator preventing split-tag token leakage and reasoning lock.
+class StreamingTagParser {
+  final bool effectiveThinking;
+  final int turn;
+  bool inThought = false;
+  String _buffer = '';
+  String rawContentAccumulator = '';
+  String turnContent = '';
+  String turnThought = '';
+  String preToolBuffer = '';
+  bool hasToolCalls = false;
+
+  StreamingTagParser({
+    required this.effectiveThinking,
+    required this.turn,
+  });
+
+  void markToolCallPresent() {
+    hasToolCalls = true;
+    preToolBuffer = '';
+  }
+
+  List<StreamEvent> processChunk(String chunk,
+      {bool isToolCallPresent = false}) {
+    if (isToolCallPresent) {
+      markToolCallPresent();
+    }
+    if (chunk.isEmpty) return const [];
+
+    rawContentAccumulator += chunk;
+    _buffer += chunk;
+    final events = <StreamEvent>[];
+
+    while (_buffer.isNotEmpty) {
+      if (!inThought) {
+        // Look for opening thought tags: <thought> or <think>
+        final thoughtIdx = _buffer.indexOf('<thought>');
+        final thinkIdx = _buffer.indexOf('<think>');
+        int openTagIdx = -1;
+        int openTagLen = 0;
+
+        if (thoughtIdx != -1 && (thinkIdx == -1 || thoughtIdx < thinkIdx)) {
+          openTagIdx = thoughtIdx;
+          openTagLen = '<thought>'.length;
+        } else if (thinkIdx != -1) {
+          openTagIdx = thinkIdx;
+          openTagLen = '<think>'.length;
+        }
+
+        if (openTagIdx != -1) {
+          // Content before opening tag
+          if (openTagIdx > 0) {
+            final contentText = _buffer.substring(0, openTagIdx);
+            turnContent += contentText;
+            if (turn == 0 && !hasToolCalls) {
+              preToolBuffer += contentText;
+            } else {
+              events.add(
+                  StreamEvent(type: StreamEventType.token, delta: contentText));
+            }
+          }
+          _buffer = _buffer.substring(openTagIdx + openTagLen);
+          inThought = true;
+          continue;
+        }
+
+        // Check for potential opening tag prefix at tail of buffer
+        final prefixLen = _getPotentialTagPrefixLength(_buffer);
+        if (prefixLen > 0 && prefixLen < _buffer.length) {
+          final emitText = _buffer.substring(0, _buffer.length - prefixLen);
+          _buffer = _buffer.substring(_buffer.length - prefixLen);
+          turnContent += emitText;
+          if (turn == 0 && !hasToolCalls) {
+            preToolBuffer += emitText;
+          } else {
+            events.add(
+                StreamEvent(type: StreamEventType.token, delta: emitText));
+          }
+          break;
+        } else if (prefixLen == _buffer.length) {
+          // Entire buffer could be start of <thought> or <think>
+          break;
+        } else {
+          turnContent += _buffer;
+          if (turn == 0 && !hasToolCalls) {
+            preToolBuffer += _buffer;
+          } else {
+            events.add(
+                StreamEvent(type: StreamEventType.token, delta: _buffer));
+          }
+          _buffer = '';
+          break;
+        }
+      } else {
+        // Look for closing thought tags: </thought> or </think>
+        final endThoughtIdx = _buffer.indexOf('</thought>');
+        final endThinkIdx = _buffer.indexOf('</think>');
+        int closeTagIdx = -1;
+        int closeTagLen = 0;
+
+        if (endThoughtIdx != -1 &&
+            (endThinkIdx == -1 || endThoughtIdx < endThinkIdx)) {
+          closeTagIdx = endThoughtIdx;
+          closeTagLen = '</thought>'.length;
+        } else if (endThinkIdx != -1) {
+          closeTagIdx = endThinkIdx;
+          closeTagLen = '</think>'.length;
+        }
+
+        if (closeTagIdx != -1) {
+          // Thought text before closing tag
+          if (closeTagIdx > 0) {
+            final thoughtText = _buffer.substring(0, closeTagIdx);
+            turnThought += thoughtText;
+            if (effectiveThinking) {
+              events.add(StreamEvent(
+                  type: StreamEventType.thoughtDelta, delta: thoughtText));
+            }
+          }
+          _buffer = _buffer.substring(closeTagIdx + closeTagLen);
+          inThought = false;
+          continue;
+        }
+
+        // Check for potential closing tag prefix at tail of buffer
+        final closePrefixLen = _getPotentialCloseTagPrefixLength(_buffer);
+        if (closePrefixLen > 0 && closePrefixLen < _buffer.length) {
+          final emitText =
+              _buffer.substring(0, _buffer.length - closePrefixLen);
+          _buffer = _buffer.substring(_buffer.length - closePrefixLen);
+          turnThought += emitText;
+          if (effectiveThinking) {
+            events.add(StreamEvent(
+                type: StreamEventType.thoughtDelta, delta: emitText));
+          }
+          break;
+        } else if (closePrefixLen == _buffer.length) {
+          // Entire buffer could be start of </thought> or </think>
+          break;
+        } else {
+          turnThought += _buffer;
+          if (effectiveThinking) {
+            events.add(StreamEvent(
+                type: StreamEventType.thoughtDelta, delta: _buffer));
+          }
+          _buffer = '';
+          break;
+        }
+      }
+    }
+
+    return events;
+  }
+
+  List<StreamEvent> flushRemaining() {
+    final events = <StreamEvent>[];
+    if (_buffer.isNotEmpty) {
+      if (inThought) {
+        turnThought += _buffer;
+        if (effectiveThinking) {
+          events.add(StreamEvent(
+              type: StreamEventType.thoughtDelta, delta: _buffer));
+        }
+      } else {
+        turnContent += _buffer;
+        if (turn == 0 && !hasToolCalls) {
+          preToolBuffer += _buffer;
+        } else {
+          events.add(
+              StreamEvent(type: StreamEventType.token, delta: _buffer));
+        }
+      }
+      _buffer = '';
+    }
+    return events;
+  }
+
+  static int _getPotentialTagPrefixLength(String s) {
+    const tags = ['<thought>', '<think>'];
+    for (int len = 1; len < 10 && len <= s.length; len++) {
+      final suffix = s.substring(s.length - len);
+      for (final tag in tags) {
+        if (tag.startsWith(suffix) && suffix != tag) {
+          return len;
+        }
+      }
+    }
+    return 0;
+  }
+
+  static int _getPotentialCloseTagPrefixLength(String s) {
+    const tags = ['</thought>', '</think>'];
+    for (int len = 1; len < 11 && len <= s.length; len++) {
+      final suffix = s.substring(s.length - len);
+      for (final tag in tags) {
+        if (tag.startsWith(suffix) && suffix != tag) {
+          return len;
+        }
+      }
+    }
+    return 0;
   }
 }

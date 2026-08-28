@@ -134,7 +134,8 @@ class PiertanovaConfig {
     this.serverPort = 8080,
     this.contextLength = 16384,
     this.temperature = 0.7,
-    this.systemPrompt = 'You are Piertanova, a helpful local AI assistant.',
+    this.systemPrompt =
+        "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
     this.maxTokens = 4096,
     this.disableThinking = false,
     this.thinkingLevel = 2,
@@ -159,7 +160,7 @@ class PiertanovaConfig {
       contextLength: json['context_length'] as int? ?? 16384,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.7,
       systemPrompt: json['system_prompt'] as String? ??
-          'You are Piertanova, a helpful local AI assistant.',
+          "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
       maxTokens: json['max_tokens'] as int? ?? 4096,
       disableThinking: json['disable_thinking'] as bool? ?? false,
       thinkingLevel: json['thinking_level'] as int? ?? 2,

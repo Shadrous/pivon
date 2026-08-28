@@ -268,14 +268,21 @@ class _PiertanovaOverlayContainerState
                 _messages.add({'role': 'user', 'content': _activePrompt});
                 final responseContent = _streamingResponse.trim().isNotEmpty
                     ? _streamingResponse.trim()
-                    : (_thoughtStream.trim().isNotEmpty
-                        ? _thoughtStream.trim()
-                        : 'Done.');
+                    : (event.fullContent != null &&
+                            event.fullContent!.trim().isNotEmpty &&
+                            event.fullContent !=
+                                'Generation concluded successfully.'
+                        ? event.fullContent!.trim()
+                        : (_thoughtStream.trim().isNotEmpty
+                            ? _thoughtStream.trim()
+                            : 'Done.'));
                 final thoughtContent = _thoughtStream.trim();
                 _messages.add({
                   'role': 'assistant',
                   'content': responseContent,
-                  if (thoughtContent.isNotEmpty) 'thought': thoughtContent,
+                  if (thoughtContent.isNotEmpty &&
+                      thoughtContent != responseContent)
+                    'thought': thoughtContent,
                   if (_toolEvents.isNotEmpty)
                     'tools': List<Map<String, dynamic>>.from(_toolEvents),
                 });
