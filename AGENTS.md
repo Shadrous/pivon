@@ -265,6 +265,10 @@ pub fn get_bridge_config() -> BridgeConfig;
 pub fn save_bridge_config(config: BridgeConfig) -> anyhow::Result<()>;
 pub fn get_debug_mode() -> bool;
 pub fn set_debug_mode(enabled: bool) -> anyhow::Result<()>;
+pub async fn get_bridge_system_status() -> BridgeSystemStatus;
+pub fn get_bridge_vram_snapshot() -> BridgeVramSnapshot;
+pub async fn trigger_bridge_sleep() -> anyhow::Result<u64>;
+pub async fn trigger_bridge_wake() -> anyhow::Result<u64>;
 ```
 
 ---

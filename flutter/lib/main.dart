@@ -163,7 +163,8 @@ class _PiertanovaOverlayContainerState
     await RustBridgeService().initialize();
     _config = _settingsRepo.getConfig();
     _hardwareProfile = await _settingsRepo.getHardwareProfile();
-    _isSleeping = _settingsRepo.isDaemonSleeping();
+    final runtimeStatus = await _settingsRepo.getSystemStatus();
+    _isSleeping = runtimeStatus.isSleeping;
     _sessions = await _chatRepo.listSessions();
     if (_sessions.isNotEmpty) {
       _activeSessionId = _sessions.first.id;

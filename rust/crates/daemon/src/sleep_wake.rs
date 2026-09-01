@@ -145,12 +145,29 @@ impl SleepWakeController {
     /// Transition to Wake mode: spawns `llama-server.exe` and waits for readiness (<1s).
     /// Returns startup latency in milliseconds.
     pub async fn wake(&self, config: &PiertanovaConfig) -> Result<u64> {
-        // 1. If already awake, return immediately
-        if !self.is_sleeping() {
+        // Check the actual server before consulting the logical Sleep flag.
+        // The GUI can request a cold load while the daemon is technically
+        // awake, and the health check also avoids spawning a duplicate server
+        // that was started outside this process.
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()?;
+        let health_url = format!(
+            "http://{}:{}/health",
+            config.server_host, config.server_port
+        );
+        let already_ready = match client.get(&health_url).send().await {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        };
+
+        if already_ready {
+            self.is_sleeping.store(false, Ordering::SeqCst);
+            ProcessRegistry::global().record_activity();
             return Ok(0);
         }
 
-        // 2. Mutual exclusion guard during transition
+        // Mutual exclusion guard during transition
         if self.is_transitioning.swap(true, Ordering::SeqCst) {
             info!("Sleep/Wake transition already in progress. Waiting for active transition...");
             for _ in 0..50 {
@@ -170,25 +187,15 @@ impl SleepWakeController {
         );
 
         let start = Instant::now();
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()?;
-
-        let health_url = format!(
-            "http://{}:{}/health",
-            config.server_host, config.server_port
-        );
-
-        // Check if server is already responding
-        let already_ready = match client.get(&health_url).send().await {
-            Ok(resp) => resp.status().is_success(),
-            Err(_) => false,
-        };
 
         if !already_ready {
-            let process = LlamaServerProcess::spawn(config)
-                .await
-                .context("Failed to spawn llama-server during wake")?;
+            let process = match LlamaServerProcess::spawn(config).await {
+                Ok(process) => process,
+                Err(error) => {
+                    self.is_transitioning.store(false, Ordering::SeqCst);
+                    return Err(error).context("Failed to spawn llama-server during wake");
+                }
+            };
 
             // Poll /health until online (up to 45s)
             let mut ready = false;

@@ -20,6 +20,27 @@ pub struct BridgeChatOptions {
 }
 
 #[derive(Debug, Clone)]
+pub struct BridgeSystemStatus {
+    pub is_model_loaded: bool,
+    pub active_streams_count: u64,
+    pub vram_allocated_mb: u64,
+    pub context_tokens_used: u64,
+    pub is_summarizing: bool,
+    pub safe_limit_tokens: u64,
+    pub is_sleeping: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct BridgeVramSnapshot {
+    pub total_mb: u64,
+    pub used_mb: u64,
+    pub free_mb: u64,
+    pub external_used_mb: u64,
+    pub llama_server_used_mb: u64,
+    pub gpu_utilization_pct: u64,
+}
+
+#[derive(Debug, Clone)]
 pub struct BridgeStreamEvent {
     pub kind: String,
     pub delta: Option<String>,
@@ -103,6 +124,71 @@ fn bridge_event(event: StreamEvent) -> BridgeStreamEvent {
         }
     }
     result
+}
+
+/// Query live Rust-owned model and daemon state for the GUI.
+pub async fn get_bridge_system_status() -> BridgeSystemStatus {
+    let config = crate::settings::get_config();
+    let is_sleeping = crate::system::is_daemon_sleeping();
+    let health_url = format!(
+        "http://{}:{}/health",
+        config.server_host, config.server_port
+    );
+    let is_model_loaded = if is_sleeping {
+        false
+    } else {
+        match reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(750))
+            .build()
+        {
+            Ok(client) => client
+                .get(health_url)
+                .send()
+                .await
+                .map(|response| response.status().is_success())
+                .unwrap_or(false),
+            Err(_) => false,
+        }
+    };
+    let status = crate::system::get_system_status();
+
+    BridgeSystemStatus {
+        is_model_loaded,
+        active_streams_count: status.active_streams_count as u64,
+        vram_allocated_mb: if is_model_loaded {
+            status.vram_allocated_mb as u64
+        } else {
+            0
+        },
+        context_tokens_used: status.context_tokens_used as u64,
+        is_summarizing: status.is_summarizing,
+        safe_limit_tokens: status.safe_limit_tokens as u64,
+        is_sleeping,
+    }
+}
+
+/// Query live GPU VRAM telemetry from the Rust daemon monitor.
+#[frb(sync)]
+pub fn get_bridge_vram_snapshot() -> BridgeVramSnapshot {
+    let snapshot = crate::system::get_vram_snapshot();
+    BridgeVramSnapshot {
+        total_mb: snapshot.total_mb,
+        used_mb: snapshot.used_mb,
+        free_mb: snapshot.free_mb,
+        external_used_mb: snapshot.external_used_mb,
+        llama_server_used_mb: snapshot.llama_server_used_mb,
+        gpu_utilization_pct: snapshot.gpu_utilization_pct as u64,
+    }
+}
+
+/// Unload the Rust-owned server and release its model memory.
+pub async fn trigger_bridge_sleep() -> Result<u64> {
+    crate::system::trigger_sleep().await
+}
+
+/// Load the model through the Rust-owned process supervisor.
+pub async fn trigger_bridge_wake() -> Result<u64> {
+    crate::system::trigger_wake().await
 }
 
 fn effective_config(options: &BridgeChatOptions) -> PiertanovaConfig {

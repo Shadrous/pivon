@@ -126,6 +126,20 @@ class RustBridgeService {
 
   /// Query runtime system status telemetry.
   Future<SystemStatus> getSystemStatus() async {
+    if (_rustInitialized) {
+      final status = await rust_bridge.getBridgeSystemStatus();
+      _isSleeping = status.isSleeping;
+      return SystemStatus(
+        isModelLoaded: status.isModelLoaded,
+        activeStreamsCount: status.activeStreamsCount,
+        vramAllocatedMb: status.vramAllocatedMb,
+        contextTokensUsed: status.contextTokensUsed,
+        isSummarizing: status.isSummarizing,
+        safeLimitTokens: status.safeLimitTokens,
+        isSleeping: status.isSleeping,
+      );
+    }
+
     final vramMb =
         _isSleeping ? 0 : estimateVramUsage(_config.contextLength, 'fp16');
     final stats = await getContextStats();
@@ -142,6 +156,19 @@ class RustBridgeService {
 
   /// Query live GPU VRAM allocation telemetry.
   Future<VramSnapshotModel> getVramSnapshot() async {
+    if (_rustInitialized) {
+      final snapshot = rust_bridge.getBridgeVramSnapshot();
+      _vramSnapshot = VramSnapshotModel(
+        totalMb: snapshot.totalMb,
+        usedMb: snapshot.usedMb,
+        freeMb: snapshot.freeMb,
+        externalUsedMb: snapshot.externalUsedMb,
+        llamaServerUsedMb: snapshot.llamaServerUsedMb,
+        gpuUtilizationPct: snapshot.gpuUtilizationPct,
+      );
+      return _vramSnapshot;
+    }
+
     if (_isSleeping) {
       return VramSnapshotModel(
         totalMb: _vramSnapshot.totalMb,
@@ -157,6 +184,13 @@ class RustBridgeService {
 
   /// Trigger sub-10ms Sleep mode, immediately unloading model weights and freeing GPU VRAM.
   Future<int> triggerSleep() async {
+    if (_rustInitialized) {
+      final duration = await rust_bridge.triggerBridgeSleep();
+      _isSleeping = true;
+      await getVramSnapshot();
+      return duration;
+    }
+
     final sw = Stopwatch()..start();
     _isSleeping = true;
     _vramSnapshot = VramSnapshotModel(
@@ -173,6 +207,13 @@ class RustBridgeService {
 
   /// Trigger Wake mode, reloading model weights into GPU VRAM in <1s.
   Future<int> triggerWake() async {
+    if (_rustInitialized) {
+      final duration = await rust_bridge.triggerBridgeWake();
+      _isSleeping = false;
+      await getVramSnapshot();
+      return duration;
+    }
+
     final sw = Stopwatch()..start();
     _isSleeping = false;
     await _ensureServerRunning();

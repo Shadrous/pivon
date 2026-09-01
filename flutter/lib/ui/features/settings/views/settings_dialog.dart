@@ -39,6 +39,7 @@ class _SettingsDialogState extends State<SettingsDialog>
   VramSnapshotModel _vramSnapshot = const VramSnapshotModel();
   List<ScheduledTaskModel> _scheduledTasks = [];
   bool _isSleeping = false;
+  bool _isModelLoaded = false;
   String? _lastTransitionStatus;
 
   @override
@@ -46,7 +47,6 @@ class _SettingsDialogState extends State<SettingsDialog>
     super.initState();
     _tabController = TabController(length: 8, vsync: this);
     _draftConfig = widget.config;
-    _isSleeping = RustBridgeService().isDaemonSleeping();
     _loadModels();
     _refreshVramSnapshot();
     _loadScheduledTasks();
@@ -81,11 +81,13 @@ class _SettingsDialogState extends State<SettingsDialog>
   }
 
   Future<void> _refreshVramSnapshot() async {
+    final status = await RustBridgeService().getSystemStatus();
     final snap = await RustBridgeService().getVramSnapshot();
     if (mounted) {
       setState(() {
         _vramSnapshot = snap;
-        _isSleeping = RustBridgeService().isDaemonSleeping();
+        _isSleeping = status.isSleeping;
+        _isModelLoaded = status.isModelLoaded;
       });
     }
   }
@@ -691,17 +693,19 @@ class _SettingsDialogState extends State<SettingsDialog>
                       Text(
                         _isSleeping
                             ? 'Engine is sleeping. 100% GPU VRAM is free for gaming.'
-                            : 'Engine is loaded in VRAM. Auto-wakes on new prompts.',
+                            : _isModelLoaded
+                                ? 'Engine is loaded in VRAM. Auto-wakes on new prompts.'
+                                : 'Engine is stopped. It will load on demand or when you press Load Model.',
                         style: AppTypography.caption
                             .copyWith(fontSize: 11, color: AppColors.textMuted),
                       ),
                     ],
                   ),
-                  if (_isSleeping)
+                  if (_isSleeping || !_isModelLoaded)
                     ElevatedButton.icon(
                       onPressed: _wakeNow,
                       icon: const Icon(Icons.bolt, size: 14),
-                      label: const Text('Wake Up (<1s)'),
+                      label: Text(_isSleeping ? 'Wake Up (<1s)' : 'Load Model'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.success,
                         foregroundColor: AppColors.background,

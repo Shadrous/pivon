@@ -8,6 +8,9 @@ use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tracing::info;
 
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
 /// Managed llama-server child process.
 pub struct LlamaServerProcess {
     child: Option<Child>,
@@ -55,8 +58,14 @@ impl LlamaServerProcess {
             .arg("--port")
             .arg(config.server_port.to_string())
             .arg("--no-warmup")
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+
+        // llama-server is a console executable. Prevent Windows from opening
+        // a console window when the GUI or daemon starts it in the background.
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
         let child = cmd
             .spawn()
