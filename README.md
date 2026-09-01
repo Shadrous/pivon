@@ -45,9 +45,18 @@ cargo build
 # Run the terminal chat (M1)
 cargo run -p piertanova-core --bin piertanova-cli
 
-# (Later) Run the Flutter frontend
-cd ../flutter
+# Generate the bridge, build the matching Rust DLL, and run Flutter
+cd ..
+powershell -ExecutionPolicy Bypass -File scripts/build_release.ps1 -Version "0.5.0"
+
+# For development, run the Flutter frontend after bridge generation
+flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+cd flutter
 flutter run -d windows
+
+# Bridge-safe Flutter test suite
+cd ..
+powershell -ExecutionPolicy Bypass -File scripts/test_flutter.ps1
 ```
 
 ## Project Structure

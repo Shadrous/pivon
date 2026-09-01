@@ -406,7 +406,9 @@ class _PiertanovaOverlayContainerState
                       onToggleSleep: _toggleSleep,
                     ),
 
-                  // Overlay Mode Transition Body with 60 FPS Curves
+                  // Overlay mode transition. Avoid scaling the entire working
+                  // or docked view: rasterizing a large text/list subtree on
+                  // every scale tick is visibly worse than a slide + fade.
                   Expanded(
                     child: Center(
                       child: AnimatedSwitcher(
@@ -447,11 +449,7 @@ class _PiertanovaOverlayContainerState
                                 curve: const Interval(0.0, 0.9,
                                     curve: Curves.easeOut),
                               ),
-                              child: ScaleTransition(
-                                scale: Tween<double>(begin: 0.98, end: 1.0)
-                                    .animate(curvedAnim),
-                                child: child,
-                              ),
+                              child: child,
                             ),
                           );
                         },

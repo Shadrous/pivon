@@ -21,7 +21,7 @@ class PiertanovaLogo extends StatefulWidget {
 
 class _PiertanovaLogoState extends State<PiertanovaLogo>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
+  late final AnimationController _controller;
 
   @override
   void initState() {
@@ -56,32 +56,44 @@ class _PiertanovaLogoState extends State<PiertanovaLogo>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: (context, child) {
-        return CustomPaint(
-          size: Size(widget.size, widget.size),
-          painter: _LogoPainter(
-            rotation: _controller.value * 2 * math.pi,
-            isThinking: widget.isThinking,
-            glowColor: widget.glowColor ?? AppColors.primary,
-          ),
-        );
-      },
+    // Keep animation ticks in the paint phase. Rebuilding the CustomPaint
+    // subtree for every tick made the logo amplify unrelated parent rebuilds
+    // during streaming and mode transitions.
+    return RepaintBoundary(
+      child: CustomPaint(
+        size: Size(widget.size, widget.size),
+        painter: _LogoPainter(
+          rotation: _controller,
+          isThinking: widget.isThinking,
+          glowColor: widget.glowColor ?? AppColors.primary,
+        ),
+      ),
     );
   }
 }
 
 class _LogoPainter extends CustomPainter {
-  final double rotation;
+  final Animation<double> rotation;
   final bool isThinking;
   final Color glowColor;
+  final Paint _glowPaint = Paint();
+  final Paint _trackPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.2;
+  final Paint _particlePaint = Paint()..style = PaintingStyle.fill;
+  final Paint _corePaint = Paint();
+  final Paint _dotPaint = Paint()
+    ..color = Colors.white
+    ..style = PaintingStyle.fill;
+  Size? _shaderSize;
+  Path? _corePath;
+  double? _glowRadius;
 
   _LogoPainter({
     required this.rotation,
     required this.isThinking,
     required this.glowColor,
-  });
+  }) : super(repaint: rotation);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -90,41 +102,40 @@ class _LogoPainter extends CustomPainter {
 
     // 1. Ambient Glow when thinking
     if (isThinking) {
-      final glowPaint = Paint()
-        ..color = glowColor.withValues(alpha: 0.35)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.6);
-      canvas.drawCircle(center, radius * 0.8, glowPaint);
+      if (_glowRadius != radius) {
+        _glowRadius = radius;
+        _glowPaint.maskFilter = MaskFilter.blur(BlurStyle.normal, radius * 0.6);
+      }
+      _glowPaint.color = glowColor.withValues(alpha: 0.35);
+      canvas.drawCircle(center, radius * 0.8, _glowPaint);
     }
 
     // 2. Orbital particle track (ellipse orbit)
-    final trackPaint = Paint()
-      ..color = isThinking ? glowColor.withValues(alpha: 0.6) : AppColors.border
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2;
+    _trackPaint.color =
+        isThinking ? glowColor.withValues(alpha: 0.6) : AppColors.border;
 
     canvas.save();
     canvas.translate(center.dx, center.dy);
-    canvas.rotate(rotation);
+    canvas.rotate(rotation.value * 2 * math.pi);
 
     final orbitRect = Rect.fromCenter(
       center: Offset.zero,
       width: radius * 1.8,
       height: radius * 1.0,
     );
-    canvas.drawOval(orbitRect, trackPaint);
+    canvas.drawOval(orbitRect, _trackPaint);
 
     // Orbiting particle
-    final particlePaint = Paint()
-      ..color = glowColor
-      ..style = PaintingStyle.fill;
+    _particlePaint.color = glowColor;
     final particlePos = Offset(radius * 0.9, 0);
-    canvas.drawCircle(particlePos, 2.5, particlePaint);
+    canvas.drawCircle(particlePos, 2.5, _particlePaint);
 
     canvas.restore();
 
     // 3. Central Radiant Nova Diamond Core
-    final corePaint = Paint()
-      ..shader = LinearGradient(
+    if (_shaderSize != size) {
+      _shaderSize = size;
+      _corePaint.shader = LinearGradient(
         colors: [
           glowColor,
           isThinking ? AppColors.warning : AppColors.primaryHover,
@@ -133,27 +144,24 @@ class _LogoPainter extends CustomPainter {
         end: Alignment.bottomRight,
       ).createShader(Rect.fromCircle(center: center, radius: radius * 0.5));
 
-    final path = Path();
-    final r = radius * 0.55;
-    path.moveTo(center.dx, center.dy - r); // Top
-    path.lineTo(center.dx + r * 0.6, center.dy); // Right
-    path.lineTo(center.dx, center.dy + r); // Bottom
-    path.lineTo(center.dx - r * 0.6, center.dy); // Left
-    path.close();
+      final r = radius * 0.55;
+      _corePath = Path()
+        ..moveTo(center.dx, center.dy - r)
+        ..lineTo(center.dx + r * 0.6, center.dy)
+        ..lineTo(center.dx, center.dy + r)
+        ..lineTo(center.dx - r * 0.6, center.dy)
+        ..close();
+    }
 
-    canvas.drawPath(path, corePaint);
+    canvas.drawPath(_corePath!, _corePaint);
 
     // 4. Center jewel dot
-    final dotPaint = Paint()
-      ..color = Colors.white
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(center, 1.8, dotPaint);
+    canvas.drawCircle(center, 1.8, _dotPaint);
   }
 
   @override
   bool shouldRepaint(covariant _LogoPainter oldDelegate) {
-    return oldDelegate.rotation != rotation ||
-        oldDelegate.isThinking != isThinking ||
+    return oldDelegate.isThinking != isThinking ||
         oldDelegate.glowColor != glowColor;
   }
 }

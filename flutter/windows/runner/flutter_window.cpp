@@ -100,12 +100,6 @@ void FlutterWindow::ProcessGlideTick(HWND hwnd) {
 
   double progress = (GLIDE_DURATION_MS > 0.0) ? (elapsed_ms / GLIDE_DURATION_MS) : 1.0;
 
-#ifdef _DEBUG
-  OutputDebugStringA(("[Piertanova Glide] Tick elapsed=" + std::to_string(elapsed_ms) +
-                      "ms, progress=" + std::to_string(progress) + "\n")
-                         .c_str());
-#endif
-
   if (progress >= 1.0) {
     KillTimer(hwnd, TIMER_ID_GLIDE);
 

@@ -49,6 +49,18 @@ endfunction()
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})
 
+# Keep direct `flutter build windows` invocations safe as well as the checked-in
+# release/test scripts. The bridge generator has no stable file manifest that
+# CMake can infer, so make it an explicit dependency of Flutter's asset build.
+set(PIERTANOVA_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_custom_target(piertanova_bridge_codegen
+  COMMAND flutter_rust_bridge_codegen generate
+    --config-file "${PIERTANOVA_PROJECT_ROOT}/flutter_rust_bridge.yaml"
+  WORKING_DIRECTORY "${PIERTANOVA_PROJECT_ROOT}"
+  COMMENT "Generating Flutter Rust Bridge bindings"
+  VERBATIM)
+add_dependencies(flutter_assemble piertanova_bridge_codegen)
+
 # Application build; see runner/CMakeLists.txt.
 add_subdirectory("runner")
 

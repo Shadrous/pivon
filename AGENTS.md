@@ -298,6 +298,9 @@ flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
 cargo build --manifest-path rust/Cargo.toml -p piertanova-api --release
 cd flutter && flutter run -d windows
 
+# Supported bridge-safe Flutter test entry point
+powershell -ExecutionPolicy Bypass -File scripts/test_flutter.ps1
+
 # Background Service & Autostart Management (M8)
 powershell -ExecutionPolicy Bypass -File scripts/install_service.ps1
 powershell -ExecutionPolicy Bypass -File scripts/uninstall_service.ps1

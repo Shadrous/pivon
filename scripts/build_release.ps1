@@ -44,6 +44,22 @@ Write-Host "  Piertanova Release Build Pipeline - Version $Version   " -Foregrou
 Write-Host "=========================================================" -ForegroundColor Cyan
 Write-TechStep "Target Bundle Directory: $BundlePath"
 
+# ---------------------------------------------------------
+# Step 0: Generate the Flutter Rust Bridge contract
+# ---------------------------------------------------------
+# The generated Dart and Rust glue must be produced before either side is
+# compiled. Keeping this in the release entry point prevents a stale DLL from
+# being paired with a newer generated Dart API.
+Write-TechStep "Generating Flutter Rust Bridge bindings..."
+Push-Location $ProjectRoot
+try {
+    flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+    if ($LASTEXITCODE -ne 0) { throw "Flutter Rust Bridge code generation failed" }
+    Write-TechSuccess "Flutter Rust Bridge bindings are up to date."
+} finally {
+    Pop-Location
+}
+
 # Ensure clean destination directory
 if (Test-Path $BundlePath) {
     Remove-Item -Path $BundlePath -Recurse -Force

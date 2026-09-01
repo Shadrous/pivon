@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -113,7 +115,11 @@ class _ThoughtProcessButtonState extends State<ThoughtProcessButton>
 
           // Slide animated thought content container
           AnimatedSize(
-            duration: const Duration(milliseconds: 240),
+            // Thought text grows while tokens arrive. Animating every height
+            // change makes the panel perpetually chase its target size.
+            duration: widget.isThinking
+                ? Duration.zero
+                : const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
             child: _isExpanded
@@ -128,22 +134,65 @@ class _ThoughtProcessButtonState extends State<ThoughtProcessButton>
                         color: AppColors.warning.withValues(alpha: 0.25),
                       ),
                     ),
-                    child: SelectableText(
-                      widget.thought.trim().isNotEmpty
+                    child: _ThrottledThoughtText(
+                      text: widget.thought.trim().isNotEmpty
                           ? widget.thought.trim()
                           : (widget.isThinking
                               ? 'Analyzing query and determining optimal response...'
                               : ''),
-                      style: AppTypography.monoSmall.copyWith(
-                        fontSize: 11,
-                        color: AppColors.textSecondary.withValues(alpha: 0.9),
-                        height: 1.45,
-                      ),
                     ),
                   )
                 : const SizedBox.shrink(),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Coalesces high-frequency thought tokens before laying out selectable text.
+/// The main stream may deliver substantially more often than a display frame.
+class _ThrottledThoughtText extends StatefulWidget {
+  final String text;
+
+  const _ThrottledThoughtText({required this.text});
+
+  @override
+  State<_ThrottledThoughtText> createState() => _ThrottledThoughtTextState();
+}
+
+class _ThrottledThoughtTextState extends State<_ThrottledThoughtText> {
+  static const _flushInterval = Duration(milliseconds: 100);
+
+  late String _displayedText = widget.text;
+  Timer? _flushTimer;
+
+  @override
+  void didUpdateWidget(covariant _ThrottledThoughtText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text == oldWidget.text) return;
+
+    _flushTimer ??= Timer(_flushInterval, () {
+      _flushTimer = null;
+      if (!mounted) return;
+      setState(() => _displayedText = widget.text);
+    });
+  }
+
+  @override
+  void dispose() {
+    _flushTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SelectableText(
+      _displayedText,
+      style: AppTypography.monoSmall.copyWith(
+        fontSize: 11,
+        color: AppColors.textSecondary.withValues(alpha: 0.9),
+        height: 1.45,
       ),
     );
   }

@@ -43,6 +43,18 @@ class _ThinkingPulseState extends State<ThinkingPulse>
   }
 
   @override
+  void didUpdateWidget(covariant ThinkingPulse oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isThinking == oldWidget.isThinking) return;
+    if (widget.isThinking) {
+      _controller.repeat(reverse: true);
+    } else {
+      _controller.stop();
+      _controller.value = 0.0;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Row(
       mainAxisSize: MainAxisSize.min,
