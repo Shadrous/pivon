@@ -40,7 +40,7 @@ $BundleName = "Piertanova-v$Version-win-x64"
 $BundlePath = Join-Path $DistDir $BundleName
 
 Write-Host "=========================================================" -ForegroundColor Cyan
-Write-Host "  Piertanova Release Build Pipeline — Version $Version   " -ForegroundColor Cyan
+Write-Host "  Piertanova Release Build Pipeline - Version $Version   " -ForegroundColor Cyan
 Write-Host "=========================================================" -ForegroundColor Cyan
 Write-TechStep "Target Bundle Directory: $BundlePath"
 
@@ -153,7 +153,7 @@ $AllFiles = Get-ChildItem -Path $BundlePath -Recurse -File | Where-Object { $_.N
 
 $ChecksumLines = foreach ($f in $AllFiles) {
     $Hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
-    $Relative = $f.FullName.Substring($BundlePath.Length + 1).Replace("\", "/")
+    $Relative = $f.FullName.Substring($BundlePath.Length + 1).Replace('\', '/')
     "$Hash  $Relative"
 }
 $ChecksumLines | Out-File -FilePath $ChecksumsFile -Encoding utf8

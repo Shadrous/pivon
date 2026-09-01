@@ -238,7 +238,7 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     // 5. In production/test: execute or wake daemon and stream
     let config = config_override.unwrap_or_else(crate::settings::get_config);
-    let mut is_server_reachable = reqwest::Client::new()
+    let is_server_reachable = reqwest::Client::new()
         .get(format!(
             "http://{}:{}/health",
             config.server_host, config.server_port
@@ -250,122 +250,103 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     if !is_server_reachable && crate::system::is_daemon_sleeping() {
         let _ = crate::system::trigger_wake().await;
-        is_server_reachable = reqwest::Client::new()
-            .get(format!(
-                "http://{}:{}/health",
-                config.server_host, config.server_port
-            ))
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false);
     }
 
-    let final_content = if is_server_reachable {
-        let engine = InferenceEngine::load(&config).await?;
+    // `InferenceEngine::load` owns cold-start recovery: it reuses a healthy
+    // server or spawns llama-server and waits for /health. Do not gate it on
+    // the preflight probe, otherwise every first request fails before the
+    // process supervisor gets a chance to start the engine.
+    let engine = InferenceEngine::load(&config).await?;
 
-        let tool_cancel = cancel_token.clone();
-        let approval_emitter = emitter.clone();
-        let should_approve = move |call_id: String, tool_name: String, args: Value| {
-            let req_id = format!("{}:{}", stream_id, call_id);
-            let (tx, rx) = oneshot::channel();
-            {
-                let mut map = get_tool_approvals().lock().unwrap();
-                map.insert(req_id.clone(), tx);
+    let tool_cancel = cancel_token.clone();
+    let approval_emitter = emitter.clone();
+    let should_approve = move |call_id: String, tool_name: String, args: Value| {
+        let req_id = format!("{}:{}", stream_id, call_id);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut map = get_tool_approvals().lock().unwrap();
+            map.insert(req_id.clone(), tx);
+        }
+
+        emit_event(
+            &approval_emitter,
+            StreamEvent::ToolApprovalRequired {
+                request_id: req_id,
+                tool_name,
+                arguments: args,
+            },
+        );
+
+        let cancel = tool_cancel.clone();
+        async move {
+            tokio::select! {
+                res = rx => res.unwrap_or(false),
+                _ = cancel.cancelled() => false,
+            }
+        }
+    };
+
+    let final_content = match engine
+        .chat_with_tools_async_approval(
+            &mut chat_messages,
+            &dispatcher,
+            should_approve,
+            |evt| match evt {
+                ToolEngineEvent::CallingTool {
+                    name, arguments, ..
+                } => {
+                    emit_event(
+                        &emitter,
+                        StreamEvent::ToolStarted {
+                            tool_name: name.to_string(),
+                            arguments: arguments.clone(),
+                        },
+                    );
+                }
+                ToolEngineEvent::ToolResult {
+                    name,
+                    output,
+                    success,
+                } => {
+                    emit_event(
+                        &emitter,
+                        StreamEvent::ToolFinished {
+                            tool_name: name.to_string(),
+                            output: output.to_string(),
+                            success,
+                        },
+                    );
+                }
+            },
+            Some(cancel_token.clone()),
+        )
+        .await
+    {
+        Ok(content) => {
+            for word in content.split_whitespace() {
+                emit_event(
+                    &emitter,
+                    StreamEvent::Token {
+                        delta: format!("{} ", word),
+                    },
+                );
+            }
+            content
+        }
+        Err(e) => {
+            if cancel_token.is_cancelled() {
+                emit_event(&emitter, StreamEvent::Cancelled);
+                return Ok("Inference cancelled.".to_string());
             }
 
             emit_event(
-                &approval_emitter,
-                StreamEvent::ToolApprovalRequired {
-                    request_id: req_id,
-                    tool_name,
-                    arguments: args,
+                &emitter,
+                StreamEvent::Error {
+                    message: e.to_string(),
                 },
             );
-
-            let cancel = tool_cancel.clone();
-            async move {
-                tokio::select! {
-                    res = rx => res.unwrap_or(false),
-                    _ = cancel.cancelled() => false,
-                }
-            }
-        };
-
-        match engine
-            .chat_with_tools_async_approval(
-                &mut chat_messages,
-                &dispatcher,
-                should_approve,
-                |evt| match evt {
-                    ToolEngineEvent::CallingTool {
-                        name, arguments, ..
-                    } => {
-                        emit_event(
-                            &emitter,
-                            StreamEvent::ToolStarted {
-                                tool_name: name.to_string(),
-                                arguments: arguments.clone(),
-                            },
-                        );
-                    }
-                    ToolEngineEvent::ToolResult {
-                        name,
-                        output,
-                        success,
-                    } => {
-                        emit_event(
-                            &emitter,
-                            StreamEvent::ToolFinished {
-                                tool_name: name.to_string(),
-                                output: output.to_string(),
-                                success,
-                            },
-                        );
-                    }
-                },
-                Some(cancel_token.clone()),
-            )
-            .await
-        {
-            Ok(content) => {
-                for word in content.split_whitespace() {
-                    emit_event(
-                        &emitter,
-                        StreamEvent::Token {
-                            delta: format!("{} ", word),
-                        },
-                    );
-                }
-                content
-            }
-            Err(e) => {
-                if cancel_token.is_cancelled() {
-                    emit_event(&emitter, StreamEvent::Cancelled);
-                    return Ok("Inference cancelled.".to_string());
-                } else {
-                    emit_event(
-                        &emitter,
-                        StreamEvent::Error {
-                            message: e.to_string(),
-                        },
-                    );
-                    return Err(e);
-                }
-            }
+            return Err(e);
         }
-    } else {
-        let err_msg = format!(
-            "Local inference engine unreachable at {}:{}. Ensure llama-server is running.",
-            config.server_host, config.server_port
-        );
-        emit_event(
-            &emitter,
-            StreamEvent::Error {
-                message: err_msg.clone(),
-            },
-        );
-        bail!(err_msg);
     };
 
     // 6. Record assistant response in ContextManager

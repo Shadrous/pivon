@@ -18,6 +18,9 @@ rust/crates/api/src/frb_generated.h
 flutter/build/
 flutter/.dart_tool/
 
+# Release build artifacts
+dist/
+
 # Logs & temporary runtime outputs
 *.log
 err.log
