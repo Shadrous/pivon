@@ -26,7 +26,7 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
 
     let config = crate::settings::get_config();
     let db_path = config.data_dir.join("db").join("piertanova.db");
-    let store = MetadataStore::open(&db_path).or_else(|_| MetadataStore::open_in_memory())?;
+    let store = MetadataStore::open(&db_path)?;
 
     let manager = ContextManager::new(store, &config);
     let _ = CONTEXT_MGR.set(Mutex::new(manager));
@@ -115,6 +115,12 @@ pub fn get_session_tree(session_id: String) -> Result<Vec<SessionTreeNode>> {
     mgr.get_session_tree(&session_id)
 }
 
+/// Get all persisted messages for a session in chronological order.
+pub fn get_session_messages(session_id: String) -> Result<Vec<piertanova_memory::MessageRecord>> {
+    let mgr = get_context_manager()?.lock().unwrap();
+    mgr.metadata_store().get_session_messages(&session_id)
+}
+
 /// Get context stats (budget, tokens, consolidating state) via API.
 pub fn get_context_stats() -> Result<ContextStats> {
     let mgr = get_context_manager()?.lock().unwrap();
@@ -159,6 +165,14 @@ pub fn allocate_stream_id() -> u64 {
         .unwrap()
         .insert(stream_id, CancellationToken::new());
     stream_id
+}
+
+/// Return the number of active Rust-owned inference streams.
+pub fn active_stream_count() -> usize {
+    get_active_streams()
+        .lock()
+        .map(|streams| streams.len())
+        .unwrap_or(0)
 }
 
 pub(crate) type EventEmitter = Arc<Mutex<Box<dyn FnMut(StreamEvent) + Send>>>;
@@ -209,7 +223,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     let mgr = get_context_manager()?;
     if let Some(ref sid) = session_id {
         let guard = mgr.lock().unwrap();
-        let _ = guard.switch_session(sid);
+        guard.switch_session(sid)?;
     }
 
     // 1. Record user message

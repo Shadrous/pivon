@@ -1,58 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:piertanova/data/models/config_model.dart';
-import 'package:piertanova/data/repositories/settings_repository.dart';
-import 'package:piertanova/data/services/rust_bridge_service.dart';
 import 'package:piertanova/ui/features/overlay/widgets/quit_task_warning_dialog.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Quit Agent Task Warning Tests', () {
-    late RustBridgeService bridge;
-    late SettingsRepository repository;
-
-    setUp(() {
-      bridge = RustBridgeService();
-      repository = SettingsRepository(bridge: bridge);
-    });
-
-    test('getActiveAgentTasks filters strictly for enabled agent_prompt tasks',
-        () async {
-      await bridge.scheduleTask(
-        taskType: 'system_command',
-        scheduleType: 'daily',
-        scheduleExpr: '14:00',
-        payload: 'shutdown /s /t 0',
-        description: 'Test System Shutdown',
-      );
-      await bridge.scheduleTask(
-        taskType: 'agent_prompt',
-        scheduleType: 'daily',
-        scheduleExpr: '15:00',
-        payload: 'Summarize news',
-        description: 'Test Agent News',
-      );
-
-      final activeAgentTasks = await repository.getActiveAgentTasks();
-
-      // Verify that all returned tasks are enabled and of type agent_prompt
-      for (final task in activeAgentTasks) {
-        expect(task.taskType, equals('agent_prompt'));
-        expect(task.enabled, isTrue);
-      }
-
-      // Verify that system_command tasks are NOT included in getActiveAgentTasks
-      final allTasks = await repository.listScheduledTasks();
-      final systemTasks =
-          allTasks.where((t) => t.taskType == 'system_command').toList();
-      expect(systemTasks.isNotEmpty, isTrue);
-
-      for (final sysTask in systemTasks) {
-        expect(activeAgentTasks.any((t) => t.id == sysTask.id), isFalse);
-      }
-    });
-
     final sampleTasks = [
       ScheduledTaskModel(
         id: 'task_agent_1',

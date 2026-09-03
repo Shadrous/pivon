@@ -28,8 +28,8 @@ class SkillManifest {
 
   factory SkillManifest.fromJson(Map<String, dynamic> json) {
     return SkillManifest(
-      name: json['name'] as String? ?? 'unnamed_skill',
-      version: json['version'] as String? ?? '1.0.0',
+      name: json['name'] as String? ?? '',
+      version: json['version'] as String? ?? '',
       description: json['description'] as String? ?? '',
       author: json['author'] as String?,
       tools: (json['tools'] as List<dynamic>?)

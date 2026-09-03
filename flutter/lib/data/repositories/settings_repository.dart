@@ -25,8 +25,6 @@ class SettingsRepository {
 
   Future<int> triggerWake() => _bridge.triggerWake();
 
-  bool isDaemonSleeping() => _bridge.isDaemonSleeping();
-
   Future<void> setAutostart(
           {required bool enabled, required bool startMinimized}) =>
       _bridge.setAutostart(enabled: enabled, startMinimized: startMinimized);

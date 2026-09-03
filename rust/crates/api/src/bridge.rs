@@ -8,6 +8,7 @@ use crate::chat::{self, EventEmitter, StreamEvent};
 use anyhow::Result;
 use flutter_rust_bridge::frb;
 use piertanova_core::config::PiertanovaConfig;
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::frb_generated::StreamSink;
@@ -126,41 +127,19 @@ fn bridge_event(event: StreamEvent) -> BridgeStreamEvent {
     result
 }
 
-/// Query live Rust-owned model and daemon state for the GUI.
+/// Query Rust-owned model, context, and daemon state for the GUI.
 pub async fn get_bridge_system_status() -> BridgeSystemStatus {
-    let config = crate::settings::get_config();
     let is_sleeping = crate::system::is_daemon_sleeping();
-    let health_url = format!(
-        "http://{}:{}/health",
-        config.server_host, config.server_port
-    );
-    let is_model_loaded = if is_sleeping {
-        false
-    } else {
-        match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_millis(750))
-            .build()
-        {
-            Ok(client) => client
-                .get(health_url)
-                .send()
-                .await
-                .map(|response| response.status().is_success())
-                .unwrap_or(false),
-            Err(_) => false,
-        }
-    };
     let status = crate::system::get_system_status();
+    let context_tokens_used = crate::chat::get_context_stats()
+        .map(|stats| stats.assembled_tokens)
+        .unwrap_or(status.context_tokens_used);
 
     BridgeSystemStatus {
-        is_model_loaded,
+        is_model_loaded: status.is_model_loaded,
         active_streams_count: status.active_streams_count as u64,
-        vram_allocated_mb: if is_model_loaded {
-            status.vram_allocated_mb as u64
-        } else {
-            0
-        },
-        context_tokens_used: status.context_tokens_used as u64,
+        vram_allocated_mb: status.vram_allocated_mb as u64,
+        context_tokens_used: context_tokens_used as u64,
         is_summarizing: status.is_summarizing,
         safe_limit_tokens: status.safe_limit_tokens as u64,
         is_sleeping,
@@ -286,6 +265,21 @@ pub struct BridgeConfig {
     pub rag_enabled: bool,
     pub internet_enabled: bool,
     pub debug_mode: bool,
+    pub embedding_server_port: u16,
+    pub embedding_model_file: String,
+    pub chunk_size_chars: u64,
+    pub chunk_overlap_chars: u64,
+    pub scheduled_task_vram_retry_minutes: u64,
+    pub thinking_level: u8,
+    pub allow_experimental_override: bool,
+    pub latch_position: String,
+    pub hotkey_summon: String,
+    pub hotkey_dock: String,
+    pub auto_sleep_enabled: bool,
+    pub sleep_inactivity_minutes: u64,
+    pub heavy_load_sleep_enabled: bool,
+    pub start_with_windows: bool,
+    pub start_minimized: bool,
 }
 
 impl From<PiertanovaConfig> for BridgeConfig {
@@ -309,6 +303,21 @@ impl From<PiertanovaConfig> for BridgeConfig {
             rag_enabled: config.rag_enabled,
             internet_enabled: config.internet_enabled,
             debug_mode: config.debug_mode,
+            embedding_server_port: config.embedding_server_port,
+            embedding_model_file: config.embedding_model_file,
+            chunk_size_chars: config.chunk_size_chars as u64,
+            chunk_overlap_chars: config.chunk_overlap_chars as u64,
+            scheduled_task_vram_retry_minutes: config.scheduled_task_vram_retry_minutes,
+            thinking_level: config.thinking_level,
+            allow_experimental_override: config.allow_experimental_override,
+            latch_position: config.latch_position,
+            hotkey_summon: config.hotkey_summon,
+            hotkey_dock: config.hotkey_dock,
+            auto_sleep_enabled: config.auto_sleep_enabled,
+            sleep_inactivity_minutes: config.sleep_inactivity_minutes,
+            heavy_load_sleep_enabled: config.heavy_load_sleep_enabled,
+            start_with_windows: config.start_with_windows,
+            start_minimized: config.start_minimized,
         }
     }
 }
@@ -334,11 +343,378 @@ impl BridgeConfig {
         config.rag_enabled = self.rag_enabled;
         config.internet_enabled = self.internet_enabled;
         config.debug_mode = self.debug_mode;
+        config.embedding_server_port = self.embedding_server_port;
+        config.embedding_model_file = self.embedding_model_file;
+        config.chunk_size_chars = self.chunk_size_chars as usize;
+        config.chunk_overlap_chars = self.chunk_overlap_chars as usize;
+        config.scheduled_task_vram_retry_minutes = self.scheduled_task_vram_retry_minutes;
+        config.thinking_level = self.thinking_level;
+        config.allow_experimental_override = self.allow_experimental_override;
+        config.latch_position = self.latch_position;
+        config.hotkey_summon = self.hotkey_summon;
+        config.hotkey_dock = self.hotkey_dock;
+        config.auto_sleep_enabled = self.auto_sleep_enabled;
+        config.sleep_inactivity_minutes = self.sleep_inactivity_minutes;
+        config.heavy_load_sleep_enabled = self.heavy_load_sleep_enabled;
+        config.start_with_windows = self.start_with_windows;
+        config.start_minimized = self.start_minimized;
         config
     }
 }
 
 /// Persist the FFI-safe configuration through the Rust settings layer.
 pub fn save_bridge_config(config: BridgeConfig) -> Result<()> {
-    crate::settings::save_config(config.into_config())
+    let config = config.into_config();
+    let result = crate::settings::save_config(config.clone());
+    if result.is_ok() {
+        crate::system::apply_daemon_config(&config);
+    }
+    result
+}
+
+/// Return Rust-owned configuration as JSON for forward-compatible DTO loading.
+#[frb(sync)]
+pub fn get_bridge_config_json() -> Result<String> {
+    Ok(serde_json::to_string(&crate::settings::get_config())?)
+}
+
+/// Persist a complete Rust-owned configuration JSON document.
+#[frb(sync)]
+pub fn save_bridge_config_json(config_json: String) -> Result<()> {
+    let config: PiertanovaConfig = serde_json::from_str(&config_json)?;
+    let result = crate::settings::save_config(config.clone());
+    if result.is_ok() {
+        crate::system::apply_daemon_config(&config);
+    }
+    result
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<String> {
+    Ok(serde_json::to_string(value)?)
+}
+
+/// List persisted sessions from Rust SQLite.
+#[frb(sync)]
+pub fn list_bridge_sessions_json() -> Result<String> {
+    to_json(&chat::list_sessions()?)
+}
+
+/// Create and activate a persisted Rust session.
+#[frb(sync)]
+pub fn create_bridge_session_json(title: Option<String>) -> Result<String> {
+    to_json(&chat::create_session(title)?)
+}
+
+/// Switch to a persisted session and return its record.
+#[frb(sync)]
+pub fn switch_bridge_session_json(session_id: String) -> Result<String> {
+    to_json(&chat::switch_session(session_id)?)
+}
+
+/// Return the persisted message history for a session.
+#[frb(sync)]
+pub fn get_bridge_session_messages_json(session_id: String) -> Result<String> {
+    to_json(&chat::get_session_messages(session_id)?)
+}
+
+/// Branch the message graph and activate the new persisted session.
+#[frb(sync)]
+pub fn branch_bridge_session_json(message_id: String, title: Option<String>) -> Result<String> {
+    to_json(&chat::branch_session(message_id, title)?)
+}
+
+/// Return the persisted message tree for a session.
+#[frb(sync)]
+pub fn get_bridge_session_tree_json(session_id: String) -> Result<String> {
+    // The Flutter navigation tree is a session tree. The lower-level Rust
+    // ContextManager tree is a message tree, so do not leak that internal
+    // representation across the compatibility boundary.
+    let sessions = chat::list_sessions()?;
+    let active_session_exists = sessions.iter().any(|session| session.id == session_id);
+    if !active_session_exists {
+        anyhow::bail!("Session '{}' not found", session_id);
+    }
+
+    #[derive(Serialize, Clone)]
+    struct SessionNode {
+        id: String,
+        title: String,
+        message_count: usize,
+        children: Vec<SessionNode>,
+    }
+
+    let mut nodes = std::collections::HashMap::new();
+    let mut children = std::collections::HashMap::<String, Vec<String>>::new();
+    for session in &sessions {
+        let message_count = chat::get_session_messages(session.id.clone())?.len();
+        nodes.insert(
+            session.id.clone(),
+            SessionNode {
+                id: session.id.clone(),
+                title: session.title.clone(),
+                message_count,
+                children: Vec::new(),
+            },
+        );
+        if let Some(parent) = &session.parent_session_id {
+            children
+                .entry(parent.clone())
+                .or_default()
+                .push(session.id.clone());
+        }
+    }
+
+    fn assemble(
+        id: &str,
+        nodes: &std::collections::HashMap<String, SessionNode>,
+        children: &std::collections::HashMap<String, Vec<String>>,
+    ) -> Option<SessionNode> {
+        let mut node = nodes.get(id)?.clone();
+        node.children = children
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|child| assemble(child, nodes, children))
+            .collect();
+        Some(node)
+    }
+
+    let roots = sessions
+        .iter()
+        .filter(|session| session.parent_session_id.is_none())
+        .filter_map(|session| assemble(&session.id, &nodes, &children))
+        .collect::<Vec<_>>();
+    to_json(&roots)
+}
+
+/// Return Rust-calculated context telemetry.
+#[frb(sync)]
+pub fn get_bridge_context_stats_json() -> Result<String> {
+    to_json(&chat::get_context_stats()?)
+}
+
+/// Return Rust-generated OpenAI tool definitions.
+#[frb(sync)]
+pub fn get_bridge_tool_definitions_json() -> Result<String> {
+    to_json(&chat::get_all_tool_definitions())
+}
+
+/// Return Rust-owned hardware telemetry and safe context bounds.
+#[frb(sync)]
+pub fn get_bridge_hardware_profile_json() -> Result<String> {
+    to_json(&crate::settings::get_hardware_profile())
+}
+
+/// Estimate VRAM through the Rust hardware budget implementation.
+#[frb(sync)]
+pub fn estimate_bridge_vram_usage(context_length: u64, kv_quant: String) -> u64 {
+    crate::settings::estimate_vram_usage(context_length as usize, &kv_quant) as u64
+}
+
+/// Return Rust-owned scheduled task records.
+#[frb(sync)]
+pub fn list_bridge_scheduled_tasks_json(enabled_only: bool) -> Result<String> {
+    to_json(&crate::system::list_scheduled_tasks(enabled_only)?)
+}
+
+/// Return active Rust agent tasks for shutdown warnings.
+#[frb(sync)]
+pub fn get_bridge_active_agent_tasks_json() -> Result<String> {
+    to_json(&crate::system::get_active_agent_tasks()?)
+}
+
+/// Persist a new scheduled task through the Rust scheduler store.
+#[frb(sync)]
+pub fn schedule_bridge_task(
+    task_type: String,
+    schedule_type: String,
+    schedule_expr: String,
+    payload: String,
+    description: String,
+) -> Result<String> {
+    crate::system::schedule_task(
+        &task_type,
+        &schedule_type,
+        &schedule_expr,
+        &payload,
+        &description,
+    )
+}
+
+/// Delete a persisted scheduled task through the Rust scheduler store.
+#[frb(sync)]
+pub fn cancel_bridge_scheduled_task(task_id: String) -> Result<bool> {
+    crate::system::cancel_scheduled_task(&task_id)
+}
+
+/// Return Rust-owned skill manifests.
+#[frb(sync)]
+pub fn scan_bridge_skills_json() -> Result<String> {
+    to_json(&crate::skills::SkillCatalog::scan_skills())
+}
+
+/// Return Rust-owned source trust records.
+#[frb(sync)]
+pub fn list_bridge_trusted_domains_json(
+    limit: u64,
+    offset: u64,
+    search: Option<String>,
+) -> Result<String> {
+    to_json(&crate::search::list_trusted_domains(
+        limit as usize,
+        offset as usize,
+        search,
+    )?)
+}
+
+/// Persist Bayesian trust feedback through Rust SQLite.
+#[frb(sync)]
+pub fn rate_bridge_domain_json(domain: String, rating: f64) -> Result<String> {
+    to_json(&crate::search::record_domain_rating(domain, rating)?)
+}
+
+/// Delete a persisted trust-domain record.
+#[frb(sync)]
+pub fn delete_bridge_domain(domain: String) -> Result<bool> {
+    crate::search::delete_trusted_domain(domain)
+}
+
+/// Return Rust-owned storage telemetry.
+#[frb(sync)]
+pub fn get_bridge_storage_stats_json() -> Result<String> {
+    to_json(&crate::export::get_storage_stats()?)
+}
+
+/// Export the Rust-owned persisted debug transcript to the Desktop.
+#[frb(sync)]
+pub fn export_bridge_debug_log(session_id: Option<String>) -> Result<String> {
+    crate::export::export_debug_log_to_desktop(session_id.as_deref(), None, None)
+}
+
+/// Export all Rust-owned persisted application data as JSON.
+#[frb(sync)]
+pub fn export_bridge_full_backup(destination: Option<String>) -> Result<String> {
+    let path = destination.map(std::path::PathBuf::from);
+    Ok(crate::export::export_full_backup_to_file(path.as_deref())?
+        .to_string_lossy()
+        .to_string())
+}
+
+/// Wipe the configured Rust vector cache.
+#[frb(sync)]
+pub fn wipe_bridge_vector_cache() -> Result<u64> {
+    Ok(crate::export::wipe_vector_cache()? as u64)
+}
+
+/// Restore curated trust scores in the configured Rust database.
+#[frb(sync)]
+pub fn reset_bridge_trust_scores() -> Result<u64> {
+    Ok(crate::export::reset_trust_scores()? as u64)
+}
+
+/// Clear all persisted Rust conversation history.
+#[frb(sync)]
+pub fn clear_bridge_conversations() -> Result<()> {
+    crate::export::clear_all_conversations()
+}
+
+/// Set Windows autostart through the Rust daemon layer.
+#[frb(sync)]
+pub fn set_bridge_autostart(enabled: bool, start_minimized: bool) -> Result<()> {
+    crate::system::set_autostart(enabled, start_minimized)
+}
+
+/// Query Windows autostart through the Rust daemon layer.
+#[frb(sync)]
+pub fn get_bridge_autostart() -> bool {
+    crate::system::is_autostart_enabled()
+}
+
+/// Search the Rust semantic RAG index.
+pub async fn search_bridge_knowledge_base(query: String, top_k: u64) -> Result<String> {
+    to_json(&crate::search::search_knowledge_base(query, top_k as usize).await?)
+}
+
+/// Index a folder through the Rust RAG pipeline.
+pub async fn index_bridge_folder(path: String) -> Result<String> {
+    to_json(&crate::search::index_folder(path).await?)
+}
+
+/// Execute the Rust search and trust graph pipeline.
+pub async fn deep_search_bridge(
+    query: String,
+    max_subqueries: Option<u64>,
+    trust_weight: Option<f64>,
+) -> Result<String> {
+    to_json(
+        &crate::search::execute_deep_search(
+            query,
+            max_subqueries.map(|v| v as usize),
+            trust_weight,
+        )
+        .await?,
+    )
+}
+
+/// Install a skill using the Rust-native skill downloader.
+pub async fn install_bridge_skill(source: String, skill_name: Option<String>) -> Result<String> {
+    use piertanova_tools::Tool;
+    let source_path = std::path::PathBuf::from(&source);
+    if source_path.exists() {
+        let skill_file = if source_path.is_dir() {
+            source_path.join("SKILL.md")
+        } else {
+            source_path
+        };
+        if !skill_file.is_file() {
+            anyhow::bail!(
+                "skill source does not contain SKILL.md: {}",
+                skill_file.display()
+            );
+        }
+        let name = skill_name.unwrap_or_else(|| {
+            skill_file
+                .parent()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| "installed-skill".to_string())
+        });
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
+            anyhow::bail!("invalid skill name");
+        }
+        let home =
+            dirs::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
+        let target_dir = home.join(".agents").join("skills").join(name);
+        std::fs::create_dir_all(&target_dir)?;
+        std::fs::copy(&skill_file, target_dir.join("SKILL.md"))?;
+        return Ok(format!("skill installed into {}", target_dir.display()));
+    }
+    let tool = piertanova_tools::SkillInstallTool::default();
+    tool.execute(serde_json::json!({
+        "repo_or_url": source,
+        "skill_name": skill_name,
+    }))
+    .await
+}
+
+/// Return actual models found under the configured Rust model directory.
+#[frb(sync)]
+pub fn scan_bridge_models_json() -> Result<String> {
+    let config = crate::settings::get_config();
+    let model_dir = config.resolve_path(&config.model_path);
+    let mut models = Vec::new();
+    if model_dir.exists() {
+        for entry in std::fs::read_dir(model_dir)? {
+            let path = entry?.path();
+            if path.is_file() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.ends_with(".gguf") {
+                        models.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    models.sort();
+    to_json(&models)
 }

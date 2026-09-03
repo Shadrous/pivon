@@ -1,4 +1,4 @@
-use crate::settings::{estimate_vram_usage, get_config};
+use crate::settings::get_config;
 use anyhow::Result;
 use piertanova_daemon::{
     is_autostart_enabled as daemon_is_autostart, is_start_minimized_enabled as daemon_is_minimized,
@@ -15,8 +15,26 @@ pub fn get_global_daemon() -> &'static Mutex<PiertanovaDaemon> {
         let mut daemon = PiertanovaDaemon::default_daemon();
         let config = get_config();
         daemon.start(&config);
+        let controller = daemon.sleep_wake_controller();
+        controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
+        controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
+        controller.set_inactivity_timeout(std::time::Duration::from_secs(
+            config.sleep_inactivity_minutes.saturating_mul(60),
+        ));
         Mutex::new(daemon)
     })
+}
+
+/// Apply persisted daemon preferences to the live Rust daemon.
+pub fn apply_daemon_config(config: &piertanova_core::config::PiertanovaConfig) {
+    if let Ok(daemon) = get_global_daemon().lock() {
+        let controller = daemon.sleep_wake_controller();
+        controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
+        controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
+        controller.set_inactivity_timeout(std::time::Duration::from_secs(
+            config.sleep_inactivity_minutes.saturating_mul(60),
+        ));
+    }
 }
 
 /// System runtime status telemetry for Flutter GUI.
@@ -33,21 +51,27 @@ pub struct SystemStatus {
 
 /// Retrieve the active system status snapshot.
 pub fn get_system_status() -> SystemStatus {
-    let config = get_config();
     let is_sleeping = is_daemon_sleeping();
-    let vram_mb = if is_sleeping {
-        0
+    let is_model_loaded = if is_sleeping {
+        false
     } else {
-        estimate_vram_usage(config.context_length, "fp16")
+        piertanova_core::process::ProcessRegistry::global()
+            .get_server_process()
+            .try_lock()
+            .ok()
+            .and_then(|process| process.as_ref().map(|server| server.is_alive()))
+            .unwrap_or(false)
     };
+    let vram_mb = get_vram_snapshot().llama_server_used_mb as usize;
+    let safe_limit_tokens = crate::settings::get_hardware_profile().safe_limit;
 
     SystemStatus {
-        is_model_loaded: !is_sleeping,
-        active_streams_count: 0,
+        is_model_loaded,
+        active_streams_count: crate::chat::active_stream_count(),
         vram_allocated_mb: vram_mb,
         context_tokens_used: 0,
         is_summarizing: false,
-        safe_limit_tokens: config.context_length,
+        safe_limit_tokens,
         is_sleeping,
     }
 }
@@ -189,7 +213,6 @@ mod tests {
     #[test]
     fn test_system_status_defaults() {
         let status = get_system_status();
-        assert_eq!(status.active_streams_count, 0);
         assert!(status.safe_limit_tokens > 0);
     }
 

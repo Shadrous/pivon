@@ -2,18 +2,28 @@ use anyhow::Result;
 use piertanova_memory::{
     IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult, TrustRecord, TrustStore,
 };
-use piertanova_tools::default_rag_pipeline;
+use piertanova_tools::rag_pipeline_for_paths;
 use std::path::Path;
 
 /// Perform RAG semantic vector search over indexed documents.
 pub async fn search_knowledge_base(query: String, top_k: usize) -> Result<Vec<SearchResult>> {
-    let pipeline = default_rag_pipeline();
+    let config = crate::settings::get_config();
+    let data_dir = config.resolve_data_dir();
+    let pipeline = rag_pipeline_for_paths(
+        &data_dir.join("vectors").join("index.tvec"),
+        &data_dir.join("db").join("piertanova.db"),
+    )?;
     pipeline.search(&query, top_k, 0.0).await
 }
 
 /// Recursively index a folder of code / markdown documents for RAG grounding.
 pub async fn index_folder(path: String) -> Result<IngestionStats> {
-    let pipeline = default_rag_pipeline();
+    let config = crate::settings::get_config();
+    let data_dir = config.resolve_data_dir();
+    let pipeline = rag_pipeline_for_paths(
+        &data_dir.join("vectors").join("index.tvec"),
+        &data_dir.join("db").join("piertanova.db"),
+    )?;
     pipeline.index_directory(Path::new(&path)).await
 }
 

@@ -160,7 +160,15 @@ class _PiertanovaOverlayContainerState
   }
 
   Future<void> _loadInitialData() async {
-    await RustBridgeService().initialize();
+    try {
+      await RustBridgeService().initialize();
+    } catch (error) {
+      if (mounted) {
+        debugPrint('Rust bridge initialization failed: $error');
+      }
+      return;
+    }
+    if (!RustBridgeService().isInitialized) return;
     _config = _settingsRepo.getConfig();
     _hardwareProfile = await _settingsRepo.getHardwareProfile();
     final runtimeStatus = await _settingsRepo.getSystemStatus();
@@ -168,6 +176,7 @@ class _PiertanovaOverlayContainerState
     _sessions = await _chatRepo.listSessions();
     if (_sessions.isNotEmpty) {
       _activeSessionId = _sessions.first.id;
+      await _loadSessionMessages(_activeSessionId);
     }
     _contextStats = await _chatRepo.getContextStats();
     _skills = await _skillsRepo.scanSkills();
@@ -175,6 +184,24 @@ class _PiertanovaOverlayContainerState
       _windowService.minimize();
     }
     setState(() {});
+  }
+
+  Future<void> _loadSessionMessages(String sessionId) async {
+    final persisted = await _chatRepo.getSessionMessages(sessionId);
+    if (!mounted) return;
+    setState(() {
+      _messages
+        ..clear()
+        ..addAll(persisted.map((message) => {
+              'role': message.role,
+              'content': message.content ?? '',
+              if (message.name != null) 'name': message.name,
+              if (message.toolCallId != null)
+                'tool_call_id': message.toolCallId,
+              if (message.toolCallsJson != null)
+                'tool_calls_json': message.toolCallsJson,
+            }));
+    });
   }
 
   Future<void> _toggleSleep() async {
@@ -226,7 +253,6 @@ class _PiertanovaOverlayContainerState
         .streamChat(
       prompt,
       sessionId: _activeSessionId,
-      history: _messages,
       enableThinking: !_config.disableThinking,
       thinkingLevel: _config.thinkingLevel,
       enableInternet: _config.internetEnabled,
@@ -268,7 +294,8 @@ class _PiertanovaOverlayContainerState
               _isGenerating = false;
               _isThinking = false;
               if (_activePrompt.isNotEmpty) {
-                _messages.add({'role': 'user', 'content': _activePrompt});
+                final completedPrompt = _activePrompt;
+                _messages.add({'role': 'user', 'content': completedPrompt});
                 final responseContent = _streamingResponse.trim().isNotEmpty
                     ? _streamingResponse.trim()
                     : (event.fullContent != null &&
@@ -293,7 +320,7 @@ class _PiertanovaOverlayContainerState
                 _streamingResponse = '';
                 _thoughtStream = '';
                 _toolEvents.clear();
-                _chatRepo.getContextStats(messages: _messages).then((s) {
+                _chatRepo.getContextStats().then((s) {
                   if (mounted) setState(() => _contextStats = s);
                 });
               }
@@ -339,7 +366,12 @@ class _PiertanovaOverlayContainerState
   }
 
   void _handleStop() {
-    _chatRepo.cancelStream(0);
+    final streamId = _chatRepo.activeStreamId;
+    if (streamId != null) {
+      _chatRepo.cancelStream(streamId).catchError((error) {
+        debugPrint('Rust stream cancellation failed: $error');
+      });
+    }
     setState(() {
       _isGenerating = false;
       _isThinking = false;
@@ -515,7 +547,14 @@ class _PiertanovaOverlayContainerState
           child: DockedView(
             sessions: _sessions,
             activeSessionId: _activeSessionId,
-            onSelectSession: (id) => setState(() => _activeSessionId = id),
+            onSelectSession: (id) async {
+              await _chatRepo.switchSession(id);
+              if (!mounted) return;
+              setState(() => _activeSessionId = id);
+              await _loadSessionMessages(id);
+              final stats = await _chatRepo.getContextStats();
+              if (mounted) setState(() => _contextStats = stats);
+            },
             onNewSession: () async {
               final newSess = await _chatRepo.createSession();
               setState(() {
@@ -523,6 +562,8 @@ class _PiertanovaOverlayContainerState
                 _activeSessionId = newSess.id;
                 _messages.clear();
               });
+              final stats = await _chatRepo.getContextStats();
+              if (mounted) setState(() => _contextStats = stats);
             },
             messages: _messages,
             activePrompt: _activePrompt,

@@ -69,6 +69,7 @@ impl SkillCatalog {
     /// Scan all discovered skill directories (~/.agents/skills and workspace .agents/skills) and parse manifests.
     pub fn scan_skills() -> Vec<SkillManifest> {
         let mut manifests = Vec::new();
+        let mut seen = std::collections::HashSet::new();
 
         // Scan global and workspace paths if they exist
         let scan_paths = vec![
@@ -89,13 +90,41 @@ impl SkillCatalog {
                                     {
                                         manifest.is_installed = true;
                                         manifest.install_path = Some(path);
-                                        manifests.push(manifest);
+                                        if seen.insert(manifest.name.to_lowercase()) {
+                                            manifests.push(manifest);
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        // Downloaded skills may contain only SKILL.md. Preserve the metadata
+        // that was actually discovered and do not manufacture verification or
+        // permission claims for missing manifest fields.
+        for skill in piertanova_tools::skills::discover_skills(None) {
+            if seen.insert(skill.name.to_lowercase()) {
+                let content = std::fs::read_to_string(&skill.path).unwrap_or_default();
+                let (metadata, _) = piertanova_tools::skills::parse_skill_content(&content);
+                let tools = Vec::new();
+                let permissions = Vec::new();
+                let (risk_level, verified) = SkillManifest::assess_risk(&tools, &permissions);
+                manifests.push(SkillManifest {
+                    name: skill.name,
+                    version: metadata.version.unwrap_or_default(),
+                    description: skill.description,
+                    author: metadata.author,
+                    tools,
+                    permissions,
+                    scripts: Vec::new(),
+                    risk_level,
+                    verified,
+                    is_installed: true,
+                    install_path: skill.path.parent().map(PathBuf::from),
+                });
             }
         }
 

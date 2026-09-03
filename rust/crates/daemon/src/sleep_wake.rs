@@ -4,7 +4,7 @@ use anyhow::{bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::process::{LlamaServerProcess, ProcessRegistry};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -13,7 +13,7 @@ use tracing::info;
 pub struct SleepWakeController {
     is_sleeping: Arc<AtomicBool>,
     is_transitioning: Arc<AtomicBool>,
-    inactivity_timeout: Duration,
+    inactivity_timeout: Arc<Mutex<Duration>>,
     auto_sleep_enabled: Arc<AtomicBool>,
     heavy_load_sleep_enabled: Arc<AtomicBool>,
     journal: Arc<AppJournal>,
@@ -25,7 +25,7 @@ impl SleepWakeController {
         Self {
             is_sleeping: Arc::new(AtomicBool::new(false)),
             is_transitioning: Arc::new(AtomicBool::new(false)),
-            inactivity_timeout: Duration::from_secs(inactivity_timeout_secs),
+            inactivity_timeout: Arc::new(Mutex::new(Duration::from_secs(inactivity_timeout_secs))),
             auto_sleep_enabled: Arc::new(AtomicBool::new(true)),
             heavy_load_sleep_enabled: Arc::new(AtomicBool::new(true)),
             journal,
@@ -64,13 +64,18 @@ impl SleepWakeController {
     }
 
     /// Update the inactivity timeout duration.
-    pub fn set_inactivity_timeout(&mut self, timeout: Duration) {
-        self.inactivity_timeout = timeout;
+    pub fn set_inactivity_timeout(&self, timeout: Duration) {
+        if let Ok(mut current) = self.inactivity_timeout.lock() {
+            *current = timeout;
+        }
     }
 
     /// Query configured inactivity timeout duration.
     pub fn inactivity_timeout(&self) -> Duration {
         self.inactivity_timeout
+            .lock()
+            .map(|timeout| *timeout)
+            .unwrap_or_default()
     }
 
     /// Record user activity to keep the engine awake.
@@ -286,12 +291,13 @@ impl SleepWakeController {
                             // 3. Check for Inactivity Timeout trigger
                             if self.is_auto_sleep_enabled() {
                                 let elapsed = ProcessRegistry::global().elapsed_inactivity();
-                                if elapsed >= self.inactivity_timeout {
+                                let inactivity_timeout = self.inactivity_timeout();
+                                if elapsed >= inactivity_timeout {
                                     self.journal.record_event(
                                         JournalEventType::InactivityTimeoutTriggered {
                                             inactive_secs: elapsed.as_secs(),
                                         },
-                                        format!("Inactivity threshold of {:?} exceeded. Auto-sleeping.", self.inactivity_timeout),
+                                        format!("Inactivity threshold of {:?} exceeded. Auto-sleeping.", inactivity_timeout),
                                     );
                                     let _ = self.sleep().await;
                                 }

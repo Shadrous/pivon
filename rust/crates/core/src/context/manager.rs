@@ -10,8 +10,11 @@ use piertanova_memory::{
     MessageRecord, MetadataStore, SessionRecord, SessionTreeNode, SummaryRecord,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static SESSION_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Real-time statistics and budget utilization for a conversation session.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -45,6 +48,11 @@ pub struct ContextManager {
 }
 
 impl ContextManager {
+    /// Access the shared metadata store for API read operations.
+    pub fn metadata_store(&self) -> &MetadataStore {
+        &self.metadata_store
+    }
+
     /// Initialize the ContextManager with SQLite storage and configuration.
     pub fn new(metadata_store: MetadataStore, config: &PiertanovaConfig) -> Self {
         let token_counter = TokenCounter::new(&config.server_host, config.server_port);
@@ -79,7 +87,8 @@ impl ContextManager {
             .unwrap_or_default()
             .as_secs();
 
-        let session_id = format!("sess_{}", now);
+        let sequence = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let session_id = format!("sess_{}_{}", now, sequence);
         let session_title = title.unwrap_or("New Conversation");
 
         let record =

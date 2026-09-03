@@ -92,10 +92,70 @@ pub struct PiertanovaConfig {
     /// Minutes to delay an autonomous scheduled task if heavy VRAM usage/gaming is detected.
     #[serde(default = "default_vram_retry_minutes")]
     pub scheduled_task_vram_retry_minutes: u64,
+
+    /// GUI-selected reasoning depth. The inference layer owns its semantics.
+    #[serde(default = "default_thinking_level")]
+    pub thinking_level: u8,
+
+    /// Whether the user explicitly permits context values above the safe limit.
+    #[serde(default = "default_false")]
+    pub allow_experimental_override: bool,
+
+    /// Persisted overlay positioning preference.
+    #[serde(default = "default_latch_position")]
+    pub latch_position: String,
+
+    /// Persisted summon hotkey label.
+    #[serde(default = "default_hotkey_summon")]
+    pub hotkey_summon: String,
+
+    /// Persisted dock hotkey label.
+    #[serde(default = "default_hotkey_dock")]
+    pub hotkey_dock: String,
+
+    /// Whether the daemon should auto-sleep after inactivity.
+    #[serde(default = "default_true")]
+    pub auto_sleep_enabled: bool,
+
+    /// Daemon inactivity timeout in minutes.
+    #[serde(default = "default_sleep_inactivity_minutes")]
+    pub sleep_inactivity_minutes: u64,
+
+    /// Whether heavy external GPU load should trigger auto-sleep.
+    #[serde(default = "default_true")]
+    pub heavy_load_sleep_enabled: bool,
+
+    /// Whether Windows should launch Piertanova at user logon.
+    #[serde(default = "default_false")]
+    pub start_with_windows: bool,
+
+    /// Whether an autostarted GUI should begin minimized.
+    #[serde(default = "default_false")]
+    pub start_minimized: bool,
 }
 
 fn default_vram_retry_minutes() -> u64 {
     15
+}
+
+fn default_thinking_level() -> u8 {
+    2
+}
+
+fn default_latch_position() -> String {
+    "right".to_string()
+}
+
+fn default_hotkey_summon() -> String {
+    "Ctrl + Shift + Space".to_string()
+}
+
+fn default_hotkey_dock() -> String {
+    "Ctrl + D".to_string()
+}
+
+fn default_sleep_inactivity_minutes() -> u64 {
+    5
 }
 
 fn default_server_path() -> PathBuf {
@@ -174,6 +234,16 @@ impl Default for PiertanovaConfig {
             internet_enabled: false,
             debug_mode: false,
             scheduled_task_vram_retry_minutes: 15,
+            thinking_level: default_thinking_level(),
+            allow_experimental_override: false,
+            latch_position: default_latch_position(),
+            hotkey_summon: default_hotkey_summon(),
+            hotkey_dock: default_hotkey_dock(),
+            auto_sleep_enabled: true,
+            sleep_inactivity_minutes: default_sleep_inactivity_minutes(),
+            heavy_load_sleep_enabled: true,
+            start_with_windows: false,
+            start_minimized: false,
         }
     }
 }

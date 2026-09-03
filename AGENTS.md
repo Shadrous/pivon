@@ -69,6 +69,9 @@ If vendored dependencies or models are missing:
 - **✅ M14: Generated Flutter ↔ Rust API Convergence & Modular Diagnostics** — Production Flutter inference now uses generated `flutter_rust_bridge` 2.13 bindings (`flutter/lib/bridge/generated/`) and a narrow primitive DTO facade (`rust/crates/api/src/bridge.rs`) over the Rust-owned context/tool/approval/cancellation engine. The GUI initializes persisted Rust configuration, allocates exact stream IDs, forwards tool approvals and cancellation, and no longer runs its own production SSE/tool/search loop. Rust diagnostics are isolated in `core/src/debug.rs`, disabled by default, persisted through Settings, and exposed in a dedicated Flutter Debug settings tab/repository. Windows CMake and release packaging place `piertanova_api.dll` beside the executable.
   *Verification:* Live generated-Dart-to-Rust probe answered “What was the height of Atatürk?” with `1.74 m (5 ft 8.5 in)` after a Rust-owned `web_search` tool turn; 109 Rust tests passing across 6 crates; 57 Flutter tests passing; `dart analyze` and clippy clean.
 
+- **⏳ Post-M14: Rust Ownership Hardening** — The generated bridge now exposes Rust-owned JSON DTO endpoints for complete configuration, sessions/messages, context telemetry, tool schemas, hardware/model discovery, scheduling, skills, trust, storage, exports, RAG, and destructive data operations. Flutter’s legacy SSE/tool/search/RAG/trust/scheduler/session/hardware fallbacks have been retired; the remaining work is to continue expanding native integration coverage and complete live daemon/status validation.
+  *Current verification:* 20 API, 33 core, 8 daemon, 9 MCP, 24 memory, and 17 tools Rust tests passing; 37 Flutter tests passing; `dart analyze` and clippy clean.
+
 ### Technical Code Contracts
 
 ```rust
@@ -300,6 +303,9 @@ cd flutter && flutter run -d windows
 
 # Supported bridge-safe Flutter test entry point
 powershell -ExecutionPolicy Bypass -File scripts/test_flutter.ps1
+
+# Rust/Flutter ownership boundary check
+powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1
 
 # Background Service & Autostart Management (M8)
 powershell -ExecutionPolicy Bypass -File scripts/install_service.ps1

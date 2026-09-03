@@ -11,22 +11,24 @@ pub fn default_rag_pipeline() -> Arc<RagPipeline> {
     let vector_path = base_dir.join("data").join("vectors").join("index.tvec");
     let db_path = base_dir.join("data").join("db").join("piertanova.db");
 
+    rag_pipeline_for_paths(&vector_path, &db_path)
+        .expect("configured Rust RAG storage must be available")
+}
+
+/// Build a persistent RAG pipeline using paths resolved by the Rust API.
+pub fn rag_pipeline_for_paths(
+    vector_path: &Path,
+    db_path: &Path,
+) -> anyhow::Result<Arc<RagPipeline>> {
     let embedder = CpuEmbedder::default_cpu();
     let chunker = ChunkerConfig::default();
 
-    Arc::new(
-        RagPipeline::new(Some(&vector_path), Some(&db_path), embedder, chunker).unwrap_or_else(
-            |_| {
-                RagPipeline::new(
-                    None,
-                    None,
-                    CpuEmbedder::default_cpu(),
-                    ChunkerConfig::default(),
-                )
-                .expect("Failed to initialize fallback in-memory RagPipeline")
-            },
-        ),
-    )
+    Ok(Arc::new(RagPipeline::new(
+        Some(vector_path),
+        Some(db_path),
+        embedder,
+        chunker,
+    )?))
 }
 
 /// Tool for querying the local RAG vector knowledge base.

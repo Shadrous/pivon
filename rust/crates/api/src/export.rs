@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use chrono::Local;
-use piertanova_core::config::PiertanovaConfig;
 use piertanova_memory::{MetadataStore, StorageStats};
 use serde_json::Value;
 use std::fs;
@@ -45,9 +44,9 @@ pub fn resolve_desktop_dir() -> PathBuf {
 
 /// Helper to get the metadata store for export operations.
 fn get_metadata_store() -> Result<MetadataStore> {
-    let config = PiertanovaConfig::default();
+    let config = crate::settings::get_config();
     let db_path = config.data_dir.join("db").join("piertanova.db");
-    MetadataStore::open(&db_path).or_else(|_| MetadataStore::open_in_memory())
+    MetadataStore::open(&db_path)
 }
 
 /// Export full debug log containing every conversation turn, full reasoning/thought streams,
@@ -248,7 +247,7 @@ pub fn get_storage_stats() -> Result<StorageStats> {
 
 /// Wipe TurboVec vector store cache from `data/vectors/`.
 pub fn wipe_vector_cache() -> Result<usize> {
-    let config = PiertanovaConfig::default();
+    let config = crate::settings::get_config();
     let vectors_dir = config.resolve_data_dir().join("vectors");
     let mut deleted_count = 0;
 

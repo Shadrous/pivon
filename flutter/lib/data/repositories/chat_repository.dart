@@ -36,8 +36,15 @@ class ChatRepository {
   /// Cancel active inference stream.
   Future<void> cancelStream(int streamId) => _bridge.cancelStream(streamId);
 
+  int? get activeStreamId => _bridge.activeStreamId;
+
+  /// Load persisted messages for the selected Rust session.
+  Future<List<MessageRecord>> getSessionMessages(String sessionId) =>
+      _bridge.getSessionMessages(sessionId);
+
   /// Get current session tree hierarchy.
-  Future<List<SessionTreeNode>> getSessionTree() => _bridge.getSessionTree();
+  Future<List<SessionTreeNode>> getSessionTree(String sessionId) =>
+      _bridge.getSessionTree(sessionId);
 
   /// Fetch real-time Context Budget stats.
   Future<ContextStats> getContextStats(

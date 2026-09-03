@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 pub use deep_search::DeepSearchTool;
 pub use file_ops::{FileReadTool, FileWriteTool};
-pub use rag::{default_rag_pipeline, IndexFolderTool, RagSearchTool};
+pub use rag::{default_rag_pipeline, rag_pipeline_for_paths, IndexFolderTool, RagSearchTool};
 pub use schedule::{CancelScheduledTaskTool, ListScheduledTasksTool, ScheduleTaskTool};
 pub use search::RipgrepTool;
 pub use shell::ShellExecTool;
