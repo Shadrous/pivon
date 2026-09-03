@@ -42,17 +42,15 @@ add_dependencies(${BINARY_NAME} flutter_assemble)
 # Build and place the Rust API beside the Flutter executable. The generated
 # FRB loader intentionally opens this DLL from the executable directory, so
 # debug and release builds cannot accidentally run with a stale/missing API.
+# Keep the configuration branch in a CMake script: an empty generator
+# expression argument is passed through to MSBuild and makes Cargo reject the
+# Debug build command.
 set(PIERTANOVA_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../..")
-set(PIERTANOVA_RUST_MANIFEST "${PIERTANOVA_PROJECT_ROOT}/rust/Cargo.toml")
-set(PIERTANOVA_RUST_DLL_DEBUG
-    "${PIERTANOVA_PROJECT_ROOT}/rust/target/debug/piertanova_api.dll")
-set(PIERTANOVA_RUST_DLL_RELEASE
-    "${PIERTANOVA_PROJECT_ROOT}/rust/target/release/piertanova_api.dll")
 add_custom_command(TARGET ${BINARY_NAME} POST_BUILD
-  COMMAND cargo build --manifest-path "${PIERTANOVA_RUST_MANIFEST}"
-    -p piertanova-api $<$<CONFIG:Release>:--release>
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-    "$<IF:$<CONFIG:Release>,${PIERTANOVA_RUST_DLL_RELEASE},${PIERTANOVA_RUST_DLL_DEBUG}>"
-    "$<TARGET_FILE_DIR:${BINARY_NAME}>/piertanova_api.dll"
+  COMMAND ${CMAKE_COMMAND}
+    "-DPIERTANOVA_PROJECT_ROOT=${PIERTANOVA_PROJECT_ROOT}"
+    "-DPIERTANOVA_BUILD_CONFIG=$<CONFIG>"
+    "-DPIERTANOVA_OUTPUT_DLL=$<TARGET_FILE_DIR:${BINARY_NAME}>/piertanova_api.dll"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/build_rust_bridge.cmake"
   COMMENT "Building and bundling the Rust Flutter bridge library"
   VERBATIM)
