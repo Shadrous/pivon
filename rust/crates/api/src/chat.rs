@@ -286,8 +286,9 @@ pub(crate) async fn send_message_stream_to_emitter(
         }
     };
 
+    let mut streamed_content = false;
     let final_content = match engine
-        .chat_with_tools_async_approval(
+        .chat_with_tools_async_approval_streaming(
             &mut chat_messages,
             &dispatcher,
             should_approve,
@@ -318,16 +319,27 @@ pub(crate) async fn send_message_stream_to_emitter(
                     );
                 }
             },
+            |chunk| match chunk {
+                piertanova_core::StreamChunkEvent::Thought(delta) => {
+                    emit_event(&emitter, StreamEvent::ThoughtDelta { delta });
+                }
+                piertanova_core::StreamChunkEvent::Content(delta) => {
+                    streamed_content = true;
+                    emit_event(&emitter, StreamEvent::Token { delta });
+                }
+            },
             Some(cancel_token.clone()),
         )
         .await
     {
         Ok(content) => {
-            for word in content.split_whitespace() {
+            // Compatibility fallback for servers that close a stream without
+            // yielding content chunks; normal streamed output is not duplicated.
+            if !streamed_content && !content.is_empty() {
                 emit_event(
                     &emitter,
                     StreamEvent::Token {
-                        delta: format!("{} ", word),
+                        delta: content.clone(),
                     },
                 );
             }

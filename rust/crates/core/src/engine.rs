@@ -144,6 +144,23 @@ struct ChatStreamChoice {
 #[derive(Deserialize)]
 struct ChatStreamDelta {
     content: Option<String>,
+    reasoning_content: Option<String>,
+    tool_calls: Option<Vec<ChatStreamToolCall>>,
+}
+
+#[derive(Deserialize)]
+struct ChatStreamToolCall {
+    index: Option<usize>,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    call_type: Option<String>,
+    function: Option<ChatStreamFunctionCall>,
+}
+
+#[derive(Deserialize)]
+struct ChatStreamFunctionCall {
+    name: Option<String>,
+    arguments: Option<String>,
 }
 
 /// Events emitted during multi-turn tool calling.
@@ -184,6 +201,128 @@ impl Drop for GenerationGuard {
 pub enum StreamChunkEvent {
     Thought(String),
     Content(String),
+}
+
+/// Incrementally separates model reasoning tags from answer text.
+///
+/// llama-server may split an opening or closing tag across SSE chunks. Keeping
+/// the partial tag in this parser prevents it from leaking into the visible
+/// response while still forwarding thought text as soon as it is available.
+struct StreamTextParser {
+    buffer: String,
+    in_thought: bool,
+}
+
+#[derive(Default)]
+struct PartialToolCall {
+    id: String,
+    call_type: String,
+    name: String,
+    arguments: String,
+}
+
+impl StreamTextParser {
+    fn new() -> Self {
+        Self {
+            buffer: String::new(),
+            in_thought: false,
+        }
+    }
+
+    fn process<F>(&mut self, chunk: &str, emit: &mut F, full_content: &mut String)
+    where
+        F: FnMut(StreamChunkEvent),
+    {
+        self.buffer.push_str(chunk);
+
+        loop {
+            if self.in_thought {
+                if let Some((index, tag_len)) =
+                    find_first_tag(&self.buffer, &["</thought>", "</think>"])
+                {
+                    self.emit_thought(&self.buffer[..index], emit);
+                    self.buffer.drain(..index + tag_len);
+                    self.in_thought = false;
+                    continue;
+                }
+
+                let keep = partial_tag_suffix_length(&self.buffer, &["</thought>", "</think>"]);
+                let emit_len = self.buffer.len().saturating_sub(keep);
+                if emit_len > 0 {
+                    let text = self.buffer[..emit_len].to_string();
+                    self.buffer.drain(..emit_len);
+                    self.emit_thought(&text, emit);
+                }
+                break;
+            }
+
+            if let Some((index, tag_len)) = find_first_tag(&self.buffer, &["<thought>", "<think>"])
+            {
+                self.emit_content(&self.buffer[..index], emit, full_content);
+                self.buffer.drain(..index + tag_len);
+                self.in_thought = true;
+                continue;
+            }
+
+            let keep = partial_tag_suffix_length(&self.buffer, &["<thought>", "<think>"]);
+            let emit_len = self.buffer.len().saturating_sub(keep);
+            if emit_len > 0 {
+                let text = self.buffer[..emit_len].to_string();
+                self.buffer.drain(..emit_len);
+                self.emit_content(&text, emit, full_content);
+            }
+            break;
+        }
+    }
+
+    fn flush<F>(&mut self, emit: &mut F, full_content: &mut String)
+    where
+        F: FnMut(StreamChunkEvent),
+    {
+        let remaining = std::mem::take(&mut self.buffer);
+        if self.in_thought {
+            self.emit_thought(&remaining, emit);
+        } else {
+            self.emit_content(&remaining, emit, full_content);
+        }
+    }
+
+    fn emit_thought<F>(&self, text: &str, emit: &mut F)
+    where
+        F: FnMut(StreamChunkEvent),
+    {
+        if !text.is_empty() {
+            emit(StreamChunkEvent::Thought(text.to_string()));
+        }
+    }
+
+    fn emit_content<F>(&self, text: &str, emit: &mut F, full_content: &mut String)
+    where
+        F: FnMut(StreamChunkEvent),
+    {
+        if !text.is_empty() {
+            full_content.push_str(text);
+            emit(StreamChunkEvent::Content(text.to_string()));
+        }
+    }
+}
+
+fn find_first_tag(input: &str, tags: &[&str]) -> Option<(usize, usize)> {
+    tags.iter()
+        .filter_map(|tag| input.find(tag).map(|index| (index, tag.len())))
+        .min_by_key(|(index, _)| *index)
+}
+
+fn partial_tag_suffix_length(input: &str, tags: &[&str]) -> usize {
+    tags.iter()
+        .map(|tag| {
+            (1..tag.len().min(input.len()) + 1)
+                .rev()
+                .find(|length| input.ends_with(&tag[..*length]))
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// The core inference engine, managing llama-server and streaming completions.
@@ -546,13 +685,40 @@ impl InferenceEngine {
         messages: &mut Vec<ChatMessage>,
         dispatcher: &ToolDispatcher,
         should_approve: F,
-        mut on_event: E,
+        on_event: E,
         cancel_token: Option<CancellationToken>,
     ) -> Result<String>
     where
         F: Fn(String, String, Value) -> Fut + Send + Sync,
         Fut: std::future::Future<Output = bool> + Send,
         E: FnMut(ToolEngineEvent) + Send,
+    {
+        self.chat_with_tools_async_approval_streaming(
+            messages,
+            dispatcher,
+            should_approve,
+            on_event,
+            |_| {},
+            cancel_token,
+        )
+        .await
+    }
+
+    /// Multi-turn tool execution with streaming thought/content callbacks.
+    pub async fn chat_with_tools_async_approval_streaming<F, Fut, E, C>(
+        &self,
+        messages: &mut Vec<ChatMessage>,
+        dispatcher: &ToolDispatcher,
+        should_approve: F,
+        mut on_event: E,
+        mut on_chunk: C,
+        cancel_token: Option<CancellationToken>,
+    ) -> Result<String>
+    where
+        F: Fn(String, String, Value) -> Fut + Send + Sync,
+        Fut: std::future::Future<Output = bool> + Send,
+        E: FnMut(ToolEngineEvent) + Send,
+        C: FnMut(StreamChunkEvent) + Send,
     {
         let _guard = GenerationGuard::new();
         let url = format!(
@@ -582,7 +748,7 @@ impl InferenceEngine {
                 messages: &prepared_messages,
                 temperature: self.config.temperature,
                 max_tokens: self.config.max_tokens,
-                stream: false,
+                stream: true,
                 tools: tools_schema.clone(),
                 tool_choice: if tools_schema.is_some() {
                     Some("auto")
@@ -590,11 +756,6 @@ impl InferenceEngine {
                     None
                 },
             };
-
-            tracing::debug!(
-                "Dispatching chat completion request payload to llama-server: {}",
-                serde_json::to_string(&req_body).unwrap_or_default()
-            );
 
             let req_future = self.client.post(&url).json(&req_body).send();
 
@@ -618,10 +779,120 @@ impl InferenceEngine {
                 anyhow::bail!("llama-server error: {}", err_text);
             }
 
-            let parsed: ChatCompletionResponse = resp
-                .json()
-                .await
-                .context("Failed to parse chat completion response from llama-server")?;
+            let mut stream = resp.bytes_stream().eventsource();
+            let mut full_response = String::new();
+            let mut text_parser = StreamTextParser::new();
+            let mut partial_tool_calls: Vec<PartialToolCall> = Vec::new();
+            let thinking_enabled = !self.config.disable_thinking;
+            let mut emit_chunk = |event| match event {
+                StreamChunkEvent::Thought(_) if !thinking_enabled => {}
+                other => on_chunk(other),
+            };
+
+            loop {
+                let next_item = if let Some(ref token) = cancel_token {
+                    tokio::select! {
+                        item = stream.next() => item,
+                        _ = token.cancelled() => {
+                            anyhow::bail!("Inference cancelled by user.");
+                        }
+                    }
+                } else {
+                    stream.next().await
+                };
+
+                let event_res = match next_item {
+                    Some(res) => res,
+                    None => break,
+                };
+
+                match event_res {
+                    Ok(event) => {
+                        if event.data == "[DONE]" {
+                            break;
+                        }
+
+                        let Ok(chunk) = serde_json::from_str::<ChatStreamChunk>(&event.data) else {
+                            continue;
+                        };
+
+                        for choice in chunk.choices {
+                            let delta = choice.delta;
+                            if let Some(reasoning) = delta.reasoning_content {
+                                if !reasoning.is_empty() {
+                                    emit_chunk(StreamChunkEvent::Thought(reasoning));
+                                }
+                            }
+                            if let Some(content) = delta.content {
+                                if !content.is_empty() {
+                                    text_parser.process(
+                                        &content,
+                                        &mut emit_chunk,
+                                        &mut full_response,
+                                    );
+                                }
+                            }
+                            if let Some(tool_calls) = delta.tool_calls {
+                                for call in tool_calls {
+                                    let index = call.index.unwrap_or(partial_tool_calls.len());
+                                    while partial_tool_calls.len() <= index {
+                                        partial_tool_calls.push(PartialToolCall::default());
+                                    }
+                                    let partial = &mut partial_tool_calls[index];
+                                    if let Some(id) = call.id {
+                                        if partial.id.is_empty() {
+                                            partial.id = id;
+                                        }
+                                    }
+                                    if let Some(call_type) = call.call_type {
+                                        if partial.call_type.is_empty() {
+                                            partial.call_type = call_type;
+                                        }
+                                    }
+                                    if let Some(function) = call.function {
+                                        if let Some(name) = function.name {
+                                            if partial.name.is_empty() {
+                                                partial.name = name;
+                                            }
+                                        }
+                                        if let Some(arguments) = function.arguments {
+                                            partial.arguments.push_str(&arguments);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!("Error in event stream: {}", e);
+                        break;
+                    }
+                }
+            }
+
+            text_parser.flush(&mut emit_chunk, &mut full_response);
+
+            let streamed_tool_calls: Vec<ToolCall> = partial_tool_calls
+                .into_iter()
+                .enumerate()
+                .filter(|(_, call)| !call.name.is_empty())
+                .map(|(index, call)| ToolCall {
+                    id: if call.id.is_empty() {
+                        format!("call_{index}")
+                    } else {
+                        call.id
+                    },
+                    call_type: if call.call_type.is_empty() {
+                        "function".to_string()
+                    } else {
+                        call.call_type
+                    },
+                    function: FunctionCall {
+                        name: call.name,
+                        arguments: call.arguments,
+                    },
+                })
+                .collect();
 
             // Diagnostics are isolated and gated by the persisted debug setting.
             let debug_dump = json!({
@@ -631,22 +902,21 @@ impl InferenceEngine {
                     "messages": &prepared_messages,
                     "tools": &tools_schema,
                 },
-                "response": &parsed,
+                "response": {
+                    "content": &full_response,
+                    "tool_calls": &streamed_tool_calls,
+                },
             });
             crate::debug::record_inference_turn(&self.config, &debug_dump);
 
-            let choice = parsed
-                .choices
-                .into_iter()
-                .next()
-                .ok_or_else(|| anyhow::anyhow!("Received empty choices from llama-server"))?;
-
             // If the model called tools natively or via embedded JSON tool syntax
-            let mut detected_tool_calls = choice.message.tool_calls.clone();
+            let mut detected_tool_calls = if streamed_tool_calls.is_empty() {
+                None
+            } else {
+                Some(streamed_tool_calls)
+            };
             if detected_tool_calls.as_ref().is_none_or(|v| v.is_empty()) {
-                if let Some(ref content) = choice.message.content {
-                    detected_tool_calls = try_extract_embedded_tool_call(content, dispatcher);
-                }
+                detected_tool_calls = try_extract_embedded_tool_call(&full_response, dispatcher);
             }
 
             if let Some(tool_calls) = detected_tool_calls {
@@ -811,7 +1081,7 @@ impl InferenceEngine {
             }
 
             // Normal text response
-            let mut final_content = choice.message.content.unwrap_or_default();
+            let mut final_content = full_response;
             if self.config.disable_thinking {
                 final_content = strip_thought_tags(&final_content);
             }
@@ -1123,6 +1393,44 @@ mod tests {
     fn test_strip_thought_tags_clean() {
         let text = "Hello world!";
         assert_eq!(strip_thought_tags(text), "Hello world!");
+    }
+
+    #[test]
+    fn test_stream_text_parser_handles_split_thought_tags() {
+        let mut parser = StreamTextParser::new();
+        let mut events = Vec::new();
+        let mut content = String::new();
+        let mut emit = |event| events.push(event);
+
+        parser.process("<th", &mut emit, &mut content);
+        parser.process("ought>Planning", &mut emit, &mut content);
+        parser.process("</thi", &mut emit, &mut content);
+        parser.process("nk>Answer", &mut emit, &mut content);
+        parser.flush(&mut emit, &mut content);
+
+        assert_eq!(content, "Answer");
+        assert_eq!(
+            events,
+            vec![
+                StreamChunkEvent::Thought("Planning".to_string()),
+                StreamChunkEvent::Content("Answer".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn test_stream_tool_call_delta_is_deserializable() {
+        let chunk: ChatStreamChunk = serde_json::from_str(
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"Atatürk\"}"}}]}}]}"#,
+        )
+        .unwrap();
+
+        let call = chunk.choices[0].delta.tool_calls.as_ref().unwrap()[0]
+            .function
+            .as_ref()
+            .unwrap();
+        assert_eq!(call.name.as_deref(), Some("web_search"));
+        assert!(call.arguments.as_deref().unwrap().contains("Atatürk"));
     }
 
     #[test]
