@@ -67,17 +67,6 @@ impl ChatMessage {
         }
     }
 
-    /// Build the separately-labelled Skills context message.
-    pub fn skills(content: impl Into<String>) -> Self {
-        Self {
-            role: MessageRole::System,
-            content: Some(content.into()),
-            name: Some("Skills".to_string()),
-            tool_call_id: None,
-            tool_calls: None,
-        }
-    }
-
     pub fn user(content: impl Into<String>) -> Self {
         Self {
             role: MessageRole::User,
@@ -468,20 +457,20 @@ impl InferenceEngine {
 
         // Direct engine callers (CLI, scheduler, and integrations that do
         // not use ContextManager) receive the same compact Skills metadata.
-        // The full skill body remains on-demand through `read_skills`.
-        if !prepared
-            .iter()
-            .any(|message| message.name.as_deref() == Some("Skills"))
+        // Gemma's template accepts only one leading system message, so append
+        // the separately tagged catalog to that message. The full skill body
+        // remains on-demand through `read_skills`.
+        let skills_catalog = PiertanovaConfig::build_skills_catalog();
+        if let Some(system_message) = prepared
+            .iter_mut()
+            .find(|message| message.role == MessageRole::System)
         {
-            let insertion_index = prepared
-                .iter()
-                .position(|message| message.role == MessageRole::System)
-                .map(|index| index + 1)
-                .unwrap_or(0);
-            prepared.insert(
-                insertion_index,
-                ChatMessage::skills(PiertanovaConfig::build_skills_catalog()),
-            );
+            if let Some(content) = system_message.content.as_mut() {
+                if !content.contains("<skills>") {
+                    content.push_str("\n\n");
+                    content.push_str(&skills_catalog);
+                }
+            }
         }
         prepared
     }

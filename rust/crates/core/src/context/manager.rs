@@ -498,7 +498,7 @@ mod tests {
 
         // 3. Assemble context
         let ctx = manager.assemble_context(0).unwrap();
-        assert_eq!(ctx.messages.len(), 4); // System + Skills + User + Assistant
+        assert_eq!(ctx.messages.len(), 3); // System (including Skills) + User + Assistant
 
         // 4. Check stats
         let stats = manager.get_context_stats().unwrap();
