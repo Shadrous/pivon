@@ -107,9 +107,14 @@ impl ContextManager {
             .metadata_store
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
+        let latest_leaf = self
+            .metadata_store
+            .get_branch_messages(session_id, None)?
+            .last()
+            .map(|message| message.id.clone());
 
         *self.active_session_id.lock().unwrap() = Some(session_id.to_string());
-        *self.active_leaf_id.lock().unwrap() = None; // Defaults to latest branch leaf
+        *self.active_leaf_id.lock().unwrap() = latest_leaf;
 
         Ok(session)
     }
@@ -119,13 +124,27 @@ impl ContextManager {
         let current = self.active_session_id.lock().unwrap().clone();
         if let Some(ref id) = current {
             if let Some(rec) = self.metadata_store.get_session(id)? {
+                if self.active_leaf_id.lock().unwrap().is_none() {
+                    let latest_leaf = self
+                        .metadata_store
+                        .get_branch_messages(&rec.id, None)?
+                        .last()
+                        .map(|message| message.id.clone());
+                    *self.active_leaf_id.lock().unwrap() = latest_leaf;
+                }
                 return Ok(rec);
             }
         }
 
         let existing = self.metadata_store.list_sessions()?;
         if let Some(latest) = existing.into_iter().next() {
+            let latest_leaf = self
+                .metadata_store
+                .get_branch_messages(&latest.id, None)?
+                .last()
+                .map(|message| message.id.clone());
             *self.active_session_id.lock().unwrap() = Some(latest.id.clone());
+            *self.active_leaf_id.lock().unwrap() = latest_leaf;
             Ok(latest)
         } else {
             self.create_session(Some("Default Session"), None)
@@ -481,6 +500,91 @@ mod tests {
             )
             .unwrap();
         assert_eq!(branch.title, "Forked Branch");
+    }
+
+    #[test]
+    fn test_switch_session_restores_latest_leaf_for_follow_up() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let config = PiertanovaConfig::default();
+        let manager = ContextManager::new(store, &config);
+
+        let session = manager
+            .create_session(Some("Follow-up Test"), None)
+            .unwrap();
+        manager.record_user_message("My name is Ada.").unwrap();
+        let assistant = manager
+            .record_assistant_message(Some("Nice to meet you, Ada."), None)
+            .unwrap();
+
+        manager.switch_session(&session.id).unwrap();
+        let follow_up = manager.record_user_message("What is my name?").unwrap();
+
+        assert_eq!(follow_up.parent_message_id, Some(assistant.id));
+        let assembled = manager.assemble_context(0).unwrap();
+        let contents: Vec<&str> = assembled
+            .messages
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .collect();
+        assert!(contents.iter().any(|content| content.contains("Ada")));
+        assert!(contents
+            .iter()
+            .any(|content| content.contains("What is my name?")));
+    }
+
+    #[test]
+    fn test_legacy_disconnected_roots_remain_in_context() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let config = PiertanovaConfig::default();
+        let manager = ContextManager::new(store, &config);
+        let session = manager
+            .create_session(Some("Legacy History"), None)
+            .unwrap();
+
+        manager
+            .metadata_store()
+            .add_session_message(&MessageRecord {
+                id: "legacy_user".to_string(),
+                session_id: session.id.clone(),
+                parent_message_id: None,
+                role: "user".to_string(),
+                content: Some("The user's original requirement".to_string()),
+                name: None,
+                tool_call_id: None,
+                tool_calls_json: None,
+                token_count: 8,
+                created_at: 1,
+            })
+            .unwrap();
+        manager
+            .metadata_store()
+            .add_session_message(&MessageRecord {
+                id: "legacy_assistant".to_string(),
+                session_id: session.id.clone(),
+                parent_message_id: None,
+                role: "assistant".to_string(),
+                content: Some("The assistant's original answer".to_string()),
+                name: None,
+                tool_call_id: None,
+                tool_calls_json: None,
+                token_count: 8,
+                created_at: 2,
+            })
+            .unwrap();
+
+        manager.switch_session(&session.id).unwrap();
+        let assembled = manager.assemble_context(0).unwrap();
+        let contents: Vec<&str> = assembled
+            .messages
+            .iter()
+            .filter_map(|message| message.content.as_deref())
+            .collect();
+        assert!(contents
+            .iter()
+            .any(|content| content.contains("original requirement")));
+        assert!(contents
+            .iter()
+            .any(|content| content.contains("original answer")));
     }
 
     #[test]

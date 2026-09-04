@@ -638,7 +638,7 @@ impl MetadataStore {
 
         let mut stmt = conn.prepare(
             "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, token_count, created_at
-             FROM messages WHERE session_id = ?1 ORDER BY created_at ASC",
+             FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
 
         let rows = stmt.query_map(params![session_id], |row| {
@@ -672,6 +672,18 @@ impl MetadataStore {
         let all_messages = self.get_session_messages(session_id)?;
         if all_messages.is_empty() {
             return Ok(Vec::new());
+        }
+
+        // Older GUI builds persisted each turn as a separate root because the
+        // active leaf was not restored when a session was selected. Preserve
+        // that existing conversation history as one chronological context
+        // until subsequent messages naturally link to the latest leaf.
+        let root_count = all_messages
+            .iter()
+            .filter(|message| message.parent_message_id.is_none())
+            .count();
+        if root_count > 1 {
+            return Ok(all_messages);
         }
 
         let map: std::collections::HashMap<String, MessageRecord> = all_messages
