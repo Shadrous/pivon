@@ -455,23 +455,6 @@ impl InferenceEngine {
             prepared.push(ChatMessage::system(&grounded));
         }
 
-        // Direct engine callers (CLI, scheduler, and integrations that do
-        // not use ContextManager) receive the same compact Skills metadata.
-        // Gemma's template accepts only one leading system message, so append
-        // the separately tagged catalog to that message. The full skill body
-        // remains on-demand through `read_skills`.
-        let skills_catalog = PiertanovaConfig::build_skills_catalog();
-        if let Some(system_message) = prepared
-            .iter_mut()
-            .find(|message| message.role == MessageRole::System)
-        {
-            if let Some(content) = system_message.content.as_mut() {
-                if !content.contains("<skills>") {
-                    content.push_str("\n\n");
-                    content.push_str(&skills_catalog);
-                }
-            }
-        }
         prepared
     }
 

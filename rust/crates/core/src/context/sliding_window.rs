@@ -26,7 +26,6 @@ impl SlidingWindow {
     #[allow(clippy::too_many_arguments)]
     pub fn assemble(
         system_prompt: &str,
-        skills_catalog: &str,
         injected_memory: &InjectedMemory,
         summaries: &[SummaryRecord],
         branch_messages: &[MessageRecord],
@@ -52,13 +51,6 @@ impl SlidingWindow {
             combined_system_text.push_str("\n</conversation_summary>");
         }
 
-        combined_system_text.push_str("\n\n");
-        combined_system_text.push_str(skills_catalog);
-
-        // llama-server's Gemma template requires exactly one system message
-        // at the beginning. Keep Skills as a separately tagged/accounted
-        // section within that message instead of emitting a second system
-        // role, which the template rejects.
         let system_msg = ChatMessage::system(&combined_system_text);
         let system_tokens = token_counter.estimate_message(&system_msg);
         final_messages.push(system_msg);
@@ -221,7 +213,6 @@ mod tests {
 
         let assembled = SlidingWindow::assemble(
             "System instructions",
-            "<skills>\n- **test-skill**: test description\n</skills>",
             &injected_memory,
             &summaries,
             &messages,
@@ -241,11 +232,6 @@ mod tests {
             1,
             "Gemma chat templates require one leading system message"
         );
-        assert!(assembled.messages[0]
-            .content
-            .as_deref()
-            .unwrap_or_default()
-            .contains("<skills>"));
         assert!(assembled.total_tokens < budget.total_context);
     }
 }

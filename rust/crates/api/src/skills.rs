@@ -105,25 +105,21 @@ impl SkillCatalog {
         // Downloaded skills may contain only SKILL.md. Preserve the metadata
         // that was actually discovered and do not manufacture verification or
         // permission claims for missing manifest fields.
-        for skill in piertanova_tools::skills::discover_skills(None) {
+        for skill in piertanova_tools::skills::refresh_skill_storage(None) {
             if seen.insert(skill.name.to_lowercase()) {
-                let content = std::fs::read_to_string(&skill.path).unwrap_or_default();
-                let (metadata, _) = piertanova_tools::skills::parse_skill_content(&content);
-                let tools = Vec::new();
-                let permissions = Vec::new();
                 manifests.push(SkillManifest {
                     name: skill.name,
-                    version: metadata.version.unwrap_or_default(),
+                    version: skill.version.unwrap_or_default(),
                     description: skill.description,
-                    author: metadata.author,
-                    tools,
-                    permissions,
+                    author: skill.author,
+                    tools: Vec::new(),
+                    permissions: Vec::new(),
                     scripts: Vec::new(),
                     // SKILL.md does not provide an independently verified manifest.
                     risk_level: default_risk_level(),
                     verified: false,
                     is_installed: true,
-                    install_path: skill.path.parent().map(PathBuf::from),
+                    install_path: skill.location.parent().map(PathBuf::from),
                 });
             }
         }

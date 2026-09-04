@@ -5,6 +5,7 @@ use serde_json::json;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use walkdir::WalkDir;
 
@@ -25,6 +26,68 @@ pub struct DiscoveredSkill {
     pub name: String,
     pub description: String,
     pub path: PathBuf,
+    pub version: Option<String>,
+    pub author: Option<String>,
+}
+
+/// App-owned runtime Skill Storage entry.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredSkill {
+    pub name: String,
+    pub description: String,
+    pub location: PathBuf,
+    pub version: Option<String>,
+    pub author: Option<String>,
+}
+
+static SKILL_STORAGE: OnceLock<RwLock<Vec<StoredSkill>>> = OnceLock::new();
+
+fn skill_storage() -> &'static RwLock<Vec<StoredSkill>> {
+    SKILL_STORAGE.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Refresh the app-owned Skill Storage from the authoritative skill folders.
+pub fn refresh_skill_storage(custom_paths: Option<&[PathBuf]>) -> Vec<StoredSkill> {
+    let mut seen = std::collections::HashSet::new();
+    let records = discover_skills(custom_paths)
+        .into_iter()
+        .filter(|skill| seen.insert(skill.name.to_lowercase()))
+        .map(|skill| StoredSkill {
+            name: skill.name,
+            description: skill.description,
+            location: skill.path,
+            version: skill.version,
+            author: skill.author,
+        })
+        .collect::<Vec<_>>();
+
+    if let Ok(mut storage) = skill_storage().write() {
+        *storage = records.clone();
+    }
+    records
+}
+
+/// Return the current app-owned Skill Storage snapshot.
+pub fn list_stored_skills() -> Vec<StoredSkill> {
+    skill_storage()
+        .read()
+        .map(|storage| storage.clone())
+        .unwrap_or_default()
+}
+
+fn find_stored_skill(skill_name: &str) -> Option<StoredSkill> {
+    let query = skill_name.trim().to_lowercase();
+    list_stored_skills().into_iter().find(|skill| {
+        skill.name.to_lowercase() == query
+            || skill
+                .location
+                .parent()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().to_lowercase() == query)
+                .unwrap_or(false)
+            || skill.name.to_lowercase().starts_with(&query)
+            || skill.name.to_lowercase().contains(&query)
+    })
 }
 
 /// Discovered online skill repository or package.
@@ -92,6 +155,8 @@ pub fn discover_skills(custom_paths: Option<&[PathBuf]>) -> Vec<DiscoveredSkill>
                             name,
                             description,
                             path: entry.path().to_path_buf(),
+                            version: meta.version,
+                            author: meta.author,
                         });
                     }
                 }
@@ -314,7 +379,7 @@ impl Tool for SkillsReaderTool {
     }
 
     fn description(&self) -> &str {
-        "Read detailed instructions and guidelines from a specific SKILL.md file or list all locally installed skills. When skill_name is provided (e.g. 'rust-skills', 'flutter-animations'), returns the complete markdown guide for the task. When omitted, returns a formatted catalog of all locally installed skills with descriptions and file paths."
+        "Query the app-managed Skill Storage and read one relevant SKILL.md. When skill_name is provided, returns the complete guide for that skill. When omitted, returns stored skill titles, descriptions, and locations so the relevant skill can be selected."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -323,7 +388,7 @@ impl Tool for SkillsReaderTool {
             "properties": {
                 "skill_name": {
                     "type": "string",
-                    "description": "The name or path of the skill to read (e.g. 'rust-skills', 'flutter-animations'). If omitted, lists all locally installed skills."
+                    "description": "The exact or subject-matching skill title to load. If omitted, query the app-managed Skill Storage for titles and descriptions."
                 }
             }
         })
@@ -331,6 +396,10 @@ impl Tool for SkillsReaderTool {
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
         let skill_name_opt = args["skill_name"].as_str();
+
+        // The harness refreshes its registry before each query so installs and
+        // removals in the authoritative folders become visible immediately.
+        refresh_skill_storage(self.search_dirs.as_deref());
 
         if let Some(skill_name) = skill_name_opt {
             // 1. Direct path check
@@ -340,32 +409,14 @@ impl Tool for SkillsReaderTool {
                 return Ok(content);
             }
 
-            // 2. Lookup in discovered skills (exact, parent dirname, prefix, or substring)
-            let skills = discover_skills(self.search_dirs.as_deref());
-            let target = skills
-                .iter()
-                .find(|s| {
-                    s.name.eq_ignore_ascii_case(skill_name)
-                        || s.path
-                            .parent()
-                            .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().eq_ignore_ascii_case(skill_name))
-                            .unwrap_or(false)
-                })
-                .or_else(|| {
-                    let q_lower = skill_name.trim().to_lowercase();
-                    skills.iter().find(|s| {
-                        let s_lower = s.name.to_lowercase();
-                        s_lower.starts_with(&q_lower) || s_lower.contains(&q_lower)
-                    })
-                });
-
-            if let Some(skill) = target {
-                let content = fs::read_to_string(&skill.path)?;
+            // 2. Lookup in the harness-owned registry (exact, directory,
+            // prefix, or substring match).
+            if let Some(skill) = find_stored_skill(skill_name) {
+                let content = fs::read_to_string(&skill.location)?;
                 Ok(format!(
                     "# Skill: {}\nSource: {}\n\n{}",
                     skill.name,
-                    skill.path.display(),
+                    skill.location.display(),
                     content
                 ))
             } else {
@@ -375,8 +426,9 @@ impl Tool for SkillsReaderTool {
                 );
             }
         } else {
-            // List all local skills
-            let skills = discover_skills(self.search_dirs.as_deref());
+            // List the current harness-owned metadata registry. This is the
+            // only catalog operation; full bodies are never loaded here.
+            let skills = list_stored_skills();
             if skills.is_empty() {
                 return Ok(
                     "No skills currently installed in ~/.agents/skills/ or workspace.".to_string(),
@@ -386,10 +438,10 @@ impl Tool for SkillsReaderTool {
             let mut output = format!("Installed Skills ({}):\n\n", skills.len());
             for skill in skills {
                 output.push_str(&format!(
-                    "- **{}**: {}\n  *Path:* {}\n",
+                    "- **{}**: {}\n  *Location:* {}\n",
                     skill.name,
                     skill.description.trim(),
-                    skill.path.display()
+                    skill.location.display()
                 ));
             }
             Ok(output)
@@ -587,6 +639,27 @@ Follow safe ownership.
 
         assert!(res.contains("rust-skills"));
         assert!(res.contains("Comprehensive Rust coding guidelines"));
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_skill_storage_refreshes_metadata_without_body() {
+        let temp_dir = std::env::temp_dir().join("piertanova_test_skill_storage");
+        let skill_dir = temp_dir.join("rust-skills");
+        let _ = fs::create_dir_all(&skill_dir);
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: rust-skills\ndescription: Rust guidance\n---\n\n# Full instructions\n",
+        )
+        .unwrap();
+
+        let paths = vec![temp_dir.clone()];
+        let stored = refresh_skill_storage(Some(&paths));
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].name, "rust-skills");
+        assert_eq!(stored[0].description, "Rust guidance");
+        assert_eq!(stored[0].location, skill_dir.join("SKILL.md"));
 
         let _ = fs::remove_dir_all(temp_dir);
     }

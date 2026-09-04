@@ -56,6 +56,9 @@ impl ContextManager {
 
     /// Initialize the ContextManager with SQLite storage and configuration.
     pub fn new(metadata_store: MetadataStore, config: &PiertanovaConfig) -> Self {
+        // The harness owns skill discovery and keeps only metadata in its
+        // registry. Full skill documents are loaded by read_skills on demand.
+        piertanova_tools::skills::refresh_skill_storage(None);
         let token_counter = TokenCounter::new(&config.server_host, config.server_port);
         let budget = ContextBudget::from_config(config);
         let summarizer = Arc::new(HierarchicalSummarizer::new(
@@ -373,7 +376,6 @@ impl ContextManager {
 
         let assembled = SlidingWindow::assemble(
             &self.system_prompt,
-            &PiertanovaConfig::build_skills_catalog(),
             &injected_mem,
             &summaries,
             &branch_messages,
@@ -421,18 +423,27 @@ impl ContextManager {
         const SYSTEM_PROMPT_WRAPPER_ESTIMATE: usize = 12;
 
         let system_prompt_tokens = self.token_counter.estimate_text(&self.system_prompt);
-        let skills_catalog_tokens = self
-            .token_counter
-            .estimate_text(&PiertanovaConfig::build_skills_catalog());
         let tools_schema = piertanova_tools::default_native_tools_schemas();
         let tools_schema_json = serde_json::to_string(&tools_schema).unwrap_or_default();
         let tools_schema_tokens = self.token_counter.estimate_text(&tools_schema_json);
 
         let system_tokens =
             system_prompt_tokens + tools_schema_tokens + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
-        let skills_tokens = skills_catalog_tokens + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
+        let skills_tokens: usize = branch
+            .iter()
+            .filter(|message| {
+                message.role == "tool" && message.name.as_deref() == Some("read_skills")
+            })
+            .map(|message| message.token_count)
+            .sum();
         let summary_tokens: usize = summaries.iter().map(|s| s.token_count).sum();
-        let convo_tokens: usize = branch.iter().map(|m| m.token_count).sum();
+        let convo_tokens: usize = branch
+            .iter()
+            .filter(|message| {
+                !(message.role == "tool" && message.name.as_deref() == Some("read_skills"))
+            })
+            .map(|message| message.token_count)
+            .sum();
 
         let injected_guard = self.injected_memory.lock().unwrap();
         let injected_count = injected_guard.len();
@@ -636,7 +647,6 @@ mod tests {
 
         let stats = manager.get_context_stats().unwrap();
         assert!(stats.system_tokens > 0, "system_tokens must be positive");
-        assert!(stats.skills_tokens > 0, "skills_tokens must be positive");
         assert!(stats.convo_tokens > 0, "convo_tokens must be positive");
         assert_eq!(
             stats.assembled_tokens,
@@ -658,16 +668,21 @@ mod tests {
         manager
             .create_session(Some("Harness Overhead Test"), None)
             .unwrap();
+        manager
+            .record_tool_message("Loaded skill instructions", "call_1", "read_skills")
+            .unwrap();
         let stats = manager.get_context_stats().unwrap();
 
-        // System overhead includes the base prompt and tool schemas; the
-        // compact Skills catalog is reported independently.
+        // System overhead includes only the base prompt and tool schemas.
         assert!(
             stats.system_tokens > 0,
             "system_tokens ({}) must be positive",
             stats.system_tokens
         );
-        assert!(stats.skills_tokens > 0);
+        assert!(
+            stats.skills_tokens > 0,
+            "loaded Skills must be separately reported"
+        );
         assert_eq!(stats.convo_tokens, 0);
         assert_eq!(
             stats.assembled_tokens,

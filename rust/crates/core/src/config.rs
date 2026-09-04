@@ -343,8 +343,8 @@ impl PiertanovaConfig {
     }
 
     /// Assemble the grounded base system prompt with hardware specs and tool
-    /// calling scaffolding. Skills are built separately so their tokens have
-    /// their own context-budget partition.
+    /// calling scaffolding. Skill metadata and instructions are owned by the
+    /// application Skill Storage and are never embedded in this prompt.
     pub fn build_grounded_system_prompt(&self) -> String {
         let os_str = std::env::consts::OS;
         let arch_str = std::env::consts::ARCH;
@@ -358,7 +358,7 @@ impl PiertanovaConfig {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
 
-        format!(
+        let base_prompt = format!(
             "{base_prompt}\n\n<host_environment>\n- Operating System: {os} ({arch})\n- Workspace Directory: {cwd}\n- User Home: {home}\n- User Desktop: {desktop}\n- Execution Engine: Local Hardware Accelerator (Privacy-First, Sub-10ms VRAM Recovery)\n</host_environment>{skills}\n\n<tool_calling_guidance>\nIterative Tool Calling & Multi-Turn Refinement Rules:\n1. You can call tools multiple times across successive turns before providing your final answer to the user.\n2. If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), do NOT give up or invent data. Analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again.\n3. Gather all necessary facts across turns, then formulate your final synthesized response.\n\nAvailable Tool Trigger Guide:\n1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.\n2. Web Search & Research: Call `web_search` for quick lookups; call `deep_search` for multi-faceted research queries with domain trust scores.\n3. Agent Skills:\n   - Call `read_skills` with `skill_name: \"<name>\"` to read the full SKILL.md guide for any task covered by an installed skill.\n   - Call `read_skills` (without arguments) to list all installed skills with summaries.\n   - Call `find_skills` with `query: \"<topic>\"` to search for skills online or locally.\n   - Call `install_skill` with `repo_or_url: \"<repo>\"` to install a new skill.\n4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.\n5. Terminal: Call `shell_exec` for interactive shell commands.\n6. Task Scheduling & Management:\n   - Call `schedule_task` when asked to schedule any future or recurring task.\n     * Direct OS tasks: set `task_type='system_command'`.\n     * Autonomous AI tasks: set `task_type='agent_prompt'`.\n     * Reminders/alerts: set `task_type='reminder'`.\n   - Call `list_scheduled_tasks` to list scheduled tasks.\n   - Call `cancel_scheduled_task` to cancel a scheduled task.\n</tool_calling_guidance>",
             base_prompt = self.system_prompt,
             os = os_str,
@@ -367,39 +367,12 @@ impl PiertanovaConfig {
             home = home_str,
             desktop = desktop_str,
             skills = "",
+        );
+
+        format!(
+            "{base_prompt}\n\n<skills_usage>\nWhen a task may involve a skill in the app-managed Skill Storage, use `read_skills` to find and load the relevant skill before acting. Match the task precisely to the skill's title and description so similarly named subjects are not confused. Load only the skill needed for the current task.\n</skills_usage>",
+            base_prompt = base_prompt,
         )
-    }
-
-    /// Build the compact Skills context shown to the model at session start.
-    ///
-    /// Only skill titles and frontmatter descriptions are included here. The
-    /// full `SKILL.md` body is loaded only when the model calls `read_skills`
-    /// for a relevant skill.
-    pub fn build_skills_catalog() -> String {
-        let skills = piertanova_tools::skills::discover_skills(None);
-        let mut catalog = String::from(
-            "<skills>\nYou have access to specialized Agent Skills. This is a catalog of titles and descriptions only; read a skill's full SKILL.md with `read_skills` only when the current task needs it.\n\n",
-        );
-
-        if skills.is_empty() {
-            catalog.push_str(
-                "No custom skills are currently installed. Use `find_skills` to search for skills online, then `install_skill` to add one.\n",
-            );
-        } else {
-            catalog.push_str("Available Skills:\n");
-            for skill in skills {
-                catalog.push_str(&format!(
-                    "- **{}**: {}\n",
-                    skill.name,
-                    skill.description.trim()
-                ));
-            }
-        }
-
-        catalog.push_str(
-            "\nWhen a task matches a listed skill, call `read_skills` with its exact title before acting on that task.\n</skills>",
-        );
-        catalog
     }
 
     /// Resolve model file full path.
@@ -449,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn test_grounded_system_prompt_excludes_skills_catalog() {
+    fn test_grounded_system_prompt_uses_skill_storage_directive() {
         let config = PiertanovaConfig::default();
         let prompt = config.build_grounded_system_prompt();
         assert!(!prompt.contains("<skills>"));
@@ -457,13 +430,5 @@ mod tests {
         assert!(prompt.contains("read_skills"));
         assert!(prompt.contains("find_skills"));
         assert!(prompt.contains("install_skill"));
-    }
-
-    #[test]
-    fn test_skills_catalog_contains_metadata_without_paths() {
-        let catalog = PiertanovaConfig::build_skills_catalog();
-        assert!(catalog.contains("<skills>"));
-        assert!(catalog.contains("titles and descriptions only"));
-        assert!(!catalog.contains("Location:"));
     }
 }
