@@ -33,12 +33,22 @@ try {
 }
 
 Write-Host "[Piertanova Test] Running Flutter tests..." -ForegroundColor Cyan
+$testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("piertanova-flutter-tests-{0}-{1}" -f $PID, [DateTime]::UtcNow.Ticks)
+New-Item -ItemType Directory -Path $testRoot -Force | Out-Null
+$previousTestDataDir = $env:PIERTANOVA_TEST_DATA_DIR
+$env:PIERTANOVA_TEST_DATA_DIR = $testRoot
 Push-Location (Join-Path $ProjectRoot "flutter")
 try {
     flutter test
     if ($LASTEXITCODE -ne 0) { throw "Flutter tests failed" }
 } finally {
     Pop-Location
+    if ($null -eq $previousTestDataDir) {
+        Remove-Item Env:PIERTANOVA_TEST_DATA_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:PIERTANOVA_TEST_DATA_DIR = $previousTestDataDir
+    }
+    Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 Write-Host "[Piertanova Test] Flutter tests passed." -ForegroundColor Green

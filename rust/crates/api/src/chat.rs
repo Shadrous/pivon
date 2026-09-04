@@ -602,7 +602,8 @@ mod tests {
             map.insert(req_id.clone(), tx);
         }
 
-        assert!(approve_tool(req_id.clone(), true).is_ok());
+        approve_tool(req_id.clone(), true)
+            .unwrap_or_else(|error| panic!("tool approval failed: {error:#}"));
         let result = rx.blocking_recv().unwrap();
         assert!(result);
     }
@@ -617,7 +618,8 @@ mod tests {
         }
 
         assert!(!token.is_cancelled());
-        assert!(cancel_stream(stream_id).is_ok());
+        cancel_stream(stream_id)
+            .unwrap_or_else(|error| panic!("stream cancellation failed: {error:#}"));
         assert!(token.is_cancelled());
     }
 

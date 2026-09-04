@@ -37,10 +37,16 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
             config.data_dir = test_data_dir();
         }
         #[cfg(not(test))]
-        let config = {
+        let mut config = {
             let config_path = get_default_config_path();
             PiertanovaConfig::load_or_default(&config_path)
         };
+        // Integration harnesses may provide an isolated data root before the
+        // native library is initialized. This avoids changing the process
+        // working directory or touching a user's database during bridge tests.
+        if let Ok(data_dir) = std::env::var("PIERTANOVA_TEST_DATA_DIR") {
+            config.data_dir = PathBuf::from(data_dir);
+        }
         Mutex::new(config)
     })
 }
@@ -264,9 +270,16 @@ mod tests {
 
     #[test]
     fn test_validate_context_length_safe_and_override() {
-        assert!(validate_context_length(16384, false).is_ok());
-        assert!(validate_context_length(32768, false).is_ok());
-        assert!(validate_context_length(65536, false).is_err());
-        assert!(validate_context_length(65536, true).is_ok());
+        validate_context_length(16384, false)
+            .unwrap_or_else(|error| panic!("16K context should be accepted: {error:#}"));
+        validate_context_length(32768, false)
+            .unwrap_or_else(|error| panic!("32K context should be accepted: {error:#}"));
+        let rejected = validate_context_length(65536, false);
+        assert!(
+            rejected.is_err(),
+            "65K context should be rejected without override"
+        );
+        validate_context_length(65536, true)
+            .unwrap_or_else(|error| panic!("override should accept 65K context: {error:#}"));
     }
 }

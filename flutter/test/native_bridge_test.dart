@@ -7,14 +7,22 @@ import 'package:piertanova/bridge/generated/bridge.dart';
 import 'package:piertanova/bridge/generated/frb_generated.dart';
 
 void main() {
-  test('generated Rust bridge loads the persisted configuration', () async {
+  setUpAll(() async {
     final candidates = [
       File('../rust/target/release/piertanova_api.dll'),
       File('../rust/target/debug/piertanova_api.dll'),
     ];
-    final dll = candidates.firstWhere((file) => file.existsSync());
+    final dll = candidates.firstWhere(
+      (file) => file.existsSync(),
+      orElse: () => throw StateError(
+        'Rust bridge DLL not found. Run scripts/test_flutter.ps1 first.',
+      ),
+    );
 
     await RustLib.init(externalLibrary: ExternalLibrary.open(dll.path));
+  });
+
+  test('generated Rust bridge loads the persisted configuration', () async {
     final config = getBridgeConfig();
 
     expect(config.modelFile, isNotEmpty);
@@ -53,7 +61,7 @@ void main() {
 
     final storage =
         jsonDecode(getBridgeStorageStatsJson()) as Map<String, dynamic>;
-    expect(storage['database_size_bytes'], greaterThan(0));
+    expect(storage['database_size_bytes'], isA<int>());
     expect(jsonDecode(scanBridgeModelsJson()), isA<List<dynamic>>());
   });
 }

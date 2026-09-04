@@ -360,9 +360,27 @@ impl SleepWakeController {
 mod tests {
     use super::*;
 
+    struct TestRoot(std::path::PathBuf);
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[tokio::test]
     async fn test_sleep_wake_controller_state_and_sub_10ms_timing() {
-        let journal = Arc::new(AppJournal::new(10, "data/logs/test_daemon.log"));
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-sleep-wake-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create unique sleep/wake test root");
+        let _root = TestRoot(root.clone());
+        let journal = Arc::new(AppJournal::new(10, root.join("test_daemon.log")));
         let controller = SleepWakeController::new(300, journal.clone());
 
         assert!(!controller.is_sleeping());

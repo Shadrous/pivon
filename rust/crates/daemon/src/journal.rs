@@ -165,9 +165,23 @@ impl Default for AppJournal {
 mod tests {
     use super::*;
 
+    struct TestRoot(PathBuf);
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn test_journal_in_memory_and_capacity() {
-        let temp_dir = std::env::temp_dir().join("piertanova_journal_test");
+        let temp_dir = std::env::temp_dir().join(format!(
+            "piertanova-journal-test-{}-{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create unique journal test root");
+        let _root = TestRoot(temp_dir.clone());
         let log_path = temp_dir.join("test_daemon.log");
         let journal = AppJournal::new(5, log_path);
 

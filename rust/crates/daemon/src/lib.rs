@@ -40,6 +40,20 @@ impl PiertanovaDaemon {
         inactivity_timeout_secs: u64,
         config: &PiertanovaConfig,
     ) -> Self {
+        Self::new_with_config_and_store(poll_interval_ms, inactivity_timeout_secs, config, None)
+    }
+
+    /// Construct a daemon with an explicitly supplied scheduler store.
+    ///
+    /// Read-only API tests use an in-memory store so hardware status queries
+    /// cannot create or mutate a persistent database. Production callers pass
+    /// `None` to use the configured durable store.
+    pub fn new_with_config_and_store(
+        poll_interval_ms: u64,
+        inactivity_timeout_secs: u64,
+        config: &PiertanovaConfig,
+        scheduler_store: Option<MetadataStore>,
+    ) -> Self {
         let journal = Arc::new(AppJournal::default_log());
         let resource_monitor = Arc::new(ResourceMonitor::new(
             poll_interval_ms,
@@ -50,7 +64,8 @@ impl PiertanovaDaemon {
             journal.clone(),
         ));
         let scheduler_db_path = config.resolve_data_dir().join("db").join("piertanova.db");
-        let scheduler_store = MetadataStore::open(&scheduler_db_path).ok();
+        let scheduler_store =
+            scheduler_store.or_else(|| MetadataStore::open(&scheduler_db_path).ok());
         let task_scheduler = Arc::new(TaskScheduler::new_with_config(
             scheduler_store,
             Some(sleep_wake_controller.clone()),
@@ -150,8 +165,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_daemon_lifecycle() {
-        let mut daemon = PiertanovaDaemon::new(100, 10);
         let config = PiertanovaConfig::default();
+        let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
+        let mut daemon = PiertanovaDaemon::new_with_config_and_store(100, 10, &config, Some(store));
 
         daemon.start(&config);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

@@ -1,4 +1,5 @@
 use anyhow::Result;
+use piertanova_core::config::PiertanovaConfig;
 use piertanova_memory::{
     IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult, TrustRecord, TrustStore,
 };
@@ -20,6 +21,14 @@ fn configured_trust_store() -> Result<TrustStore> {
 /// Perform RAG semantic vector search over indexed documents.
 pub async fn search_knowledge_base(query: String, top_k: usize) -> Result<Vec<SearchResult>> {
     let config = crate::settings::get_config();
+    search_knowledge_base_with_config(query, top_k, &config).await
+}
+
+async fn search_knowledge_base_with_config(
+    query: String,
+    top_k: usize,
+    config: &PiertanovaConfig,
+) -> Result<Vec<SearchResult>> {
     let data_dir = config.resolve_data_dir();
     let pipeline = rag_pipeline_for_paths(
         &data_dir.join("vectors").join("index.tvec"),
@@ -90,23 +99,48 @@ pub fn delete_trusted_domain(domain: String) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TestRoot {
+        path: std::path::PathBuf,
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn unique_test_root(label: &str) -> TestRoot {
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+        let path = std::env::temp_dir().join(format!(
+            "piertanova-api-{label}-{}-{}",
+            std::process::id(),
+            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("create unique API test root");
+        TestRoot { path }
+    }
 
     #[tokio::test]
     async fn test_search_knowledge_base_empty_query() {
-        let res = search_knowledge_base("test query".to_string(), 3).await;
-        assert!(res.is_ok());
+        let root = unique_test_root("search");
+        let mut config = crate::settings::get_config();
+        config.data_dir = root.path.clone();
+        let results = search_knowledge_base_with_config("test query".to_string(), 3, &config)
+            .await
+            .unwrap_or_else(|error| panic!("isolated RAG search failed: {error:#}"));
+        assert!(results.is_empty(), "a fresh isolated index must be empty");
     }
 
     #[test]
     fn test_trust_api_crud() {
         let store_res = get_domain_trust("doc.rust-lang.org".to_string());
-        assert!(store_res.is_ok());
-        let record = store_res.unwrap();
+        let record = store_res.unwrap_or_else(|error| panic!("trust lookup failed: {error:#}"));
         assert_eq!(record.trust_score, 10.0);
 
         let list_res = list_trusted_domains(10, 0, None);
-        assert!(list_res.is_ok());
-        let list = list_res.unwrap();
+        let list = list_res.unwrap_or_else(|error| panic!("trust listing failed: {error:#}"));
         assert!(!list.is_empty());
     }
 }

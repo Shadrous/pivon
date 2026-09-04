@@ -4,6 +4,8 @@ use piertanova_daemon::{
     is_autostart_enabled as daemon_is_autostart, is_start_minimized_enabled as daemon_is_minimized,
     set_autostart_registry as daemon_set_autostart, JournalEntry, PiertanovaDaemon, VramSnapshot,
 };
+#[cfg(test)]
+use piertanova_memory::MetadataStore;
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 
@@ -13,7 +15,18 @@ static GLOBAL_DAEMON: OnceLock<Mutex<PiertanovaDaemon>> = OnceLock::new();
 pub fn get_global_daemon() -> &'static Mutex<PiertanovaDaemon> {
     GLOBAL_DAEMON.get_or_init(|| {
         let config = get_config();
-        let mut daemon = PiertanovaDaemon::new_with_config(2000, 300, &config);
+        #[cfg(test)]
+        let scheduler_store = Some(
+            MetadataStore::open_in_memory()
+                .expect("API read-only tests should use an isolated scheduler store"),
+        );
+        #[cfg(not(test))]
+        let scheduler_store = None;
+        let daemon =
+            PiertanovaDaemon::new_with_config_and_store(2000, 300, &config, scheduler_store);
+        #[cfg(not(test))]
+        let mut daemon = daemon;
+        #[cfg(not(test))]
         daemon.start(&config);
         let controller = daemon.sleep_wake_controller();
         controller.set_auto_sleep_enabled(config.auto_sleep_enabled);

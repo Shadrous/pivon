@@ -47,9 +47,9 @@ fn skill_storage() -> &'static RwLock<Vec<StoredSkill>> {
 }
 
 /// Refresh the app-owned Skill Storage from the authoritative skill folders.
-pub fn refresh_skill_storage(custom_paths: Option<&[PathBuf]>) -> Vec<StoredSkill> {
+fn discovered_stored_skills(custom_paths: Option<&[PathBuf]>) -> Vec<StoredSkill> {
     let mut seen = std::collections::HashSet::new();
-    let records = discover_skills(custom_paths)
+    discover_skills(custom_paths)
         .into_iter()
         .filter(|skill| seen.insert(skill.name.to_lowercase()))
         .map(|skill| StoredSkill {
@@ -59,8 +59,12 @@ pub fn refresh_skill_storage(custom_paths: Option<&[PathBuf]>) -> Vec<StoredSkil
             version: skill.version,
             author: skill.author,
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
 
+/// Refresh the app-owned Skill Storage from the authoritative skill folders.
+pub fn refresh_skill_storage(custom_paths: Option<&[PathBuf]>) -> Vec<StoredSkill> {
+    let records = discovered_stored_skills(custom_paths);
     if let Ok(mut storage) = skill_storage().write() {
         *storage = records.clone();
     }
@@ -75,19 +79,22 @@ pub fn list_stored_skills() -> Vec<StoredSkill> {
         .unwrap_or_default()
 }
 
-fn find_stored_skill(skill_name: &str) -> Option<StoredSkill> {
+fn find_stored_skill(skills: &[StoredSkill], skill_name: &str) -> Option<StoredSkill> {
     let query = skill_name.trim().to_lowercase();
-    list_stored_skills().into_iter().find(|skill| {
-        skill.name.to_lowercase() == query
-            || skill
-                .location
-                .parent()
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy().to_lowercase() == query)
-                .unwrap_or(false)
-            || skill.name.to_lowercase().starts_with(&query)
-            || skill.name.to_lowercase().contains(&query)
-    })
+    skills
+        .iter()
+        .find(|skill| {
+            skill.name.to_lowercase() == query
+                || skill
+                    .location
+                    .parent()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().to_lowercase() == query)
+                    .unwrap_or(false)
+                || skill.name.to_lowercase().starts_with(&query)
+                || skill.name.to_lowercase().contains(&query)
+        })
+        .cloned()
 }
 
 /// Discovered online skill repository or package.
@@ -397,9 +404,16 @@ impl Tool for SkillsReaderTool {
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
         let skill_name_opt = args["skill_name"].as_str();
 
-        // The harness refreshes its registry before each query so installs and
-        // removals in the authoritative folders become visible immediately.
-        refresh_skill_storage(self.search_dirs.as_deref());
+        // Custom-path readers use a private snapshot. This prevents isolated
+        // tests and concurrently configured readers from overwriting the
+        // process-wide production catalog.
+        let skills = if self.search_dirs.is_some() {
+            discovered_stored_skills(self.search_dirs.as_deref())
+        } else {
+            // The harness refreshes its registry before each default query so
+            // installs and removals become visible immediately.
+            refresh_skill_storage(None)
+        };
 
         if let Some(skill_name) = skill_name_opt {
             // 1. Direct path check
@@ -411,7 +425,7 @@ impl Tool for SkillsReaderTool {
 
             // 2. Lookup in the harness-owned registry (exact, directory,
             // prefix, or substring match).
-            if let Some(skill) = find_stored_skill(skill_name) {
+            if let Some(skill) = find_stored_skill(&skills, skill_name) {
                 let content = fs::read_to_string(&skill.location)?;
                 Ok(format!(
                     "# Skill: {}\nSource: {}\n\n{}",
@@ -428,7 +442,6 @@ impl Tool for SkillsReaderTool {
         } else {
             // List the current harness-owned metadata registry. This is the
             // only catalog operation; full bodies are never loaded here.
-            let skills = list_stored_skills();
             if skills.is_empty() {
                 return Ok(
                     "No skills currently installed in ~/.agents/skills/ or workspace.".to_string(),
@@ -576,11 +589,34 @@ impl Tool for SkillInstallTool {
 mod tests {
     use super::*;
 
+    struct TestRoot {
+        path: PathBuf,
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn unique_test_root(label: &str) -> TestRoot {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+        let path = std::env::temp_dir().join(format!(
+            "piertanova-tools-{label}-{}-{}",
+            std::process::id(),
+            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).expect("create unique tools test root");
+        TestRoot { path }
+    }
+
     #[tokio::test]
-    async fn test_skill_finder_online_and_local() {
-        let temp_dir = std::env::temp_dir().join("piertanova_test_skills_online");
-        let skill_dir = temp_dir.join("dart-test-skill");
-        let _ = fs::create_dir_all(&skill_dir);
+    async fn test_skill_finder_local_without_network() {
+        let root = unique_test_root("finder");
+        let skill_dir = root.path.join("dart-test-skill");
+        fs::create_dir_all(&skill_dir).expect("create skill fixture");
 
         let skill_content = r#"---
 name: dart-test-skill
@@ -593,29 +629,26 @@ Use package:test
         fs::write(skill_dir.join("SKILL.md"), skill_content).unwrap();
 
         let finder = SkillFinderTool {
-            search_dirs: Some(vec![temp_dir.clone()]),
+            search_dirs: Some(vec![root.path.clone()]),
             client: None,
         };
 
-        // Test finding dart skills (finds both local and online catalog)
+        // Local discovery is deterministic and does not require public-network
+        // access or an installed user skill.
         let search_res = finder
-            .execute(json!({ "query": "dart", "search_online": true }))
+            .execute(json!({ "query": "dart", "search_online": false }))
             .await
             .expect("finder should succeed");
 
         assert!(search_res.contains("Locally Installed Skills"));
         assert!(search_res.contains("dart-test-skill"));
-        assert!(search_res.contains("Online Skills Market"));
-        assert!(search_res.contains("dart-lang/skills"));
-
-        let _ = fs::remove_dir_all(temp_dir);
     }
 
     #[tokio::test]
     async fn test_skills_reader_fuzzy_language_match() {
-        let temp_dir = std::env::temp_dir().join("piertanova_test_skills_fuzzy");
-        let skill_dir = temp_dir.join("rust-skills");
-        let _ = fs::create_dir_all(&skill_dir);
+        let root = unique_test_root("reader");
+        let skill_dir = root.path.join("rust-skills");
+        fs::create_dir_all(&skill_dir).expect("create skill fixture");
 
         let skill_content = r#"---
 name: rust-skills
@@ -628,7 +661,7 @@ Follow safe ownership.
         fs::write(skill_dir.join("SKILL.md"), skill_content).unwrap();
 
         let reader = SkillsReaderTool {
-            search_dirs: Some(vec![temp_dir.clone()]),
+            search_dirs: Some(vec![root.path.clone()]),
         };
 
         // Reading with language name "rust" should resolve "rust-skills"
@@ -638,29 +671,30 @@ Follow safe ownership.
             .expect("reader should resolve 'rust' to 'rust-skills'");
 
         assert!(res.contains("rust-skills"));
-        assert!(res.contains("Comprehensive Rust coding guidelines"));
-
-        let _ = fs::remove_dir_all(temp_dir);
+        assert!(res.contains("# Rust Guidelines"));
+        assert!(res.contains("Follow safe ownership."));
     }
 
     #[test]
     fn test_skill_storage_refreshes_metadata_without_body() {
-        let temp_dir = std::env::temp_dir().join("piertanova_test_skill_storage");
-        let skill_dir = temp_dir.join("rust-skills");
-        let _ = fs::create_dir_all(&skill_dir);
+        let root = unique_test_root("storage");
+        let skill_dir = root.path.join("rust-skills");
+        fs::create_dir_all(&skill_dir).expect("create skill fixture");
         fs::write(
             skill_dir.join("SKILL.md"),
             "---\nname: rust-skills\ndescription: Rust guidance\n---\n\n# Full instructions\n",
         )
         .unwrap();
 
-        let paths = vec![temp_dir.clone()];
+        let paths = vec![root.path.clone()];
         let stored = refresh_skill_storage(Some(&paths));
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "rust-skills");
         assert_eq!(stored[0].description, "Rust guidance");
         assert_eq!(stored[0].location, skill_dir.join("SKILL.md"));
+        assert!(!stored[0].description.contains("Full instructions"));
 
-        let _ = fs::remove_dir_all(temp_dir);
+        // Do not leave a deleted fixture in the process-wide storage snapshot.
+        refresh_skill_storage(Some(&[]));
     }
 }

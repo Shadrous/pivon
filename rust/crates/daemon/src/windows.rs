@@ -36,9 +36,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_autostart_functions_do_not_panic() {
+    fn test_autostart_queries_do_not_mutate_or_require_notifications() {
         let _ = is_autostart_enabled();
         let _ = is_start_minimized_enabled();
-        show_tray_notification("Piertanova Test", "Test Notification");
     }
 }
