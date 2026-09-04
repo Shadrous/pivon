@@ -392,6 +392,7 @@ pub fn save_bridge_config(config: BridgeConfig) -> Result<()> {
     let config = config.into_config();
     let result = crate::settings::save_config(config.clone());
     if result.is_ok() {
+        crate::chat::update_runtime_config(&config);
         crate::system::apply_daemon_config(&config);
     }
     result
@@ -409,6 +410,7 @@ pub fn save_bridge_config_json(config_json: String) -> Result<()> {
     let config: PiertanovaConfig = serde_json::from_str(&config_json)?;
     let result = crate::settings::save_config(config.clone());
     if result.is_ok() {
+        crate::chat::update_runtime_config(&config);
         crate::system::apply_daemon_config(&config);
     }
     result

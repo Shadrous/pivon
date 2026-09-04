@@ -116,6 +116,7 @@ class ContextStats {
   final int generationReserve;
   final int totalBranchMessages;
   final int systemTokens;
+  final int skillsTokens;
   final int convoTokens;
   final int summaryTokens;
   final int injectedTokens;
@@ -131,6 +132,7 @@ class ContextStats {
     required this.generationReserve,
     required this.totalBranchMessages,
     this.systemTokens = 0,
+    this.skillsTokens = 0,
     this.convoTokens = 0,
     this.summaryTokens = 0,
     this.injectedTokens = 0,
@@ -148,6 +150,7 @@ class ContextStats {
       generationReserve: json['generation_reserve'] as int? ?? 0,
       totalBranchMessages: json['total_branch_messages'] as int? ?? 0,
       systemTokens: json['system_tokens'] as int? ?? 0,
+      skillsTokens: json['skills_tokens'] as int? ?? 0,
       convoTokens: json['convo_tokens'] as int? ?? 0,
       summaryTokens: json['summary_tokens'] as int? ?? 0,
       injectedTokens: json['injected_tokens'] as int? ?? 0,

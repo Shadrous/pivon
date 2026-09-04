@@ -86,6 +86,7 @@ class _PiertanovaOverlayContainerState
     totalContext: 0,
     generationReserve: 0,
     totalBranchMessages: 0,
+    skillsTokens: 0,
     assembledTokens: 0,
     injectedMemoryChunks: 0,
     summaryCount: 0,

@@ -26,6 +26,7 @@ pub struct ContextStats {
     pub generation_reserve: usize,
     pub total_branch_messages: usize,
     pub system_tokens: usize,
+    pub skills_tokens: usize,
     pub convo_tokens: usize,
     pub summary_tokens: usize,
     pub injected_tokens: usize,
@@ -149,6 +150,11 @@ impl ContextManager {
         } else {
             self.create_session(Some("Default Session"), None)
         }
+    }
+
+    /// Replace the user-editable system prompt without rebuilding persistence.
+    pub fn update_system_prompt(&mut self, config: &PiertanovaConfig) {
+        self.system_prompt = config.build_grounded_system_prompt();
     }
 
     /// Retrieve active session ID.
@@ -367,6 +373,7 @@ impl ContextManager {
 
         let assembled = SlidingWindow::assemble(
             &self.system_prompt,
+            &PiertanovaConfig::build_skills_catalog(),
             &injected_mem,
             &summaries,
             &branch_messages,
@@ -414,12 +421,16 @@ impl ContextManager {
         const SYSTEM_PROMPT_WRAPPER_ESTIMATE: usize = 12;
 
         let system_prompt_tokens = self.token_counter.estimate_text(&self.system_prompt);
+        let skills_catalog_tokens = self
+            .token_counter
+            .estimate_text(&PiertanovaConfig::build_skills_catalog());
         let tools_schema = piertanova_tools::default_native_tools_schemas();
         let tools_schema_json = serde_json::to_string(&tools_schema).unwrap_or_default();
         let tools_schema_tokens = self.token_counter.estimate_text(&tools_schema_json);
 
         let system_tokens =
             system_prompt_tokens + tools_schema_tokens + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
+        let skills_tokens = skills_catalog_tokens + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
         let summary_tokens: usize = summaries.iter().map(|s| s.token_count).sum();
         let convo_tokens: usize = branch.iter().map(|m| m.token_count).sum();
 
@@ -431,7 +442,8 @@ impl ContextManager {
             .map(|c| self.token_counter.estimate_text(&c.content) + 8)
             .sum();
 
-        let assembled_tokens = system_tokens + convo_tokens + summary_tokens + injected_tokens;
+        let assembled_tokens =
+            system_tokens + skills_tokens + convo_tokens + summary_tokens + injected_tokens;
 
         Ok(ContextStats {
             session_id: session.id,
@@ -441,6 +453,7 @@ impl ContextManager {
             generation_reserve: self.budget.generation_reserve,
             total_branch_messages: branch.len(),
             system_tokens,
+            skills_tokens,
             convo_tokens,
             summary_tokens,
             injected_tokens,
@@ -485,7 +498,7 @@ mod tests {
 
         // 3. Assemble context
         let ctx = manager.assemble_context(0).unwrap();
-        assert_eq!(ctx.messages.len(), 3); // System + User + Assistant
+        assert_eq!(ctx.messages.len(), 4); // System + Skills + User + Assistant
 
         // 4. Check stats
         let stats = manager.get_context_stats().unwrap();
@@ -623,16 +636,21 @@ mod tests {
 
         let stats = manager.get_context_stats().unwrap();
         assert!(stats.system_tokens > 0, "system_tokens must be positive");
+        assert!(stats.skills_tokens > 0, "skills_tokens must be positive");
         assert!(stats.convo_tokens > 0, "convo_tokens must be positive");
         assert_eq!(
             stats.assembled_tokens,
-            stats.system_tokens + stats.convo_tokens + stats.summary_tokens + stats.injected_tokens,
+            stats.system_tokens
+                + stats.skills_tokens
+                + stats.convo_tokens
+                + stats.summary_tokens
+                + stats.injected_tokens,
             "assembled_tokens must strictly equal the sum of all individual partitions"
         );
     }
 
     #[test]
-    fn test_context_stats_includes_tools_schema_and_skills_overhead() {
+    fn test_context_stats_separates_tools_and_skills_overhead() {
         let store = MetadataStore::open_in_memory().unwrap();
         let config = PiertanovaConfig::default();
         let manager = ContextManager::new(store, &config);
@@ -642,13 +660,18 @@ mod tests {
             .unwrap();
         let stats = manager.get_context_stats().unwrap();
 
-        // System overhead must include system prompt + skills catalog + 16 tools schemas + template framing
+        // System overhead includes the base prompt and tool schemas; the
+        // compact Skills catalog is reported independently.
         assert!(
-            stats.system_tokens >= 800,
-            "system_tokens ({}) must be >= 800 to account for prompt, skills, and tools schemas",
+            stats.system_tokens > 0,
+            "system_tokens ({}) must be positive",
             stats.system_tokens
         );
+        assert!(stats.skills_tokens > 0);
         assert_eq!(stats.convo_tokens, 0);
-        assert_eq!(stats.assembled_tokens, stats.system_tokens);
+        assert_eq!(
+            stats.assembled_tokens,
+            stats.system_tokens + stats.skills_tokens
+        );
     }
 }

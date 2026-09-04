@@ -67,6 +67,17 @@ impl ChatMessage {
         }
     }
 
+    /// Build the separately-labelled Skills context message.
+    pub fn skills(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::System,
+            content: Some(content.into()),
+            name: Some("Skills".to_string()),
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
     pub fn user(content: impl Into<String>) -> Self {
         Self {
             role: MessageRole::User,
@@ -453,6 +464,24 @@ impl InferenceEngine {
             }
         } else {
             prepared.push(ChatMessage::system(&grounded));
+        }
+
+        // Direct engine callers (CLI, scheduler, and integrations that do
+        // not use ContextManager) receive the same compact Skills metadata.
+        // The full skill body remains on-demand through `read_skills`.
+        if !prepared
+            .iter()
+            .any(|message| message.name.as_deref() == Some("Skills"))
+        {
+            let insertion_index = prepared
+                .iter()
+                .position(|message| message.role == MessageRole::System)
+                .map(|index| index + 1)
+                .unwrap_or(0);
+            prepared.insert(
+                insertion_index,
+                ChatMessage::skills(PiertanovaConfig::build_skills_catalog()),
+            );
         }
         prepared
     }

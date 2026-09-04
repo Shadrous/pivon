@@ -45,12 +45,15 @@ class _SettingsDialogState extends State<SettingsDialog>
   bool _isModelLoaded = false;
   String? _lastTransitionStatus;
   Timer? _vramRefreshTimer;
+  late final TextEditingController _systemPromptController;
 
   @override
   void initState() {
     super.initState();
     _tabController = TabController(length: 8, vsync: this);
     _draftConfig = widget.config;
+    _systemPromptController =
+        TextEditingController(text: _draftConfig.systemPrompt);
     _loadModels();
     _refreshVramSnapshot();
     _vramRefreshTimer = Timer.periodic(
@@ -153,6 +156,7 @@ class _SettingsDialogState extends State<SettingsDialog>
   @override
   void dispose() {
     _vramRefreshTimer?.cancel();
+    _systemPromptController.dispose();
     _tabController.dispose();
     super.dispose();
   }
@@ -1152,22 +1156,6 @@ class _SettingsDialogState extends State<SettingsDialog>
           trailing:
               const Icon(Icons.keyboard, size: 18, color: AppColors.textMuted),
         ),
-        const SizedBox(height: 12),
-        const Divider(color: AppColors.divider),
-        const SizedBox(height: 12),
-        Text('SYSTEM PERSONA PROMPT', style: AppTypography.monoSmall),
-        const SizedBox(height: 8),
-        TextField(
-          controller: TextEditingController(text: _draftConfig.systemPrompt),
-          maxLines: 4,
-          style: AppTypography.monoSmall,
-          decoration: const InputDecoration(
-            border: OutlineInputBorder(),
-          ),
-          onChanged: (val) {
-            _draftConfig = _draftConfig.copyWith(systemPrompt: val);
-          },
-        ),
       ],
     );
   }
@@ -1217,6 +1205,29 @@ class _SettingsDialogState extends State<SettingsDialog>
               _draftConfig =
                   _draftConfig.copyWith(allowExperimentalOverride: val);
             });
+          },
+        ),
+        const SizedBox(height: 20),
+        const Divider(color: AppColors.divider),
+        const SizedBox(height: 12),
+        Text('EXPERT SYSTEM PROMPT OVERRIDE', style: AppTypography.monoSmall),
+        const SizedBox(height: 6),
+        Text(
+          'Experts only. This prompt is sent to the model on every new turn and can change its behavior, tool use, and safety boundaries.',
+          style: AppTypography.caption.copyWith(color: AppColors.warning),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _systemPromptController,
+          maxLines: 8,
+          minLines: 4,
+          style: AppTypography.monoSmall,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            hintText: 'Enter an expert system prompt…',
+          ),
+          onChanged: (value) {
+            _draftConfig = _draftConfig.copyWith(systemPrompt: value);
           },
         ),
       ],

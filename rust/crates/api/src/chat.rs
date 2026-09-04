@@ -46,6 +46,15 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
     Ok(CONTEXT_MGR.get().unwrap())
 }
 
+/// Apply prompt changes to the live context manager after settings persist.
+pub fn update_runtime_config(config: &PiertanovaConfig) {
+    if let Some(manager) = CONTEXT_MGR.get() {
+        if let Ok(mut manager) = manager.lock() {
+            manager.update_system_prompt(config);
+        }
+    }
+}
+
 fn get_tool_approvals() -> &'static Mutex<HashMap<String, oneshot::Sender<bool>>> {
     TOOL_APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
 }

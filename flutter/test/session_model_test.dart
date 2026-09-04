@@ -29,6 +29,7 @@ void main() {
         'generation_reserve': 4096,
         'total_branch_messages': 10,
         'system_tokens': 362,
+        'skills_tokens': 108,
         'convo_tokens': 1200,
         'summary_tokens': 400,
         'injected_tokens': 300,
@@ -40,6 +41,7 @@ void main() {
       final stats = ContextStats.fromJson(json);
 
       expect(stats.systemTokens, 362);
+      expect(stats.skillsTokens, 108);
       expect(stats.convoTokens, 1200);
       expect(stats.summaryTokens, 400);
       expect(stats.injectedTokens, 300);

@@ -3,6 +3,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use walkdir::WalkDir;
@@ -74,8 +75,7 @@ pub fn discover_skills(custom_paths: Option<&[PathBuf]>) -> Vec<DiscoveredSkill>
             if entry.file_type().is_file() {
                 let file_name = entry.file_name().to_string_lossy();
                 if file_name.eq_ignore_ascii_case("SKILL.md") {
-                    if let Ok(content) = fs::read_to_string(entry.path()) {
-                        let (meta, _) = parse_skill_content(&content);
+                    if let Ok(meta) = read_skill_metadata(entry.path()) {
                         let fallback_name = entry
                             .path()
                             .parent()
@@ -100,6 +100,37 @@ pub fn discover_skills(custom_paths: Option<&[PathBuf]>) -> Vec<DiscoveredSkill>
     }
 
     skills
+}
+
+/// Read only the YAML frontmatter needed for the Skills catalog.
+///
+/// Full skill instructions stay on disk until `read_skills` is explicitly
+/// dispatched for a selected skill. This keeps discovery cheap and prevents
+/// the initial model context from loading every SKILL.md body.
+fn read_skill_metadata(path: &Path) -> std::io::Result<SkillMetadata> {
+    let file = fs::File::open(path)?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+
+    reader.read_line(&mut line)?;
+    if line.trim() != "---" {
+        return Ok(SkillMetadata::default());
+    }
+
+    let mut yaml = String::new();
+    line.clear();
+    loop {
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        if line.trim() == "---" {
+            break;
+        }
+        yaml.push_str(&line);
+        line.clear();
+    }
+
+    Ok(serde_yaml::from_str(&yaml).unwrap_or_default())
 }
 
 /// Parse YAML frontmatter and body from a SKILL.md file.

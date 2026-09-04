@@ -18,12 +18,17 @@ class ContextMeter extends StatelessWidget {
   Widget build(BuildContext context) {
     final total = stats.totalContext;
     final systemTokens = stats.systemTokens;
+    final skillsTokens = stats.skillsTokens;
     final summaryTokens = stats.summaryTokens;
     final injectedTokens = stats.injectedTokens;
     final convoTokens = stats.convoTokens;
     final used = stats.assembledTokens > 0
         ? stats.assembledTokens
-        : (systemTokens + summaryTokens + injectedTokens + convoTokens);
+        : (systemTokens +
+            skillsTokens +
+            summaryTokens +
+            injectedTokens +
+            convoTokens);
     final usedRatio = total > 0 ? (used / total).clamp(0.0, 1.0) : 0.0;
     final freeTokens = total > 0 ? (total - used).clamp(0, total) : 0;
     final totalLabel = total > 0 ? '${total ~/ 1024}K' : 'unavailable';
@@ -113,6 +118,11 @@ class ContextMeter extends StatelessWidget {
                         Container(color: const Color(0xFF64B5F6)), // Light Blue
                   ),
                   // Summary Segment
+                  if (skillsTokens > 0)
+                    Flexible(
+                      flex: skillsTokens,
+                      child: Container(color: const Color(0xFFFFB74D)),
+                    ),
                   if (summaryTokens > 0)
                     Flexible(
                       flex: summaryTokens,
@@ -151,6 +161,10 @@ class ContextMeter extends StatelessWidget {
                 _LegendItem(
                     color: const Color(0xFF64B5F6),
                     label: 'System (~$systemTokens)'),
+                if (skillsTokens > 0)
+                  _LegendItem(
+                      color: const Color(0xFFFFB74D),
+                      label: 'Skills (~$skillsTokens)'),
                 if (summaryTokens > 0)
                   _LegendItem(
                       color: const Color(0xFFBA68C8),

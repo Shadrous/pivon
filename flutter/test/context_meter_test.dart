@@ -51,8 +51,8 @@ void main() {
         totalContext: 16384,
         generationReserve: 4096,
         totalBranchMessages: 2,
-        systemTokens:
-            1320, // Real grounded prompt + skills + tools schema footprint
+        systemTokens: 812, // Base prompt + tool schema footprint
+        skillsTokens: 508,
         convoTokens: 380,
         summaryTokens: 0,
         injectedTokens: 0,
@@ -69,7 +69,8 @@ void main() {
         ),
       );
 
-      expect(find.text('System (~1320)'), findsOneWidget);
+      expect(find.text('System (~812)'), findsOneWidget);
+      expect(find.text('Skills (~508)'), findsOneWidget);
       expect(find.text('Chat (~380)'), findsOneWidget);
       expect(find.textContaining('1700 / 16K tokens (10.4%)'), findsOneWidget);
     });

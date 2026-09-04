@@ -23,8 +23,10 @@ pub struct SlidingWindow;
 
 impl SlidingWindow {
     /// Assemble the full context prompt respecting the model's budget ceiling.
+    #[allow(clippy::too_many_arguments)]
     pub fn assemble(
         system_prompt: &str,
+        skills_catalog: &str,
         injected_memory: &InjectedMemory,
         summaries: &[SummaryRecord],
         branch_messages: &[MessageRecord],
@@ -54,9 +56,16 @@ impl SlidingWindow {
         let system_tokens = token_counter.estimate_message(&system_msg);
         final_messages.push(system_msg);
 
+        // Keep the Skills catalog as its own labelled context segment. It
+        // contains metadata only; full skill bodies are fetched on demand by
+        // the read_skills tool.
+        let skills_msg = ChatMessage::skills(skills_catalog);
+        let skills_tokens = token_counter.estimate_message(&skills_msg);
+        final_messages.push(skills_msg);
+
         // 3. Compute available token capacity for raw sliding window turns
         let working_budget = budget.working_window_budget(
-            system_tokens,
+            system_tokens + skills_tokens,
             tools_token_overhead,
             0, // Summary tokens are already part of combined system_msg
             0, // Injected tokens are already part of combined system_msg
@@ -87,7 +96,7 @@ impl SlidingWindow {
         window_messages.reverse();
         final_messages.extend(window_messages);
 
-        let total_tokens = system_tokens + accumulated_tokens;
+        let total_tokens = system_tokens + skills_tokens + accumulated_tokens;
 
         // 5. Check if older turns outside the window need background compaction
         let older_messages = if split_index > 0 {
@@ -99,7 +108,7 @@ impl SlidingWindow {
         let needs_compaction = !older_messages.is_empty()
             || budget.needs_compaction(
                 accumulated_tokens,
-                system_tokens,
+                system_tokens + skills_tokens,
                 tools_token_overhead,
                 0,
                 0,
@@ -212,6 +221,7 @@ mod tests {
 
         let assembled = SlidingWindow::assemble(
             "System instructions",
+            "<skills>\n- **test-skill**: test description\n</skills>",
             &injected_memory,
             &summaries,
             &messages,
