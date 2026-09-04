@@ -79,6 +79,13 @@ If vendored dependencies or models are missing:
 
 - **✅ Skills Storage & Expert Prompt Slice** — The base system prompt contains only a short instruction to query the app-managed Skill Storage; it embeds neither a Skills catalog nor filesystem locations. The harness refreshes title, description, version, author, and location metadata from the authoritative skill folders, while full `SKILL.md` bodies are loaded on demand through `read_skills`. Context telemetry and the Flutter meter expose `skills_tokens` only for actually loaded skill output, independently from `system_tokens`. The user-editable system prompt is persisted and applied live from the Experimental settings tab.
 
+### Current audit and implementation handoff (2026-09-05)
+
+- **⏳ Current-status remediation — planned, not implemented:** [Worker implementation plan](docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md) is the active sequential handoff for GPT 5.6 Luna on High. It covers test isolation, configured storage, offline policy, real CPU embeddings, lifecycle/VRAM truth, context/session ownership, scheduling, skills, trust semantics, global hotkeys, packaging, and durable conversational memory. The older stale-code plan is historical.
+- **Latest review verification:** 37 Flutter tests passed through `scripts/test_flutter.ps1`; Dart analysis, workspace clippy, and the bridge boundary check passed. API RAG-search and tools fuzzy-skill tests failed in suite runs and passed separately; their root causes remain unresolved. FRB generation emitted a dependency-version warning. Do not describe the current Rust suite as reproducibly green until packet A passes.
+- **Claims awaiting implementation or fresh evidence:** cross-session preference learning, global summon registration, complete offline enforcement, managed CPU embedding startup, model-aware VRAM admission, and end-to-end resource timings. Earlier milestone metrics above are historical records, not newly reproduced measurements. Unit mocks do not establish live GPU timing, gaming impact, or inference quality.
+- **Protected data:** the tracked API runtime dump remains untouched; this documentation handoff does not authorize deleting it. Update the plan ledger and this current-status section as verified packets land; do not mark the roadmap complete from documentation changes alone.
+
 ### Technical Code Contracts
 
 ```rust

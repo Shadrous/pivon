@@ -1,8 +1,10 @@
 # Stale/Static Code Remediation Plan
 
-## Implementation status
+## Historical implementation status — superseded for new work
 
-The remediation is implemented on branch `codex/stale-code-remediation`. Rust and Flutter validation pass. Model lifecycle controls now adopt existing configured server processes and refuse false successful transitions. The only intentionally deferred item is deleting the tracked runtime debug dump at `rust/crates/api/data/logs/last_inference_dump.json`, because it contains captured user prompts, local paths, and tool schemas and therefore needs an explicit data-cleanup decision.
+This document records an earlier remediation slice on branch `codex/stale-code-remediation`. Its completion statements are historical, not a current acceptance result. The 2026-09-05 audit found additional production fallbacks, disconnected controls, lifecycle/storage risks, and two suite-level Rust failures that passed in isolation. Use [Current-status implementation plan](CURRENT_STATUS_IMPLEMENTATION_PLAN.md) as the authoritative execution checklist for new work. Do not repeat completed historical steps without confirming a remaining defect.
+
+The tracked runtime debug dump at `rust/crates/api/data/logs/last_inference_dump.json` remains protected because it contains captured user prompts, local paths, and tool schemas; deletion remains a separate explicit data-cleanup decision.
 
 ## Objective
 
