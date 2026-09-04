@@ -108,6 +108,7 @@ struct ChatCompletionRequest<'a> {
     messages: &'a [ChatMessage],
     temperature: f32,
     max_tokens: usize,
+    chat_template_kwargs: Value,
     stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     tools: Option<Value>,
@@ -423,11 +424,25 @@ impl InferenceEngine {
         self.is_loaded.store(false, Ordering::SeqCst);
         let server_arc = self.server.clone();
         tokio::spawn(async move {
-            let mut lock = server_arc.lock().await;
-            if let Some(mut process) = lock.take() {
-                let _ = process.kill().await;
-            }
+            let _ = Self::unload_server(server_arc).await;
         });
+    }
+
+    /// Unload the model and wait until the managed process has exited.
+    /// Frontends use this before a reload or an explicit offload so a new
+    /// model never races the previous llama-server instance.
+    pub async fn unload_async(&mut self) -> Result<u64> {
+        self.is_loaded.store(false, Ordering::SeqCst);
+        Self::unload_server(self.server.clone()).await
+    }
+
+    async fn unload_server(server: Arc<Mutex<Option<LlamaServerProcess>>>) -> Result<u64> {
+        let mut lock = server.lock().await;
+        if let Some(mut process) = lock.take() {
+            process.kill().await
+        } else {
+            Ok(0)
+        }
     }
 
     /// Prepare chat messages, ensuring grounded environment context, tool guidance, and thinking suppression.
@@ -472,7 +487,8 @@ impl InferenceEngine {
             model: &self.config.model_file,
             messages: &prepared_messages,
             temperature: self.config.temperature,
-            max_tokens: self.config.max_tokens,
+            max_tokens: self.config.effective_max_tokens(),
+            chat_template_kwargs: self.config.chat_template_kwargs(),
             stream: false,
             tools: None,
             tool_choice: None,
@@ -550,7 +566,8 @@ impl InferenceEngine {
             model: &self.config.model_file,
             messages: &prepared_messages,
             temperature: self.config.temperature,
-            max_tokens: self.config.max_tokens,
+            max_tokens: self.config.effective_max_tokens(),
+            chat_template_kwargs: self.config.chat_template_kwargs(),
             stream: true,
             tools: None,
             tool_choice: None,
@@ -757,7 +774,8 @@ impl InferenceEngine {
                 model: &self.config.model_file,
                 messages: &prepared_messages,
                 temperature: self.config.temperature,
-                max_tokens: self.config.max_tokens,
+                max_tokens: self.config.effective_max_tokens(),
+                chat_template_kwargs: self.config.chat_template_kwargs(),
                 stream: true,
                 tools: tools_schema.clone(),
                 tool_choice: if tools_schema.is_some() {
@@ -1524,6 +1542,10 @@ mod tests {
             messages: &messages,
             temperature: 0.7,
             max_tokens: 4096,
+            chat_template_kwargs: serde_json::json!({
+                "enable_thinking": false,
+                "thinking_level": 2,
+            }),
             stream: false,
             tools: Some(schema),
             tool_choice: Some("auto"),

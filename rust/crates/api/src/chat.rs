@@ -19,6 +19,8 @@ static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> =
 static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLock::new();
 static ACTIVE_DEBUG: OnceLock<Mutex<HashMap<u64, ActiveDebugSnapshot>>> = OnceLock::new();
 static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
+type McpToolList = Vec<Arc<dyn piertanova_tools::Tool>>;
+static MCP_TOOLS: OnceLock<Mutex<Option<McpToolList>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Default)]
 struct ActiveDebugSnapshot {
@@ -203,6 +205,13 @@ pub fn get_all_tool_definitions() -> Value {
     dispatcher.register_all(default_native_tools_with_trust_weight(
         crate::settings::get_config().trust_weight,
     ));
+    if let Some(mcp_tools) = MCP_TOOLS.get() {
+        if let Ok(mcp_tools) = mcp_tools.lock() {
+            if let Some(mcp_tools) = mcp_tools.as_ref() {
+                dispatcher.register_all(mcp_tools.clone());
+            }
+        }
+    }
     dispatcher.openai_tools_definitions()
 }
 
@@ -369,9 +378,28 @@ pub(crate) async fn send_message_stream_to_emitter(
         snapshots.clear();
     }
 
-    // 2. Setup Dispatcher with Native Tools
+    // 2. Setup Dispatcher with native and configured MCP tools. The MCP
+    // registry is owned here so GUI and CLI execute the same tool surface.
     let mut dispatcher = ToolDispatcher::new();
     dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
+    let mcp_tools = if let Some(cache) = MCP_TOOLS.get() {
+        cache.lock().ok().and_then(|cache| cache.clone())
+    } else {
+        None
+    };
+    let mcp_tools = match mcp_tools {
+        Some(tools) => tools,
+        None => {
+            let tools = piertanova_core::mcp::configured_mcp_tools(&config).await;
+            MCP_TOOLS
+                .get_or_init(|| Mutex::new(None))
+                .lock()
+                .map(|mut cached| *cached = Some(tools.clone()))
+                .map_err(|_| anyhow::anyhow!("MCP tool cache lock poisoned"))?;
+            tools
+        }
+    };
+    dispatcher.register_all(mcp_tools.clone());
 
     // 3. Assemble sliding window context
     let assembled = {

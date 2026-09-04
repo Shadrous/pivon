@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
@@ -97,7 +98,7 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_vram_retry_minutes")]
     pub scheduled_task_vram_retry_minutes: u64,
 
-    /// GUI-selected reasoning depth. The inference layer owns its semantics.
+    /// GUI/CLI-selected reasoning depth (1 = quick, 2 = balanced, 3 = deep).
     #[serde(default = "default_thinking_level")]
     pub thinking_level: u8,
 
@@ -267,6 +268,38 @@ impl Default for PiertanovaConfig {
 }
 
 impl PiertanovaConfig {
+    /// Clamp the UI/CLI reasoning selector to the supported three-level range.
+    pub fn normalized_thinking_level(&self) -> u8 {
+        self.thinking_level.clamp(1, 3)
+    }
+
+    /// Translate the reasoning selector into a real generation budget.
+    /// llama-server exposes one `max_tokens` budget for a completion, so the
+    /// shallow and medium modes reserve progressively smaller budgets while
+    /// deep mode retains the configured ceiling.
+    pub fn effective_max_tokens(&self) -> usize {
+        if self.disable_thinking {
+            return self.max_tokens;
+        }
+
+        match self.normalized_thinking_level() {
+            1 => self.max_tokens.min(1024),
+            2 => self.max_tokens.min(2048),
+            _ => self.max_tokens,
+        }
+        .max(1)
+    }
+
+    /// Parameters consumed by llama.cpp's chat template. Unknown optional
+    /// keys are ignored by templates that do not implement them, while
+    /// `enable_thinking` is supported by the bundled Gemma 4 template.
+    pub fn chat_template_kwargs(&self) -> Value {
+        json!({
+            "enable_thinking": !self.disable_thinking,
+            "thinking_level": self.normalized_thinking_level(),
+        })
+    }
+
     /// Load configuration from a TOML file.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)?;
@@ -430,5 +463,33 @@ mod tests {
         assert!(prompt.contains("read_skills"));
         assert!(prompt.contains("find_skills"));
         assert!(prompt.contains("install_skill"));
+    }
+
+    #[test]
+    fn thinking_level_changes_runtime_request_parameters() {
+        let mut config = PiertanovaConfig::default();
+        config.disable_thinking = false;
+        config.max_tokens = 4096;
+
+        config.thinking_level = 1;
+        assert_eq!(config.effective_max_tokens(), 1024);
+        config.thinking_level = 2;
+        assert_eq!(config.effective_max_tokens(), 2048);
+        config.thinking_level = 3;
+        assert_eq!(config.effective_max_tokens(), 4096);
+        assert_eq!(config.chat_template_kwargs()["enable_thinking"], true);
+
+        config.disable_thinking = true;
+        assert_eq!(config.effective_max_tokens(), 4096);
+        assert_eq!(config.chat_template_kwargs()["enable_thinking"], false);
+    }
+
+    #[test]
+    fn thinking_level_is_clamped_for_template_requests() {
+        let mut config = PiertanovaConfig::default();
+        config.thinking_level = 0;
+        assert_eq!(config.normalized_thinking_level(), 1);
+        config.thinking_level = 255;
+        assert_eq!(config.normalized_thinking_level(), 3);
     }
 }

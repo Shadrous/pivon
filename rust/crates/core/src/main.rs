@@ -3,12 +3,11 @@ use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::{ContextManager, InjectedChunk, TokenCounter};
 use piertanova_core::engine::{InferenceEngine, MessageRole, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
-use piertanova_mcp_client::McpRegistry;
 use piertanova_memory::{MetadataStore, SessionTreeNode};
 use piertanova_tools::default_native_tools_with_trust_weight;
 use serde_json::Value;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tracing::info;
 
 /// Piertanova CLI — interactive terminal chat with multi-turn tool calling & persistent session trees.
@@ -91,25 +90,8 @@ async fn main() -> Result<()> {
     let mut dispatcher = ToolDispatcher::new();
     dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
 
-    // 3. Load MCP Servers from Config
-    let mcp_candidate_1 = config.resolve_path(Path::new("rust/config/mcp_servers.json"));
-    let mcp_config_path = if mcp_candidate_1.exists() {
-        mcp_candidate_1
-    } else {
-        config.resolve_path(Path::new("config/mcp_servers.json"))
-    };
-
-    if let Ok(mcp_registry) = McpRegistry::init_from_config_file(&mcp_config_path).await {
-        let mcp_tools = mcp_registry.collect_all_tools().await;
-        if !mcp_tools.is_empty() {
-            info!(
-                "Registered {} MCP tools from {}",
-                mcp_tools.len(),
-                mcp_config_path.display()
-            );
-            dispatcher.register_all(mcp_tools);
-        }
-    }
+    // 3. Load MCP Servers from the same application-owned path used by GUI.
+    dispatcher.register_all(piertanova_core::mcp::configured_mcp_tools(&config).await);
 
     println!("\n╔══════════════════════════════════════════════════════════╗");
     println!("║       🌟 Piertanova CLI v0.5.0 (M12 SearXNG & Tools)     ║");
@@ -132,7 +114,8 @@ async fn main() -> Result<()> {
         format!("{} loaded", dispatcher.len())
     );
     println!("║  Commands: /session, /rag, /index, /tools, /skills,      ║");
-    println!("║            /deepsearch, /trust, /tasks, /storage, /safe  ║");
+    println!("║  /model, /thinking, /system, /trust, /tasks, /storage   ║");
+    println!("║  /export, /backup, /debuglog, /clear, /safe             ║");
     println!("╚══════════════════════════════════════════════════════════╝\n");
 
     // Load the model
@@ -423,6 +406,236 @@ async fn main() -> Result<()> {
             continue;
         }
 
+        if input == "/clear all" || input == "/wipe conversations" {
+            if confirm_destructive_action("permanently delete every stored conversation") {
+                match metadata_store.clear_session_history() {
+                    Ok(()) => {
+                        let fresh =
+                            context_manager.create_session(Some("Fresh Conversation"), None)?;
+                        println!(
+                            "🧹 Deleted all persisted conversations; active session is now '{}'.\n",
+                            fresh.id
+                        );
+                    }
+                    Err(e) => println!("❌ Conversation wipe failed: {}\n", e),
+                }
+            } else {
+                println!("🛡️  Conversation wipe cancelled.\n");
+            }
+            continue;
+        }
+
+        if input.starts_with("/model") {
+            let args = input.strip_prefix("/model").unwrap_or("").trim();
+            let model_dir = config.resolve_path(&config.model_path);
+            if args == "list" || args.is_empty() {
+                let mut models = list_model_files(&model_dir);
+                println!("\n🧠 Available GGUF models in {}:", model_dir.display());
+                if models.is_empty() {
+                    println!("  (No .gguf model files found)");
+                } else {
+                    models.sort();
+                    for model in models {
+                        let marker = if model == config.model_file {
+                            " [ACTIVE]"
+                        } else {
+                            ""
+                        };
+                        println!("  - {}{}", model, marker);
+                    }
+                }
+                println!("  Loaded: {}", engine.is_loaded());
+                println!();
+            } else if args == "status" {
+                println!(
+                    "\n🧠 Model: {}\n  File: {}\n  Loaded: {}\n",
+                    engine.model_name(),
+                    config.model_file,
+                    engine.is_loaded()
+                );
+            } else if args == "load" {
+                if engine.is_loaded() {
+                    println!("✅ Model is already loaded.\n");
+                } else {
+                    match InferenceEngine::load(&config).await {
+                        Ok(loaded) => {
+                            engine = loaded;
+                            println!("✅ Loaded model '{}'.\n", config.model_file);
+                        }
+                        Err(e) => println!("❌ Model load failed: {}\n", e),
+                    }
+                }
+            } else if args == "offload" || args == "unload" {
+                match engine.unload_async().await {
+                    Ok(ms) => println!("💤 Model offloaded in {} ms.\n", ms),
+                    Err(e) => println!("❌ Model offload failed: {}\n", e),
+                }
+            } else if let Some(model_file) = args.strip_prefix("select ") {
+                let model_file = model_file.trim();
+                let valid_name = !model_file.is_empty()
+                    && model_file.ends_with(".gguf")
+                    && PathBuf::from(model_file)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        == Some(model_file);
+                let candidate = model_dir.join(model_file);
+                if !valid_name || !candidate.is_file() {
+                    println!(
+                        "❌ Model must be an existing .gguf file in {}.\n",
+                        model_dir.display()
+                    );
+                } else {
+                    config.model_file = model_file.to_string();
+                    save_cli_config(&config_path, &config)?;
+                    if engine.is_loaded() {
+                        let _ = engine.unload_async().await;
+                    }
+                    match InferenceEngine::load(&config).await {
+                        Ok(loaded) => {
+                            engine = loaded;
+                            println!("✅ Selected and loaded '{}'.\n", config.model_file);
+                        }
+                        Err(e) => println!("⚠️  Selection saved, but model load failed: {}\n", e),
+                    }
+                }
+            } else {
+                println!("Usage: /model list|status|load|offload|select <file>\n");
+            }
+            continue;
+        }
+
+        if input.starts_with("/thinking") {
+            let args = input
+                .strip_prefix("/thinking")
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let level = match args.as_str() {
+                "low" | "1" => Some(1),
+                "medium" | "balanced" | "2" => Some(2),
+                "deep" | "high" | "3" => Some(3),
+                "off" | "disabled" => None,
+                "" => {
+                    println!(
+                        "Thinking: {} (level {})\nUsage: /thinking off|low|medium|deep\n",
+                        if config.disable_thinking { "OFF" } else { "ON" },
+                        config.normalized_thinking_level()
+                    );
+                    continue;
+                }
+                _ => {
+                    println!("Usage: /thinking off|low|medium|deep\n");
+                    continue;
+                }
+            };
+            if let Some(level) = level {
+                config.disable_thinking = false;
+                config.thinking_level = level;
+            } else {
+                config.disable_thinking = true;
+            }
+            save_cli_config(&config_path, &config)?;
+            if engine.is_loaded() {
+                let _ = engine.unload_async().await;
+                match InferenceEngine::load(&config).await {
+                    Ok(loaded) => engine = loaded,
+                    Err(e) => println!("⚠️  Setting saved, but model reload failed: {}\n", e),
+                }
+            }
+            println!(
+                "✅ Thinking {} (level {}) applied to the live engine.\n",
+                if config.disable_thinking {
+                    "disabled"
+                } else {
+                    "enabled"
+                },
+                config.normalized_thinking_level()
+            );
+            continue;
+        }
+
+        if input.starts_with("/debug") {
+            let args = input.strip_prefix("/debug").unwrap_or("").trim();
+            if args.is_empty() || args == "status" {
+                println!(
+                    "Debug capture: {}\n",
+                    if config.debug_mode { "ON" } else { "OFF" }
+                );
+            } else if args == "on" || args == "enable" || args == "off" || args == "disable" {
+                config.debug_mode = args == "on" || args == "enable";
+                save_cli_config(&config_path, &config)?;
+                if engine.is_loaded() {
+                    let _ = engine.unload_async().await;
+                    match InferenceEngine::load(&config).await {
+                        Ok(loaded) => engine = loaded,
+                        Err(e) => println!("⚠️  Setting saved, but model reload failed: {}\n", e),
+                    }
+                }
+                println!(
+                    "✅ Debug capture {}. Use /debuglog to export the latest Rust-owned diagnostics.\n",
+                    if config.debug_mode { "enabled" } else { "disabled" }
+                );
+            } else {
+                println!("Usage: /debug status|on|off\n");
+            }
+            continue;
+        }
+
+        if input.starts_with("/system") {
+            let args = input.strip_prefix("/system").unwrap_or("").trim();
+            if args == "status" || args.is_empty() {
+                println!("\n🖥️  System status:\n  Model loaded: {}\n  Active model: {}\n  Server: {}:{}\n  Autostart: managed by GUI/Windows service\n", engine.is_loaded(), config.model_file, config.server_host, config.server_port);
+            } else if args == "vram" {
+                match live_vram_snapshot() {
+                    Ok((total, used, free, llama, external, utilization)) => println!(
+                        "\n🎮 Live VRAM: {} MB used / {} MB total ({} MB free)\n  llama-server: {} MB\n  External processes: {} MB\n  GPU utilization: {}%\n",
+                        used, total, free, llama, external, utilization
+                    ),
+                    Err(e) => println!("⚠️  Live VRAM telemetry unavailable: {}\n", e),
+                }
+            } else if args == "autostart status" {
+                println!(
+                    "\n🚀 Autostart: {}\n  Start minimized: {}\n",
+                    cli_autostart_enabled(),
+                    cli_autostart_minimized()
+                );
+            } else if args == "autostart enable" || args == "autostart enable minimized" {
+                let minimized = args.ends_with("minimized");
+                match set_cli_autostart(true, minimized) {
+                    Ok(()) => println!(
+                        "✅ Windows autostart enabled{} .\n",
+                        if minimized { " (minimized)" } else { "" }
+                    ),
+                    Err(e) => println!("❌ Could not enable autostart: {}\n", e),
+                }
+            } else if args == "autostart disable" {
+                match set_cli_autostart(false, false) {
+                    Ok(()) => println!("✅ Windows autostart disabled.\n"),
+                    Err(e) => println!("❌ Could not disable autostart: {}\n", e),
+                }
+            } else if args == "sleep" {
+                match engine.unload_async().await {
+                    Ok(ms) => println!("💤 Model offloaded in {} ms.\n", ms),
+                    Err(e) => println!("❌ Sleep failed: {}\n", e),
+                }
+            } else if args == "wake" {
+                if engine.is_loaded() {
+                    println!("✅ Model is already awake.\n");
+                } else {
+                    match InferenceEngine::load(&config).await {
+                        Ok(loaded) => {
+                            engine = loaded;
+                            println!("✅ Model is awake and ready.\n");
+                        }
+                        Err(e) => println!("❌ Wake failed: {}\n", e),
+                    }
+                }
+            } else {
+                println!("Usage: /system status|vram|sleep|wake|autostart status|autostart enable [minimized]|autostart disable\n");
+            }
+            continue;
+        }
+
         if input == "/tools" {
             println!("\n🛠️  Registered Tools ({}):", dispatcher.len());
             for tool_name in dispatcher.list_tools() {
@@ -445,7 +658,7 @@ async fn main() -> Result<()> {
         }
 
         if input.starts_with("/skills") {
-            let skills = piertanova_tools::skills::discover_skills(None);
+            let skills = piertanova_tools::skills::refresh_skill_storage(None);
             println!(
                 "\n🧩 \x1b[1mInstalled Agent Skills ({}):\x1b[0m",
                 skills.len()
@@ -455,9 +668,10 @@ async fn main() -> Result<()> {
             } else {
                 for s in skills {
                     println!(
-                        "  - \x1b[36m{:<26}\x1b[0m: {}",
+                        "  - \x1b[36m{:<26}\x1b[0m: {}\n    Location: {}",
                         s.name,
-                        s.description.trim()
+                        s.description.trim(),
+                        s.location.display()
                     );
                 }
             }
@@ -556,8 +770,33 @@ async fn main() -> Result<()> {
                 } else {
                     println!("Usage: /trust set <domain> <1.0-10.0>\n");
                 }
+            } else if args.starts_with("delete ") {
+                let domain = args.strip_prefix("delete ").unwrap().trim();
+                if domain.is_empty() {
+                    println!("Usage: /trust delete <domain>\n");
+                } else if confirm_destructive_action(&format!(
+                    "delete trust data for '{}' ",
+                    domain
+                )) {
+                    match store.delete_domain(domain) {
+                        Ok(true) => println!("✅ Deleted trust domain '{}'.\n", domain),
+                        Ok(false) => println!("ℹ️  Trust domain '{}' was not stored.\n", domain),
+                        Err(e) => println!("❌ Trust deletion failed: {}\n", e),
+                    }
+                } else {
+                    println!("🛡️  Trust deletion cancelled.\n");
+                }
+            } else if args == "reset" {
+                if confirm_destructive_action("reset all trust ratings to the curated defaults") {
+                    match metadata_store.reset_trust_scores_to_curated() {
+                        Ok(count) => println!("✅ Restored {} curated trust domains.\n", count),
+                        Err(e) => println!("❌ Trust reset failed: {}\n", e),
+                    }
+                } else {
+                    println!("🛡️  Trust reset cancelled.\n");
+                }
             } else {
-                println!("Usage: /trust list [search] | /trust set <domain> <1-10>\n");
+                println!("Usage: /trust list [search] | /trust set <domain> <1-10> | /trust delete <domain> | /trust reset\n");
             }
             continue;
         }
@@ -663,6 +902,17 @@ async fn main() -> Result<()> {
             let active_id = context_manager.active_session_id().unwrap_or_default();
             match metadata_store.export_session_markdown(&active_id) {
                 Ok(md_content) => {
+                    let mut md_content = md_content;
+                    let diagnostics_path = config
+                        .resolve_data_dir()
+                        .join("logs/last_inference_dump.json");
+                    if config.debug_mode {
+                        if let Ok(diagnostics) = std::fs::read_to_string(&diagnostics_path) {
+                            md_content.push_str("\n\n## Rust-Owned Live Diagnostics\n\n<details open>\n<summary>Latest inference request and response</summary>\n\n```json\n");
+                            md_content.push_str(&diagnostics);
+                            md_content.push_str("\n```\n</details>\n");
+                        }
+                    }
                     let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
                     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
                     let out_path =
@@ -696,6 +946,40 @@ async fn main() -> Result<()> {
                     println!();
                 }
                 Err(e) => println!("\x1b[31m❌ Failed to query storage stats: {}\x1b[0m\n", e),
+            }
+            continue;
+        }
+
+        if input == "/wipe vectors" || input == "/vectors wipe" {
+            let vectors_dir = config.resolve_data_dir().join("vectors");
+            if !confirm_destructive_action("delete all persisted RAG vector indexes") {
+                println!("🛡️  Vector-cache wipe cancelled.\n");
+                continue;
+            }
+            let mut deleted = 0usize;
+            if vectors_dir.is_dir() {
+                for entry in std::fs::read_dir(&vectors_dir)? {
+                    let path = entry?.path();
+                    if path.is_file()
+                        && path.extension().and_then(|ext| ext.to_str()) == Some("bin")
+                    {
+                        std::fs::remove_file(path)?;
+                        deleted += 1;
+                    }
+                }
+            }
+            println!("🧹 Deleted {} vector index file(s).\n", deleted);
+            continue;
+        }
+
+        if input == "/reset trust" {
+            if confirm_destructive_action("reset all trust ratings to the curated defaults") {
+                match metadata_store.reset_trust_scores_to_curated() {
+                    Ok(count) => println!("✅ Restored {} curated trust domains.\n", count),
+                    Err(e) => println!("❌ Trust reset failed: {}\n", e),
+                }
+            } else {
+                println!("🛡️  Trust reset cancelled.\n");
             }
             continue;
         }
@@ -804,4 +1088,100 @@ fn fastrand_val() -> u32 {
         .unwrap_or_default()
         .subsec_nanos();
     now ^ 0x5deece66
+}
+
+fn list_model_files(model_dir: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(model_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("gguf")
+        })
+        .filter_map(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn confirm_destructive_action(action: &str) -> bool {
+    println!("⚠️  This will {}.", action);
+    print!("Type DELETE to continue: ");
+    let _ = io::stdout().flush();
+    let mut confirmation = String::new();
+    io::stdin()
+        .read_line(&mut confirmation)
+        .map(|_| confirmation.trim() == "DELETE")
+        .unwrap_or(false)
+}
+
+fn save_cli_config(path: &std::path::Path, config: &PiertanovaConfig) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let serialized = toml::to_string_pretty(config)?;
+    std::fs::write(path, serialized)?;
+    Ok(())
+}
+
+fn live_vram_snapshot() -> Result<(u64, u64, u64, u64, u64, u32)> {
+    let nvml = nvml_wrapper::Nvml::init()
+        .map_err(|error| anyhow::anyhow!("NVML initialization failed: {}", error))?;
+    let device = nvml
+        .device_by_index(0)
+        .map_err(|error| anyhow::anyhow!("GPU 0 is unavailable: {}", error))?;
+    let memory = device
+        .memory_info()
+        .map_err(|error| anyhow::anyhow!("GPU memory query failed: {}", error))?;
+    let total = memory.total / (1024 * 1024);
+    let used = memory.used / (1024 * 1024);
+    let free = memory.free / (1024 * 1024);
+    let llama = piertanova_core::ProcessRegistry::global()
+        .get_server_process()
+        .try_lock()
+        .ok()
+        .and_then(|process| process.as_ref().and_then(|server| server.pid()))
+        .and_then(|pid| {
+            device
+                .running_compute_processes()
+                .ok()
+                .into_iter()
+                .flatten()
+                .chain(
+                    device
+                        .running_graphics_processes()
+                        .ok()
+                        .into_iter()
+                        .flatten(),
+                )
+                .find(|process| process.pid == pid)
+                .and_then(|process| match process.used_gpu_memory {
+                    nvml_wrapper::enums::device::UsedGpuMemory::Used(bytes) => {
+                        Some(bytes / (1024 * 1024))
+                    }
+                    nvml_wrapper::enums::device::UsedGpuMemory::Unavailable => None,
+                })
+        })
+        .unwrap_or(0);
+    let external = used.saturating_sub(llama);
+    let utilization = device
+        .utilization_rates()
+        .map(|rates| rates.gpu)
+        .unwrap_or(0);
+    Ok((total, used, free, llama, external, utilization))
+}
+
+fn cli_autostart_enabled() -> bool {
+    piertanova_core::windows::is_autostart_enabled()
+}
+
+fn cli_autostart_minimized() -> bool {
+    piertanova_core::windows::is_start_minimized_enabled()
+}
+
+fn set_cli_autostart(enabled: bool, minimized: bool) -> Result<()> {
+    piertanova_core::windows::set_autostart_registry(enabled, minimized)
 }

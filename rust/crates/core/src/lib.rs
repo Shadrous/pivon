@@ -2,8 +2,10 @@ pub mod config;
 pub mod context;
 pub mod debug;
 pub mod engine;
+pub mod mcp;
 pub mod process;
 pub mod tool_dispatch;
+pub mod windows;
 
 pub use context::{
     AssembledContext, ContextBudget, ContextManager, ContextStats, HierarchicalSummarizer,

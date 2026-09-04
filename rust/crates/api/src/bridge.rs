@@ -194,6 +194,9 @@ fn effective_config(options: &BridgeChatOptions) -> PiertanovaConfig {
     if let Some(enable_thinking) = options.enable_thinking {
         config.disable_thinking = !enable_thinking;
     }
+    if let Some(thinking_level) = options.thinking_level {
+        config.thinking_level = thinking_level.clamp(1, 3);
+    }
     if let Some(enable_internet) = options.enable_internet {
         config.internet_enabled = enable_internet;
     }
@@ -757,4 +760,34 @@ pub fn scan_bridge_models_json() -> Result<String> {
     }
     models.sort();
     to_json(&models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_chat_options_apply_thinking_level_to_runtime_config() {
+        let config = effective_config(&BridgeChatOptions {
+            enable_thinking: Some(true),
+            thinking_level: Some(3),
+            enable_internet: Some(false),
+        });
+
+        assert!(!config.disable_thinking);
+        assert_eq!(config.thinking_level, 3);
+        assert!(!config.internet_enabled);
+        assert_eq!(config.effective_max_tokens(), config.max_tokens);
+    }
+
+    #[test]
+    fn bridge_chat_options_clamp_invalid_thinking_levels() {
+        let config = effective_config(&BridgeChatOptions {
+            enable_thinking: Some(true),
+            thinking_level: Some(255),
+            enable_internet: None,
+        });
+
+        assert_eq!(config.thinking_level, 3);
+    }
 }

@@ -1435,6 +1435,7 @@ dependencies = [
  "eventsource-stream",
  "futures-core",
  "futures-util",
+ "nvml-wrapper",
  "piertanova-mcp-client",
  "piertanova-memory",
  "piertanova-tools",
@@ -1446,6 +1447,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "winreg",
 ]
 
 [[package]]
@@ -1465,7 +1467,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
- "winreg",
 ]
 
 [[package]]

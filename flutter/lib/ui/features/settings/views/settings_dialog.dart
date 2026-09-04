@@ -385,6 +385,40 @@ class _SettingsDialogState extends State<SettingsDialog>
             });
           },
         ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Text('Reasoning depth', style: AppTypography.bodyRegular),
+              ),
+              DropdownButton<int>(
+                value: _draftConfig.thinkingLevel < 1
+                    ? 1
+                    : (_draftConfig.thinkingLevel > 3
+                        ? 3
+                        : _draftConfig.thinkingLevel),
+                dropdownColor: AppColors.surfaceElevated,
+                style: AppTypography.caption.copyWith(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.bold),
+                items: const [
+                  DropdownMenuItem(value: 1, child: Text('Quick')),
+                  DropdownMenuItem(value: 2, child: Text('Balanced')),
+                  DropdownMenuItem(value: 3, child: Text('Deep')),
+                ],
+                onChanged: (value) {
+                  if (value != null) {
+                    setState(() {
+                      _draftConfig =
+                          _draftConfig.copyWith(thinkingLevel: value);
+                    });
+                  }
+                },
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: 10),
         ListTile(
           title: const Text('Sidebar Auto-Latch Position',
