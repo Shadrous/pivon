@@ -1,6 +1,6 @@
 # Current-status remediation and completion plan
 
-Status: **planned; implementation has not started**. Prepared 2026-09-05 for **GPT 5.6 Luna, High reasoning**.
+Status: **implementation in progress; Packet A complete, Packet B next**. Prepared 2026-09-05 for **GPT 5.6 Luna, High reasoning**.
 
 This is the active implementation handoff. It supersedes the execution checklist in `STALE_CODE_IMPLEMENTATION_PLAN.md`; that document records an earlier remediation slice, not proof that the current product is complete. Scope is correctness, truthful behavior, completion of existing promises, and reproducible verification. Competitive strategy and new unrelated features are out of scope.
 
@@ -295,7 +295,7 @@ Change each row after implementation. `Pending-live` is distinct from `Done`. Ke
 
 | Packet | State | Commit / checks / unresolved gate |
 |---|---|---|
-| A — test isolation | Not started | |
+| A — test isolation | Done | Commit `f61d728`. Completed TEST-1, TEST-2, KEEP-1, DOC-1: isolated API RAG/search and daemon stores/paths, private custom skill snapshots, local-only skill tests, no-op notification test coverage, and per-run native bridge data roots. Checks: `cargo fmt --check`; workspace `cargo test` (22 API, 39 core, 7 daemon, 9 MCP, 24 memory, 18 tools; all pass); five exact API/tools regression reruns (all exit 0); workspace clippy `-D warnings`; `cargo tree` feature inspection; `scripts/test_flutter.ps1` (37 Flutter tests passed). FRB generation still emits the existing dependency-version warning. Live GPU, hotkey, clean-install, and timing gates remain pending. Next: B. |
 | B — storage/RAG ownership | Not started | |
 | C — network policy | Not started | |
 | D — real embeddings | Not started | |
