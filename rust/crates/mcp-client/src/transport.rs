@@ -171,12 +171,14 @@ impl McpTransport for StdioProcessTransport {
 }
 
 /// In-memory Mock Transport for fast, isolated, and deterministic unit testing.
+#[cfg(test)]
 #[doc(hidden)]
 pub struct MockMcpTransport {
     responses: Arc<Mutex<HashMap<String, Result<Value, String>>>>,
     received_notifications: Arc<Mutex<Vec<String>>>,
 }
 
+#[cfg(test)]
 impl MockMcpTransport {
     pub fn new() -> Self {
         Self {
@@ -201,12 +203,14 @@ impl MockMcpTransport {
     }
 }
 
+#[cfg(test)]
 impl Default for MockMcpTransport {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl McpTransport for MockMcpTransport {
     async fn request(&self, method: &str, _params: Option<Value>) -> Result<Value> {

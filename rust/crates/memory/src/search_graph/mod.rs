@@ -8,8 +8,7 @@ pub use decomposer::QueryDecomposer;
 pub use fanout::FanoutEngine;
 pub use models::{AtomicQuery, ProviderType, SearchGraphResult, SearchNode, SearchProviderConfig};
 pub use providers::{
-    DuckDuckGoApiProvider, DuckDuckGoHtmlProvider, RawSearchResult, SearchProvider,
-    SearxngProvider, WikipediaProvider,
+    DuckDuckGoApiProvider, RawSearchResult, SearchProvider, SearxngProvider, WikipediaProvider,
 };
 pub use ranker::SearchGraphRanker;
 

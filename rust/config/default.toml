@@ -40,4 +40,7 @@ chunk_size_chars = 1500
 chunk_overlap_chars = 200
 internet_enabled = true
 debug_mode = false
+trust_weight = 0.35
+scheduled_task_vram_retry_minutes = 15
+heavy_load_vram_threshold_mb = 4000
 

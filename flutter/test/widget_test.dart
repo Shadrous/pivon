@@ -90,6 +90,7 @@ void main() {
             config: const PiertanovaConfig(),
             hardwareProfile: const HardwareProfile(
               gpuName: 'Local System Accelerator',
+              telemetryAvailable: true,
               vramTotalMb: 6144,
               modelWeightMb: 2680,
               safeContextSteps: [4096, 8192, 16384, 32768],
@@ -188,6 +189,7 @@ void main() {
             config: const PiertanovaConfig(),
             hardwareProfile: const HardwareProfile(
               gpuName: 'Local System Accelerator',
+              telemetryAvailable: true,
               vramTotalMb: 6144,
               modelWeightMb: 2680,
               safeContextSteps: [4096, 8192, 16384, 32768],

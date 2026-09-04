@@ -5,7 +5,7 @@ use piertanova_core::engine::{InferenceEngine, MessageRole, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_mcp_client::McpRegistry;
 use piertanova_memory::{MetadataStore, SessionTreeNode};
-use piertanova_tools::default_native_tools;
+use piertanova_tools::default_native_tools_with_trust_weight;
 use serde_json::Value;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -89,7 +89,7 @@ async fn main() -> Result<()> {
 
     // 2. Initialize ToolDispatcher with Native Tools
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register_all(default_native_tools());
+    dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
 
     // 3. Load MCP Servers from Config
     let mcp_candidate_1 = config.resolve_path(Path::new("rust/config/mcp_servers.json"));

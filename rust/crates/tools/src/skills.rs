@@ -119,68 +119,6 @@ pub fn parse_skill_content(content: &str) -> (SkillMetadata, String) {
     (SkillMetadata::default(), content.to_string())
 }
 
-/// Curated fallback catalog of top public agent skills packages.
-fn curated_skills_catalog() -> Vec<OnlineSkillResult> {
-    vec![
-        OnlineSkillResult {
-            name: "dart-lang/skills".to_string(),
-            repo: "dart-lang/skills".to_string(),
-            description: "Official Dart & Flutter agent skills for unit testing, widgets, state management, HTTP, CLI apps, architecture best practices, and runtime debugging.".to_string(),
-            url: "https://github.com/dart-lang/skills".to_string(),
-            install_command: "npx skills add dart-lang/skills --skill '*' --agent universal --yes".to_string(),
-            stars: Some(120),
-        },
-        OnlineSkillResult {
-            name: "flutter-skills".to_string(),
-            repo: "flutter/skills".to_string(),
-            description: "Flutter UI layout builder, responsive widgets, animations, declarative routing (go_router), and widget testing skills.".to_string(),
-            url: "https://github.com/flutter/skills".to_string(),
-            install_command: "npx skills add flutter/skills --skill '*' --yes".to_string(),
-            stars: Some(95),
-        },
-        OnlineSkillResult {
-            name: "rust-skills".to_string(),
-            repo: "leonardomso/rust-skills".to_string(),
-            description: "Comprehensive Rust coding guidelines with 265 rules across 26 categories (ownership, async, safety, memory optimization, clippy).".to_string(),
-            url: "https://github.com/leonardomso/rust-skills".to_string(),
-            install_command: "npx skills add leonardomso/rust-skills --yes".to_string(),
-            stars: Some(340),
-        },
-        OnlineSkillResult {
-            name: "slint-ui-skills".to_string(),
-            repo: "slint-ui/slint-skills".to_string(),
-            description: "Declarative GUI skills for Slint markup language, property bindings, and Rust/C++ interop.".to_string(),
-            url: "https://github.com/slint-ui/slint".to_string(),
-            install_command: "npx skills add slint-ui/skills --yes".to_string(),
-            stars: Some(85),
-        },
-        OnlineSkillResult {
-            name: "code-standards".to_string(),
-            repo: "agents-skills/code-standards".to_string(),
-            description: "Safe repository-aware coding standards, evidence-based verification, and clean refactoring rules.".to_string(),
-            url: "https://github.com/agents-skills/code-standards".to_string(),
-            install_command: "npx skills add agents-skills/code-standards --yes".to_string(),
-            stars: Some(210),
-        },
-        OnlineSkillResult {
-            name: "anthropic-agent-skills".to_string(),
-            repo: "anthropics/skills".to_string(),
-            description: "Official Anthropic agent skills for code review, data science, web research, and API integrations.".to_string(),
-            url: "https://github.com/anthropics/skills".to_string(),
-            install_command: "npx skills add anthropics/skills --yes".to_string(),
-            stars: Some(520),
-        },
-        OnlineSkillResult {
-            name: "android-cli-skills".to_string(),
-            repo: "google/android-cli-skills".to_string(),
-            description: "Android CLI emulator management, Gradle builds, UI inspection, and Android SDK tooling skills.".to_string(),
-            url: "https://github.com/google/android-cli-skills".to_string(),
-            install_command: "npx skills add google/android-cli-skills --yes".to_string(),
-            stars: Some(78),
-        },
-    ]
-}
-
 /// GitHub Search Repositories API response structure
 #[derive(Deserialize)]
 struct GitHubSearchResponse {
@@ -266,16 +204,7 @@ impl Tool for SkillFinderTool {
         if search_online {
             output.push_str("### 🌐 Online Skills Market & Repositories:\n");
 
-            let mut online_results = Vec::new();
-
-            // Match from curated catalog first
-            for curated in curated_skills_catalog() {
-                let combined = format!("{} {} {}", curated.name, curated.repo, curated.description)
-                    .to_lowercase();
-                if combined.contains(&query) {
-                    online_results.push(curated);
-                }
-            }
+            let mut online_results: Vec<OnlineSkillResult> = Vec::new();
 
             // Live GitHub API Search
             let client = self.client.clone().unwrap_or_else(|| {

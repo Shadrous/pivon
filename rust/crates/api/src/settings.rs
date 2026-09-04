@@ -2,26 +2,87 @@ use anyhow::{bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::ContextBudget;
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tracing::info;
 
 static CURRENT_CONFIG: OnceLock<Mutex<PiertanovaConfig>> = OnceLock::new();
 
+#[cfg(test)]
+fn test_config_root() -> PathBuf {
+    std::env::temp_dir().join(format!("piertanova-api-tests-{}", std::process::id()))
+}
+
+#[cfg(test)]
+fn test_data_dir() -> PathBuf {
+    test_config_root().join("data")
+}
+
 /// Global configuration access.
 pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
     CURRENT_CONFIG.get_or_init(|| {
-        let config_path = get_default_config_path();
-        Mutex::new(PiertanovaConfig::load_or_default(&config_path))
+        #[cfg(test)]
+        let mut config = {
+            let source_path = if Path::new("rust/config/default.toml").exists() {
+                PathBuf::from("rust/config/default.toml")
+            } else {
+                PathBuf::from("config/default.toml")
+            };
+            PiertanovaConfig::load_or_default(&source_path)
+        };
+        #[cfg(test)]
+        {
+            config.data_dir = test_data_dir();
+        }
+        #[cfg(not(test))]
+        let config = {
+            let config_path = get_default_config_path();
+            PiertanovaConfig::load_or_default(&config_path)
+        };
+        Mutex::new(config)
     })
 }
 
 /// Retrieve the default configuration file path.
 pub fn get_default_config_path() -> PathBuf {
-    if Path::new("rust/config/default.toml").exists() {
-        PathBuf::from("rust/config/default.toml")
-    } else {
-        PathBuf::from("config/default.toml")
+    #[cfg(test)]
+    return test_config_root().join("config.toml");
+
+    #[cfg(not(test))]
+    {
+        let mut roots = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let mut parent = exe.parent();
+            while let Some(path) = parent {
+                roots.push(path.to_path_buf());
+                parent = path.parent();
+            }
+        }
+
+        // Development runs use rust/config; packaged runs use config beside
+        // the executable. Walking from the executable keeps settings and
+        // model discovery independent of the process working directory.
+        for root in &roots {
+            let source_config = root.join("rust/config/default.toml");
+            if source_config.exists() {
+                return source_config;
+            }
+            let packaged_config = root.join("config/default.toml");
+            if packaged_config.exists() {
+                return packaged_config;
+            }
+        }
+
+        roots
+            .into_iter()
+            .find(|root| root.join("config").is_dir())
+            .map(|root| root.join("config/default.toml"))
+            .unwrap_or_else(|| PathBuf::from("config/default.toml"))
     }
 }
 
@@ -29,6 +90,7 @@ pub fn get_default_config_path() -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HardwareProfile {
     pub gpu_name: String,
+    pub telemetry_available: bool,
     pub vram_total_mb: usize,
     pub model_weight_mb: usize,
     pub safe_context_steps: Vec<usize>,
@@ -39,28 +101,49 @@ pub struct HardwareProfile {
 
 /// Retrieve the active hardware profile with VRAM-aware context bounds.
 pub fn get_hardware_profile() -> HardwareProfile {
-    let snapshot = crate::system::get_vram_snapshot();
-    let vram_total_mb = if snapshot.total_mb > 0 {
-        snapshot.total_mb as usize
+    let snapshot = crate::system::get_vram_snapshot().ok();
+    let telemetry_available = snapshot.is_some();
+    let vram_total_mb = snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.total_mb as usize)
+        .unwrap_or(0);
+    let model_weight_mb = snapshot
+        .as_ref()
+        .map(|snapshot| {
+            if snapshot.llama_server_used_mb > 0 {
+                snapshot.llama_server_used_mb as usize
+            } else {
+                let config = get_config();
+                std::fs::metadata(config.resolve_model_path())
+                    .map(|metadata| metadata.len().saturating_add(1024 * 1024 - 1) / (1024 * 1024))
+                    .unwrap_or(0) as usize
+            }
+        })
+        .unwrap_or(0);
+
+    let safe_limit = if telemetry_available && model_weight_mb > 0 {
+        let vram_bytes = (vram_total_mb as u64) * 1024 * 1024;
+        let model_bytes = (model_weight_mb as u64) * 1024 * 1024;
+        ContextBudget::calculate_safe_vram_context_limit(vram_bytes, model_bytes)
     } else {
-        6144
+        0
     };
-    let model_weight_mb = 2680; // ~2.62 GB for Gemma 4 Q4_K_XL
-
-    let vram_bytes = (vram_total_mb as u64) * 1024 * 1024;
-    let model_bytes = (model_weight_mb as u64) * 1024 * 1024;
-
-    let safe_limit = ContextBudget::calculate_safe_vram_context_limit(vram_bytes, model_bytes);
 
     // Build stepped safe options: powers of 2 up to safe_limit (min 4096)
     let all_steps = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
-    let safe_context_steps: Vec<usize> = all_steps
-        .into_iter()
-        .filter(|&step| step >= 4096 && step <= safe_limit)
-        .collect();
+    let safe_context_steps: Vec<usize> = if telemetry_available && safe_limit > 0 {
+        all_steps
+            .into_iter()
+            .filter(|&step| step >= 4096 && step <= safe_limit)
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // Default is 1 step conservative from safe_limit (e.g. 16384 for 32768 limit)
-    let default_context = if safe_limit > 4096 {
+    let default_context = if !telemetry_available {
+        0
+    } else if safe_limit > 4096 {
         safe_limit / 2
     } else {
         4096
@@ -70,12 +153,13 @@ pub fn get_hardware_profile() -> HardwareProfile {
 
     HardwareProfile {
         gpu_name,
+        telemetry_available,
         vram_total_mb,
         model_weight_mb,
         safe_context_steps,
         safe_limit,
         default_context,
-        can_override: true,
+        can_override: telemetry_available && model_weight_mb > 0,
     }
 }
 
@@ -102,7 +186,9 @@ pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
 /// Validate that a requested context length is safe, unless experimental override is allowed.
 pub fn validate_context_length(length: usize, allow_override: bool) -> Result<()> {
     let profile = get_hardware_profile();
-    if length <= profile.safe_limit {
+    if !profile.telemetry_available && !allow_override {
+        bail!("GPU telemetry is unavailable; enable experimental settings to override hardware validation");
+    } else if profile.telemetry_available && length <= profile.safe_limit {
         Ok(())
     } else if allow_override {
         info!(
@@ -153,10 +239,15 @@ mod tests {
     #[test]
     fn test_hardware_profile_safe_bounds() {
         let profile = get_hardware_profile();
-        assert!(profile.vram_total_mb >= 4096);
-        assert!(profile.safe_limit >= 8192);
         assert!(!profile.gpu_name.is_empty());
-        assert!(!profile.safe_context_steps.is_empty());
+        if profile.telemetry_available {
+            assert!(profile.vram_total_mb >= 4096);
+            assert!(profile.safe_limit >= 8192);
+            assert!(!profile.safe_context_steps.is_empty());
+        } else {
+            assert_eq!(profile.vram_total_mb, 0);
+            assert!(profile.safe_context_steps.is_empty());
+        }
     }
 
     #[test]

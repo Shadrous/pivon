@@ -1,33 +1,41 @@
 /// Real-time GPU VRAM and Utilization snapshot for Flutter GUI.
 class VramSnapshotModel {
-  final int totalMb;
-  final int usedMb;
-  final int freeMb;
-  final int externalUsedMb;
-  final int llamaServerUsedMb;
-  final int gpuUtilizationPct;
+  final bool available;
+  final String? errorMessage;
+  final int? totalMb;
+  final int? usedMb;
+  final int? freeMb;
+  final int? externalUsedMb;
+  final int? llamaServerUsedMb;
+  final int? gpuUtilizationPct;
 
   const VramSnapshotModel({
-    this.totalMb = 6144,
-    this.usedMb = 2680,
-    this.freeMb = 3464,
-    this.externalUsedMb = 0,
-    this.llamaServerUsedMb = 2680,
-    this.gpuUtilizationPct = 0,
+    this.available = false,
+    this.errorMessage,
+    this.totalMb,
+    this.usedMb,
+    this.freeMb,
+    this.externalUsedMb,
+    this.llamaServerUsedMb,
+    this.gpuUtilizationPct,
   });
 
   factory VramSnapshotModel.fromJson(Map<String, dynamic> json) {
     return VramSnapshotModel(
-      totalMb: json['total_mb'] as int? ?? 6144,
-      usedMb: json['used_mb'] as int? ?? 2680,
-      freeMb: json['free_mb'] as int? ?? 3464,
-      externalUsedMb: json['external_used_mb'] as int? ?? 0,
-      llamaServerUsedMb: json['llama_server_used_mb'] as int? ?? 2680,
-      gpuUtilizationPct: json['gpu_utilization_pct'] as int? ?? 0,
+      available: json['available'] as bool? ?? false,
+      errorMessage: json['error_message'] as String?,
+      totalMb: json['total_mb'] as int?,
+      usedMb: json['used_mb'] as int?,
+      freeMb: json['free_mb'] as int?,
+      externalUsedMb: json['external_used_mb'] as int?,
+      llamaServerUsedMb: json['llama_server_used_mb'] as int?,
+      gpuUtilizationPct: json['gpu_utilization_pct'] as int?,
     );
   }
 
   Map<String, dynamic> toJson() => {
+        'available': available,
+        if (errorMessage != null) 'error_message': errorMessage,
         'total_mb': totalMb,
         'used_mb': usedMb,
         'free_mb': freeMb,
@@ -117,6 +125,7 @@ class PiertanovaConfig {
   final int thinkingLevel; // 1 (low/quick), 2 (medium), 3 (deep reasoning)
   final bool internetEnabled; // Internet / Web search kill switch
   final bool debugMode; // Optional full inference diagnostics
+  final double trustWeight; // Deep-search trust-vs-relevance ranking weight
   final bool requireToolConfirmation;
   final bool safeMode;
   final bool allowExperimentalOverride;
@@ -138,10 +147,11 @@ class PiertanovaConfig {
     this.systemPrompt =
         "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
     this.maxTokens = 4096,
-    this.disableThinking = false,
+    this.disableThinking = true,
     this.thinkingLevel = 2,
     this.internetEnabled = true,
     this.debugMode = false,
+    this.trustWeight = 0.35,
     this.requireToolConfirmation = true,
     this.safeMode = false,
     this.allowExperimentalOverride = false,
@@ -164,10 +174,11 @@ class PiertanovaConfig {
       systemPrompt: json['system_prompt'] as String? ??
           "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
       maxTokens: json['max_tokens'] as int? ?? 4096,
-      disableThinking: json['disable_thinking'] as bool? ?? false,
+      disableThinking: json['disable_thinking'] as bool? ?? true,
       thinkingLevel: json['thinking_level'] as int? ?? 2,
       internetEnabled: json['internet_enabled'] as bool? ?? true,
       debugMode: json['debug_mode'] as bool? ?? false,
+      trustWeight: (json['trust_weight'] as num?)?.toDouble() ?? 0.35,
       requireToolConfirmation:
           json['require_tool_confirmation'] as bool? ?? true,
       safeMode: json['safe_mode'] as bool? ?? false,
@@ -196,6 +207,7 @@ class PiertanovaConfig {
         'thinking_level': thinkingLevel,
         'internet_enabled': internetEnabled,
         'debug_mode': debugMode,
+        'trust_weight': trustWeight,
         'require_tool_confirmation': requireToolConfirmation,
         'safe_mode': safeMode,
         'allow_experimental_override': allowExperimentalOverride,
@@ -219,6 +231,7 @@ class PiertanovaConfig {
     int? thinkingLevel,
     bool? internetEnabled,
     bool? debugMode,
+    double? trustWeight,
     bool? requireToolConfirmation,
     bool? safeMode,
     bool? allowExperimentalOverride,
@@ -241,6 +254,7 @@ class PiertanovaConfig {
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
       internetEnabled: internetEnabled ?? this.internetEnabled,
       debugMode: debugMode ?? this.debugMode,
+      trustWeight: trustWeight ?? this.trustWeight,
       requireToolConfirmation:
           requireToolConfirmation ?? this.requireToolConfirmation,
       safeMode: safeMode ?? this.safeMode,

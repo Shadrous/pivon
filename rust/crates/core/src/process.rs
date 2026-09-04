@@ -16,6 +16,7 @@ pub struct LlamaServerProcess {
     child: Option<Child>,
     pid: Option<u32>,
     is_alive: Arc<AtomicBool>,
+    adopted: bool,
 }
 
 impl LlamaServerProcess {
@@ -78,16 +79,38 @@ impl LlamaServerProcess {
             child: Some(child),
             pid,
             is_alive,
+            adopted: false,
         })
     }
 
+    /// Adopt an already-running configured llama-server process so the
+    /// supervisor can control its lifecycle after a previous owner exited.
+    pub async fn adopt_existing(config: &PiertanovaConfig) -> Result<Option<Self>> {
+        let Some(pid) = find_configured_server_pid(config).await? else {
+            return Ok(None);
+        };
+
+        info!(
+            "Adopting existing llama-server process (PID {}) on {}:{}",
+            pid, config.server_host, config.server_port
+        );
+        Ok(Some(Self {
+            child: None,
+            pid: Some(pid),
+            is_alive: Arc::new(AtomicBool::new(true)),
+            adopted: true,
+        }))
+    }
+
     /// Internal test helper to construct a mock instance for unit and cross-crate testing without launching an executable.
+    #[cfg(any(test, feature = "test-helpers"))]
     #[doc(hidden)]
     pub fn mock(pid: Option<u32>) -> Self {
         Self {
             child: None,
             pid,
             is_alive: Arc::new(AtomicBool::new(true)),
+            adopted: false,
         }
     }
 
@@ -95,17 +118,38 @@ impl LlamaServerProcess {
     /// Returns the elapsed duration in milliseconds.
     pub async fn kill(&mut self) -> Result<u64> {
         let start = Instant::now();
-        if let Some(mut child) = self.child.take() {
+        if self.child.is_some() {
             info!(
                 "Stopping llama-server process (PID {:?}) to free VRAM...",
                 self.pid
             );
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            let child = self.child.as_mut().expect("child presence was checked");
+            child
+                .kill()
+                .await
+                .context("failed to terminate llama-server child process")?;
+            child
+                .wait()
+                .await
+                .context("failed to reap llama-server child process")?;
+            self.child.take();
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
             let duration_ms = start.elapsed().as_millis() as u64;
             info!("llama-server stopped in {} ms. VRAM freed.", duration_ms);
+            Ok(duration_ms)
+        } else if self.adopted {
+            let pid = self
+                .pid
+                .ok_or_else(|| anyhow::anyhow!("adopted llama-server has no process ID"))?;
+            terminate_adopted_process(pid).await?;
+            self.is_alive.store(false, Ordering::SeqCst);
+            self.pid = None;
+            let duration_ms = start.elapsed().as_millis() as u64;
+            info!(
+                "Adopted llama-server process {} stopped in {} ms. VRAM freed.",
+                pid, duration_ms
+            );
             Ok(duration_ms)
         } else {
             self.is_alive.store(false, Ordering::SeqCst);
@@ -130,6 +174,128 @@ impl Drop for LlamaServerProcess {
         if let Some(mut child) = self.child.take() {
             let _ = child.start_kill();
         }
+    }
+}
+
+async fn find_configured_server_pid(config: &PiertanovaConfig) -> Result<Option<u32>> {
+    #[cfg(windows)]
+    {
+        let output = tokio::process::Command::new("netstat")
+            .args(["-ano", "-p", "tcp"])
+            .creation_flags(0x08000000)
+            .output()
+            .await
+            .context("failed to inspect listening TCP processes")?;
+        if !output.status.success() {
+            anyhow::bail!("netstat failed while locating llama-server");
+        }
+
+        let Some(pid) =
+            parse_listening_pid(&String::from_utf8_lossy(&output.stdout), config.server_port)
+        else {
+            return Ok(None);
+        };
+
+        let expected_name = config
+            .resolve_server_path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("llama-server.exe")
+            .to_owned();
+        if process_name(pid)
+            .await?
+            .as_deref()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&expected_name))
+        {
+            return Ok(Some(pid));
+        }
+
+        Ok(None)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = config;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+async fn process_name(pid: u32) -> Result<Option<String>> {
+    let output = tokio::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .creation_flags(0x08000000)
+        .output()
+        .await
+        .context("failed to inspect llama-server process")?;
+    let first_field = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| line.strip_prefix('"'))
+        .and_then(|line| line.split('"').next())
+        .map(str::to_owned);
+    Ok(first_field)
+}
+
+#[cfg(windows)]
+fn parse_listening_pid(output: &str, port: u16) -> Option<u32> {
+    output.lines().find_map(|line| {
+        let fields: Vec<_> = line.split_whitespace().collect();
+        if fields.len() < 5
+            || !fields[0].eq_ignore_ascii_case("TCP")
+            || !fields[3].eq_ignore_ascii_case("LISTENING")
+            || endpoint_port(fields[1]) != Some(port)
+        {
+            return None;
+        }
+        fields[4].parse().ok()
+    })
+}
+
+#[cfg(windows)]
+fn endpoint_port(endpoint: &str) -> Option<u16> {
+    endpoint.rsplit_once(':')?.1.parse().ok()
+}
+
+async fn terminate_adopted_process(pid: u32) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let output = tokio::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x08000000)
+            .output()
+            .await
+            .with_context(|| format!("failed to terminate adopted process {pid}"))?;
+        if !output.status.success() {
+            let details = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!(
+                "taskkill could not terminate adopted llama-server process {pid}: {}",
+                details.trim()
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    {
+        let output = tokio::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .output()
+            .await
+            .with_context(|| format!("failed to terminate adopted process {pid}"))?;
+        if !output.status.success() {
+            let details = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!(
+                "kill could not terminate adopted llama-server process {pid}: {}",
+                details.trim()
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = pid;
+        anyhow::bail!("adopted llama-server control is unsupported on this platform");
     }
 }
 
@@ -166,6 +332,30 @@ impl ProcessRegistry {
     /// Access the shared mutex protecting the underlying process handle.
     pub fn get_server_process(&self) -> Arc<Mutex<Option<LlamaServerProcess>>> {
         self.server_process.clone()
+    }
+
+    /// Adopt a configured server that is already listening on its API port.
+    ///
+    /// Returns `true` when the registry has a live controllable server after
+    /// this call. A healthy HTTP endpoint alone is not sufficient because the
+    /// sleep path must be able to terminate the backing process.
+    pub async fn ensure_server_registered(&self, config: &PiertanovaConfig) -> Result<bool> {
+        {
+            let guard = self.server_process.lock().await;
+            if guard.as_ref().is_some_and(LlamaServerProcess::is_alive) {
+                return Ok(true);
+            }
+        }
+
+        let Some(process) = LlamaServerProcess::adopt_existing(config).await? else {
+            return Ok(false);
+        };
+
+        let mut guard = self.server_process.lock().await;
+        if guard.as_ref().is_none_or(|existing| !existing.is_alive()) {
+            *guard = Some(process);
+        }
+        Ok(true)
     }
 
     /// Mark whether an inference generation / streaming operation is actively running.
@@ -246,5 +436,25 @@ mod tests {
 
         registry.record_activity();
         assert!(registry.last_activity_epoch_ms() > 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_parse_listening_pid_only_matches_requested_port() {
+        let netstat = concat!(
+            "  TCP    127.0.0.1:8080       0.0.0.0:0       LISTENING       1234\n",
+            "  TCP    127.0.0.1:8888       0.0.0.0:0       LISTENING       5678\n",
+        );
+
+        assert_eq!(parse_listening_pid(netstat, 8080), Some(1234));
+        assert_eq!(parse_listening_pid(netstat, 9090), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_endpoint_port_supports_ipv4_and_ipv6_listeners() {
+        assert_eq!(endpoint_port("127.0.0.1:8080"), Some(8080));
+        assert_eq!(endpoint_port("[::]:8080"), Some(8080));
+        assert_eq!(endpoint_port("127.0.0.1:invalid"), None);
     }
 }

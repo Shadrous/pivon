@@ -48,12 +48,12 @@ void main() {
       expect(stats.utilizationRatio, closeTo(2262 / 16384, 0.001));
     });
 
-    test('ContextStats totalContext fallback for null or zero', () {
+    test('ContextStats preserves unavailable totalContext telemetry', () {
       final nullContext = ContextStats.fromJson({});
-      expect(nullContext.totalContext, 16384);
+      expect(nullContext.totalContext, 0);
 
       final zeroContext = ContextStats.fromJson({'total_context': 0});
-      expect(zeroContext.totalContext, 16384);
+      expect(zeroContext.totalContext, 0);
     });
   });
 }

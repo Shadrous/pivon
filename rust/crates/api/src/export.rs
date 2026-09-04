@@ -44,8 +44,14 @@ pub fn resolve_desktop_dir() -> PathBuf {
 
 /// Helper to get the metadata store for export operations.
 fn get_metadata_store() -> Result<MetadataStore> {
+    #[cfg(test)]
+    return MetadataStore::open_in_memory();
+
+    #[cfg(not(test))]
     let config = crate::settings::get_config();
+    #[cfg(not(test))]
     let db_path = config.data_dir.join("db").join("piertanova.db");
+    #[cfg(not(test))]
     MetadataStore::open(&db_path)
 }
 
@@ -79,14 +85,18 @@ pub fn export_debug_log_to_desktop(
 
     let config = crate::settings::get_config();
     let hw = crate::settings::get_hardware_profile();
-    let snap = crate::system::get_vram_snapshot();
+    let snap = crate::system::get_vram_snapshot().ok();
 
     md.push_str(&format!("| **Active Model** | `{}` |\n", config.model_file));
     md.push_str(&format!("| **GPU Accelerator** | `{}` |\n", hw.gpu_name));
-    md.push_str(&format!(
-        "| **VRAM Status** | {} MB Used / {} MB Total ({}% GPU Load) |\n",
-        snap.used_mb, snap.total_mb, snap.gpu_utilization_pct
-    ));
+    if let Some(snap) = snap {
+        md.push_str(&format!(
+            "| **VRAM Status** | {} MB Used / {} MB Total ({}% GPU Load) |\n",
+            snap.used_mb, snap.total_mb, snap.gpu_utilization_pct
+        ));
+    } else {
+        md.push_str("| **VRAM Status** | Unavailable |\n");
+    }
     md.push_str(&format!(
         "| **Context Ceiling** | {} tokens (Safe Limit: {} tokens) |\n",
         config.context_length, hw.safe_limit
@@ -111,8 +121,17 @@ pub fn export_debug_log_to_desktop(
 
     md.push_str("## 💬 Complete Conversation Timeline\n\n");
 
-    // 1. If in-memory messages are provided from GUI state
+    // 1. Prefer Rust-owned live diagnostics, while retaining the complete
+    // persisted session when a session identifier is available.
     if let Some(msgs) = in_memory_messages {
+        if let Ok(store) = get_metadata_store() {
+            if let Ok(sql_md) = store.export_session_markdown(sid) {
+                md.push_str("### Persisted Session\n\n");
+                md.push_str(&sql_md);
+                md.push_str("\n---\n\n");
+            }
+        }
+        md.push_str("*Transcript scope: persisted session plus Rust-owned live diagnostics.*\n\n");
         if !msgs.is_empty() {
             for (idx, msg) in msgs.iter().enumerate() {
                 let role = msg
@@ -185,7 +204,7 @@ pub fn export_debug_log_to_desktop(
             }
         }
     } else if let Ok(store) = get_metadata_store() {
-        // Fallback: Read from SQLite
+        md.push_str("*Transcript scope: persisted session only; no live diagnostic snapshot was available.*\n\n");
         if let Ok(sql_md) = store.export_session_markdown(sid) {
             md.push_str(&sql_md);
         }

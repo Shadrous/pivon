@@ -478,8 +478,18 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
         PostQuitMessage(0);
         return 0;
       }
-      // Closing the app window from any view hides it into the system tray
-      ShowWindow(hwnd, SW_HIDE);
+      // A taskbar/window-manager close is a real quit request. Let Dart run
+      // the active-task warning and unload the model before forceClose.
+      if (flutter_controller_ && window_channel_) {
+        RestoreAndShowWindow(hwnd);
+        window_channel_->InvokeMethod("requestQuit", nullptr);
+      } else {
+        // During startup there is no Dart handler yet, so fail closed by
+        // terminating the native window instead of leaving a hidden process.
+        force_close_ = true;
+        DestroyWindow(hwnd);
+        PostQuitMessage(0);
+      }
       return 0;
     }
   }

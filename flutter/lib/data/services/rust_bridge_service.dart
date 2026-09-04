@@ -86,6 +86,7 @@ class RustBridgeService {
       thinkingLevel: value.thinkingLevel,
       internetEnabled: value.internetEnabled,
       debugMode: value.debugMode,
+      trustWeight: value.trustWeight,
       requireToolConfirmation: value.requireToolConfirmation,
       safeMode: value.safeMode,
       allowExperimentalOverride: value.allowExperimentalOverride,
@@ -97,6 +98,8 @@ class RustBridgeService {
         autoSleepEnabled: value.autoSleepEnabled,
         sleepInactivityMinutes: value.sleepInactivityMinutes,
         heavyLoadSleepEnabled: value.heavyLoadSleepEnabled,
+        heavyLoadVramThresholdMb: value.heavyLoadVramThresholdMb,
+        vramRetryDelayMinutes: value.scheduledTaskVramRetryMinutes,
         autostartOnBoot: value.startWithWindows,
         startMinimized: value.startMinimized,
       ),
@@ -124,11 +127,12 @@ class RustBridgeService {
       ragEnabled: current.ragEnabled,
       internetEnabled: config.internetEnabled,
       debugMode: config.debugMode,
+      trustWeight: config.trustWeight,
       embeddingServerPort: current.embeddingServerPort,
       embeddingModelFile: current.embeddingModelFile,
       chunkSizeChars: current.chunkSizeChars,
       chunkOverlapChars: current.chunkOverlapChars,
-      scheduledTaskVramRetryMinutes: current.scheduledTaskVramRetryMinutes,
+      scheduledTaskVramRetryMinutes: config.daemon.vramRetryDelayMinutes,
       thinkingLevel: config.thinkingLevel,
       allowExperimentalOverride: config.allowExperimentalOverride,
       latchPosition: config.latchPosition,
@@ -137,6 +141,7 @@ class RustBridgeService {
       autoSleepEnabled: config.daemon.autoSleepEnabled,
       sleepInactivityMinutes: config.daemon.sleepInactivityMinutes,
       heavyLoadSleepEnabled: config.daemon.heavyLoadSleepEnabled,
+      heavyLoadVramThresholdMb: config.daemon.heavyLoadVramThresholdMb,
       startWithWindows: config.startWithWindows,
       startMinimized: config.daemon.startMinimized,
     );
@@ -149,7 +154,20 @@ class RustBridgeService {
 
   Future<void> saveConfig(PiertanovaConfig config) async {
     _requireRust();
+    final previousConfig = getConfig();
     await rust_bridge.saveBridgeConfig(config: _bridgeFromConfig(config));
+
+    // llama-server reads the model path only when it starts. A model change
+    // therefore has to unload the current server before the next prompt so
+    // the selected model is the one that actually gets loaded.
+    final modelChanged = previousConfig.modelPath != config.modelPath ||
+        previousConfig.modelFile != config.modelFile;
+    if (modelChanged) {
+      final status = await getSystemStatus();
+      if (status.isModelLoaded) {
+        await triggerSleep();
+      }
+    }
   }
 
   Future<HardwareProfile> getHardwareProfile() async {
@@ -176,6 +194,8 @@ class RustBridgeService {
     _requireRust();
     final snapshot = rust_bridge.getBridgeVramSnapshot();
     return VramSnapshotModel(
+      available: snapshot.available,
+      errorMessage: snapshot.errorMessage,
       totalMb: snapshot.totalMb,
       usedMb: snapshot.usedMb,
       freeMb: snapshot.freeMb,
@@ -218,18 +238,18 @@ class RustBridgeService {
   Future<List<ScheduledTaskModel>> listScheduledTasks(
       {bool enabledOnly = false}) async {
     _requireRust();
-    return _decodeList(rust_bridge.listBridgeScheduledTasksJson(
-            enabledOnly: enabledOnly))
-        .map((item) => ScheduledTaskModel.fromJson(
-            Map<String, dynamic>.from(item as Map)))
+    return _decodeList(
+            rust_bridge.listBridgeScheduledTasksJson(enabledOnly: enabledOnly))
+        .map((item) =>
+            ScheduledTaskModel.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
   }
 
   Future<List<ScheduledTaskModel>> getActiveAgentTasks() async {
     _requireRust();
     return _decodeList(rust_bridge.getBridgeActiveAgentTasksJson())
-        .map((item) => ScheduledTaskModel.fromJson(
-            Map<String, dynamic>.from(item as Map)))
+        .map((item) =>
+            ScheduledTaskModel.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
   }
 
@@ -264,8 +284,8 @@ class RustBridgeService {
   Future<List<SessionRecord>> listSessions() async {
     _requireRust();
     return _decodeList(rust_bridge.listBridgeSessionsJson())
-        .map((item) => SessionRecord.fromJson(
-            Map<String, dynamic>.from(item as Map)))
+        .map((item) =>
+            SessionRecord.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
   }
 
@@ -277,10 +297,10 @@ class RustBridgeService {
 
   Future<List<MessageRecord>> getSessionMessages(String sessionId) async {
     _requireRust();
-    return _decodeList(rust_bridge.getBridgeSessionMessagesJson(
-            sessionId: sessionId))
-        .map((item) => MessageRecord.fromJson(
-            Map<String, dynamic>.from(item as Map)))
+    return _decodeList(
+            rust_bridge.getBridgeSessionMessagesJson(sessionId: sessionId))
+        .map((item) =>
+            MessageRecord.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
   }
 
@@ -291,24 +311,20 @@ class RustBridgeService {
 
   Future<SessionRecord> branchSession(String messageId, [String? title]) async {
     _requireRust();
-    return SessionRecord.fromJson(_decodeObject(
-        rust_bridge.branchBridgeSessionJson(messageId: messageId, title: title)));
+    return SessionRecord.fromJson(_decodeObject(rust_bridge
+        .branchBridgeSessionJson(messageId: messageId, title: title)));
   }
 
   Future<List<SessionTreeNode>> getSessionTree(String sessionId) async {
     _requireRust();
-    return _decodeList(rust_bridge.getBridgeSessionTreeJson(
-            sessionId: sessionId))
-        .map((item) => SessionTreeNode.fromJson(
-            Map<String, dynamic>.from(item as Map)))
+    return _decodeList(
+            rust_bridge.getBridgeSessionTreeJson(sessionId: sessionId))
+        .map((item) =>
+            SessionTreeNode.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
   }
 
-  Future<ContextStats> getContextStats({
-    List<Map<String, dynamic>>? messages,
-    int? messageCount,
-    int? estimatedTokens,
-  }) async {
+  Future<ContextStats> getContextStats() async {
     _requireRust();
     return ContextStats.fromJson(
         _decodeObject(rust_bridge.getBridgeContextStatsJson()));
@@ -322,7 +338,8 @@ class RustBridgeService {
   Future<void> cancelStream(int streamId) async {
     _requireRust();
     if (streamId <= 0) {
-      throw ArgumentError.value(streamId, 'streamId', 'must be a Rust stream ID');
+      throw ArgumentError.value(
+          streamId, 'streamId', 'must be a Rust stream ID');
     }
     rust_bridge.cancelBridgeStream(streamId: streamId);
   }
@@ -340,8 +357,8 @@ class RustBridgeService {
   Future<List<SkillManifest>> scanSkills() async {
     _requireRust();
     return _decodeList(rust_bridge.scanBridgeSkillsJson())
-        .map((item) => SkillManifest.fromJson(
-            Map<String, dynamic>.from(item as Map)))
+        .map((item) =>
+            SkillManifest.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
   }
 
@@ -358,18 +375,37 @@ class RustBridgeService {
         .toList();
   }
 
-  Future<void> openModelsDirectory() =>
-      _openPathInExplorer(p.join(Directory.current.path, 'data', 'models'));
+  Future<void> openModelsDirectory() async {
+    final config = getConfig();
+    await _openPathInExplorer(_resolveConfiguredPath(config.modelPath));
+  }
 
-  Future<void> openDataDirectory() =>
-      _openPathInExplorer(p.join(Directory.current.path, 'data'));
+  Future<void> openDataDirectory() async {
+    await _openPathInExplorer(_resolveConfiguredPath('data'));
+  }
+
+  String _resolveConfiguredPath(String configuredPath) {
+    final configured = p.normalize(configuredPath);
+    if (p.isAbsolute(configured)) return configured;
+
+    final executableDir = File(Platform.resolvedExecutable).parent.path;
+    final candidates = [
+      p.join(Directory.current.path, configured),
+      p.join(executableDir, configured),
+    ];
+    for (final candidate in candidates) {
+      if (Directory(candidate).existsSync()) return p.normalize(candidate);
+    }
+    return p.normalize(p.join(executableDir, configured));
+  }
 
   Future<void> openDesktopDirectory() =>
       _openPathInExplorer(_resolveDesktopPath());
 
   String _resolveDesktopPath() {
     final desktop = Directory(p.join(
-        Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'] ??
+        Platform.environment['USERPROFILE'] ??
+            Platform.environment['HOME'] ??
             Directory.current.path,
         'Desktop'));
     return desktop.existsSync()
@@ -393,8 +429,6 @@ class RustBridgeService {
 
   Future<String> exportDebugLogToDesktop({
     String? sessionId,
-    List<Map<String, dynamic>>? messages,
-    String? activeThought,
   }) async {
     _requireRust();
     return rust_bridge.exportBridgeDebugLog(sessionId: sessionId);
@@ -409,8 +443,8 @@ class RustBridgeService {
     _requireRust();
     return _decodeList(rust_bridge.listBridgeTrustedDomainsJson(
             limit: 500, offset: 0, search: search))
-        .map((item) => TrustDomainModel.fromJson(
-            Map<String, dynamic>.from(item as Map)))
+        .map((item) =>
+            TrustDomainModel.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
   }
 
@@ -456,7 +490,6 @@ class RustBridgeService {
   Stream<StreamEvent> sendMessageStream(
     String prompt, {
     String? sessionId,
-    List<Map<String, dynamic>>? history,
     bool? enableThinking,
     int? thinkingLevel,
     bool? enableInternet,
@@ -498,7 +531,8 @@ class RustBridgeService {
     };
     Map<String, dynamic>? arguments;
     if (event.argumentsJson != null) {
-      arguments = Map<String, dynamic>.from(jsonDecode(event.argumentsJson!) as Map);
+      arguments =
+          Map<String, dynamic>.from(jsonDecode(event.argumentsJson!) as Map);
     }
     ContextStats? stats;
     if (event.contextStatsJson != null) {

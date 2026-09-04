@@ -24,7 +24,7 @@ pub struct BridgeChatOptions {
 pub struct BridgeSystemStatus {
     pub is_model_loaded: bool,
     pub active_streams_count: u64,
-    pub vram_allocated_mb: u64,
+    pub vram_allocated_mb: Option<u64>,
     pub context_tokens_used: u64,
     pub is_summarizing: bool,
     pub safe_limit_tokens: u64,
@@ -33,12 +33,14 @@ pub struct BridgeSystemStatus {
 
 #[derive(Debug, Clone)]
 pub struct BridgeVramSnapshot {
-    pub total_mb: u64,
-    pub used_mb: u64,
-    pub free_mb: u64,
-    pub external_used_mb: u64,
-    pub llama_server_used_mb: u64,
-    pub gpu_utilization_pct: u64,
+    pub available: bool,
+    pub error_message: Option<String>,
+    pub total_mb: Option<u64>,
+    pub used_mb: Option<u64>,
+    pub free_mb: Option<u64>,
+    pub external_used_mb: Option<u64>,
+    pub llama_server_used_mb: Option<u64>,
+    pub gpu_utilization_pct: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -129,6 +131,10 @@ fn bridge_event(event: StreamEvent) -> BridgeStreamEvent {
 
 /// Query Rust-owned model, context, and daemon state for the GUI.
 pub async fn get_bridge_system_status() -> BridgeSystemStatus {
+    // A previous Piertanova instance may have exited without reaping its
+    // server. Adopt that configured process before reporting model state so
+    // the GUI reflects a controllable runtime rather than only HTTP health.
+    let _ = crate::system::ensure_server_registered().await;
     let is_sleeping = crate::system::is_daemon_sleeping();
     let status = crate::system::get_system_status();
     let context_tokens_used = crate::chat::get_context_stats()
@@ -138,7 +144,7 @@ pub async fn get_bridge_system_status() -> BridgeSystemStatus {
     BridgeSystemStatus {
         is_model_loaded: status.is_model_loaded,
         active_streams_count: status.active_streams_count as u64,
-        vram_allocated_mb: status.vram_allocated_mb as u64,
+        vram_allocated_mb: status.vram_allocated_mb.map(|value| value as u64),
         context_tokens_used: context_tokens_used as u64,
         is_summarizing: status.is_summarizing,
         safe_limit_tokens: status.safe_limit_tokens as u64,
@@ -149,14 +155,27 @@ pub async fn get_bridge_system_status() -> BridgeSystemStatus {
 /// Query live GPU VRAM telemetry from the Rust daemon monitor.
 #[frb(sync)]
 pub fn get_bridge_vram_snapshot() -> BridgeVramSnapshot {
-    let snapshot = crate::system::get_vram_snapshot();
-    BridgeVramSnapshot {
-        total_mb: snapshot.total_mb,
-        used_mb: snapshot.used_mb,
-        free_mb: snapshot.free_mb,
-        external_used_mb: snapshot.external_used_mb,
-        llama_server_used_mb: snapshot.llama_server_used_mb,
-        gpu_utilization_pct: snapshot.gpu_utilization_pct as u64,
+    match crate::system::get_vram_snapshot() {
+        Ok(snapshot) => BridgeVramSnapshot {
+            available: true,
+            error_message: None,
+            total_mb: Some(snapshot.total_mb),
+            used_mb: Some(snapshot.used_mb),
+            free_mb: Some(snapshot.free_mb),
+            external_used_mb: Some(snapshot.external_used_mb),
+            llama_server_used_mb: Some(snapshot.llama_server_used_mb),
+            gpu_utilization_pct: Some(snapshot.gpu_utilization_pct as u64),
+        },
+        Err(error) => BridgeVramSnapshot {
+            available: false,
+            error_message: Some(error.to_string()),
+            total_mb: None,
+            used_mb: None,
+            free_mb: None,
+            external_used_mb: None,
+            llama_server_used_mb: None,
+            gpu_utilization_pct: None,
+        },
     }
 }
 
@@ -175,8 +194,8 @@ fn effective_config(options: &BridgeChatOptions) -> PiertanovaConfig {
     if let Some(enable_thinking) = options.enable_thinking {
         config.disable_thinking = !enable_thinking;
     }
-    if options.enable_internet.is_some() {
-        config.internet_enabled = options.enable_internet.unwrap_or(false);
+    if let Some(enable_internet) = options.enable_internet {
+        config.internet_enabled = enable_internet;
     }
     config
 }
@@ -265,6 +284,7 @@ pub struct BridgeConfig {
     pub rag_enabled: bool,
     pub internet_enabled: bool,
     pub debug_mode: bool,
+    pub trust_weight: f64,
     pub embedding_server_port: u16,
     pub embedding_model_file: String,
     pub chunk_size_chars: u64,
@@ -278,6 +298,7 @@ pub struct BridgeConfig {
     pub auto_sleep_enabled: bool,
     pub sleep_inactivity_minutes: u64,
     pub heavy_load_sleep_enabled: bool,
+    pub heavy_load_vram_threshold_mb: u64,
     pub start_with_windows: bool,
     pub start_minimized: bool,
 }
@@ -303,6 +324,7 @@ impl From<PiertanovaConfig> for BridgeConfig {
             rag_enabled: config.rag_enabled,
             internet_enabled: config.internet_enabled,
             debug_mode: config.debug_mode,
+            trust_weight: config.trust_weight,
             embedding_server_port: config.embedding_server_port,
             embedding_model_file: config.embedding_model_file,
             chunk_size_chars: config.chunk_size_chars as u64,
@@ -316,6 +338,7 @@ impl From<PiertanovaConfig> for BridgeConfig {
             auto_sleep_enabled: config.auto_sleep_enabled,
             sleep_inactivity_minutes: config.sleep_inactivity_minutes,
             heavy_load_sleep_enabled: config.heavy_load_sleep_enabled,
+            heavy_load_vram_threshold_mb: config.heavy_load_vram_threshold_mb,
             start_with_windows: config.start_with_windows,
             start_minimized: config.start_minimized,
         }
@@ -343,6 +366,7 @@ impl BridgeConfig {
         config.rag_enabled = self.rag_enabled;
         config.internet_enabled = self.internet_enabled;
         config.debug_mode = self.debug_mode;
+        config.trust_weight = self.trust_weight.clamp(0.0, 1.0);
         config.embedding_server_port = self.embedding_server_port;
         config.embedding_model_file = self.embedding_model_file;
         config.chunk_size_chars = self.chunk_size_chars as usize;
@@ -356,6 +380,7 @@ impl BridgeConfig {
         config.auto_sleep_enabled = self.auto_sleep_enabled;
         config.sleep_inactivity_minutes = self.sleep_inactivity_minutes;
         config.heavy_load_sleep_enabled = self.heavy_load_sleep_enabled;
+        config.heavy_load_vram_threshold_mb = self.heavy_load_vram_threshold_mb;
         config.start_with_windows = self.start_with_windows;
         config.start_minimized = self.start_minimized;
         config
@@ -588,7 +613,20 @@ pub fn get_bridge_storage_stats_json() -> Result<String> {
 /// Export the Rust-owned persisted debug transcript to the Desktop.
 #[frb(sync)]
 pub fn export_bridge_debug_log(session_id: Option<String>) -> Result<String> {
-    crate::export::export_debug_log_to_desktop(session_id.as_deref(), None, None)
+    let active = chat::active_debug_snapshot();
+    let (messages, active_thought) = match active {
+        Some((messages, thought)) => (Some(messages), Some(thought)),
+        None => (None, None),
+    };
+    let result = crate::export::export_debug_log_to_desktop(
+        session_id.as_deref(),
+        messages.as_deref(),
+        active_thought.as_deref(),
+    );
+    if result.is_ok() {
+        chat::clear_active_debug_snapshot();
+    }
+    result
 }
 
 /// Export all Rust-owned persisted application data as JSON.
@@ -708,7 +746,7 @@ pub fn scan_bridge_models_json() -> Result<String> {
             let path = entry?.path();
             if path.is_file() {
                 if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.ends_with(".gguf") {
+                    if name.to_ascii_lowercase().ends_with(".gguf") {
                         models.push(name.to_string());
                     }
                 }

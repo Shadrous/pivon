@@ -70,7 +70,9 @@ If vendored dependencies or models are missing:
   *Verification:* Live generated-Dart-to-Rust probe answered “What was the height of Atatürk?” with `1.74 m (5 ft 8.5 in)` after a Rust-owned `web_search` tool turn; 109 Rust tests passing across 6 crates; 57 Flutter tests passing; `dart analyze` and clippy clean.
 
 - **⏳ Post-M14: Rust Ownership Hardening** — The generated bridge now exposes Rust-owned JSON DTO endpoints for complete configuration, sessions/messages, context telemetry, tool schemas, hardware/model discovery, scheduling, skills, trust, storage, exports, RAG, and destructive data operations. Flutter’s legacy SSE/tool/search/RAG/trust/scheduler/session/hardware fallbacks have been retired; the remaining work is to continue expanding native integration coverage and complete live daemon/status validation.
-  *Current verification:* 20 API, 33 core, 8 daemon, 9 MCP, 24 memory, and 17 tools Rust tests passing; 37 Flutter tests passing; `dart analyze` and clippy clean.
+  *Current verification:* 20 API, 35 core, 7 daemon, 9 MCP, 24 memory, and 17 tools Rust tests passing; 37 Flutter tests passing; `dart analyze` and clippy clean. Live/unavailable GPU telemetry states, configured trust weighting, Rust-owned debug snapshots, API test isolation, and model-server lifecycle ownership are now covered in the remediation branch.
+
+- **✅ Stale/Static Remediation Slice** — Removed fabricated VRAM/status defaults and active DuckDuckGo HTML scraping, confined resource/MCP/process mocks to test builds, retired the static online skill catalog, made Flutter context and settings telemetry unavailable-aware, aligned Rust/Dart defaults, wired daemon/trust controls through persisted Rust configuration, removed ignored Flutter history/context parameters, connected FRB debug export to Rust-owned live diagnostics, and hardened Windows quit/model lifecycle handling so taskbar shutdown unloads the live server and model changes take effect on the next load. The tracked runtime dump under `rust/crates/api/data/logs/` remains untouched because it contains captured prompts, paths, and tool schemas and requires an explicit data-cleanup decision.
 
 ### Technical Code Contracts
 
@@ -247,6 +249,8 @@ pub struct StorageStats {
 }
 
 pub fn export_debug_log_to_desktop(session_id: Option<&str>, in_memory_messages: Option<&[Value]>, active_thought: Option<&str>) -> anyhow::Result<String>;
+// The generated bridge supplies Rust-owned active diagnostics when available;
+// Flutter passes only the persisted session identifier.
 pub fn export_full_backup_to_file(dest_path: Option<&Path>) -> anyhow::Result<PathBuf>;
 pub fn get_storage_stats() -> anyhow::Result<StorageStats>;
 pub fn wipe_vector_cache() -> anyhow::Result<usize>;

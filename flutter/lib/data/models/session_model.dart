@@ -142,12 +142,10 @@ class ContextStats {
   factory ContextStats.fromJson(Map<String, dynamic> json) {
     return ContextStats(
       sessionId: json['session_id'] as String? ?? '',
-      sessionTitle: json['session_title'] as String? ?? 'Untitled Session',
+      sessionTitle: json['session_title'] as String? ?? '',
       isSummarizing: json['is_summarizing'] as bool? ?? false,
-      totalContext: (json['total_context'] as int? ?? 0) > 0
-          ? (json['total_context'] as int)
-          : 16384,
-      generationReserve: json['generation_reserve'] as int? ?? 4096,
+      totalContext: json['total_context'] as int? ?? 0,
+      generationReserve: json['generation_reserve'] as int? ?? 0,
       totalBranchMessages: json['total_branch_messages'] as int? ?? 0,
       systemTokens: json['system_tokens'] as int? ?? 0,
       convoTokens: json['convo_tokens'] as int? ?? 0,

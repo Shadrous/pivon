@@ -60,17 +60,17 @@ class _PiertanovaOverlayContainerState
 
   PiertanovaConfig _config = const PiertanovaConfig();
   HardwareProfile _hardwareProfile = const HardwareProfile(
-    gpuName: 'Local System Accelerator',
-    vramTotalMb: 6144,
-    modelWeightMb: 2680,
-    safeContextSteps: [4096, 8192, 16384, 32768],
-    safeLimit: 32768,
-    defaultContext: 16384,
+    gpuName: 'GPU telemetry unavailable',
+    vramTotalMb: 0,
+    modelWeightMb: 0,
+    safeContextSteps: [],
+    safeLimit: 0,
+    defaultContext: 0,
   );
   bool _isSleeping = false;
 
   List<SessionRecord> _sessions = [];
-  String _activeSessionId = 'sess_default_main';
+  String _activeSessionId = '';
   final List<Map<String, dynamic>> _messages = [];
 
   String _activePrompt = '';
@@ -80,13 +80,13 @@ class _PiertanovaOverlayContainerState
   bool _isThinking = false;
   final List<Map<String, dynamic>> _toolEvents = [];
   ContextStats _contextStats = const ContextStats(
-    sessionId: 'sess_default_main',
-    sessionTitle: 'Main Conversation',
+    sessionId: '',
+    sessionTitle: 'Loading session…',
     isSummarizing: false,
-    totalContext: 16384,
-    generationReserve: 4096,
+    totalContext: 0,
+    generationReserve: 0,
     totalBranchMessages: 0,
-    assembledTokens: 350,
+    assembledTokens: 0,
     injectedMemoryChunks: 0,
     summaryCount: 0,
   );
@@ -108,7 +108,32 @@ class _PiertanovaOverlayContainerState
     _windowService.hide();
   }
 
+  Future<void> _shutdownAndClose() async {
+    try {
+      final statusBeforeQuit = await _settingsRepo.getSystemStatus();
+      if (statusBeforeQuit.isModelLoaded) {
+        await _settingsRepo.triggerSleep();
+        final statusAfterQuit = await _settingsRepo.getSystemStatus();
+        if (statusAfterQuit.isModelLoaded && !statusAfterQuit.isSleeping) {
+          throw StateError(
+              'the model is still loaded after the unload request');
+        }
+      }
+      await _windowService.forceClose();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not unload the model before quitting: $error'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _handleQuitRequest() async {
+    if (_isQuitting) return;
     _isQuitting = true;
     try {
       final activeAgentTasks = await _settingsRepo.getActiveAgentTasks();
@@ -148,11 +173,11 @@ class _PiertanovaOverlayContainerState
                 immediate: true,
               );
             },
-            onQuitConfirmed: () => _windowService.forceClose(),
+            onQuitConfirmedAsync: _shutdownAndClose,
           ),
         );
       } else {
-        await _windowService.forceClose();
+        await _shutdownAndClose();
       }
     } finally {
       _isQuitting = false;
@@ -177,6 +202,10 @@ class _PiertanovaOverlayContainerState
     if (_sessions.isNotEmpty) {
       _activeSessionId = _sessions.first.id;
       await _loadSessionMessages(_activeSessionId);
+    } else {
+      final session = await _chatRepo.createSession('New conversation');
+      _sessions = [session];
+      _activeSessionId = session.id;
     }
     _contextStats = await _chatRepo.getContextStats();
     _skills = await _skillsRepo.scanSkills();
@@ -205,31 +234,34 @@ class _PiertanovaOverlayContainerState
   }
 
   Future<void> _toggleSleep() async {
-    if (_isSleeping) {
-      final ms = await _settingsRepo.triggerWake();
-      if (mounted) {
-        setState(() => _isSleeping = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Model resumed in $ms ms (Active in VRAM)'),
-            duration: const Duration(seconds: 2),
-            backgroundColor: AppColors.surfaceElevated,
-          ),
-        );
-      }
-    } else {
-      final ms = await _settingsRepo.triggerSleep();
-      if (mounted) {
-        setState(() => _isSleeping = true);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-                'Sub-10ms Sleep mode activated ($ms ms). 100% GPU VRAM freed.'),
-            duration: const Duration(seconds: 2),
-            backgroundColor: AppColors.surfaceElevated,
-          ),
-        );
-      }
+    try {
+      final wasSleeping = _isSleeping;
+      final ms = wasSleeping
+          ? await _settingsRepo.triggerWake()
+          : await _settingsRepo.triggerSleep();
+      final status = await _settingsRepo.getSystemStatus();
+      if (!mounted) return;
+
+      setState(() => _isSleeping = status.isSleeping);
+      final message = status.isSleeping
+          ? 'Model unloaded in $ms ms (100% GPU VRAM freed)'
+          : 'Model resumed in $ms ms (Ready for inference)';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 2),
+          backgroundColor: AppColors.surfaceElevated,
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Model transition failed: $error'),
+          duration: const Duration(seconds: 3),
+          backgroundColor: AppColors.danger,
+        ),
+      );
     }
   }
 
@@ -299,23 +331,21 @@ class _PiertanovaOverlayContainerState
                 final responseContent = _streamingResponse.trim().isNotEmpty
                     ? _streamingResponse.trim()
                     : (event.fullContent != null &&
-                            event.fullContent!.trim().isNotEmpty &&
-                            event.fullContent !=
-                                'Generation concluded successfully.'
+                            event.fullContent!.trim().isNotEmpty
                         ? event.fullContent!.trim()
-                        : (_thoughtStream.trim().isNotEmpty
-                            ? _thoughtStream.trim()
-                            : 'Done.'));
+                        : '');
                 final thoughtContent = _thoughtStream.trim();
-                _messages.add({
-                  'role': 'assistant',
-                  'content': responseContent,
-                  if (thoughtContent.isNotEmpty &&
-                      thoughtContent != responseContent)
-                    'thought': thoughtContent,
-                  if (_toolEvents.isNotEmpty)
-                    'tools': List<Map<String, dynamic>>.from(_toolEvents),
-                });
+                if (responseContent.isNotEmpty) {
+                  _messages.add({
+                    'role': 'assistant',
+                    'content': responseContent,
+                    if (thoughtContent.isNotEmpty &&
+                        thoughtContent != responseContent)
+                      'thought': thoughtContent,
+                    if (_toolEvents.isNotEmpty)
+                      'tools': List<Map<String, dynamic>>.from(_toolEvents),
+                  });
+                }
                 _activePrompt = '';
                 _streamingResponse = '';
                 _thoughtStream = '';
@@ -600,9 +630,9 @@ class _PiertanovaOverlayContainerState
               config: _config,
               hardwareProfile: _hardwareProfile,
               isOverlay: true,
-              onSave: (c) {
+              onSave: (c) async {
                 setState(() => _config = c);
-                _settingsRepo.saveConfig(c);
+                await _settingsRepo.saveConfig(c);
               },
               onClose: _closeSettings,
             ),

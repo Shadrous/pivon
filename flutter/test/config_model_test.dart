@@ -8,7 +8,7 @@ void main() {
       expect(config.contextLength, 16384);
       expect(config.maxTokens, 4096);
       expect(config.temperature, 0.7);
-      expect(config.disableThinking, isFalse);
+      expect(config.disableThinking, isTrue);
       expect(config.internetEnabled, isTrue);
       expect(config.hotkeySummon, 'Ctrl + Shift + Space');
       expect(config.hotkeyDock, 'Ctrl + D');

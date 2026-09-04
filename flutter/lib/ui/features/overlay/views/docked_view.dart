@@ -147,8 +147,6 @@ class _DockedViewState extends State<DockedView> {
     try {
       final path = await RustBridgeService().exportDebugLogToDesktop(
         sessionId: widget.activeSessionId,
-        messages: widget.messages,
-        activeThought: widget.thoughtStream,
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

@@ -31,6 +31,7 @@ default = ["inference"]
 inference = []
 cuda = ["inference"]
 metal = ["inference"]
+test-helpers = []
 
 [[bin]]
 name = "piertanova-cli"

@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProviderType {
     DuckDuckGoApi,
-    DuckDuckGoHtml,
     Wikipedia,
     Searxng,
     CustomHttp,

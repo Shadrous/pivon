@@ -87,21 +87,29 @@ impl SleepWakeController {
     /// unloading model weights and freeing 100% of GPU VRAM.
     /// Returns the shutdown duration in milliseconds.
     pub async fn sleep(&self) -> Result<u64> {
-        // 1. If already sleeping, return 0 ms immediately
+        // A stale logical flag must not hide a live controllable process. This
+        // matters after an older app instance reported sleep without owning
+        // the server handle.
         if self.is_sleeping() {
-            return Ok(0);
+            let proc_arc = ProcessRegistry::global().get_server_process();
+            let has_live_process = proc_arc
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(LlamaServerProcess::is_alive);
+            if !has_live_process {
+                return Ok(0);
+            }
         }
 
         // 2. Prevent sleep while active prompt generation or streaming is in progress
         if ProcessRegistry::global().is_generating() {
-            info!("Skipping sleep request: active token generation in progress.");
-            return Ok(0);
+            bail!("cannot enter sleep while inference is in progress");
         }
 
         // 3. Mutual exclusion guard during transition
         if self.is_transitioning.swap(true, Ordering::SeqCst) {
-            info!("Sleep/Wake transition already in progress. Skipping duplicate sleep call.");
-            return Ok(0);
+            bail!("cannot enter sleep while another lifecycle transition is in progress");
         }
 
         self.journal.record_event(
@@ -119,10 +127,36 @@ impl SleepWakeController {
         };
 
         // 5. Perform hard kill outside the lock
-        let mut kill_duration_ms = 0u64;
-        if let Some(mut proc) = server_process.take() {
-            kill_duration_ms = proc.kill().await.unwrap_or(0);
-        }
+        let Some(mut proc) = server_process.take() else {
+            self.is_transitioning.store(false, Ordering::SeqCst);
+            self.journal.record_event(
+                JournalEventType::Error {
+                    message: "Sleep requested without a controllable llama-server process"
+                        .to_string(),
+                },
+                "Model unload was not performed",
+            );
+            bail!("cannot enter sleep without a controllable llama-server process");
+        };
+
+        let kill_duration_ms = match proc.kill().await {
+            Ok(duration_ms) => duration_ms,
+            Err(error) => {
+                let proc_arc = ProcessRegistry::global().get_server_process();
+                let mut guard = proc_arc.lock().await;
+                if proc.is_alive() {
+                    *guard = Some(proc);
+                }
+                self.is_transitioning.store(false, Ordering::SeqCst);
+                self.journal.record_event(
+                    JournalEventType::Error {
+                        message: error.to_string(),
+                    },
+                    "Model unload failed; the server remained registered",
+                );
+                return Err(error).context("failed to unload llama-server");
+            }
+        };
 
         let elapsed_ms = start.elapsed().as_millis() as u64;
         let total_ms = elapsed_ms.max(kill_duration_ms);
@@ -167,6 +201,15 @@ impl SleepWakeController {
         };
 
         if already_ready {
+            if !ProcessRegistry::global()
+                .ensure_server_registered(config)
+                .await?
+            {
+                bail!(
+                    "llama-server is healthy on {} but its configured process could not be identified",
+                    health_url
+                );
+            }
             self.is_sleeping.store(false, Ordering::SeqCst);
             ProcessRegistry::global().record_activity();
             return Ok(0);

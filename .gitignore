@@ -1,5 +1,7 @@
 # User data & databases — never committed
 /data/
+**/data/logs/
+**/data/exports/
 *.tvec
 *.db
 *.db-journal

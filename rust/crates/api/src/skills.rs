@@ -111,7 +111,6 @@ impl SkillCatalog {
                 let (metadata, _) = piertanova_tools::skills::parse_skill_content(&content);
                 let tools = Vec::new();
                 let permissions = Vec::new();
-                let (risk_level, verified) = SkillManifest::assess_risk(&tools, &permissions);
                 manifests.push(SkillManifest {
                     name: skill.name,
                     version: metadata.version.unwrap_or_default(),
@@ -120,8 +119,9 @@ impl SkillCatalog {
                     tools,
                     permissions,
                     scripts: Vec::new(),
-                    risk_level,
-                    verified,
+                    // SKILL.md does not provide an independently verified manifest.
+                    risk_level: default_risk_level(),
+                    verified: false,
                     is_installed: true,
                     install_path: skill.path.parent().map(PathBuf::from),
                 });

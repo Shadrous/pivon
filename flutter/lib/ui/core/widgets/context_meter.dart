@@ -16,16 +16,20 @@ class ContextMeter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final total = stats.totalContext > 0 ? stats.totalContext : 16384;
-    final systemTokens = stats.systemTokens > 0 ? stats.systemTokens : 350;
+    final total = stats.totalContext;
+    final systemTokens = stats.systemTokens;
     final summaryTokens = stats.summaryTokens;
     final injectedTokens = stats.injectedTokens;
     final convoTokens = stats.convoTokens;
     final used = stats.assembledTokens > 0
         ? stats.assembledTokens
         : (systemTokens + summaryTokens + injectedTokens + convoTokens);
-    final usedRatio = (used / total).clamp(0.0, 1.0);
-    final freeTokens = (total - used).clamp(0, total);
+    final usedRatio = total > 0 ? (used / total).clamp(0.0, 1.0) : 0.0;
+    final freeTokens = total > 0 ? (total - used).clamp(0, total) : 0;
+    final totalLabel = total > 0 ? '${total ~/ 1024}K' : 'unavailable';
+    // Flutter flex values must be positive; the displayed values remain the
+    // exact Rust telemetry, while an empty segment uses one layout unit.
+    final systemFlex = systemTokens > 0 ? systemTokens : 1;
 
     return Container(
       padding: EdgeInsets.all(isCompact ? 8 : 12),
@@ -80,7 +84,7 @@ class ContextMeter extends StatelessWidget {
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerRight,
                   child: Text(
-                    '$used / ${total ~/ 1024}K tokens (${(usedRatio * 100).toStringAsFixed(1)}%)',
+                    '$used / $totalLabel tokens (${(usedRatio * 100).toStringAsFixed(1)}%)',
                     style: AppTypography.monoSmall.copyWith(
                       color: usedRatio > 0.85
                           ? AppColors.danger
@@ -104,7 +108,7 @@ class ContextMeter extends StatelessWidget {
                 children: [
                   // System Prompt Segment
                   Flexible(
-                    flex: systemTokens,
+                    flex: systemFlex,
                     child:
                         Container(color: const Color(0xFF64B5F6)), // Light Blue
                   ),

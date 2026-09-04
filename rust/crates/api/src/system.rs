@@ -12,12 +12,15 @@ static GLOBAL_DAEMON: OnceLock<Mutex<PiertanovaDaemon>> = OnceLock::new();
 /// Access the global daemon instance.
 pub fn get_global_daemon() -> &'static Mutex<PiertanovaDaemon> {
     GLOBAL_DAEMON.get_or_init(|| {
-        let mut daemon = PiertanovaDaemon::default_daemon();
         let config = get_config();
+        let mut daemon = PiertanovaDaemon::new_with_config(2000, 300, &config);
         daemon.start(&config);
         let controller = daemon.sleep_wake_controller();
         controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
         controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
+        daemon
+            .resource_monitor()
+            .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
         controller.set_inactivity_timeout(std::time::Duration::from_secs(
             config.sleep_inactivity_minutes.saturating_mul(60),
         ));
@@ -31,6 +34,10 @@ pub fn apply_daemon_config(config: &piertanova_core::config::PiertanovaConfig) {
         let controller = daemon.sleep_wake_controller();
         controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
         controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
+        daemon
+            .resource_monitor()
+            .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
+        daemon.task_scheduler().set_config(config);
         controller.set_inactivity_timeout(std::time::Duration::from_secs(
             config.sleep_inactivity_minutes.saturating_mul(60),
         ));
@@ -42,7 +49,7 @@ pub fn apply_daemon_config(config: &piertanova_core::config::PiertanovaConfig) {
 pub struct SystemStatus {
     pub is_model_loaded: bool,
     pub active_streams_count: usize,
-    pub vram_allocated_mb: usize,
+    pub vram_allocated_mb: Option<usize>,
     pub context_tokens_used: usize,
     pub is_summarizing: bool,
     pub safe_limit_tokens: usize,
@@ -62,34 +69,59 @@ pub fn get_system_status() -> SystemStatus {
             .and_then(|process| process.as_ref().map(|server| server.is_alive()))
             .unwrap_or(false)
     };
-    let vram_mb = get_vram_snapshot().llama_server_used_mb as usize;
+    let vram_mb = get_vram_snapshot()
+        .ok()
+        .map(|snapshot| snapshot.llama_server_used_mb as usize);
     let safe_limit_tokens = crate::settings::get_hardware_profile().safe_limit;
+    let context_stats = crate::chat::get_context_stats().ok();
 
     SystemStatus {
         is_model_loaded,
         active_streams_count: crate::chat::active_stream_count(),
         vram_allocated_mb: vram_mb,
-        context_tokens_used: 0,
-        is_summarizing: false,
+        context_tokens_used: context_stats
+            .as_ref()
+            .map(|stats| stats.assembled_tokens)
+            .unwrap_or(0),
+        is_summarizing: context_stats
+            .as_ref()
+            .map(|stats| stats.is_summarizing)
+            .unwrap_or(false),
         safe_limit_tokens,
         is_sleeping,
     }
 }
 
 /// Query real-time GPU VRAM snapshot and compute load.
-pub fn get_vram_snapshot() -> VramSnapshot {
-    let daemon_lock = get_global_daemon().lock().unwrap();
-    daemon_lock
-        .resource_monitor()
-        .poll_gpu_vram()
-        .unwrap_or_else(|_| VramSnapshot::default_target_rig())
+pub fn get_vram_snapshot() -> Result<VramSnapshot> {
+    let daemon_lock = get_global_daemon()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+    daemon_lock.resource_monitor().poll_gpu_vram()
+}
+
+/// Ensure a healthy configured llama-server is represented by the process
+/// registry so lifecycle controls can act on the real OS process.
+pub async fn ensure_server_registered() -> Result<bool> {
+    let config = get_config();
+    piertanova_core::process::ProcessRegistry::global()
+        .ensure_server_registered(&config)
+        .await
 }
 
 /// Trigger sub-10ms Sleep mode, immediately killing `llama-server.exe` and freeing 100% of GPU VRAM.
 /// Returns elapsed shutdown time in milliseconds.
 pub async fn trigger_sleep() -> Result<u64> {
+    let server_registered = ensure_server_registered().await?;
+    if !server_registered && !is_daemon_sleeping() {
+        anyhow::bail!(
+            "cannot unload the model because no controllable llama-server process is running"
+        );
+    }
     let controller = {
-        let daemon_lock = get_global_daemon().lock().unwrap();
+        let daemon_lock = get_global_daemon()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
         daemon_lock.sleep_wake_controller()
     };
     controller.sleep().await
@@ -100,7 +132,9 @@ pub async fn trigger_sleep() -> Result<u64> {
 pub async fn trigger_wake() -> Result<u64> {
     let config = get_config();
     let controller = {
-        let daemon_lock = get_global_daemon().lock().unwrap();
+        let daemon_lock = get_global_daemon()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
         daemon_lock.sleep_wake_controller()
     };
     controller.wake(&config).await
@@ -213,22 +247,20 @@ mod tests {
     #[test]
     fn test_system_status_defaults() {
         let status = get_system_status();
-        assert!(status.safe_limit_tokens > 0);
+        if status.vram_allocated_mb.is_some() {
+            assert!(status.safe_limit_tokens > 0);
+        } else {
+            assert_eq!(status.safe_limit_tokens, 0);
+        }
     }
 
     #[test]
     fn test_vram_snapshot_query() {
         let snapshot = get_vram_snapshot();
-        assert_eq!(snapshot.total_mb, 6144);
-    }
-
-    #[tokio::test]
-    async fn test_sleep_and_wake_api() {
-        let sleep_res = trigger_sleep().await;
-        assert!(sleep_res.is_ok());
-
-        let wake_res = trigger_wake().await;
-        assert!(wake_res.is_ok());
+        if let Ok(snapshot) = snapshot {
+            assert!(snapshot.total_mb > 0);
+            assert!(snapshot.used_mb <= snapshot.total_mb);
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@
 
   <Identity
     Name="Piertanova.DesktopAssistant"
-    Publisher="CN=PiertanovaDev, O=Piertanova, C=US"
+    Publisher="CN=Piertanova, O=Piertanova, C=US"
     Version="0.5.0.0"
     ProcessorArchitecture="x64" />
 

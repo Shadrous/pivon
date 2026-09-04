@@ -22,7 +22,8 @@ void main() {
   });
 
   test('generated bridge exposes Rust-owned read models', () {
-    final configJson = jsonDecode(getBridgeConfigJson()) as Map<String, dynamic>;
+    final configJson =
+        jsonDecode(getBridgeConfigJson()) as Map<String, dynamic>;
     expect(configJson['model_file'], isNotEmpty);
     expect(configJson.containsKey('thinking_level'), isTrue);
     expect(configJson.containsKey('start_with_windows'), isTrue);
@@ -32,13 +33,19 @@ void main() {
 
     final hardware =
         jsonDecode(getBridgeHardwareProfileJson()) as Map<String, dynamic>;
-    expect(hardware['vram_total_mb'], greaterThan(0));
-    expect(hardware['safe_limit'], greaterThan(0));
+    expect(hardware['telemetry_available'], isA<bool>());
+    if (hardware['telemetry_available'] == true) {
+      expect(hardware['vram_total_mb'], greaterThan(0));
+    } else {
+      expect(hardware['vram_total_mb'], 0);
+      expect(hardware['safe_limit'], 0);
+    }
 
     final tools = jsonDecode(getBridgeToolDefinitionsJson()) as List<dynamic>;
     expect(tools.length, 16);
     expect(
-      tools.map((tool) => (tool as Map<String, dynamic>)['function'])
+      tools
+          .map((tool) => (tool as Map<String, dynamic>)['function'])
           .whereType<Map<String, dynamic>>()
           .map((function) => function['name']),
       contains('web_search'),

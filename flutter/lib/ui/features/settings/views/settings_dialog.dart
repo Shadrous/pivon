@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:piertanova/data/models/config_model.dart';
 import 'package:piertanova/data/models/hardware_model.dart';
@@ -14,7 +16,7 @@ import 'package:piertanova/ui/features/settings/widgets/trust_graph_settings.dar
 class SettingsDialog extends StatefulWidget {
   final PiertanovaConfig config;
   final HardwareProfile hardwareProfile;
-  final ValueChanged<PiertanovaConfig> onSave;
+  final Future<void> Function(PiertanovaConfig) onSave;
   final VoidCallback? onClose;
   final bool isOverlay;
 
@@ -36,11 +38,13 @@ class _SettingsDialogState extends State<SettingsDialog>
   late TabController _tabController;
   late PiertanovaConfig _draftConfig;
   List<String> _availableModels = [];
+  String? _modelScanError;
   VramSnapshotModel _vramSnapshot = const VramSnapshotModel();
   List<ScheduledTaskModel> _scheduledTasks = [];
   bool _isSleeping = false;
   bool _isModelLoaded = false;
   String? _lastTransitionStatus;
+  Timer? _vramRefreshTimer;
 
   @override
   void initState() {
@@ -49,20 +53,34 @@ class _SettingsDialogState extends State<SettingsDialog>
     _draftConfig = widget.config;
     _loadModels();
     _refreshVramSnapshot();
+    _vramRefreshTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => _refreshVramSnapshot(),
+    );
     _loadScheduledTasks();
   }
 
   Future<void> _loadModels() async {
-    final models = await RustBridgeService().scanAvailableModels();
-    if (mounted) {
-      setState(() {
-        _availableModels = models;
-        if (!_availableModels.contains(_draftConfig.modelFile) &&
-            _availableModels.isNotEmpty) {
-          _draftConfig =
-              _draftConfig.copyWith(modelFile: _availableModels.first);
-        }
-      });
+    try {
+      final models = await RustBridgeService().scanAvailableModels();
+      if (mounted) {
+        setState(() {
+          _availableModels = models;
+          _modelScanError = null;
+          if (!_availableModels.contains(_draftConfig.modelFile) &&
+              _availableModels.isNotEmpty) {
+            _draftConfig =
+                _draftConfig.copyWith(modelFile: _availableModels.first);
+          }
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _availableModels = [];
+          _modelScanError = 'Could not scan the model folder: $error';
+        });
+      }
     }
   }
 
@@ -93,28 +111,48 @@ class _SettingsDialogState extends State<SettingsDialog>
   }
 
   Future<void> _sleepNow() async {
-    final ms = await RustBridgeService().triggerSleep();
-    await _refreshVramSnapshot();
-    if (mounted) {
-      setState(() {
-        _lastTransitionStatus =
-            'Model unloaded in $ms ms (100% GPU VRAM freed)';
-      });
+    try {
+      final ms = await RustBridgeService().triggerSleep();
+      await _refreshVramSnapshot();
+      if (mounted) {
+        setState(() {
+          _lastTransitionStatus = _isSleeping
+              ? 'Model unloaded in $ms ms (100% GPU VRAM freed)'
+              : 'Unload completed, but the engine is still active';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _lastTransitionStatus = 'Unload failed: $error';
+        });
+      }
     }
   }
 
   Future<void> _wakeNow() async {
-    final ms = await RustBridgeService().triggerWake();
-    await _refreshVramSnapshot();
-    if (mounted) {
-      setState(() {
-        _lastTransitionStatus = 'Model resumed in $ms ms (Ready for inference)';
-      });
+    try {
+      final ms = await RustBridgeService().triggerWake();
+      await _refreshVramSnapshot();
+      if (mounted) {
+        setState(() {
+          _lastTransitionStatus = _isModelLoaded
+              ? 'Model resumed in $ms ms (Ready for inference)'
+              : 'Load completed, but the engine is not active';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _lastTransitionStatus = 'Load failed: $error';
+        });
+      }
     }
   }
 
   @override
   void dispose() {
+    _vramRefreshTimer?.cancel();
     _tabController.dispose();
     super.dispose();
   }
@@ -188,7 +226,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                           Text(
                             _isSleeping
                                 ? 'SLEEP (0 MB VRAM)'
-                                : 'ACTIVE (<3.5 GB VRAM)',
+                                : 'ACTIVE (live VRAM telemetry)',
                             style: AppTypography.monoSmall.copyWith(
                               fontSize: 10,
                               color: _isSleeping
@@ -265,14 +303,25 @@ class _SettingsDialogState extends State<SettingsDialog>
               ),
               const SizedBox(width: 12),
               ElevatedButton(
-                onPressed: () {
-                  widget.onSave(_draftConfig);
-                  RustBridgeService().setAutostart(
-                    enabled: _draftConfig.daemon.autostartOnBoot ||
-                        _draftConfig.startWithWindows,
-                    startMinimized: _draftConfig.daemon.startMinimized,
-                  );
-                  _dismiss();
+                onPressed: () async {
+                  try {
+                    await widget.onSave(_draftConfig);
+                    await RustBridgeService().setAutostart(
+                      enabled: _draftConfig.daemon.autostartOnBoot ||
+                          _draftConfig.startWithWindows,
+                      startMinimized: _draftConfig.daemon.startMinimized,
+                    );
+                    if (mounted) _dismiss();
+                  } catch (error) {
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('Could not apply settings: $error'),
+                          backgroundColor: AppColors.danger,
+                        ),
+                      );
+                    }
+                  }
                 },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
@@ -508,6 +557,14 @@ class _SettingsDialogState extends State<SettingsDialog>
                 ],
               ),
               const SizedBox(height: 8),
+              if (_modelScanError != null)
+                Text(
+                  _modelScanError!,
+                  style: AppTypography.caption.copyWith(
+                    fontSize: 10,
+                    color: AppColors.danger,
+                  ),
+                ),
               Text(
                 'Drop .gguf models directly into data/models/. Multimodal vision projectors (mmproj) can be dropped into data/models/ or data/models/mmproj/.',
                 style: AppTypography.caption
@@ -549,14 +606,22 @@ class _SettingsDialogState extends State<SettingsDialog>
 
   // 3. Daemon & Sleep Tab
   Widget _buildDaemonTab() {
+    final telemetryAvailable = _vramSnapshot.available;
     final total = _vramSnapshot.totalMb;
-    final modelUsed = _isSleeping ? 0 : _vramSnapshot.llamaServerUsedMb;
+    final modelUsed = _vramSnapshot.llamaServerUsedMb;
     final externalUsed = _vramSnapshot.externalUsedMb;
-    final free = (total - (modelUsed + externalUsed)).clamp(0, total);
+    final free = _vramSnapshot.freeMb;
+    final hasAllocationMetrics = telemetryAvailable &&
+        total != null &&
+        modelUsed != null &&
+        externalUsed != null;
 
-    final modelFraction = total > 0 ? (modelUsed / total).clamp(0.0, 1.0) : 0.0;
-    final externalFraction =
-        total > 0 ? (externalUsed / total).clamp(0.0, 1.0) : 0.0;
+    final modelFraction = hasAllocationMetrics && total > 0
+        ? (modelUsed / total).clamp(0.0, 1.0)
+        : 0.0;
+    final externalFraction = hasAllocationMetrics && total > 0
+        ? (externalUsed / total).clamp(0.0, 1.0)
+        : 0.0;
 
     return ListView(
       children: [
@@ -592,6 +657,17 @@ class _SettingsDialogState extends State<SettingsDialog>
                 ],
               ),
               const SizedBox(height: 12),
+
+              if (!telemetryAvailable)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    _vramSnapshot.errorMessage ??
+                        'GPU VRAM telemetry is unavailable.',
+                    style: AppTypography.caption
+                        .copyWith(color: AppColors.warning),
+                  ),
+                ),
 
               // Visual Segmented Bar
               ClipRRect(
@@ -635,23 +711,31 @@ class _SettingsDialogState extends State<SettingsDialog>
                 children: [
                   _buildVramMetric(
                     label: 'Model VRAM',
-                    value: '$modelUsed MB',
+                    value:
+                        hasAllocationMetrics ? '$modelUsed MB' : 'Unavailable',
                     color:
                         _isSleeping ? AppColors.textMuted : AppColors.primary,
                   ),
                   _buildVramMetric(
                     label: 'Gaming / Apps',
-                    value: '$externalUsed MB',
+                    value: hasAllocationMetrics
+                        ? '$externalUsed MB'
+                        : 'Unavailable',
                     color: AppColors.warning,
                   ),
                   _buildVramMetric(
                     label: 'Free VRAM',
-                    value: '$free MB',
+                    value: telemetryAvailable && free != null
+                        ? '$free MB'
+                        : 'Unavailable',
                     color: AppColors.success,
                   ),
                   _buildVramMetric(
                     label: 'GPU Load',
-                    value: '${_vramSnapshot.gpuUtilizationPct}%',
+                    value: telemetryAvailable &&
+                            _vramSnapshot.gpuUtilizationPct != null
+                        ? '${_vramSnapshot.gpuUtilizationPct}%'
+                        : 'Unavailable',
                     color: AppColors.textPrimary,
                   ),
                 ],
@@ -809,7 +893,7 @@ class _SettingsDialogState extends State<SettingsDialog>
           title: const Text('Gaming & Heavy 3D Load Detection',
               style: AppTypography.bodyRegular),
           subtitle: const Text(
-            'Automatically unload model when external games allocate >4 GB VRAM or GPU load >85%',
+            'Automatically unload the model when live GPU telemetry detects heavy external load or gaming.',
             style: AppTypography.caption,
           ),
           value: _draftConfig.daemon.heavyLoadSleepEnabled,
@@ -1114,7 +1198,7 @@ class _SettingsDialogState extends State<SettingsDialog>
               ),
               const SizedBox(height: 6),
               Text(
-                'Overriding safe context limits (>32K on 6 GB VRAM) can cause Out-Of-Memory (OOM) GPU kernel panics and abrupt inference termination during long conversations.',
+                'Overriding the live hardware safe context limit can cause Out-Of-Memory (OOM) GPU kernel panics and abrupt inference termination during long conversations.',
                 style: AppTypography.caption.copyWith(color: AppColors.danger),
               ),
             ],

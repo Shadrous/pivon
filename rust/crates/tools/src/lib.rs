@@ -46,10 +46,15 @@ pub trait Tool: Send + Sync {
 
 /// Returns a default list of all built-in native tools.
 pub fn default_native_tools() -> Vec<Arc<dyn Tool>> {
+    default_native_tools_with_trust_weight(0.35)
+}
+
+/// Returns native tools using the supplied Rust-owned deep-search ranking default.
+pub fn default_native_tools_with_trust_weight(trust_weight: f64) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(GetCurrentTimeTool),
         Arc::new(WebSearchTool::default()),
-        Arc::new(DeepSearchTool::default()),
+        Arc::new(DeepSearchTool::with_default_trust_weight(trust_weight)),
         Arc::new(RateSourceTrustTool::default()),
         Arc::new(FileReadTool),
         Arc::new(FileWriteTool),

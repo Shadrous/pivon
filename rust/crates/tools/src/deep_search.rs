@@ -10,12 +10,16 @@ use tracing::info;
 /// evaluates Bayesian domain trust scores, and synthesizes a verified research graph with citations.
 pub struct DeepSearchTool {
     pipeline: Option<SearchGraphPipeline>,
+    default_trust_weight: f64,
 }
 
 impl Default for DeepSearchTool {
     fn default() -> Self {
         let pipeline = SearchGraphPipeline::open_default().ok();
-        Self { pipeline }
+        Self {
+            pipeline,
+            default_trust_weight: 0.35,
+        }
     }
 }
 
@@ -23,6 +27,15 @@ impl DeepSearchTool {
     pub fn new(pipeline: SearchGraphPipeline) -> Self {
         Self {
             pipeline: Some(pipeline),
+            default_trust_weight: 0.35,
+        }
+    }
+
+    /// Construct a deep-search tool with a Rust-owned default ranking weight.
+    pub fn with_default_trust_weight(weight: f64) -> Self {
+        Self {
+            pipeline: None,
+            default_trust_weight: weight.clamp(0.0, 1.0),
         }
     }
 }
@@ -80,7 +93,7 @@ impl Tool for DeepSearchTool {
         let trust_weight = args
             .get("trust_weight")
             .and_then(|v| v.as_f64())
-            .unwrap_or(0.35);
+            .unwrap_or(self.default_trust_weight);
 
         info!(
             "Executing deep_search for: '{}' (subqueries: {}, trust_weight: {:.2})",

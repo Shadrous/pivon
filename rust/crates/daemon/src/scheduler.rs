@@ -4,9 +4,9 @@ use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::engine::{ChatMessage, InferenceEngine};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
-use piertanova_tools::default_native_tools;
 use piertanova_tools::schedule::compute_next_run_at;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -24,7 +24,8 @@ pub struct TaskScheduler {
     resource_monitor: Option<Arc<ResourceMonitor>>,
     journal: Option<Arc<AppJournal>>,
     poll_interval: Duration,
-    vram_retry_delay_secs: u64,
+    vram_retry_delay_secs: AtomicU64,
+    config: Arc<RwLock<PiertanovaConfig>>,
     cancel_token: CancellationToken,
 }
 
@@ -35,12 +36,26 @@ impl TaskScheduler {
         resource_monitor: Option<Arc<ResourceMonitor>>,
         journal: Option<Arc<AppJournal>>,
     ) -> Self {
+        let config = PiertanovaConfig::default();
+        Self::new_with_config(store, sleep_controller, resource_monitor, journal, &config)
+    }
+
+    /// Construct a scheduler using the live application configuration.
+    pub fn new_with_config(
+        store: Option<MetadataStore>,
+        sleep_controller: Option<Arc<SleepWakeController>>,
+        resource_monitor: Option<Arc<ResourceMonitor>>,
+        journal: Option<Arc<AppJournal>>,
+        config: &PiertanovaConfig,
+    ) -> Self {
         let store = store.unwrap_or_else(|| {
             MetadataStore::open_default()
                 .unwrap_or_else(|_| MetadataStore::open_in_memory().unwrap())
         });
-        let config = PiertanovaConfig::default();
-        let vram_retry_delay_secs = config.scheduled_task_vram_retry_minutes.max(1) * 60;
+        let vram_retry_delay_secs = config
+            .scheduled_task_vram_retry_minutes
+            .max(1)
+            .saturating_mul(60);
 
         Self {
             store,
@@ -48,7 +63,8 @@ impl TaskScheduler {
             resource_monitor,
             journal,
             poll_interval: Duration::from_secs(3),
-            vram_retry_delay_secs,
+            vram_retry_delay_secs: AtomicU64::new(vram_retry_delay_secs),
+            config: Arc::new(RwLock::new(config.clone())),
             cancel_token: CancellationToken::new(),
         }
     }
@@ -61,8 +77,27 @@ impl TaskScheduler {
 
     /// Set a custom VRAM contention retry delay in seconds.
     pub fn with_vram_retry_delay_secs(mut self, delay_secs: u64) -> Self {
-        self.vram_retry_delay_secs = delay_secs;
+        self.vram_retry_delay_secs = AtomicU64::new(delay_secs);
         self
+    }
+
+    /// Update the VRAM contention retry delay used by future scheduled tasks.
+    pub fn set_vram_retry_delay_secs(&self, delay_secs: u64) {
+        self.vram_retry_delay_secs
+            .store(delay_secs.max(1), Ordering::Relaxed);
+    }
+
+    /// Apply the live application configuration to future scheduled work.
+    pub fn set_config(&self, config: &PiertanovaConfig) {
+        if let Ok(mut current) = self.config.write() {
+            *current = config.clone();
+        }
+        self.set_vram_retry_delay_secs(
+            config
+                .scheduled_task_vram_retry_minutes
+                .max(1)
+                .saturating_mul(60),
+        );
     }
 
     /// Access the underlying metadata store.
@@ -129,8 +164,9 @@ impl TaskScheduler {
             if task.task_type == "agent_prompt" {
                 if let Some(ref monitor) = self.resource_monitor {
                     if monitor.is_gaming_or_heavy_load() {
-                        let delay_mins = self.vram_retry_delay_secs / 60;
-                        let delayed_next_run = now_ts + self.vram_retry_delay_secs;
+                        let retry_delay_secs = self.vram_retry_delay_secs.load(Ordering::Relaxed);
+                        let delay_mins = retry_delay_secs / 60;
+                        let delayed_next_run = now_ts + retry_delay_secs;
                         warn!(
                             "VRAM pressure/gaming detected. Postponing scheduled agent task [{}] '{}' by {} mins.",
                             task_id, task.description, delay_mins
@@ -287,7 +323,11 @@ impl TaskScheduler {
 
     /// Autonomous Agentic Task: Wakes LLM, executes prompt with tools, and returns to sleep (<10ms).
     async fn execute_agent_prompt(&self, prompt: &str, description: &str) -> Result<String> {
-        let config = PiertanovaConfig::default();
+        let config = self
+            .config
+            .read()
+            .map_err(|_| anyhow::anyhow!("scheduler configuration lock poisoned"))?
+            .clone();
 
         // 1. Wake model if sleep controller is available
         if let Some(ref controller) = self.sleep_controller {
@@ -301,7 +341,7 @@ impl TaskScheduler {
         // 2. Instantiate real InferenceEngine with full tool suite
         let engine = InferenceEngine::load(&config).await?;
         let mut dispatcher = ToolDispatcher::new();
-        for tool in default_native_tools() {
+        for tool in piertanova_tools::default_native_tools_with_trust_weight(config.trust_weight) {
             dispatcher.register(tool);
         }
 

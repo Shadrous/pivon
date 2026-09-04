@@ -14,7 +14,7 @@ param(
     [string]$PfxPath = "",
     [string]$PfxPassword = "",
     [switch]$CreateDevCert = $true,
-    [string]$Publisher = "CN=PiertanovaDev, O=Piertanova, C=US"
+    [string]$Publisher = "CN=Piertanova, O=Piertanova, C=US"
 )
 
 $ErrorActionPreference = "Stop"

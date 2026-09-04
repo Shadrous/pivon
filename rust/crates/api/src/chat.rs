@@ -4,7 +4,7 @@ use piertanova_core::context::{ContextManager, ContextStats};
 use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_memory::{MetadataStore, SessionRecord, SessionTreeNode};
-use piertanova_tools::default_native_tools;
+use piertanova_tools::default_native_tools_with_trust_weight;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -17,7 +17,14 @@ use tracing::info;
 static CONTEXT_MGR: OnceLock<Mutex<ContextManager>> = OnceLock::new();
 static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
 static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLock::new();
+static ACTIVE_DEBUG: OnceLock<Mutex<HashMap<u64, ActiveDebugSnapshot>>> = OnceLock::new();
 static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Default)]
+struct ActiveDebugSnapshot {
+    messages: Vec<Value>,
+    active_thought: String,
+}
 
 fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
     if let Some(mgr) = CONTEXT_MGR.get() {
@@ -25,8 +32,13 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
     }
 
     let config = crate::settings::get_config();
-    let db_path = config.data_dir.join("db").join("piertanova.db");
-    let store = MetadataStore::open(&db_path)?;
+    #[cfg(test)]
+    let store = MetadataStore::open_in_memory()?;
+    #[cfg(not(test))]
+    let store = {
+        let db_path = config.data_dir.join("db").join("piertanova.db");
+        MetadataStore::open(&db_path)?
+    };
 
     let manager = ContextManager::new(store, &config);
     let _ = CONTEXT_MGR.set(Mutex::new(manager));
@@ -40,6 +52,104 @@ fn get_tool_approvals() -> &'static Mutex<HashMap<String, oneshot::Sender<bool>>
 
 fn get_active_streams() -> &'static Mutex<HashMap<u64, CancellationToken>> {
     ACTIVE_STREAMS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn get_active_debug() -> &'static Mutex<HashMap<u64, ActiveDebugSnapshot>> {
+    ACTIVE_DEBUG.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn with_active_debug<F>(stream_id: u64, update: F)
+where
+    F: FnOnce(&mut ActiveDebugSnapshot),
+{
+    if let Ok(mut snapshots) = get_active_debug().lock() {
+        if let Some(snapshot) = snapshots.get_mut(&stream_id) {
+            update(snapshot);
+        }
+    }
+}
+
+fn ensure_debug_assistant(snapshot: &mut ActiveDebugSnapshot) -> &mut Value {
+    let assistant_exists = snapshot
+        .messages
+        .last()
+        .and_then(Value::as_object)
+        .and_then(|message| message.get("role"))
+        .and_then(Value::as_str)
+        == Some("assistant");
+    if !assistant_exists {
+        snapshot
+            .messages
+            .push(serde_json::json!({"role": "assistant", "content": ""}));
+    }
+    snapshot
+        .messages
+        .last_mut()
+        .expect("assistant message was inserted")
+}
+
+fn record_debug_thought(stream_id: u64, delta: &str) {
+    with_active_debug(stream_id, |snapshot| {
+        snapshot.active_thought.push_str(delta);
+        let thought = snapshot.active_thought.clone();
+        let assistant = ensure_debug_assistant(snapshot);
+        assistant["thought"] = Value::String(thought);
+    });
+}
+
+fn record_debug_content(stream_id: u64, delta: &str) {
+    with_active_debug(stream_id, |snapshot| {
+        let assistant = ensure_debug_assistant(snapshot);
+        let content = assistant
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assistant["content"] = Value::String(format!("{content}{delta}"));
+    });
+}
+
+fn record_debug_tool(stream_id: u64, tool_name: &str, arguments: &Value, output: Option<&str>) {
+    with_active_debug(stream_id, |snapshot| {
+        let assistant = ensure_debug_assistant(snapshot);
+        if assistant.get("tools").and_then(Value::as_array).is_none() {
+            assistant["tools"] = Value::Array(Vec::new());
+        }
+        let tools = assistant["tools"]
+            .as_array_mut()
+            .expect("tools array was inserted");
+        if let Some(existing) = tools.iter_mut().rev().find(|tool| {
+            tool.get("tool_name").and_then(Value::as_str) == Some(tool_name)
+                && tool.get("output").map(Value::is_null).unwrap_or(true)
+        }) {
+            if let Some(output) = output {
+                existing["output"] = Value::String(output.to_string());
+            }
+        } else {
+            tools.push(serde_json::json!({
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "output": output,
+            }));
+        }
+    });
+}
+
+/// Return the latest Rust-owned active diagnostics snapshot for debug export.
+pub(crate) fn active_debug_snapshot() -> Option<(Vec<Value>, String)> {
+    get_active_debug().lock().ok().and_then(|snapshots| {
+        snapshots
+            .iter()
+            .max_by_key(|(id, _)| *id)
+            .map(|(_, snapshot)| (snapshot.messages.clone(), snapshot.active_thought.clone()))
+    })
+}
+
+/// Remove the retained diagnostic snapshot after a successful export.
+pub(crate) fn clear_active_debug_snapshot() {
+    if let Ok(mut snapshots) = get_active_debug().lock() {
+        snapshots.clear();
+    }
 }
 
 /// Structured events emitted during streaming inference to Flutter.
@@ -81,7 +191,9 @@ pub enum StreamEvent {
 /// Single Source of Truth: Return full list of OpenAI-compatible tool definitions from the Rust ToolDispatcher.
 pub fn get_all_tool_definitions() -> Value {
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register_all(default_native_tools());
+    dispatcher.register_all(default_native_tools_with_trust_weight(
+        crate::settings::get_config().trust_weight,
+    ));
     dispatcher.openai_tools_definitions()
 }
 
@@ -216,6 +328,8 @@ pub(crate) async fn send_message_stream_to_emitter(
         fn drop(&mut self) {
             let mut streams = get_active_streams().lock().unwrap();
             streams.remove(&self.0);
+            // Keep the last completed diagnostic snapshot available for the
+            // Desktop exporter. A subsequent debug-enabled stream replaces it.
         }
     }
     let _guard = StreamGuard(stream_id);
@@ -232,9 +346,23 @@ pub(crate) async fn send_message_stream_to_emitter(
         guard.record_user_message(&message)?;
     }
 
+    let config = config_override.unwrap_or_else(crate::settings::get_config);
+
+    if config.debug_mode {
+        // The user turn is already persisted by ContextManager above. Keep
+        // only unpersisted assistant/thought/tool data here so export can
+        // combine it with the complete durable session without duplication.
+        let snapshot = ActiveDebugSnapshot::default();
+        let mut snapshots = get_active_debug().lock().unwrap();
+        snapshots.clear();
+        snapshots.insert(stream_id, snapshot);
+    } else if let Ok(mut snapshots) = get_active_debug().lock() {
+        snapshots.clear();
+    }
+
     // 2. Setup Dispatcher with Native Tools
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register_all(default_native_tools());
+    dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
 
     // 3. Assemble sliding window context
     let assembled = {
@@ -251,7 +379,6 @@ pub(crate) async fn send_message_stream_to_emitter(
     }
 
     // 5. In production/test: execute or wake daemon and stream
-    let config = config_override.unwrap_or_else(crate::settings::get_config);
     let is_server_reachable = reqwest::Client::new()
         .get(format!(
             "http://{}:{}/health",
@@ -282,6 +409,7 @@ pub(crate) async fn send_message_stream_to_emitter(
             map.insert(req_id.clone(), tx);
         }
 
+        record_debug_tool(stream_id, &tool_name, &args, None);
         emit_event(
             &approval_emitter,
             StreamEvent::ToolApprovalRequired {
@@ -317,6 +445,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                             arguments: arguments.clone(),
                         },
                     );
+                    record_debug_tool(stream_id, name, arguments, None);
                 }
                 ToolEngineEvent::ToolResult {
                     name,
@@ -331,14 +460,17 @@ pub(crate) async fn send_message_stream_to_emitter(
                             success,
                         },
                     );
+                    record_debug_tool(stream_id, name, &Value::Null, Some(output));
                 }
             },
             |chunk| match chunk {
                 piertanova_core::StreamChunkEvent::Thought(delta) => {
+                    record_debug_thought(stream_id, &delta);
                     emit_event(&emitter, StreamEvent::ThoughtDelta { delta });
                 }
                 piertanova_core::StreamChunkEvent::Content(delta) => {
                     streamed_content = true;
+                    record_debug_content(stream_id, &delta);
                     emit_event(&emitter, StreamEvent::Token { delta });
                 }
             },
@@ -350,6 +482,7 @@ pub(crate) async fn send_message_stream_to_emitter(
             // Compatibility fallback for servers that close a stream without
             // yielding content chunks; normal streamed output is not duplicated.
             if !streamed_content && !content.is_empty() {
+                record_debug_content(stream_id, &content);
                 emit_event(
                     &emitter,
                     StreamEvent::Token {
@@ -374,6 +507,17 @@ pub(crate) async fn send_message_stream_to_emitter(
             return Err(e);
         }
     };
+
+    if final_content.trim().is_empty() {
+        let error = anyhow::anyhow!("Inference completed without assistant content");
+        emit_event(
+            &emitter,
+            StreamEvent::Error {
+                message: error.to_string(),
+            },
+        );
+        return Err(error);
+    }
 
     // 6. Record assistant response in ContextManager
     {
@@ -440,31 +584,55 @@ mod tests {
         assert!(token.is_cancelled());
     }
 
+    #[test]
+    fn test_debug_snapshot_tracks_unpersisted_turn_data() {
+        let stream_id = allocate_stream_id();
+        get_active_debug()
+            .lock()
+            .unwrap()
+            .insert(stream_id, ActiveDebugSnapshot::default());
+
+        record_debug_thought(stream_id, "considering");
+        record_debug_content(stream_id, "answer");
+        let args = serde_json::json!({"query": "live"});
+        record_debug_tool(stream_id, "web_search", &args, None);
+        record_debug_tool(stream_id, "web_search", &Value::Null, Some("result"));
+
+        let (messages, thought) = active_debug_snapshot().expect("debug snapshot");
+        assert_eq!(thought, "considering");
+        assert_eq!(messages[0]["content"], "answer");
+        assert_eq!(messages[0]["tools"][0]["tool_name"], "web_search");
+        assert_eq!(messages[0]["tools"][0]["output"], "result");
+
+        get_active_debug().lock().unwrap().remove(&stream_id);
+        get_active_streams().lock().unwrap().remove(&stream_id);
+    }
+
     #[tokio::test]
-    async fn test_send_message_stream_deterministic() {
+    async fn test_cancelled_stream_does_not_start_inference() {
+        let stream_id = allocate_stream_id();
+        get_active_streams()
+            .lock()
+            .unwrap()
+            .get(&stream_id)
+            .expect("allocated stream token")
+            .cancel();
         let events = Arc::new(Mutex::new(Vec::new()));
         let event_sink = events.clone();
-        let res = send_message_stream("Hello test".to_string(), None, move |evt| {
-            event_sink.lock().unwrap().push(evt);
-        })
+        let res = send_message_stream_to_emitter(
+            stream_id,
+            "Hello test".to_string(),
+            None,
+            None,
+            Arc::new(Mutex::new(Box::new(move |evt| {
+                event_sink.lock().unwrap().push(evt);
+            })
+                as Box<dyn FnMut(StreamEvent) + Send>)),
+        )
         .await;
         let events = events.lock().unwrap();
 
-        match res {
-            Ok(content) => {
-                assert!(!content.is_empty());
-                assert!(events
-                    .iter()
-                    .any(|e| matches!(e, StreamEvent::Completed { .. })));
-            }
-            Err(err) => {
-                assert!(events
-                    .iter()
-                    .any(|e| matches!(e, StreamEvent::Error { .. })));
-                assert!(
-                    err.to_string().contains("unreachable") || err.to_string().contains("error")
-                );
-            }
-        }
+        assert_eq!(res.unwrap(), "Inference cancelled.");
+        assert!(events.iter().any(|e| matches!(e, StreamEvent::Cancelled)));
     }
 }

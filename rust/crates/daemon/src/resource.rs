@@ -1,9 +1,10 @@
 use anyhow::Result;
 use piertanova_core::process::ProcessRegistry;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(test)]
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
@@ -27,26 +28,13 @@ pub struct VramSnapshot {
     pub gpu_utilization_pct: u32,
 }
 
-impl VramSnapshot {
-    /// Baseline default snapshot for 6 GB RTX 3060 Mobile target rig.
-    pub fn default_target_rig() -> Self {
-        Self {
-            total_mb: 6144,
-            used_mb: 2680,
-            free_mb: 3464,
-            external_used_mb: 0,
-            llama_server_used_mb: 2680,
-            gpu_utilization_pct: 0,
-        }
-    }
-}
-
 /// Hardware Resource Monitor tracking GPU VRAM pressure and gaming load.
 pub struct ResourceMonitor {
     poll_interval: Duration,
-    vram_pressure_threshold_mb: u64,
+    vram_pressure_threshold_mb: AtomicU64,
     gpu_load_threshold_pct: u32,
     consecutive_heavy_polls: Arc<AtomicU32>,
+    #[cfg(test)]
     mock_snapshot: Arc<Mutex<Option<VramSnapshot>>>,
 }
 
@@ -55,9 +43,10 @@ impl ResourceMonitor {
     pub fn new(poll_interval_ms: u64, vram_pressure_threshold_mb: u64) -> Self {
         Self {
             poll_interval: Duration::from_millis(poll_interval_ms),
-            vram_pressure_threshold_mb,
+            vram_pressure_threshold_mb: AtomicU64::new(vram_pressure_threshold_mb),
             gpu_load_threshold_pct: 85,
             consecutive_heavy_polls: Arc::new(AtomicU32::new(0)),
+            #[cfg(test)]
             mock_snapshot: Arc::new(Mutex::new(None)),
         }
     }
@@ -69,10 +58,17 @@ impl ResourceMonitor {
 
     /// External VRAM pressure threshold in Megabytes.
     pub fn vram_pressure_threshold_mb(&self) -> u64 {
-        self.vram_pressure_threshold_mb
+        self.vram_pressure_threshold_mb.load(Ordering::Relaxed)
     }
 
-    /// Internal test helper: Configure a synthetic mock snapshot for automated unit testing.
+    /// Update the external VRAM threshold used by the live load detector.
+    pub fn set_vram_pressure_threshold_mb(&self, threshold_mb: u64) {
+        self.vram_pressure_threshold_mb
+            .store(threshold_mb, Ordering::Relaxed);
+    }
+
+    /// Configure a synthetic snapshot for unit testing.
+    #[cfg(test)]
     #[doc(hidden)]
     pub async fn set_mock_snapshot(&self, snapshot: Option<VramSnapshot>) {
         let mut lock = self.mock_snapshot.lock().await;
@@ -96,14 +92,14 @@ impl ResourceMonitor {
 
     /// Poll the GPU for current VRAM usage, external VRAM pressure, and utilization.
     pub fn poll_gpu_vram(&self) -> Result<VramSnapshot> {
-        // 1. Check if a test mock snapshot is active
+        #[cfg(test)]
         if let Ok(guard) = self.mock_snapshot.try_lock() {
             if let Some(ref mock) = *guard {
                 return Ok(mock.clone());
             }
         }
 
-        // 2. Query llama-server PID from ProcessRegistry without panicking if None or locked
+        #[cfg(feature = "nvml")]
         let llama_pid = {
             match ProcessRegistry::global().get_server_process().try_lock() {
                 Ok(guard) => guard.as_ref().and_then(|p| p.pid()),
@@ -111,7 +107,6 @@ impl ResourceMonitor {
             }
         };
 
-        // 3. Attempt hardware polling via NVML
         #[cfg(feature = "nvml")]
         {
             if let Ok(nvml) = Nvml::init() {
@@ -153,12 +148,7 @@ impl ResourceMonitor {
                                 }
                             }
 
-                            llama_server_used_mb = if found_proc_mem > 0 {
-                                found_proc_mem
-                            } else {
-                                // Model is active, estimate ~2.62 GB default if process query restricted
-                                2680
-                            };
+                            llama_server_used_mb = found_proc_mem;
                         }
 
                         let external_used_mb = used_mb.saturating_sub(llama_server_used_mb);
@@ -176,22 +166,7 @@ impl ResourceMonitor {
             }
         }
 
-        // 4. Safe fallback for systems without NVML / non-NVIDIA GPU
-        debug!("NVML unavailable. Using hardware profile fallback telemetry.");
-        let (used_mb, llama_used_mb) = if llama_pid.is_some() {
-            (2680, 2680)
-        } else {
-            (0, 0)
-        };
-
-        Ok(VramSnapshot {
-            total_mb: 6144,
-            used_mb,
-            free_mb: 6144u64.saturating_sub(used_mb),
-            external_used_mb: 0,
-            llama_server_used_mb: llama_used_mb,
-            gpu_utilization_pct: 0,
-        })
+        anyhow::bail!("GPU VRAM telemetry unavailable: NVML could not provide a memory snapshot")
     }
 
     /// Check whether external 3D gaming or heavy GPU load is active.
@@ -205,17 +180,15 @@ impl ResourceMonitor {
             }
         };
 
-        let is_heavy = snapshot.external_used_mb > self.vram_pressure_threshold_mb
+        let threshold_mb = self.vram_pressure_threshold_mb();
+        let is_heavy = snapshot.external_used_mb > threshold_mb
             || snapshot.gpu_utilization_pct >= self.gpu_load_threshold_pct;
 
         if is_heavy {
             let count = self.consecutive_heavy_polls.fetch_add(1, Ordering::SeqCst) + 1;
             debug!(
                 "Heavy load detected ({}/3 polls): external_vram={}MB (limit {}MB), gpu_util={}%",
-                count,
-                snapshot.external_used_mb,
-                self.vram_pressure_threshold_mb,
-                snapshot.gpu_utilization_pct
+                count, snapshot.external_used_mb, threshold_mb, snapshot.gpu_utilization_pct
             );
             count >= 3
         } else {
@@ -297,13 +270,5 @@ mod tests {
 
         assert!(!monitor.is_gaming_or_heavy_load());
         assert_eq!(monitor.consecutive_heavy_polls(), 0);
-    }
-
-    #[test]
-    fn test_vram_snapshot_defaults() {
-        let snapshot = VramSnapshot::default_target_rig();
-        assert_eq!(snapshot.total_mb, 6144);
-        assert_eq!(snapshot.external_used_mb, 0);
-        assert_eq!(snapshot.llama_server_used_mb, 2680);
     }
 }

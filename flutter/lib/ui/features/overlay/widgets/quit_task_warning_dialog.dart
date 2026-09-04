@@ -9,12 +9,14 @@ class QuitTaskWarningDialog extends StatelessWidget {
   final List<ScheduledTaskModel> activeTasks;
   final VoidCallback? onKeepRunning;
   final VoidCallback? onQuitConfirmed;
+  final Future<void> Function()? onQuitConfirmedAsync;
 
   const QuitTaskWarningDialog({
     super.key,
     required this.activeTasks,
     this.onKeepRunning,
     this.onQuitConfirmed,
+    this.onQuitConfirmedAsync,
   });
 
   @override
@@ -276,14 +278,16 @@ class QuitTaskWarningDialog extends StatelessWidget {
                       textStyle: AppTypography.caption
                           .copyWith(fontWeight: FontWeight.bold),
                     ),
-                    onPressed: () {
+                    onPressed: () async {
                       if (Navigator.of(context, rootNavigator: true).canPop()) {
                         Navigator.of(context, rootNavigator: true).pop();
                       }
-                      if (onQuitConfirmed != null) {
+                      if (onQuitConfirmedAsync != null) {
+                        await onQuitConfirmedAsync!();
+                      } else if (onQuitConfirmed != null) {
                         onQuitConfirmed!();
                       } else {
-                        WindowService().forceClose();
+                        await WindowService().forceClose();
                       }
                     },
                   ),

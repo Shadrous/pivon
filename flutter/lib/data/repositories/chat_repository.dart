@@ -10,11 +10,10 @@ class ChatRepository {
   ChatRepository({RustBridgeService? bridge})
       : _bridge = bridge ?? RustBridgeService();
 
-  /// Stream message tokens with options for thinking, history context, and internet toggles.
+  /// Stream message tokens using the Rust-owned session context.
   Stream<StreamEvent> streamChat(
     String prompt, {
     String? sessionId,
-    List<Map<String, dynamic>>? history,
     bool? enableThinking,
     int? thinkingLevel,
     bool? enableInternet,
@@ -22,7 +21,6 @@ class ChatRepository {
     return _bridge.sendMessageStream(
       prompt,
       sessionId: sessionId,
-      history: history,
       enableThinking: enableThinking,
       thinkingLevel: thinkingLevel,
       enableInternet: enableInternet,
@@ -47,14 +45,7 @@ class ChatRepository {
       _bridge.getSessionTree(sessionId);
 
   /// Fetch real-time Context Budget stats.
-  Future<ContextStats> getContextStats(
-          {List<Map<String, dynamic>>? messages,
-          int? messageCount,
-          int? estimatedTokens}) =>
-      _bridge.getContextStats(
-          messages: messages,
-          messageCount: messageCount,
-          estimatedTokens: estimatedTokens);
+  Future<ContextStats> getContextStats() => _bridge.getContextStats();
 
   /// List stored sessions.
   Future<List<SessionRecord>> listSessions() => _bridge.listSessions();

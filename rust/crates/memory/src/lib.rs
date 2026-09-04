@@ -12,9 +12,8 @@ pub use metadata::{
 };
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use search_graph::{
-    AtomicQuery, DuckDuckGoApiProvider, DuckDuckGoHtmlProvider, FanoutEngine, QueryDecomposer,
-    SearchGraphPipeline, SearchGraphRanker, SearchGraphResult, SearchNode, SearchProvider,
-    WikipediaProvider,
+    AtomicQuery, DuckDuckGoApiProvider, FanoutEngine, QueryDecomposer, SearchGraphPipeline,
+    SearchGraphRanker, SearchGraphResult, SearchNode, SearchProvider, WikipediaProvider,
 };
 pub use trust::{
     calculate_bayesian_smoothed_score, calculate_composite_rank_score, normalize_domain,

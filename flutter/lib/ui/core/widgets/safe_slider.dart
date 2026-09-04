@@ -20,15 +20,24 @@ class SafeSlider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if ((!hardwareProfile.telemetryAvailable ||
+            hardwareProfile.safeContextSteps.isEmpty) &&
+        !allowExperimentalOverride) {
+      return Text(
+        'Context safety limits are unavailable until live GPU and model telemetry are detected.',
+        style: AppTypography.caption.copyWith(color: AppColors.warning),
+      );
+    }
+
     final safeSteps = hardwareProfile.safeContextSteps;
     final allAvailableSteps = allowExperimentalOverride
         ? [4096, 8192, 16384, 32768, 65536, 131072]
         : safeSteps;
 
-    // Estimate static VRAM footprint for current value
-    const modelWeightMb = 2680;
+    // Combine the Rust-reported model footprint with the selected KV cache
+    // estimate. The model footprint is supplied by the live hardware profile.
     final kvCacheMb = (value * 50) ~/ 1024;
-    final totalVramMb = modelWeightMb + kvCacheMb + 250;
+    final totalVramMb = hardwareProfile.modelWeightMb + kvCacheMb;
     final isOverSafeLimit = value > hardwareProfile.safeLimit;
 
     // Find nearest step index

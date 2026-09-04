@@ -385,7 +385,16 @@ impl InferenceEngine {
                 anyhow::bail!("llama-server failed to become ready within timeout");
             }
         } else {
-            info!("Found existing llama-server running at {}", health_url);
+            if !global_registry.ensure_server_registered(config).await? {
+                anyhow::bail!(
+                    "llama-server is healthy on {} but its configured process could not be identified",
+                    health_url
+                );
+            }
+            info!(
+                "Found and registered existing llama-server running at {}",
+                health_url
+            );
         }
 
         info!("llama-server is online and ready for inference.");

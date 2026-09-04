@@ -82,12 +82,16 @@ pub struct PiertanovaConfig {
     pub chunk_overlap_chars: usize,
 
     /// Whether internet access and live web search are enabled.
-    #[serde(default = "default_false")]
+    #[serde(default = "default_true")]
     pub internet_enabled: bool,
 
     /// Whether detailed diagnostic capture is enabled for the debug settings panel.
     #[serde(default = "default_false")]
     pub debug_mode: bool,
+
+    /// Default trust-vs-relevance weighting for deep search ranking.
+    #[serde(default = "default_trust_weight")]
+    pub trust_weight: f64,
 
     /// Minutes to delay an autonomous scheduled task if heavy VRAM usage/gaming is detected.
     #[serde(default = "default_vram_retry_minutes")]
@@ -125,6 +129,10 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_true")]
     pub heavy_load_sleep_enabled: bool,
 
+    /// External VRAM usage threshold that counts as heavy load, in Megabytes.
+    #[serde(default = "default_heavy_load_vram_threshold_mb")]
+    pub heavy_load_vram_threshold_mb: u64,
+
     /// Whether Windows should launch Piertanova at user logon.
     #[serde(default = "default_false")]
     pub start_with_windows: bool,
@@ -136,6 +144,10 @@ pub struct PiertanovaConfig {
 
 fn default_vram_retry_minutes() -> u64 {
     15
+}
+
+fn default_trust_weight() -> f64 {
+    0.35
 }
 
 fn default_thinking_level() -> u8 {
@@ -156,6 +168,10 @@ fn default_hotkey_dock() -> String {
 
 fn default_sleep_inactivity_minutes() -> u64 {
     5
+}
+
+fn default_heavy_load_vram_threshold_mb() -> u64 {
+    4000
 }
 
 fn default_server_path() -> PathBuf {
@@ -231,8 +247,9 @@ impl Default for PiertanovaConfig {
             embedding_model_file: default_embedding_model(),
             chunk_size_chars: default_chunk_chars(),
             chunk_overlap_chars: default_overlap_chars(),
-            internet_enabled: false,
+            internet_enabled: true,
             debug_mode: false,
+            trust_weight: default_trust_weight(),
             scheduled_task_vram_retry_minutes: 15,
             thinking_level: default_thinking_level(),
             allow_experimental_override: false,
@@ -242,6 +259,7 @@ impl Default for PiertanovaConfig {
             auto_sleep_enabled: true,
             sleep_inactivity_minutes: default_sleep_inactivity_minutes(),
             heavy_load_sleep_enabled: true,
+            heavy_load_vram_threshold_mb: default_heavy_load_vram_threshold_mb(),
             start_with_windows: false,
             start_minimized: false,
         }

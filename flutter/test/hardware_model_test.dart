@@ -14,6 +14,7 @@ void main() {
     test('HardwareProfile default values structure and bounds', () {
       const profile = HardwareProfile(
         gpuName: 'Local System Accelerator',
+        telemetryAvailable: true,
         vramTotalMb: 6144,
         modelWeightMb: 2680,
         safeContextSteps: [4096, 8192, 16384, 32768],

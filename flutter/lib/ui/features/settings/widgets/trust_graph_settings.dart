@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../../data/models/config_model.dart';
 import '../../../../data/models/trust_domain_model.dart';
 import '../../overlay/widgets/trust_badge.dart';
 
@@ -17,6 +18,7 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
   final TextEditingController _searchController = TextEditingController();
   final TextEditingController _addDomainController = TextEditingController();
   double _trustWeight = 0.35;
+  PiertanovaConfig? _config;
   String _searchFilter = '';
   List<TrustDomainModel> _domains = [];
   bool _isLoading = true;
@@ -24,7 +26,30 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
   @override
   void initState() {
     super.initState();
+    _loadConfig();
     _loadDomains();
+  }
+
+  void _loadConfig() {
+    try {
+      final config = _bridge.getConfig();
+      if (mounted) {
+        setState(() {
+          _config = config;
+          _trustWeight = config.trustWeight;
+        });
+      }
+    } catch (_) {
+      // The parent settings flow may still be initializing the native bridge.
+    }
+  }
+
+  Future<void> _saveTrustWeight(double value) async {
+    final config = _config;
+    if (config == null) return;
+    final updated = config.copyWith(trustWeight: value);
+    await _bridge.saveConfig(updated);
+    if (mounted) setState(() => _config = updated);
   }
 
   Future<void> _loadDomains() async {
@@ -170,7 +195,10 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
             max: 1.0,
             divisions: 20,
             activeColor: const Color(0xFF4A9EFF),
-            onChanged: (v) => setState(() => _trustWeight = v),
+            onChanged: (v) {
+              setState(() => _trustWeight = v);
+              _saveTrustWeight(v);
+            },
           ),
           const SizedBox(height: 16),
 

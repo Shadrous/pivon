@@ -25,3 +25,6 @@ winreg = "0.52"
 [features]
 default = ["nvml"]
 nvml = ["dep:nvml-wrapper"]
+
+[dev-dependencies]
+piertanova-core = { path = "../core", features = ["test-helpers"] }
