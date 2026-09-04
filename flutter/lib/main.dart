@@ -199,14 +199,16 @@ class _PiertanovaOverlayContainerState
     final runtimeStatus = await _settingsRepo.getSystemStatus();
     _isSleeping = runtimeStatus.isSleeping;
     _sessions = await _chatRepo.listSessions();
-    if (_sessions.isNotEmpty) {
-      _activeSessionId = _sessions.first.id;
-      await _loadSessionMessages(_activeSessionId);
-    } else {
-      final session = await _chatRepo.createSession('New conversation');
-      _sessions = [session];
-      _activeSessionId = session.id;
-    }
+    // Every process boot starts a clean conversation. Persisted sessions stay
+    // available in Docked view, where selecting one switches both the visible
+    // transcript and Rust's active inference branch together.
+    final session = await _chatRepo.createSession('New conversation');
+    _sessions = [
+      session,
+      ..._sessions.where((existing) => existing.id != session.id),
+    ];
+    _activeSessionId = session.id;
+    _messages.clear();
     _contextStats = await _chatRepo.getContextStats();
     _skills = await _skillsRepo.scanSkills();
     if (widget.startMinimized) {
