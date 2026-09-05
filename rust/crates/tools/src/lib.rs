@@ -132,6 +132,13 @@ pub trait Tool: Send + Sync {
         self.capability(&serde_json::Value::Null) == ToolCapability::LocalOnly
     }
 
+    /// Stop any app-owned external resource retained by this tool.
+    ///
+    /// Most native tools do not own a long-lived resource. MCP wrappers
+    /// override this hook so revoking their capability also stops the child
+    /// transport instead of merely hiding its schema.
+    fn shutdown(&self) {}
+
     /// Execute the tool with JSON arguments and return string output.
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String>;
 }

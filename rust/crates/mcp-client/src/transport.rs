@@ -20,11 +20,14 @@ pub trait McpTransport: Send + Sync {
 
     /// Send a JSON-RPC notification (no response expected).
     async fn notify(&self, method: &str, params: Option<Value>) -> Result<()>;
+
+    /// Stop an app-owned transport without requiring another async request.
+    fn shutdown(&self) {}
 }
 
 /// Real Stdio Process Transport launching an external CLI command.
 pub struct StdioProcessTransport {
-    _child: Arc<Mutex<Option<Child>>>,
+    child: Arc<std::sync::Mutex<Option<Child>>>,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
     pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     next_id: AtomicU64,
@@ -39,7 +42,8 @@ impl StdioProcessTransport {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
         if let Some(dir) = cwd {
             cmd.current_dir(dir);
@@ -106,7 +110,7 @@ impl StdioProcessTransport {
         });
 
         Ok(Self {
-            _child: Arc::new(Mutex::new(Some(child))),
+            child: Arc::new(std::sync::Mutex::new(Some(child))),
             stdin: Arc::new(Mutex::new(stdin)),
             pending_requests,
             next_id: AtomicU64::new(1),
@@ -168,6 +172,14 @@ impl McpTransport for StdioProcessTransport {
             .context("Failed to flush MCP server stdin")?;
         Ok(())
     }
+
+    fn shutdown(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            if let Some(mut child) = child.take() {
+                let _ = child.start_kill();
+            }
+        }
+    }
 }
 
 /// In-memory Mock Transport for fast, isolated, and deterministic unit testing.
@@ -176,6 +188,7 @@ impl McpTransport for StdioProcessTransport {
 pub struct MockMcpTransport {
     responses: Arc<Mutex<HashMap<String, Result<Value, String>>>>,
     received_notifications: Arc<Mutex<Vec<String>>>,
+    shutdowns: Arc<AtomicU64>,
 }
 
 #[cfg(test)]
@@ -184,6 +197,7 @@ impl MockMcpTransport {
         Self {
             responses: Arc::new(Mutex::new(HashMap::new())),
             received_notifications: Arc::new(Mutex::new(Vec::new())),
+            shutdowns: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -200,6 +214,10 @@ impl MockMcpTransport {
     pub async fn get_received_notifications(&self) -> Vec<String> {
         let lock = self.received_notifications.lock().await;
         lock.clone()
+    }
+
+    pub fn shutdown_count(&self) -> u64 {
+        self.shutdowns.load(Ordering::SeqCst)
     }
 }
 
@@ -232,6 +250,10 @@ impl McpTransport for MockMcpTransport {
         let mut lock = self.received_notifications.lock().await;
         lock.push(method.to_string());
         Ok(())
+    }
+
+    fn shutdown(&self) {
+        self.shutdowns.fetch_add(1, Ordering::SeqCst);
     }
 }
 

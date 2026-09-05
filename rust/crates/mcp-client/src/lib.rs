@@ -4,10 +4,11 @@ pub mod transport;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use piertanova_tools::Tool;
+use piertanova_tools::{Tool, ToolCapability};
 use protocol::{McpToolCallResult, McpToolInfo};
 use serde_json::json;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tracing::info;
 use transport::{McpTransport, StdioProcessTransport};
@@ -18,6 +19,7 @@ pub use registry::{McpRegistry, McpServersConfig};
 pub struct McpClient {
     transport: Arc<dyn McpTransport>,
     server_name: String,
+    shutdown_started: AtomicBool,
 }
 
 impl McpClient {
@@ -62,6 +64,7 @@ impl McpClient {
         Ok(Self {
             transport,
             server_name: server_name.to_string(),
+            shutdown_started: AtomicBool::new(false),
         })
     }
 
@@ -134,6 +137,13 @@ impl McpClient {
         Ok(call_res.to_output_string())
     }
 
+    /// Stop the app-owned transport retained by this client.
+    pub fn shutdown(&self) {
+        if !self.shutdown_started.swap(true, Ordering::AcqRel) {
+            self.transport.shutdown();
+        }
+    }
+
     /// Wrap all tools from this client as `Arc<dyn piertanova_tools::Tool>`.
     pub async fn wrap_all_tools(self: &Arc<Self>) -> Result<Vec<Arc<dyn Tool>>> {
         let tools_info = self.list_tools().await?;
@@ -181,6 +191,16 @@ impl Tool for McpToolWrapper {
 
     fn is_mutating(&self) -> bool {
         true
+    }
+
+    fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
+        // MCP server identity and behavior are not known to the local policy
+        // layer. Treat every discovered tool as unrestricted external code.
+        ToolCapability::UnrestrictedExternal
+    }
+
+    fn shutdown(&self) {
+        self.client.shutdown();
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
@@ -245,10 +265,17 @@ mod tests {
         assert_eq!(tool.name(), "git_git_status");
         assert_eq!(tool.description(), "Show git working tree status");
         assert!(tool.is_mutating());
+        assert_eq!(
+            tool.capability(&json!({})),
+            ToolCapability::UnrestrictedExternal
+        );
 
         let output = tool.execute(json!({})).await.unwrap();
         assert!(output.contains("On branch main"));
         assert!(output.contains("working tree clean"));
+
+        tool.shutdown();
+        assert_eq!(mock.shutdown_count(), 1);
     }
 
     #[tokio::test]

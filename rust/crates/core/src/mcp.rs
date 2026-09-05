@@ -54,8 +54,10 @@ mod tests {
 
     #[tokio::test]
     async fn offline_policy_blocks_configured_stdio_startup() {
-        let mut config = PiertanovaConfig::default();
-        config.internet_enabled = false;
+        let config = PiertanovaConfig {
+            internet_enabled: false,
+            ..PiertanovaConfig::default()
+        };
 
         let error = match configured_mcp_tools(&config).await {
             Ok(_) => panic!("configured MCP programs must not start offline"),

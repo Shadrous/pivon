@@ -24,6 +24,34 @@ static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 type McpToolList = Vec<Arc<dyn piertanova_tools::Tool>>;
 static MCP_TOOLS: OnceLock<Mutex<Option<McpToolList>>> = OnceLock::new();
 
+/// Remove cached MCP wrappers and stop their app-owned transports.
+///
+/// The cache stores trait objects rather than a registry, so revocation must
+/// explicitly invoke the lifecycle hook before the last wrapper is dropped.
+fn clear_cached_mcp_tools() {
+    let cached = MCP_TOOLS
+        .get()
+        .and_then(|cache| cache.lock().ok().and_then(|mut cached| cached.take()));
+    if let Some(tools) = cached {
+        for tool in tools {
+            tool.shutdown();
+        }
+    }
+}
+
+/// Return cached MCP tools only while the current request permits external
+/// execution. An offline request also revokes and disconnects any prior cache.
+fn cached_mcp_tools(config: &PiertanovaConfig) -> Option<McpToolList> {
+    if !config.internet_enabled {
+        clear_cached_mcp_tools();
+        return None;
+    }
+
+    MCP_TOOLS
+        .get()
+        .and_then(|cache| cache.lock().ok().and_then(|cached| cached.clone()))
+}
+
 #[derive(Debug, Clone, Default)]
 struct ActiveDebugSnapshot {
     messages: Vec<Value>,
@@ -224,12 +252,8 @@ pub fn get_all_tool_definitions() -> Value {
     let mut dispatcher =
         ToolDispatcher::with_policy(ToolExecutionPolicy::new(config.internet_enabled));
     dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
-    if let Some(mcp_tools) = MCP_TOOLS.get() {
-        if let Ok(mcp_tools) = mcp_tools.lock() {
-            if let Some(mcp_tools) = mcp_tools.as_ref() {
-                dispatcher.register_all(mcp_tools.clone());
-            }
-        }
+    if let Some(mcp_tools) = cached_mcp_tools(&config) {
+        dispatcher.register_all(mcp_tools);
     }
     dispatcher.openai_tools_definitions()
 }
@@ -403,13 +427,9 @@ pub(crate) async fn send_message_stream_to_emitter(
     let mut dispatcher =
         ToolDispatcher::with_policy(ToolExecutionPolicy::new(config.internet_enabled));
     dispatcher.register_all(get_runtime_services()?.native_tools());
-    let mcp_tools = if let Some(cache) = MCP_TOOLS.get() {
-        cache.lock().ok().and_then(|cache| cache.clone())
-    } else {
-        None
-    };
-    let mcp_tools = match mcp_tools {
+    let mcp_tools = match cached_mcp_tools(&config) {
         Some(tools) => tools,
+        None if !config.internet_enabled => Vec::new(),
         None => match piertanova_core::mcp::configured_mcp_tools(&config).await {
             Ok(tools) => {
                 MCP_TOOLS
@@ -606,6 +626,9 @@ pub(crate) async fn send_message_stream_to_emitter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use piertanova_tools::{Tool, ToolCapability};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn test_api_session_lifecycle() {
@@ -699,5 +722,56 @@ mod tests {
 
         assert_eq!(res.unwrap(), "Inference cancelled.");
         assert!(events.iter().any(|e| matches!(e, StreamEvent::Cancelled)));
+    }
+
+    struct CachedExternalProbe {
+        shutdowns: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for CachedExternalProbe {
+        fn name(&self) -> &str {
+            "cached_probe"
+        }
+
+        fn description(&self) -> &str {
+            "Injected cached MCP probe"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        fn capability(&self, _args: &Value) -> ToolCapability {
+            ToolCapability::UnrestrictedExternal
+        }
+
+        fn shutdown(&self) {
+            self.shutdowns.fetch_add(1, Ordering::SeqCst);
+        }
+
+        async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+            Ok("not called".to_string())
+        }
+    }
+
+    #[test]
+    fn offline_cache_revocation_shuts_down_cached_mcp_tools() {
+        let shutdowns = Arc::new(AtomicUsize::new(0));
+        let probe = Arc::new(CachedExternalProbe {
+            shutdowns: shutdowns.clone(),
+        });
+        MCP_TOOLS
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("MCP cache lock")
+            .replace(vec![probe]);
+
+        let config = PiertanovaConfig {
+            internet_enabled: false,
+            ..PiertanovaConfig::default()
+        };
+        assert!(cached_mcp_tools(&config).is_none());
+        assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
     }
 }

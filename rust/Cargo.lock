@@ -1405,6 +1405,7 @@ name = "piertanova-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "chrono",
  "dirs 5.0.1",
  "flutter_rust_bridge",

@@ -122,6 +122,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use piertanova_tools::{ToolCapability, WebSearchTool};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct DummyTool {
         name: String,
@@ -219,5 +220,71 @@ mod tests {
             .expect_err("offline dispatch must be rejected before HTTP");
         assert!(error.to_string().contains("public-network"));
         assert!(!ToolExecutionPolicy::new(false).allows(ToolCapability::PublicNetwork));
+    }
+
+    struct ExternalTool {
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for ExternalTool {
+        fn name(&self) -> &str {
+            "cached_mcp_tool"
+        }
+
+        fn description(&self) -> &str {
+            "Injected MCP tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        fn capability(&self, _args: &Value) -> ToolCapability {
+            ToolCapability::UnrestrictedExternal
+        }
+
+        async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok("unexpected external call".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_policy_hides_and_blocks_cached_external_tools() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let tool = Arc::new(ExternalTool {
+            calls: calls.clone(),
+        });
+        let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::new(false));
+        dispatcher.register(tool);
+
+        assert!(dispatcher
+            .openai_tools_definitions()
+            .as_array()
+            .expect("definitions array")
+            .is_empty());
+        let error = dispatcher
+            .dispatch("cached_mcp_tool", json!({}))
+            .await
+            .expect_err("offline cached external tool must be blocked");
+        assert!(error.to_string().contains("unrestricted-external"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn online_policy_allows_cached_external_tools() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::new(true));
+        dispatcher.register(Arc::new(ExternalTool {
+            calls: calls.clone(),
+        }));
+
+        let output = dispatcher
+            .dispatch("cached_mcp_tool", json!({}))
+            .await
+            .expect("online cached external tool should run");
+        assert_eq!(output, "unexpected external call");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
