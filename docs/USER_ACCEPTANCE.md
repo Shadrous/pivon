@@ -1,6 +1,6 @@
 # User acceptance after independent confirmation
 
-Status: **not run**. Implementation workers finish automated checks first. Ask Astra for the next confirmation pass after P07, then perform these hands-on checks. P06 must replace generic control names below with the final exact UI labels and document actual supported setup. No user action is required during each implementation card.
+Status: **not run**. Implementation workers finish automated checks first. Complete the independent confirmation pass after P07, then perform these hands-on checks. P06 must replace generic control names below with the final exact UI labels and document actual supported setup. No user action is required during each implementation card.
 
 Use a disposable profile and small nonprivate fixture files for destructive, crash and restore checks. Keep your actual data separate. Record app commit/package hash, Windows/GPU/driver, model/runtime version and model hash, relevant settings, pass/fail and the visible result. A missing dependency is a setup result, not a successful feature check.
 

@@ -1,19 +1,13 @@
 # Current-status implementation plan
 
-Status: **repairs required; next task R01**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`. Default worker: **GPT 5.6 Luna, High reasoning**. Task cards also work in another coding agent.
+Status: **repairs required; next task R01**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
-
-## Start with this prompt
-
-> Implement the next unfinished task in docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md. Follow its worker rules and AGENTS.md. Read only the assigned card, relevant finding IDs and necessary source/callers. Keep domain logic in Rust. Complete the change and required automated checks, update the ledger and short handoff, and commit verified work. Stop after one task. Do not run live hardware/user acceptance checks.
-
-Use the same prompt for continuation in this or a fresh session. Resume any Doing row first; otherwise choose the **first row whose state is not Done**. Keep at most one Doing row. No new session is required for each task, but start fresh at a subsystem boundary or after context compaction. The repository handoff is authoritative; do not depend on conversation memory.
 
 ## Worker rules
 
 1. Read repository instructions, this index, your card and only its referenced inventory/finding rows. Use applicable language skills. Inspect `git status` and current source before editing; preserve other work. Avoid loading the whole inventory, all task cards, generated bindings, runtime logs or historical milestone narration.
-2. One task per handoff. Mark Doing before changes. Find existing owners before introducing abstractions. Follow necessary callers across crates, but do not rewrite an unrelated subsystem. Cards list starting files, not an arbitrary hard file-count limit.
+2. One task per handoff; keep one worker editing the branch at a time. Mark Doing before changes. Find existing owners before introducing abstractions. Follow necessary callers across crates, but do not rewrite an unrelated subsystem. Cards list starting files, not an arbitrary hard file-count limit. Do not launch another agent or session unless explicitly requested.
 3. If a card proves too large, split it **before broad edits** into explicit ordered subtask rows with source owners, dependencies and acceptance. Insert children immediately before the parent row, return the parent to Todo, and use it only for final integration acceptance after the children pass. This preserves automatic next-task selection. If approaching context exhaustion, write exact changed files, failing command and next action to the handoff. Do not compact repeatedly to push through an old packet-sized scope.
 4. **Rust owns configuration, persistence, policy, inference, lifecycle, tools, retrieval, trust, scheduling and memory.** The API/FRB facade forwards typed operations/DTOs; it is not a second domain engine. Flutter owns presentation. Windows runner owns narrow OS events. No hand-written SSE/tool/search/database fallback in Dart. Generate bridge glue; never hand-edit or commit ignored generated files.
 5. **Final production behavior must be real.** No canned answers/vectors, dummy catalogs, fabricated measurements/progress, forced-success errors, dormant duplicate engines, inert promised controls or release-accessible test bypasses. Retain regression tests/doubles only in isolated test/dev builds, absent from the ordinary shipped dependency/configuration path. Real fallback providers, labeled estimates, design constants and historical evidence have legitimate uses.
@@ -21,11 +15,11 @@ Use the same prompt for continuation in this or a fresh session. Resume any Doin
 7. Use targeted tests while iterating, affected suites when finishing and full gates for shared contracts/final release. Fix the cause of failures; do not weaken assertions, add sleeps/retries to hide races, or call an unrun gate passed. Tests must assert behavior, especially each card's failure case.
 8. On Done, record exact commands/outcomes and implementation commit in the row, reconcile related inventory dispositions, update AGENTS current contracts when changed, and replace the short handoff below. Update the next-task label at the top of this index and in AGENTS to match the ledger. Stage explicit paths and commit verified changes conventionally. Do not append full logs to AGENTS or reread every subsystem for a status update.
 9. Manual acceptance is deferred until **after the user's requested final independent confirmation**. Finish all automated implementation work; pending hardware observations are recorded in [USER_ACCEPTANCE.md](USER_ACCEPTANCE.md), not repeatedly sent to the user per task. Do not claim a timing/quality promise is proven by an injected test.
-10. Architecture changes, new unrelated features and competitive positioning are outside these cards. A substantive unresolved design problem gets a concrete handoff for Astra; a routine implementation choice does not require another permission round.
+10. Architecture changes, new unrelated features and competitive positioning are outside these cards. A substantive unresolved design problem gets a concrete handoff for review; a routine implementation choice does not require another permission round.
 
 ## Execution ledger
 
-Run sequentially in table order; preceding rows are the default dependencies. A user-assigned later task may run only after its actual prerequisites are Done. States: Ready/Todo, Doing, Done, Blocked (with concrete missing prerequisite). No task may be marked Done with a failing required automated check. Add bounded discovered-defect rows before P07 rather than hiding unfinished code behind a TODO.
+Resume any Doing row first; otherwise choose the **first row whose state is not Done**. Keep at most one Doing row. The repository handoff is authoritative; do not depend on conversation memory. Run sequentially in table order; preceding rows are the default dependencies. A user-assigned later task may run only after its actual prerequisites are Done. States: Ready/Todo, Doing, Done, Blocked (with concrete missing prerequisite). No task may be marked Done with a failing required automated check. Add bounded discovered-defect rows before P07 rather than hiding unfinished code behind a TODO.
 
 | Task | Outcome | State | Commit / exact checks / remaining issue |
 |---|---|---|---|
@@ -89,14 +83,6 @@ git diff --check
 Run `dart analyze` from `flutter/`. Use `flutter build windows --release` from `flutter/` for native/packaging changes and P07. P02 supplies bundle preflight/fixture checks; P07 requires them too. Bridge-changing tasks use the supported Flutter script to keep Dart and the DLL matched. Pure widget iterations can use targeted Flutter tests once the native artifacts are current. Inspect test isolation after changing initialization paths. P01 must preserve isolated bridge tests while removing test-only environment behavior from the shipped build; a test-feature DLL and ordinary release DLL must have distinct verified build provenance.
 
 Baseline details and six failing recipes are in FINDINGS.md. They are previous review evidence, not checks rerun while writing these documents. Original 46 findings and their task mapping are in [INVENTORY.md](implementation/INVENTORY.md).
-
-## Model allocation and context economy
-
-Use Luna High for repairs, migrations, concurrency/cancellation, permissions, installer containment and changes spanning Rust/FRB. Given the user's observed bridge-ownership regression with Gemini, start Gemini 3.8 Flash in Antigravity on a **named presentation/documentation subtask**, with a concrete existing DTO contract and explicit allowed owners. Candidates: U03/U04 presentation slices or P06 copy/link cleanup after behavior is settled. Do not assign it the next repair automatically merely because quota is cheaper.
-
-Try one small Gemini task, inspect the actual diff and acceptance evidence, then expand only if rework is low. Any attempted move of domain ownership into Dart/bridge, forced-success fallback, weakened test or unexpected schema change means return the task for redesign/review. Keep one worker editing the branch at a time. All workers follow the same completion bar; cheaper quota does not make a repair cheap if it consumes an Astra rescue pass.
-
-Reserve Astra for review after R12, after S04/K03, and after P07, or when a concrete architectural blocker appears. These are suggested batching points, not mandatory interruptions/approval gates. No agent is authorized by this document to launch another agent or session automatically.
 
 ## Current handoff
 
