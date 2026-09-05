@@ -48,11 +48,7 @@ fn get_metadata_store() -> Result<MetadataStore> {
     return MetadataStore::open_in_memory();
 
     #[cfg(not(test))]
-    let config = crate::settings::get_config();
-    #[cfg(not(test))]
-    let db_path = config.data_dir.join("db").join("piertanova.db");
-    #[cfg(not(test))]
-    MetadataStore::open(&db_path)
+    crate::chat::get_runtime_services().map(|services| services.metadata_store())
 }
 
 /// Export full debug log containing every conversation turn, full reasoning/thought streams,
@@ -264,29 +260,19 @@ pub fn get_storage_stats() -> Result<StorageStats> {
     store.get_storage_stats()
 }
 
-/// Wipe TurboVec vector store cache from `data/vectors/`.
+/// Wipe the exact configured TurboVec index and invalidate the active owner.
 pub fn wipe_vector_cache() -> Result<usize> {
-    let config = crate::settings::get_config();
-    let vectors_dir = config.resolve_data_dir().join("vectors");
-    let mut deleted_count = 0;
-
-    if vectors_dir.exists() {
-        for entry in fs::read_dir(&vectors_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.is_file()
-                && path.extension().map(|e| e == "bin").unwrap_or(false)
-                && fs::remove_file(&path).is_ok()
-            {
-                deleted_count += 1;
-            }
-        }
-    }
+    let services = crate::chat::get_runtime_services()?;
+    let deleted_count = usize::from(services.rag_pipeline().clear_cache()?);
 
     info!(
-        "Wiped {} vector cache index file(s) from {}",
+        "Wiped {} configured vector cache index file at {}",
         deleted_count,
-        vectors_dir.display()
+        crate::settings::get_config()
+            .resolve_data_dir()
+            .join("vectors")
+            .join("index.tvec")
+            .display()
     );
     Ok(deleted_count)
 }

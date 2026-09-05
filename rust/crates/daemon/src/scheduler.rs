@@ -3,6 +3,7 @@ use chrono::Local;
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::engine::{ChatMessage, InferenceEngine};
 use piertanova_core::tool_dispatch::ToolDispatcher;
+use piertanova_core::RuntimeServices;
 use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
 use piertanova_tools::schedule::compute_next_run_at;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +28,7 @@ pub struct TaskScheduler {
     vram_retry_delay_secs: AtomicU64,
     config: Arc<RwLock<PiertanovaConfig>>,
     cancel_token: CancellationToken,
+    runtime_services: Option<Arc<RuntimeServices>>,
 }
 
 impl TaskScheduler {
@@ -49,8 +51,9 @@ impl TaskScheduler {
         config: &PiertanovaConfig,
     ) -> Self {
         let store = store.unwrap_or_else(|| {
-            MetadataStore::open_default()
-                .unwrap_or_else(|_| MetadataStore::open_in_memory().unwrap())
+            let path = config.resolve_data_dir().join("db").join("piertanova.db");
+            MetadataStore::open(&path)
+                .expect("configured scheduler SQLite storage must be available")
         });
         let vram_retry_delay_secs = config
             .scheduled_task_vram_retry_minutes
@@ -66,7 +69,14 @@ impl TaskScheduler {
             vram_retry_delay_secs: AtomicU64::new(vram_retry_delay_secs),
             config: Arc::new(RwLock::new(config.clone())),
             cancel_token: CancellationToken::new(),
+            runtime_services: None,
         }
+    }
+
+    /// Attach the application-owned runtime services used by scheduled agent prompts.
+    pub fn with_runtime_services(mut self, runtime_services: Arc<RuntimeServices>) -> Self {
+        self.runtime_services = Some(runtime_services);
+        self
     }
 
     /// Set a custom poll interval.
@@ -341,7 +351,14 @@ impl TaskScheduler {
         // 2. Instantiate real InferenceEngine with full tool suite
         let engine = InferenceEngine::load(&config).await?;
         let mut dispatcher = ToolDispatcher::new();
-        for tool in piertanova_tools::default_native_tools_with_trust_weight(config.trust_weight) {
+        let native_tools = self
+            .runtime_services
+            .as_ref()
+            .map(|services| services.native_tools())
+            .unwrap_or_else(|| {
+                piertanova_tools::default_native_tools_with_trust_weight(config.trust_weight)
+            });
+        for tool in native_tools {
             dispatcher.register(tool);
         }
 

@@ -4,6 +4,7 @@ pub mod debug;
 pub mod engine;
 pub mod mcp;
 pub mod process;
+pub mod runtime;
 pub mod tool_dispatch;
 pub mod windows;
 
@@ -16,4 +17,5 @@ pub use engine::{
     ToolEngineEvent,
 };
 pub use process::{LlamaServerProcess, ProcessRegistry};
+pub use runtime::{RuntimePolicy, RuntimeServices};
 pub use tool_dispatch::ToolDispatcher;

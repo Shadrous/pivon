@@ -276,6 +276,12 @@ impl MetadataStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_next_run ON scheduled_tasks(enabled, next_run_at);
+
+            CREATE TABLE IF NOT EXISTS vector_index_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                generation INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO vector_index_state (id, generation) VALUES (1, 0);
             ",
         )?;
 
@@ -306,6 +312,93 @@ impl MetadataStore {
         } else {
             Ok(None)
         }
+    }
+
+    /// Retrieve the durable document record for a normalized source path.
+    pub fn get_document(&self, path: &str) -> Result<Option<DocumentMetadata>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, path, sha256_hash, chunk_count, updated_at FROM documents WHERE path = ?1",
+        )?;
+        let mut rows = stmt.query(params![path])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(DocumentMetadata {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                sha256_hash: row.get(2)?,
+                chunk_count: row.get::<_, i64>(3)? as usize,
+                updated_at: row.get::<_, i64>(4)? as u64,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Retrieve all chunk IDs belonging to a document path.
+    pub fn get_chunk_ids_for_document(&self, path: &str) -> Result<Vec<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut stmt = conn.prepare(
+            "SELECT c.id FROM chunks c JOIN documents d ON c.doc_id = d.id WHERE d.path = ?1",
+        )?;
+        let rows = stmt.query_map(params![path], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// Return the last generation committed by the durable vector index.
+    pub fn get_vector_generation(&self) -> Result<u64> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let generation: i64 = conn.query_row(
+            "SELECT generation FROM vector_index_state WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        u64::try_from(generation).context("Stored vector index generation is negative")
+    }
+
+    /// Commit the generation marker after the vector file has been replaced.
+    pub fn set_vector_generation(&self, generation: u64) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        conn.execute(
+            "UPDATE vector_index_state SET generation = ?1 WHERE id = 1",
+            params![i64::try_from(generation).context("Vector generation exceeds SQLite range")?],
+        )?;
+        Ok(())
+    }
+
+    /// List document records whose normalized path is below a directory.
+    pub fn list_documents_under_path(&self, directory: &str) -> Result<Vec<DocumentMetadata>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let prefix = format!("{}/", directory.trim_end_matches(['/', '\\']));
+        let mut stmt = conn.prepare(
+            "SELECT id, path, sha256_hash, chunk_count, updated_at FROM documents WHERE path LIKE ?1",
+        )?;
+        let rows = stmt.query_map(params![format!("{}%", prefix)], |row| {
+            Ok(DocumentMetadata {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                sha256_hash: row.get(2)?,
+                chunk_count: row.get::<_, i64>(3)? as usize,
+                updated_at: row.get::<_, i64>(4)? as u64,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     /// Insert or update a document and its associated chunks.

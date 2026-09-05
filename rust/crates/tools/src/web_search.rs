@@ -20,10 +20,9 @@ impl Default for WebSearchTool {
             .user_agent("Piertanova/1.0 (local-ai-assistant)")
             .build()
             .unwrap_or_default();
-        let trust_store = TrustStore::open_default().ok();
         Self {
             client,
-            trust_store,
+            trust_store: None,
         }
     }
 }

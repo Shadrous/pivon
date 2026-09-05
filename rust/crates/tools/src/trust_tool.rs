@@ -6,15 +6,9 @@ use serde_json::{json, Value};
 use tracing::info;
 
 /// Tool allowing the agent or user to rate domain trustworthiness in SQLite.
+#[derive(Default)]
 pub struct RateSourceTrustTool {
     store: Option<TrustStore>,
-}
-
-impl Default for RateSourceTrustTool {
-    fn default() -> Self {
-        let store = TrustStore::open_default().ok();
-        Self { store }
-    }
 }
 
 impl RateSourceTrustTool {
@@ -85,7 +79,7 @@ impl Tool for RateSourceTrustTool {
 
         let store = match &self.store {
             Some(s) => s.clone(),
-            None => TrustStore::open_default()?,
+            None => bail!("Source-trust storage is not configured for this runtime"),
         };
 
         let updated = store.record_rating(domain, score)?;

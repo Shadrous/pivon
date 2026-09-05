@@ -4,7 +4,6 @@ use piertanova_core::context::{ContextManager, InjectedChunk, TokenCounter};
 use piertanova_core::engine::{InferenceEngine, MessageRole, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_memory::{MetadataStore, SessionTreeNode};
-use piertanova_tools::default_native_tools_with_trust_weight;
 use serde_json::Value;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -68,27 +67,23 @@ async fn main() -> Result<()> {
     // 1. Initialize SQLite MetadataStore & ContextManager
     let data_dir = config.resolve_data_dir();
     let db_dir = data_dir.join("db");
-    let _ = std::fs::create_dir_all(&db_dir);
     let db_path = db_dir.join("piertanova.db");
-
-    let metadata_store = match MetadataStore::open(&db_path) {
-        Ok(store) => store,
-        Err(e) => {
-            eprintln!(
-                "⚠️  Could not open SQLite database at {}: {}. Using in-memory fallback.",
-                db_path.display(),
-                e
-            );
-            MetadataStore::open_in_memory()?
-        }
-    };
+    let metadata_store = MetadataStore::open(&db_path)?;
 
     let context_manager = ContextManager::new(metadata_store.clone(), &config);
     let active_session = context_manager.ensure_active_session()?;
 
+    let runtime_services = piertanova_core::RuntimeServices::new(
+        &config,
+        metadata_store.clone(),
+        piertanova_core::RuntimePolicy {
+            trust_weight: config.trust_weight,
+        },
+    )?;
+
     // 2. Initialize ToolDispatcher with Native Tools
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
+    dispatcher.register_all(runtime_services.native_tools());
 
     // 3. Load MCP Servers from the same application-owned path used by GUI.
     dispatcher.register_all(piertanova_core::mcp::configured_mcp_tools(&config).await);

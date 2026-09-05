@@ -3,7 +3,7 @@ use piertanova_core::config::PiertanovaConfig;
 use piertanova_memory::{
     IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult, TrustRecord, TrustStore,
 };
-use piertanova_tools::rag_pipeline_for_paths;
+use piertanova_tools::rag_pipeline_for_store;
 use std::path::Path;
 
 fn configured_trust_store() -> Result<TrustStore> {
@@ -20,32 +20,32 @@ fn configured_trust_store() -> Result<TrustStore> {
 
 /// Perform RAG semantic vector search over indexed documents.
 pub async fn search_knowledge_base(query: String, top_k: usize) -> Result<Vec<SearchResult>> {
-    let config = crate::settings::get_config();
-    search_knowledge_base_with_config(query, top_k, &config).await
+    crate::chat::get_runtime_services()?
+        .rag_pipeline()
+        .search(&query, top_k, 0.0)
+        .await
 }
 
+#[allow(dead_code)]
 async fn search_knowledge_base_with_config(
     query: String,
     top_k: usize,
     config: &PiertanovaConfig,
 ) -> Result<Vec<SearchResult>> {
     let data_dir = config.resolve_data_dir();
-    let pipeline = rag_pipeline_for_paths(
-        &data_dir.join("vectors").join("index.tvec"),
-        &data_dir.join("db").join("piertanova.db"),
+    let store = piertanova_memory::MetadataStore::open(
+        &config.resolve_data_dir().join("db").join("piertanova.db"),
     )?;
+    let pipeline = rag_pipeline_for_store(&data_dir.join("vectors").join("index.tvec"), store)?;
     pipeline.search(&query, top_k, 0.0).await
 }
 
 /// Recursively index a folder of code / markdown documents for RAG grounding.
 pub async fn index_folder(path: String) -> Result<IngestionStats> {
-    let config = crate::settings::get_config();
-    let data_dir = config.resolve_data_dir();
-    let pipeline = rag_pipeline_for_paths(
-        &data_dir.join("vectors").join("index.tvec"),
-        &data_dir.join("db").join("piertanova.db"),
-    )?;
-    pipeline.index_directory(Path::new(&path)).await
+    crate::chat::get_runtime_services()?
+        .rag_pipeline()
+        .index_directory(Path::new(&path))
+        .await
 }
 
 /// Execute complete Search & Trust Graph pipeline with atomic decomposition, parallel fanout, and trust weighting.

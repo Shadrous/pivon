@@ -35,6 +35,7 @@ pub struct IngestionStats {
     pub files_indexed: usize,
     pub files_skipped: usize,
     pub chunks_created: usize,
+    pub files_removed: usize,
     pub elapsed_ms: u128,
 }
 
@@ -58,6 +59,26 @@ pub struct RagPipeline {
     embedder: CpuEmbedder,
     chunker_config: ChunkerConfig,
     vector_path: Option<PathBuf>,
+    rebuild_required: Arc<Mutex<Option<String>>>,
+    write_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// Normalize an existing source path to a durable, platform-stable identity.
+pub fn normalize_document_path(path: &Path) -> Result<String> {
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Failed to canonicalize document path {:?}", path))?;
+    let mut normalized = canonical.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    {
+        normalized = normalized.to_ascii_lowercase();
+    }
+    Ok(normalized)
+}
+
+fn stable_document_id(normalized_path: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(normalized_path.as_bytes());
+    format!("doc_path_{:x}", hasher.finalize())
 }
 
 impl RagPipeline {
@@ -68,38 +89,66 @@ impl RagPipeline {
         embedder: CpuEmbedder,
         chunker_config: ChunkerConfig,
     ) -> Result<Self> {
-        let dimension = embedder.dimension();
-
-        let vector_store = if let Some(vp) = vector_store_path {
-            if vp.exists() {
-                match TurboVecIndex::load_from_disk(vp) {
-                    Ok(idx) => {
-                        info!(
-                            "Loaded existing TurboVec index ({} vectors) from {:?}",
-                            idx.len(),
-                            vp
-                        );
-                        idx
-                    }
-                    Err(e) => {
-                        warn!(
-                            "Failed to load TurboVec index from {:?}: {}. Creating new index.",
-                            vp, e
-                        );
-                        TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
-                    }
-                }
-            } else {
-                TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
-            }
-        } else {
-            TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
-        };
-
         let metadata_store = if let Some(dp) = db_path {
             MetadataStore::open(dp)?
         } else {
             MetadataStore::open_in_memory()?
+        };
+
+        Self::with_metadata_store(vector_store_path, metadata_store, embedder, chunker_config)
+    }
+
+    /// Initialize a RAG pipeline using an already-open metadata store.
+    pub fn with_metadata_store(
+        vector_store_path: Option<&Path>,
+        metadata_store: MetadataStore,
+        embedder: CpuEmbedder,
+        chunker_config: ChunkerConfig,
+    ) -> Result<Self> {
+        let dimension = embedder.dimension();
+        let durable_generation = metadata_store.get_vector_generation()?;
+        let mut rebuild_reason = None;
+
+        let vector_store = if let Some(vp) = vector_store_path {
+            if vp.exists() {
+                match TurboVecIndex::load_from_disk(vp) {
+                    Ok(idx) if idx.dimension() == dimension => {
+                        info!(
+                            "Loaded existing TurboVec index ({} vectors, generation {}) from {:?}",
+                            idx.len(),
+                            idx.generation(),
+                            vp
+                        );
+                        if idx.generation() != durable_generation {
+                            rebuild_reason = Some(format!(
+                                "vector generation {} does not match committed metadata generation {}",
+                                idx.generation(), durable_generation
+                            ));
+                        }
+                        idx
+                    }
+                    Ok(idx) => {
+                        rebuild_reason = Some(format!(
+                            "vector dimension {} does not match embedder dimension {}",
+                            idx.dimension(),
+                            dimension
+                        ));
+                        TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
+                    }
+                    Err(e) => {
+                        warn!("TurboVec index at {:?} requires rebuild: {}", vp, e);
+                        rebuild_reason = Some(format!("vector index is corrupt: {e}"));
+                        TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
+                    }
+                }
+            } else {
+                if metadata_store.count_documents()? > 0 {
+                    rebuild_reason = Some("vector index is missing".to_string());
+                }
+                TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
+            }
+        } else {
+            TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
         };
 
         Ok(Self {
@@ -108,20 +157,54 @@ impl RagPipeline {
             embedder,
             chunker_config,
             vector_path: vector_store_path.map(|p| p.to_path_buf()),
+            rebuild_required: Arc::new(Mutex::new(rebuild_reason)),
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
     /// Save the current vector index to disk if a path is configured.
     pub fn persist(&self) -> Result<()> {
         if let Some(ref path) = self.vector_path {
-            let lock = self
+            let mut lock = self
                 .vector_store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Failed to lock vector store for persist"))?;
+            let generation = lock
+                .generation()
+                .max(self.metadata_store.get_vector_generation()?)
+                .saturating_add(1);
+            lock.set_generation(generation);
             lock.save_to_disk(path)?;
+            self.metadata_store.set_vector_generation(generation)?;
+            if let Ok(mut state) = self.rebuild_required.lock() {
+                *state = None;
+            }
             debug!("TurboVec index persisted to {:?}", path);
         }
         Ok(())
+    }
+
+    /// Clear the active index and its exact owned durable file.
+    pub fn clear_cache(&self) -> Result<bool> {
+        let removed = if let Some(path) = &self.vector_path {
+            if path.exists() {
+                fs::remove_file(path)
+                    .with_context(|| format!("Failed to remove vector index {:?}", path))?;
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        self.vector_store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to lock vector store for cache wipe"))?
+            .clear();
+        if let Ok(mut state) = self.rebuild_required.lock() {
+            *state = Some("vector index was explicitly wiped".to_string());
+        }
+        Ok(removed)
     }
 
     /// Compute SHA-256 hex string for a given text.
@@ -214,6 +297,7 @@ impl RagPipeline {
 
     /// Index a single file with incremental SHA-256 hash checking.
     pub async fn index_file(&self, path: &Path) -> Result<Option<usize>> {
+        let _write_guard = self.write_lock.lock().await;
         if !path.exists() || !path.is_file() {
             anyhow::bail!("Path {:?} is not a readable file", path);
         }
@@ -221,12 +305,20 @@ impl RagPipeline {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read text from {:?}", path))?;
 
-        let doc_path_str = path.to_string_lossy().to_string();
+        let doc_path_str = normalize_document_path(path)?;
         let sha256_hash = Self::compute_sha256(&content);
+        let doc_id = stable_document_id(&doc_path_str);
 
         // Check if file is unchanged
-        if let Some(existing_hash) = self.metadata_store.get_document_hash(&doc_path_str)? {
-            if existing_hash == sha256_hash {
+        let existing = self.metadata_store.get_document(&doc_path_str)?;
+        if let Some(existing) = &existing {
+            let vector_present = content.trim().is_empty()
+                || self
+                    .vector_store
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?
+                    .contains_prefix(&format!("{}:", doc_id));
+            if existing.sha256_hash == sha256_hash && existing.id == doc_id && vector_present {
                 debug!("Skipping unchanged file: {}", doc_path_str);
                 return Ok(None);
             }
@@ -235,40 +327,59 @@ impl RagPipeline {
         info!("Indexing file: {}", doc_path_str);
 
         // Chunk document
-        let chunks = self.chunk_document(&doc_path_str, &content);
-        if chunks.is_empty() {
-            return Ok(Some(0));
-        }
+        let chunks = self.chunk_document(&doc_id, &content);
+        let old_chunk_ids = if existing.is_some() {
+            self.metadata_store
+                .get_chunk_ids_for_document(&doc_path_str)?
+        } else {
+            Vec::new()
+        };
 
         // Generate CPU embeddings in batch
-        let texts: Vec<&str> = chunks.iter().map(|c| c.content.as_str()).collect();
-        let embeddings = self.embedder.embed_batch(&texts).await?;
+        let embeddings = if chunks.is_empty() {
+            Vec::new()
+        } else {
+            let texts: Vec<&str> = chunks.iter().map(|c| c.content.as_str()).collect();
+            self.embedder.embed_batch(&texts).await?
+        };
 
-        // Update vector store
-        {
-            let mut lock = self
-                .vector_store
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?;
-
-            // Remove any old chunks for this document
-            let prefix = format!("{}:", doc_path_str);
-            lock.remove_where(|id| id.starts_with(&prefix));
-
-            // Add new embeddings
-            for (chunk, emb) in chunks.iter().zip(embeddings) {
-                lock.add(&chunk.id, &emb)?;
-            }
-        }
-
-        // Update metadata store
-        let doc_id = format!("doc_{}", &sha256_hash[..12]);
+        // Update SQLite transactionally. The vector replacement follows this
+        // commit; a failed vector write leaves an explicit rebuild-required state.
         self.metadata_store.insert_or_update_document(
             &doc_id,
             &doc_path_str,
             &sha256_hash,
             &chunks,
         )?;
+
+        // Update vector store
+        let vector_update = {
+            let mut lock = self
+                .vector_store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?;
+
+            // Remove any old chunks for this document
+            for old_chunk_id in old_chunk_ids {
+                lock.remove(&old_chunk_id);
+            }
+            let prefix = format!("{}:", doc_id);
+            lock.remove_where(|id| id.starts_with(&prefix));
+
+            // Add new embeddings
+            for (chunk, emb) in chunks.iter().zip(embeddings) {
+                lock.add(&chunk.id, &emb)?;
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+        if let Err(error) = vector_update {
+            if let Ok(mut state) = self.rebuild_required.lock() {
+                *state = Some(format!(
+                    "vector update failed while indexing {doc_path_str}: {error}"
+                ));
+            }
+            return Err(error);
+        }
 
         Ok(Some(chunks.len()))
     }
@@ -320,6 +431,8 @@ impl RagPipeline {
 
         info!("Starting directory indexing: {:?}", dir_path);
 
+        let normalized_dir = normalize_document_path(dir_path)?;
+        let mut seen_paths = std::collections::HashSet::new();
         for entry in WalkDir::new(dir_path).into_iter().filter_map(|e| e.ok()) {
             let path = entry.path();
 
@@ -333,6 +446,9 @@ impl RagPipeline {
                 }
 
                 if Self::is_indexable_file(path) {
+                    if let Ok(normalized) = normalize_document_path(path) {
+                        seen_paths.insert(normalized);
+                    }
                     match self.index_file(path).await {
                         Ok(Some(chunk_count)) => {
                             stats.files_indexed += 1;
@@ -346,6 +462,27 @@ impl RagPipeline {
                         }
                     }
                 }
+            }
+        }
+
+        // An explicit rescan also removes records for files deleted since the
+        // previous scan, but only within the requested directory.
+        for document in self
+            .metadata_store
+            .list_documents_under_path(&normalized_dir)?
+        {
+            if !seen_paths.contains(&document.path) || !Path::new(&document.path).is_file() {
+                let chunk_ids = self
+                    .metadata_store
+                    .delete_document_by_path(&document.path)?;
+                let mut lock = self
+                    .vector_store
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?;
+                for chunk_id in chunk_ids {
+                    lock.remove(&chunk_id);
+                }
+                stats.files_removed += 1;
             }
         }
 
@@ -369,6 +506,12 @@ impl RagPipeline {
     ) -> Result<Vec<SearchResult>> {
         if query.trim().is_empty() {
             return Ok(Vec::new());
+        }
+
+        if let Ok(state) = self.rebuild_required.lock() {
+            if let Some(reason) = state.as_deref() {
+                anyhow::bail!("RAG index requires rebuild: {}", reason);
+            }
         }
 
         // 1. Embed query on CPU
@@ -418,12 +561,22 @@ impl RagPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn test_root(label: &str) -> PathBuf {
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-memory-{label}-{}-{}",
+            std::process::id(),
+            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
 
     #[tokio::test]
     async fn test_rag_pipeline_end_to_end() {
-        let temp_dir = std::env::temp_dir().join("piertanova_rag_pipeline_test");
-        let _ = fs::remove_dir_all(&temp_dir);
-        fs::create_dir_all(&temp_dir).unwrap();
+        let temp_dir = test_root("end-to-end");
 
         let doc1 = temp_dir.join("architecture.md");
         fs::write(
@@ -461,5 +614,118 @@ mod tests {
         assert!(hits[0].content.contains("Piertanova"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[tokio::test]
+    async fn packet_b_uses_path_identity_and_replaces_empty_documents() {
+        let root = test_root("identity-empty");
+        let left = root.join("left.txt");
+        let right = root.join("right.txt");
+        fs::write(&left, "identical content for two distinct paths").unwrap();
+        fs::write(&right, "identical content for two distinct paths").unwrap();
+
+        let pipeline = RagPipeline::new(
+            None,
+            None,
+            CpuEmbedder::default_cpu(),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let stats = pipeline.index_directory(&root).await.unwrap();
+        assert_eq!(stats.files_indexed, 2);
+        assert_eq!(pipeline.metadata_store.count_documents().unwrap(), 2);
+
+        fs::write(&left, "").unwrap();
+        assert_eq!(pipeline.index_file(&left).await.unwrap(), Some(0));
+        assert_eq!(pipeline.metadata_store.count_chunks().unwrap(), 1);
+        assert_eq!(pipeline.vector_count(), 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn packet_b_wipe_forces_unchanged_content_to_reembed() {
+        let root = test_root("wipe-reindex");
+        let source = root.join("source.txt");
+        let vectors = root.join("vectors").join("index.tvec");
+        let db = root.join("db").join("piertanova.db");
+        fs::write(&source, "content that must be re-embedded after cache wipe").unwrap();
+
+        let pipeline = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            CpuEmbedder::default_cpu(),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        pipeline.index_directory(&root).await.unwrap();
+        assert!(vectors.exists());
+        assert_eq!(pipeline.clear_cache().unwrap(), true);
+        assert!(!vectors.exists());
+        assert_eq!(pipeline.vector_count(), 0);
+        assert_eq!(pipeline.index_file(&source).await.unwrap(), Some(1));
+        pipeline.persist().unwrap();
+        assert!(vectors.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn packet_b_missing_or_corrupt_index_reports_rebuild_required() {
+        let root = test_root("recovery");
+        let source = root.join("source.txt");
+        let vectors = root.join("vectors").join("index.tvec");
+        let db = root.join("db").join("piertanova.db");
+        fs::write(&source, "durable source content").unwrap();
+
+        let pipeline = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            CpuEmbedder::default_cpu(),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        pipeline.index_directory(&root).await.unwrap();
+        drop(pipeline);
+
+        fs::remove_file(&vectors).unwrap();
+        let missing = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            CpuEmbedder::default_cpu(),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(missing.search("durable source", 3, 0.0).await.is_err());
+
+        fs::write(&vectors, b"corrupt").unwrap();
+        let corrupt = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            CpuEmbedder::default_cpu(),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(corrupt.search("durable source", 3, 0.0).await.is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn packet_b_rescan_removes_deleted_sources() {
+        let root = test_root("deleted-source");
+        let source = root.join("source.md");
+        fs::write(&source, "source to delete").unwrap();
+        let pipeline = RagPipeline::new(
+            None,
+            None,
+            CpuEmbedder::default_cpu(),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        pipeline.index_directory(&root).await.unwrap();
+        fs::remove_file(&source).unwrap();
+        let stats = pipeline.index_directory(&root).await.unwrap();
+        assert_eq!(stats.files_removed, 1);
+        assert_eq!(pipeline.metadata_store.count_documents().unwrap(), 0);
+        assert_eq!(pipeline.vector_count(), 0);
+        let _ = fs::remove_dir_all(root);
     }
 }

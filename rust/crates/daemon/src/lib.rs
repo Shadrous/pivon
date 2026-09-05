@@ -11,6 +11,7 @@ pub use sleep_wake::SleepWakeController;
 pub use windows::{is_autostart_enabled, is_start_minimized_enabled, set_autostart_registry};
 
 use piertanova_core::config::PiertanovaConfig;
+use piertanova_core::RuntimeServices;
 use piertanova_memory::MetadataStore;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -54,6 +55,23 @@ impl PiertanovaDaemon {
         config: &PiertanovaConfig,
         scheduler_store: Option<MetadataStore>,
     ) -> Self {
+        Self::new_with_config_and_store_and_runtime(
+            poll_interval_ms,
+            inactivity_timeout_secs,
+            config,
+            scheduler_store,
+            None,
+        )
+    }
+
+    /// Construct a daemon with explicitly shared application runtime services.
+    pub fn new_with_config_and_store_and_runtime(
+        poll_interval_ms: u64,
+        inactivity_timeout_secs: u64,
+        config: &PiertanovaConfig,
+        scheduler_store: Option<MetadataStore>,
+        runtime_services: Option<Arc<RuntimeServices>>,
+    ) -> Self {
         let journal = Arc::new(AppJournal::default_log());
         let resource_monitor = Arc::new(ResourceMonitor::new(
             poll_interval_ms,
@@ -64,15 +82,23 @@ impl PiertanovaDaemon {
             journal.clone(),
         ));
         let scheduler_db_path = config.resolve_data_dir().join("db").join("piertanova.db");
-        let scheduler_store =
-            scheduler_store.or_else(|| MetadataStore::open(&scheduler_db_path).ok());
-        let task_scheduler = Arc::new(TaskScheduler::new_with_config(
+        let scheduler_store = scheduler_store.or_else(|| {
+            Some(
+                MetadataStore::open(&scheduler_db_path)
+                    .expect("configured scheduler SQLite storage must be available"),
+            )
+        });
+        let mut task_scheduler = TaskScheduler::new_with_config(
             scheduler_store,
             Some(sleep_wake_controller.clone()),
             Some(resource_monitor.clone()),
             Some(journal.clone()),
             config,
-        ));
+        );
+        if let Some(runtime_services) = runtime_services {
+            task_scheduler = task_scheduler.with_runtime_services(runtime_services);
+        }
+        let task_scheduler = Arc::new(task_scheduler);
         let shutdown_token = CancellationToken::new();
 
         Self {

@@ -5,10 +5,6 @@ use chrono::{Local, NaiveTime, TimeZone};
 use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
 use serde_json::{json, Value};
 
-fn open_default_store() -> Result<MetadataStore> {
-    MetadataStore::open_default().or_else(|_| MetadataStore::open_in_memory())
-}
-
 /// Calculate the initial `next_run_at` timestamp (UNIX seconds) from schedule type and expression.
 pub fn compute_next_run_at(schedule_type: &str, schedule_expr: &str) -> Result<u64> {
     let now = Local::now();
@@ -284,7 +280,7 @@ impl Tool for ScheduleTaskTool {
 
         let store = match &self.store {
             Some(s) => s.clone(),
-            None => open_default_store()?,
+            None => bail!("Scheduled-task storage is not configured for this runtime"),
         };
 
         store.add_scheduled_task(&record)?;
@@ -349,7 +345,7 @@ impl Tool for ListScheduledTasksTool {
             .unwrap_or(true);
         let store = match &self.store {
             Some(s) => s.clone(),
-            None => open_default_store()?,
+            None => bail!("Scheduled-task storage is not configured for this runtime"),
         };
 
         let tasks = store.list_scheduled_tasks(enabled_only)?;
@@ -435,7 +431,7 @@ impl Tool for CancelScheduledTaskTool {
 
         let store = match &self.store {
             Some(s) => s.clone(),
-            None => open_default_store()?,
+            None => bail!("Scheduled-task storage is not configured for this runtime"),
         };
 
         if store.delete_scheduled_task(task_id)? {

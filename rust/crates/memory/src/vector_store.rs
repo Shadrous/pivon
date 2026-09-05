@@ -1,12 +1,15 @@
 use anyhow::{Context, Result};
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Magic bytes header identifying TurboVec binary files on disk.
-const TURBOVEC_MAGIC: &[u8; 6] = b"TVEC01";
+const TURBOVEC_MAGIC_V1: &[u8; 6] = b"TVEC01";
+const TURBOVEC_MAGIC_V2: &[u8; 6] = b"TVEC02";
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Supported quantization resolutions for TurboVec storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +240,7 @@ pub struct TurboVecIndex {
     dimension: usize,
     quant_level: QuantizationLevel,
     entries: Vec<TurboVecEntry>,
+    generation: u64,
 }
 
 impl TurboVecIndex {
@@ -246,6 +250,7 @@ impl TurboVecIndex {
             dimension,
             quant_level,
             entries: Vec::new(),
+            generation: 0,
         }
     }
 
@@ -262,6 +267,23 @@ impl TurboVecIndex {
     /// Whether the index contains any vectors.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Generation marker written with the durable index.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Update the generation marker before a durable save.
+    pub fn set_generation(&mut self, generation: u64) {
+        self.generation = generation;
+    }
+
+    /// Return whether at least one vector ID has the supplied prefix.
+    pub fn contains_prefix(&self, prefix: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.id.starts_with(prefix))
     }
 
     /// Insert or update a vector by unique ID.
@@ -362,40 +384,92 @@ impl TurboVecIndex {
         scored
     }
 
-    /// Persist the entire index to disk in binary format.
-    pub fn save_to_disk(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Failed to create parent directory for {:?}", path))?;
-        }
-
-        let file = File::create(path)
-            .with_context(|| format!("Failed to create vector store file at {:?}", path))?;
+    fn write_to_file(&self, file: File) -> Result<()> {
         let mut writer = BufWriter::new(file);
 
-        // 1. Magic bytes
-        writer.write_all(TURBOVEC_MAGIC)?;
+        // 1. Versioned magic bytes.
+        writer.write_all(TURBOVEC_MAGIC_V2)?;
 
-        // 2. Metadata: quant_level (u8), dimension (u32), count (u64)
+        // 2. Metadata: quant_level (u8), dimension (u32), count (u64), generation (u64).
         writer.write_u8(self.quant_level as u8)?;
         writer.write_u32::<LittleEndian>(self.dimension as u32)?;
         writer.write_u64::<LittleEndian>(self.entries.len() as u64)?;
+        writer.write_u64::<LittleEndian>(self.generation)?;
 
-        // 3. Entries
+        // 3. Entries.
         for entry in &self.entries {
             let id_bytes = entry.id.as_bytes();
-            writer.write_u16::<LittleEndian>(id_bytes.len() as u16)?;
+            let id_len = u16::try_from(id_bytes.len())
+                .context("TurboVec vector ID exceeds the 65535-byte format limit")?;
+            writer.write_u16::<LittleEndian>(id_len)?;
             writer.write_all(id_bytes)?;
 
             writer.write_f32::<LittleEndian>(entry.vector.min_val)?;
             writer.write_f32::<LittleEndian>(entry.vector.max_val)?;
             writer.write_f32::<LittleEndian>(entry.vector.norm)?;
 
-            writer.write_u32::<LittleEndian>(entry.vector.data.len() as u32)?;
+            let data_len = u32::try_from(entry.vector.data.len())
+                .context("TurboVec vector payload exceeds the format limit")?;
+            writer.write_u32::<LittleEndian>(data_len)?;
             writer.write_all(&entry.vector.data)?;
         }
 
         writer.flush()?;
+        writer
+            .into_inner()
+            .context("Failed to flush TurboVec index writer")?
+            .sync_all()
+            .context("Failed to sync TurboVec index file")?;
+        Ok(())
+    }
+
+    /// Persist the entire index to disk using same-directory replacement.
+    pub fn save_to_disk(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create parent directory for {:?}", path))?;
+        }
+
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        let counter = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp_path = parent.join(format!(
+            ".{}.tmp-{}-{}",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("index.tvec"),
+            std::process::id(),
+            counter
+        ));
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp_path)
+            .with_context(|| format!("Failed to create temporary vector store {:?}", temp_path))?;
+
+        let write_result = self.write_to_file(file);
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+
+        let replace_result = fs::rename(&temp_path, path);
+        if let Err(error) = replace_result {
+            #[cfg(windows)]
+            let windows_result = if error.kind() == std::io::ErrorKind::AlreadyExists {
+                fs::remove_file(path).and_then(|_| fs::rename(&temp_path, path))
+            } else {
+                Err(error)
+            };
+            #[cfg(not(windows))]
+            let windows_result: std::io::Result<()> = Err(error);
+
+            if let Err(replace_error) = windows_result {
+                let _ = fs::remove_file(&temp_path);
+                return Err(replace_error)
+                    .with_context(|| format!("Failed to replace vector store at {:?}", path));
+            }
+        }
+
         Ok(())
     }
 
@@ -410,7 +484,8 @@ impl TurboVecIndex {
         reader
             .read_exact(&mut magic)
             .context("Failed to read header magic")?;
-        if &magic != TURBOVEC_MAGIC {
+        let is_v2 = &magic == TURBOVEC_MAGIC_V2;
+        if &magic != TURBOVEC_MAGIC_V1 && !is_v2 {
             anyhow::bail!("Invalid TurboVec binary file header");
         }
 
@@ -418,7 +493,16 @@ impl TurboVecIndex {
         let quant_raw = reader.read_u8()?;
         let quant_level = QuantizationLevel::try_from(quant_raw)?;
         let dimension = reader.read_u32::<LittleEndian>()? as usize;
-        let count = reader.read_u64::<LittleEndian>()? as usize;
+        let count_raw = reader.read_u64::<LittleEndian>()?;
+        let count = usize::try_from(count_raw).context("TurboVec entry count is invalid")?;
+        if count > 10_000_000 {
+            anyhow::bail!("TurboVec entry count is unreasonably large: {}", count);
+        }
+        let generation = if is_v2 {
+            reader.read_u64::<LittleEndian>()?
+        } else {
+            0
+        };
 
         // 3. Read entries
         let mut entries = Vec::with_capacity(count);
@@ -453,6 +537,7 @@ impl TurboVecIndex {
             dimension,
             quant_level,
             entries,
+            generation,
         })
     }
 }

@@ -1,18 +1,13 @@
 use crate::Tool;
 use async_trait::async_trait;
-use piertanova_memory::{ChunkerConfig, CpuEmbedder, RagPipeline};
+use piertanova_memory::{ChunkerConfig, CpuEmbedder, MetadataStore, RagPipeline};
 use serde_json::json;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-/// Default paths for RAG vector index and metadata database.
-pub fn default_rag_pipeline() -> Arc<RagPipeline> {
-    let base_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let vector_path = base_dir.join("data").join("vectors").join("index.tvec");
-    let db_path = base_dir.join("data").join("db").join("piertanova.db");
-
-    rag_pipeline_for_paths(&vector_path, &db_path)
-        .expect("configured Rust RAG storage must be available")
+/// Schema-only construction deliberately has no implicit storage owner.
+pub fn default_rag_pipeline() -> anyhow::Result<Arc<RagPipeline>> {
+    anyhow::bail!("RAG storage is not configured for this runtime")
 }
 
 /// Build a persistent RAG pipeline using paths resolved by the Rust API.
@@ -31,20 +26,30 @@ pub fn rag_pipeline_for_paths(
     )?))
 }
 
-/// Tool for querying the local RAG vector knowledge base.
-pub struct RagSearchTool {
-    pipeline: Arc<RagPipeline>,
+/// Build a RAG pipeline around the caller's already-open configured store.
+pub fn rag_pipeline_for_store(
+    vector_path: &Path,
+    metadata_store: MetadataStore,
+) -> anyhow::Result<Arc<RagPipeline>> {
+    Ok(Arc::new(RagPipeline::with_metadata_store(
+        Some(vector_path),
+        metadata_store,
+        CpuEmbedder::default_cpu(),
+        ChunkerConfig::default(),
+    )?))
 }
 
-impl Default for RagSearchTool {
-    fn default() -> Self {
-        Self::new(default_rag_pipeline())
-    }
+/// Tool for querying the local RAG vector knowledge base.
+#[derive(Default)]
+pub struct RagSearchTool {
+    pipeline: Option<Arc<RagPipeline>>,
 }
 
 impl RagSearchTool {
     pub fn new(pipeline: Arc<RagPipeline>) -> Self {
-        Self { pipeline }
+        Self {
+            pipeline: Some(pipeline),
+        }
     }
 }
 
@@ -91,7 +96,11 @@ impl Tool for RagSearchTool {
         let top_k = args["top_k"].as_u64().unwrap_or(5) as usize;
         let min_score = args["min_score"].as_f64().unwrap_or(0.15) as f32;
 
-        let results = self.pipeline.search(query, top_k, min_score).await?;
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("RAG storage is not configured for this runtime"))?;
+        let results = pipeline.search(query, top_k, min_score).await?;
 
         if results.is_empty() {
             return Ok(format!(
@@ -123,19 +132,16 @@ impl Tool for RagSearchTool {
 }
 
 /// Tool to index a workspace or folder into the local RAG knowledge base.
+#[derive(Default)]
 pub struct IndexFolderTool {
-    pipeline: Arc<RagPipeline>,
-}
-
-impl Default for IndexFolderTool {
-    fn default() -> Self {
-        Self::new(default_rag_pipeline())
-    }
+    pipeline: Option<Arc<RagPipeline>>,
 }
 
 impl IndexFolderTool {
     pub fn new(pipeline: Arc<RagPipeline>) -> Self {
-        Self { pipeline }
+        Self {
+            pipeline: Some(pipeline),
+        }
     }
 }
 
@@ -176,7 +182,11 @@ impl Tool for IndexFolderTool {
             anyhow::bail!("Path does not exist: {}", path_str);
         }
 
-        let stats = self.pipeline.index_directory(path).await?;
+        let pipeline = self
+            .pipeline
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("RAG storage is not configured for this runtime"))?;
+        let stats = pipeline.index_directory(path).await?;
 
         Ok(format!(
             "Successfully indexed '{}': {} file(s) indexed ({} chunks created), {} file(s) unchanged/skipped in {}ms. Total active vectors: {}.",
@@ -185,7 +195,7 @@ impl Tool for IndexFolderTool {
             stats.chunks_created,
             stats.files_skipped,
             stats.elapsed_ms,
-            self.pipeline.vector_count()
+            pipeline.vector_count()
         ))
     }
 }

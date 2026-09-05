@@ -22,8 +22,18 @@ pub fn get_global_daemon() -> &'static Mutex<PiertanovaDaemon> {
         );
         #[cfg(not(test))]
         let scheduler_store = None;
-        let daemon =
-            PiertanovaDaemon::new_with_config_and_store(2000, 300, &config, scheduler_store);
+        let runtime_services = Some(std::sync::Arc::new(
+            crate::chat::get_runtime_services()
+                .expect("configured runtime storage must be available")
+                .clone(),
+        ));
+        let daemon = PiertanovaDaemon::new_with_config_and_store_and_runtime(
+            2000,
+            300,
+            &config,
+            scheduler_store,
+            runtime_services,
+        );
         #[cfg(not(test))]
         let mut daemon = daemon;
         #[cfg(not(test))]
