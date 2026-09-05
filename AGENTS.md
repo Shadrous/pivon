@@ -81,9 +81,11 @@ If vendored dependencies or models are missing:
 
 ### Current audit and implementation handoff (2026-09-05)
 
-- **⏳ Current-status remediation — Packet A complete, Packet B next:** [Worker implementation plan](docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md) is the active sequential handoff for GPT 5.6 Luna on High. It covers test isolation, configured storage, offline policy, real CPU embeddings, lifecycle/VRAM truth, context/session ownership, scheduling, skills, trust semantics, global hotkeys, packaging, and durable conversational memory. The older stale-code plan is historical.
+- **⏳ Current-status remediation — Packets A and B complete, Packet C next:** [Worker implementation plan](docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md) is the active sequential handoff for GPT 5.6 Luna on High. It covers test isolation, configured storage, offline policy, real CPU embeddings, lifecycle/VRAM truth, context/session ownership, scheduling, skills, trust semantics, global hotkeys, packaging, and durable conversational memory. The older stale-code plan is historical.
 - **Packet A verification:** Commit `f61d728` completed TEST-1, TEST-2, KEEP-1, and DOC-1. Workspace Rust tests passed reproducibly (22 API, 39 core, 7 daemon, 9 MCP, 24 memory, 18 tools), the two prior regressions passed in five exact reruns, clippy and formatting passed, and `scripts/test_flutter.ps1` passed all 37 Flutter tests using an isolated temporary data root. FRB generation still emits a dependency-version warning; GPU/hotkey/clean-install/timing gates remain pending.
 - **Test-isolation contract:** API read-only status tests use an in-memory scheduler store and do not start the daemon scheduler; native bridge tests set `PIERTANOVA_TEST_DATA_DIR` before library initialization; custom-path skill readers use private discovered snapshots; release builds do not enable test-only mocks.
+- **Packet B storage contract:** `RuntimeServices` resolves the configured data directory once and owns one shared `MetadataStore`/`RagPipeline` pair for API, CLI, and daemon tool construction. Durable database/index failures are surfaced; schema-only tools have no implicit CWD or memory store. TurboVec writes use versioned generations and same-directory replacement, while missing/corrupt/stale indexes report rebuild-required and cache wipes invalidate the active owner. Document IDs are normalized-path based; content hashes only control change detection.
+- **Packet B verification:** Commit `b2ca445` added isolated temporary-root coverage for path identity, empty updates, deleted-source rescans, wipe/reindex, and corrupt/missing index recovery. Workspace Rust tests passed with 22 API, 39 core, 7 daemon, 9 MCP, 28 memory, and 18 tools tests; clippy and formatting are clean; bridge boundary check passed. Cross-process write contention and true interrupted-process recovery remain live/follow-up gates.
 - **Claims awaiting implementation or fresh evidence:** cross-session preference learning, global summon registration, complete offline enforcement, managed CPU embedding startup, model-aware VRAM admission, and end-to-end resource timings. Earlier milestone metrics above are historical records, not newly reproduced measurements. Unit mocks do not establish live GPU timing, gaming impact, or inference quality.
 - **Protected data:** the tracked API runtime dump remains untouched; this documentation handoff does not authorize deleting it. Update the plan ledger and this current-status section as verified packets land; do not mark the roadmap complete from documentation changes alone.
 
@@ -270,7 +272,20 @@ pub fn wipe_vector_cache() -> anyhow::Result<usize>;
 pub fn reset_trust_scores() -> anyhow::Result<usize>;
 pub fn clear_all_conversations() -> anyhow::Result<()>;
 
-// 13. Generated Flutter bridge contract (rust/crates/api/src/bridge.rs)
+// 13. Configured runtime storage contract (rust/crates/core/src/runtime.rs)
+pub struct RuntimeServices {
+    metadata_store: MetadataStore,
+    rag_pipeline: std::sync::Arc<piertanova_memory::RagPipeline>,
+    policy: RuntimePolicy,
+}
+impl RuntimeServices {
+    pub fn new(config: &PiertanovaConfig, metadata_store: MetadataStore, policy: RuntimePolicy) -> anyhow::Result<Self>;
+    pub fn metadata_store(&self) -> MetadataStore;
+    pub fn rag_pipeline(&self) -> std::sync::Arc<piertanova_memory::RagPipeline>;
+    pub fn native_tools(&self) -> Vec<std::sync::Arc<dyn Tool>>;
+}
+
+// 14. Generated Flutter bridge contract (rust/crates/api/src/bridge.rs)
 pub fn allocate_bridge_stream_id() -> u64;
 pub async fn start_chat_stream(
     stream_id: u64,

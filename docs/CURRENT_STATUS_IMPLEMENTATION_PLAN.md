@@ -1,6 +1,6 @@
 # Current-status remediation and completion plan
 
-Status: **implementation in progress; Packet A complete, Packet B next**. Prepared 2026-09-05 for **GPT 5.6 Luna, High reasoning**.
+Status: **implementation in progress; Packets A and B complete, Packet C next**. Prepared 2026-09-05 for **GPT 5.6 Luna, High reasoning**.
 
 This is the active implementation handoff. It supersedes the execution checklist in `STALE_CODE_IMPLEMENTATION_PLAN.md`; that document records an earlier remediation slice, not proof that the current product is complete. Scope is correctness, truthful behavior, completion of existing promises, and reproducible verification. Competitive strategy and new unrelated features are out of scope.
 
@@ -296,7 +296,7 @@ Change each row after implementation. `Pending-live` is distinct from `Done`. Ke
 | Packet | State | Commit / checks / unresolved gate |
 |---|---|---|
 | A — test isolation | Done | Commit `f61d728`. Completed TEST-1, TEST-2, KEEP-1, DOC-1: isolated API RAG/search and daemon stores/paths, private custom skill snapshots, local-only skill tests, no-op notification test coverage, and per-run native bridge data roots. Checks: `cargo fmt --check`; workspace `cargo test` (22 API, 39 core, 7 daemon, 9 MCP, 24 memory, 18 tools; all pass); five exact API/tools regression reruns (all exit 0); workspace clippy `-D warnings`; `cargo tree` feature inspection; `scripts/test_flutter.ps1` (37 Flutter tests passed). FRB generation still emits the existing dependency-version warning. Live GPU, hotkey, clean-install, and timing gates remain pending. Next: B. |
-| B — storage/RAG ownership | Not started | |
+| B — storage/RAG ownership | Done | Commit `b2ca445`. Completed DATA-1 through DATA-5 and the DATA-2 scheduler portion: added fallible `RuntimeServices` with one configured SQLite/RAG owner; API, CLI, and scheduled prompts reuse that owner; schema-only native tool construction no longer opens CWD databases; schedule storage no longer falls back to memory; cache wiping targets only configured `index.tvec` and invalidates active state; normalized path IDs, empty/deleted-source handling, versioned generations, mismatch/rebuild reporting, serialized writes, and same-directory replacement are covered. Checks: workspace `cargo test` passed (22 API, 39 core, 7 daemon, 9 MCP, 28 memory, 18 tools); workspace clippy `-D warnings`; `cargo fmt --all -- --check`; `git diff --check`; bridge boundary check. No protected `data/` paths were used or modified. Live cross-process contention and interrupted-process recovery remain pending. Next: C. |
 | C — network policy | Not started | |
 | D — real embeddings | Not started | |
 | E — lifecycle/telemetry | Not started | |
