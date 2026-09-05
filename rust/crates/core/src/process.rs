@@ -120,7 +120,7 @@ impl LlamaServerProcess {
     /// Returns the elapsed duration in milliseconds.
     pub async fn kill(&mut self) -> Result<u64> {
         let start = Instant::now();
-        if self.child.is_some() {
+        if self.child.is_some() && self.is_alive() {
             info!(
                 "Stopping llama-server process (PID {:?}) to free VRAM...",
                 self.pid
@@ -168,6 +168,25 @@ impl LlamaServerProcess {
     /// Check if the process is currently alive.
     pub fn is_alive(&self) -> bool {
         self.is_alive.load(Ordering::SeqCst)
+    }
+
+    fn refresh_alive(&mut self) -> bool {
+        if !self.is_alive() {
+            return false;
+        }
+        if let Some(child) = self.child.as_mut() {
+            match child.try_wait() {
+                Ok(Some(_)) => {
+                    self.is_alive.store(false, Ordering::SeqCst);
+                    self.pid = None;
+                    false
+                }
+                Ok(None) => true,
+                Err(_) => self.is_alive(),
+            }
+        } else {
+            self.is_alive()
+        }
     }
 
     /// Retrieve the OS process ID if running.
@@ -591,14 +610,14 @@ impl ProcessRegistry {
             let result = self.start_server(config, client).await;
             match result {
                 Ok(()) => {
-                    transition.commit();
                     self.set_lifecycle_state(LifecycleState::Ready, None).await;
+                    transition.commit();
                     return Ok(started.elapsed().as_millis() as u64);
                 }
                 Err(error) => {
-                    transition.commit();
                     self.set_lifecycle_state(LifecycleState::Failed, Some(error.to_string()))
                         .await;
+                    transition.commit();
                     return Err(error);
                 }
             }
@@ -703,8 +722,8 @@ impl ProcessRegistry {
         self.server_process
             .lock()
             .await
-            .as_ref()
-            .is_some_and(LlamaServerProcess::is_alive)
+            .as_mut()
+            .is_some_and(LlamaServerProcess::refresh_alive)
     }
 
     async fn set_lifecycle_state(&self, state: LifecycleState, error: Option<String>) {
@@ -721,14 +740,18 @@ impl ProcessRegistry {
     /// this call. A healthy HTTP endpoint alone is not sufficient because the
     /// sleep path must be able to terminate the backing process.
     pub async fn ensure_server_registered(&self, config: &PiertanovaConfig) -> Result<bool> {
-        {
-            let guard = self.server_process.lock().await;
-            if guard.as_ref().is_some_and(LlamaServerProcess::is_alive) {
-                return Ok(true);
-            }
+        if self.has_live_process().await {
+            return Ok(true);
         }
 
         let Some(process) = LlamaServerProcess::adopt_existing(config).await? else {
+            if self.lifecycle_state() == LifecycleState::Ready {
+                self.set_lifecycle_state(
+                    LifecycleState::Failed,
+                    Some("configured llama-server process is no longer alive".to_string()),
+                )
+                .await;
+            }
             return Ok(false);
         };
 
