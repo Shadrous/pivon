@@ -19,3 +19,5 @@ urlencoding = "2.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 piertanova-memory = { path = "../memory" }
 
+[dev-dependencies]
+piertanova-memory = { path = "../memory", features = ["test-helpers"] }

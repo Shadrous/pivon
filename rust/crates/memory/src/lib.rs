@@ -5,7 +5,12 @@ pub mod search_graph;
 pub mod trust;
 pub mod vector_store;
 
-pub use embedder::{CpuEmbedder, EmbedderConfig, DEFAULT_EMBEDDING_DIMENSION};
+#[cfg(any(test, feature = "test-helpers"))]
+pub use embedder::DeterministicTestEmbedder;
+pub use embedder::{
+    CpuEmbedder, EmbedderConfig, EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity,
+    EmbeddingProvider, ManagedEmbeddingServerConfig, DEFAULT_EMBEDDING_DIMENSION,
+};
 pub use metadata::{
     Chunk, ChunkMetadata, DocumentMetadata, FullBackupPayload, MessageRecord, MetadataStore,
     ScheduledTaskRecord, SessionRecord, SessionTreeNode, StorageStats, SummaryRecord,

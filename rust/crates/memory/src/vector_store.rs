@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Magic bytes header identifying TurboVec binary files on disk.
 const TURBOVEC_MAGIC_V1: &[u8; 6] = b"TVEC01";
 const TURBOVEC_MAGIC_V2: &[u8; 6] = b"TVEC02";
+const TURBOVEC_MAGIC_V3: &[u8; 6] = b"TVEC03";
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(windows)]
@@ -297,6 +298,7 @@ pub struct TurboVecIndex {
     quant_level: QuantizationLevel,
     entries: Vec<TurboVecEntry>,
     generation: u64,
+    embedding_identity: Option<String>,
 }
 
 impl TurboVecIndex {
@@ -307,6 +309,7 @@ impl TurboVecIndex {
             quant_level,
             entries: Vec::new(),
             generation: 0,
+            embedding_identity: None,
         }
     }
 
@@ -333,6 +336,16 @@ impl TurboVecIndex {
     /// Update the generation marker before a durable save.
     pub fn set_generation(&mut self, generation: u64) {
         self.generation = generation;
+    }
+
+    /// Stable embedding-provider identity stored with the durable index.
+    pub fn embedding_identity(&self) -> Option<&str> {
+        self.embedding_identity.as_deref()
+    }
+
+    /// Update the embedding-provider identity before a durable save.
+    pub fn set_embedding_identity(&mut self, identity: impl Into<String>) {
+        self.embedding_identity = Some(identity.into());
     }
 
     /// Return whether at least one vector ID has the supplied prefix.
@@ -444,13 +457,20 @@ impl TurboVecIndex {
         let mut writer = BufWriter::new(file);
 
         // 1. Versioned magic bytes.
-        writer.write_all(TURBOVEC_MAGIC_V2)?;
+        writer.write_all(TURBOVEC_MAGIC_V3)?;
 
-        // 2. Metadata: quant_level (u8), dimension (u32), count (u64), generation (u64).
+        // 2. Metadata: quant_level (u8), dimension (u32), count (u64), generation (u64),
+        // embedding identity (u16 length + UTF-8 bytes).
         writer.write_u8(self.quant_level as u8)?;
         writer.write_u32::<LittleEndian>(self.dimension as u32)?;
         writer.write_u64::<LittleEndian>(self.entries.len() as u64)?;
         writer.write_u64::<LittleEndian>(self.generation)?;
+        let identity = self.embedding_identity.as_deref().unwrap_or("");
+        let identity_bytes = identity.as_bytes();
+        let identity_len = u16::try_from(identity_bytes.len())
+            .context("TurboVec embedding identity exceeds the 65535-byte format limit")?;
+        writer.write_u16::<LittleEndian>(identity_len)?;
+        writer.write_all(identity_bytes)?;
 
         // 3. Entries.
         for entry in &self.entries {
@@ -529,7 +549,8 @@ impl TurboVecIndex {
             .read_exact(&mut magic)
             .context("Failed to read header magic")?;
         let is_v2 = &magic == TURBOVEC_MAGIC_V2;
-        if &magic != TURBOVEC_MAGIC_V1 && !is_v2 {
+        let is_v3 = &magic == TURBOVEC_MAGIC_V3;
+        if &magic != TURBOVEC_MAGIC_V1 && !is_v2 && !is_v3 {
             anyhow::bail!("Invalid TurboVec binary file header");
         }
 
@@ -542,10 +563,22 @@ impl TurboVecIndex {
         if count > 10_000_000 {
             anyhow::bail!("TurboVec entry count is unreasonably large: {}", count);
         }
-        let generation = if is_v2 {
+        let generation = if is_v2 || is_v3 {
             reader.read_u64::<LittleEndian>()?
         } else {
             0
+        };
+        let embedding_identity = if is_v3 {
+            let identity_len = reader.read_u16::<LittleEndian>()? as usize;
+            let mut identity_buf = vec![0u8; identity_len];
+            reader.read_exact(&mut identity_buf)?;
+            if identity_buf.is_empty() {
+                None
+            } else {
+                Some(String::from_utf8(identity_buf).context("Invalid UTF-8 embedding identity")?)
+            }
+        } else {
+            None
         };
 
         // 3. Read entries
@@ -582,6 +615,7 @@ impl TurboVecIndex {
             quant_level,
             entries,
             generation,
+            embedding_identity,
         })
     }
 }

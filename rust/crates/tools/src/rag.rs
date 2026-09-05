@@ -189,13 +189,19 @@ impl Tool for IndexFolderTool {
         let stats = pipeline.index_directory(path).await?;
 
         Ok(format!(
-            "Successfully indexed '{}': {} file(s) indexed ({} chunks created), {} file(s) unchanged/skipped in {}ms. Total active vectors: {}.",
+            "Indexed '{}': {} file(s) indexed ({} chunks created), {} file(s) unchanged/skipped, {} failed in {}ms. Total active vectors: {}.{}",
             path_str,
             stats.files_indexed,
             stats.chunks_created,
             stats.files_skipped,
+            stats.files_failed,
             stats.elapsed_ms,
-            pipeline.vector_count()
+            pipeline.vector_count(),
+            if stats.failures.is_empty() {
+                String::new()
+            } else {
+                format!(" Failures: {}", stats.failures.join("; "))
+            }
         ))
     }
 }
@@ -218,7 +224,7 @@ mod tests {
         )
         .unwrap();
 
-        let embedder = CpuEmbedder::default_cpu();
+        let embedder = piertanova_memory::DeterministicTestEmbedder::new(768);
         let pipeline =
             Arc::new(RagPipeline::new(None, None, embedder, ChunkerConfig::default()).unwrap());
 
@@ -230,7 +236,7 @@ mod tests {
             .execute(json!({ "path": temp_dir.to_str().unwrap() }))
             .await
             .unwrap();
-        assert!(index_res.contains("Successfully indexed"));
+        assert!(index_res.contains("Indexed"));
         assert!(index_res.contains("1 file(s) indexed"));
 
         // 2. Run search tool

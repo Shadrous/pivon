@@ -678,6 +678,15 @@ pub async fn search_bridge_knowledge_base(query: String, top_k: u64) -> Result<S
     to_json(&crate::search::search_knowledge_base(query, top_k as usize).await?)
 }
 
+/// Report configured CPU embedding backend readiness without starting it.
+pub async fn get_bridge_embedding_status_json() -> Result<String> {
+    let status = crate::chat::get_runtime_services()?
+        .rag_pipeline()
+        .embedding_backend_status()
+        .await;
+    to_json(&status)
+}
+
 /// Index a folder through the Rust RAG pipeline.
 pub async fn index_bridge_folder(path: String) -> Result<String> {
     to_json(&crate::search::index_folder(path).await?)

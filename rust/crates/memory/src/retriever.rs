@@ -1,4 +1,4 @@
-use crate::embedder::CpuEmbedder;
+use crate::embedder::{EmbeddingBackendStatus, EmbeddingProvider};
 use crate::metadata::{Chunk, MetadataStore};
 use crate::vector_store::{QuantizationLevel, TurboVecIndex};
 use anyhow::{Context, Result};
@@ -36,6 +36,8 @@ pub struct IngestionStats {
     pub files_skipped: usize,
     pub chunks_created: usize,
     pub files_removed: usize,
+    pub files_failed: usize,
+    pub failures: Vec<String>,
     pub elapsed_ms: u128,
 }
 
@@ -56,7 +58,7 @@ pub struct SearchResult {
 pub struct RagPipeline {
     vector_store: Arc<Mutex<TurboVecIndex>>,
     metadata_store: MetadataStore,
-    embedder: CpuEmbedder,
+    embedder: Arc<dyn EmbeddingProvider>,
     chunker_config: ChunkerConfig,
     vector_path: Option<PathBuf>,
     rebuild_required: Arc<Mutex<Option<String>>>,
@@ -83,10 +85,10 @@ fn stable_document_id(normalized_path: &str) -> String {
 
 impl RagPipeline {
     /// Initialize a new RAG pipeline with persistent or in-memory stores.
-    pub fn new(
+    pub fn new<E: EmbeddingProvider + 'static>(
         vector_store_path: Option<&Path>,
         db_path: Option<&Path>,
-        embedder: CpuEmbedder,
+        embedder: E,
         chunker_config: ChunkerConfig,
     ) -> Result<Self> {
         let metadata_store = if let Some(dp) = db_path {
@@ -98,14 +100,49 @@ impl RagPipeline {
         Self::with_metadata_store(vector_store_path, metadata_store, embedder, chunker_config)
     }
 
+    /// Initialize a pipeline with an injected embedding provider.
+    pub fn with_embedding_provider(
+        vector_store_path: Option<&Path>,
+        db_path: Option<&Path>,
+        embedder: Arc<dyn EmbeddingProvider>,
+        chunker_config: ChunkerConfig,
+    ) -> Result<Self> {
+        let metadata_store = if let Some(dp) = db_path {
+            MetadataStore::open(dp)?
+        } else {
+            MetadataStore::open_in_memory()?
+        };
+        Self::with_metadata_store_provider(
+            vector_store_path,
+            metadata_store,
+            embedder,
+            chunker_config,
+        )
+    }
+
     /// Initialize a RAG pipeline using an already-open metadata store.
-    pub fn with_metadata_store(
+    pub fn with_metadata_store<E: EmbeddingProvider + 'static>(
         vector_store_path: Option<&Path>,
         metadata_store: MetadataStore,
-        embedder: CpuEmbedder,
+        embedder: E,
+        chunker_config: ChunkerConfig,
+    ) -> Result<Self> {
+        Self::with_metadata_store_provider(
+            vector_store_path,
+            metadata_store,
+            Arc::new(embedder),
+            chunker_config,
+        )
+    }
+
+    fn with_metadata_store_provider(
+        vector_store_path: Option<&Path>,
+        metadata_store: MetadataStore,
+        embedder: Arc<dyn EmbeddingProvider>,
         chunker_config: ChunkerConfig,
     ) -> Result<Self> {
         let dimension = embedder.dimension();
+        let embedding_identity = embedder.identity().key();
         let durable_generation = metadata_store.get_vector_generation()?;
         let mut rebuild_reason = None;
 
@@ -124,6 +161,12 @@ impl RagPipeline {
                                 "vector generation {} does not match committed metadata generation {}",
                                 idx.generation(), durable_generation
                             ));
+                        }
+                        if idx.embedding_identity() != Some(embedding_identity.as_str()) {
+                            rebuild_reason = Some(
+                                "vector index embedding identity differs from the configured backend"
+                                    .to_string(),
+                            );
                         }
                         idx
                     }
@@ -165,6 +208,14 @@ impl RagPipeline {
     /// Save the current vector index to disk if a path is configured.
     pub fn persist(&self) -> Result<()> {
         if let Some(ref path) = self.vector_path {
+            if self
+                .rebuild_required
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Failed to inspect vector rebuild state"))?
+                .is_some()
+            {
+                anyhow::bail!("cannot persist RAG index before a complete embedding rebuild")
+            }
             let mut lock = self
                 .vector_store
                 .lock()
@@ -173,12 +224,10 @@ impl RagPipeline {
                 .generation()
                 .max(self.metadata_store.get_vector_generation()?)
                 .saturating_add(1);
+            lock.set_embedding_identity(self.embedder.identity().key());
             lock.set_generation(generation);
             lock.save_to_disk(path)?;
             self.metadata_store.set_vector_generation(generation)?;
-            if let Ok(mut state) = self.rebuild_required.lock() {
-                *state = None;
-            }
             debug!("TurboVec index persisted to {:?}", path);
         }
         Ok(())
@@ -318,7 +367,16 @@ impl RagPipeline {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?
                     .contains_prefix(&format!("{}:", doc_id));
-            if existing.sha256_hash == sha256_hash && existing.id == doc_id && vector_present {
+            let rebuild_required = self
+                .rebuild_required
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Failed to inspect vector rebuild state"))?
+                .is_some();
+            if !rebuild_required
+                && existing.sha256_hash == sha256_hash
+                && existing.id == doc_id
+                && vector_present
+            {
                 debug!("Skipping unchanged file: {}", doc_path_str);
                 return Ok(None);
             }
@@ -340,7 +398,7 @@ impl RagPipeline {
             Vec::new()
         } else {
             let texts: Vec<&str> = chunks.iter().map(|c| c.content.as_str()).collect();
-            self.embedder.embed_batch(&texts).await?
+            self.embedder.embed_documents(&texts).await?
         };
 
         // Update SQLite transactionally. The vector replacement follows this
@@ -459,6 +517,8 @@ impl RagPipeline {
                         }
                         Err(e) => {
                             warn!("Error indexing file {:?}: {}", path, e);
+                            stats.files_failed += 1;
+                            stats.failures.push(format!("{}: {e}", path.display()));
                         }
                     }
                 }
@@ -486,7 +546,26 @@ impl RagPipeline {
             }
         }
 
-        self.persist()?;
+        if stats.files_failed == 0 {
+            let rebuild_reason = self
+                .rebuild_required
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Failed to inspect vector rebuild state"))?
+                .clone();
+            if rebuild_reason.is_some() {
+                if let Ok(mut state) = self.rebuild_required.lock() {
+                    *state = None;
+                }
+            }
+            if let Err(error) = self.persist() {
+                if let Some(reason) = rebuild_reason {
+                    if let Ok(mut state) = self.rebuild_required.lock() {
+                        *state = Some(reason);
+                    }
+                }
+                return Err(error);
+            }
+        }
         stats.elapsed_ms = start.elapsed().as_millis();
 
         info!(
@@ -514,8 +593,17 @@ impl RagPipeline {
             }
         }
 
+        let index_is_empty = self
+            .vector_store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?
+            .is_empty();
+        if index_is_empty {
+            return Ok(Vec::new());
+        }
+
         // 1. Embed query on CPU
-        let query_vec = self.embedder.embed(query).await?;
+        let query_vec = self.embedder.embed_query(query).await?;
 
         // 2. Query TurboVec
         let hit_scores = {
@@ -556,11 +644,19 @@ impl RagPipeline {
             .map(|v| v.len())
             .unwrap_or_default()
     }
+
+    /// Report embedding backend readiness without starting a managed process.
+    pub async fn embedding_backend_status(&self) -> EmbeddingBackendStatus {
+        self.embedder.backend_status().await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        CpuEmbedder, DeterministicTestEmbedder, EmbedderConfig, DEFAULT_EMBEDDING_DIMENSION,
+    };
     use std::sync::atomic::{AtomicU64, Ordering};
 
     fn test_root(label: &str) -> PathBuf {
@@ -592,7 +688,7 @@ mod tests {
         )
         .unwrap();
 
-        let embedder = CpuEmbedder::default_cpu();
+        let embedder = DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION);
         let chunker = ChunkerConfig {
             max_chunk_chars: 200,
             overlap_chars: 30,
@@ -627,7 +723,7 @@ mod tests {
         let pipeline = RagPipeline::new(
             None,
             None,
-            CpuEmbedder::default_cpu(),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
             ChunkerConfig::default(),
         )
         .unwrap();
@@ -653,7 +749,7 @@ mod tests {
         let pipeline = RagPipeline::new(
             Some(&vectors),
             Some(&db),
-            CpuEmbedder::default_cpu(),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
             ChunkerConfig::default(),
         )
         .unwrap();
@@ -662,8 +758,8 @@ mod tests {
         assert_eq!(pipeline.clear_cache().unwrap(), true);
         assert!(!vectors.exists());
         assert_eq!(pipeline.vector_count(), 0);
-        assert_eq!(pipeline.index_file(&source).await.unwrap(), Some(1));
-        pipeline.persist().unwrap();
+        let stats = pipeline.index_directory(&root).await.unwrap();
+        assert_eq!(stats.files_indexed, 1);
         assert!(vectors.exists());
         let _ = fs::remove_dir_all(root);
     }
@@ -679,7 +775,7 @@ mod tests {
         let pipeline = RagPipeline::new(
             Some(&vectors),
             Some(&db),
-            CpuEmbedder::default_cpu(),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
             ChunkerConfig::default(),
         )
         .unwrap();
@@ -690,7 +786,7 @@ mod tests {
         let missing = RagPipeline::new(
             Some(&vectors),
             Some(&db),
-            CpuEmbedder::default_cpu(),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
             ChunkerConfig::default(),
         )
         .unwrap();
@@ -700,7 +796,7 @@ mod tests {
         let corrupt = RagPipeline::new(
             Some(&vectors),
             Some(&db),
-            CpuEmbedder::default_cpu(),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
             ChunkerConfig::default(),
         )
         .unwrap();
@@ -716,7 +812,7 @@ mod tests {
         let pipeline = RagPipeline::new(
             None,
             None,
-            CpuEmbedder::default_cpu(),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
             ChunkerConfig::default(),
         )
         .unwrap();
@@ -726,6 +822,39 @@ mod tests {
         assert_eq!(stats.files_removed, 1);
         assert_eq!(pipeline.metadata_store.count_documents().unwrap(), 0);
         assert_eq!(pipeline.vector_count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn packet_d_embedding_identity_requires_rebuild() {
+        let root = test_root("embedding-identity");
+        let source = root.join("source.md");
+        let vectors = root.join("vectors").join("index.tvec");
+        let db = root.join("db").join("piertanova.db");
+        fs::write(&source, "embedding identity must be stable").unwrap();
+
+        let first = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        first.index_directory(&root).await.unwrap();
+        drop(first);
+
+        let mut config = EmbedderConfig::default();
+        config.endpoint_url = "http://127.0.0.1:8082/v1/embeddings".to_string();
+        config.model_name = "different-model".to_string();
+        let second = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            CpuEmbedder::new(config),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let error = second.search("stable", 3, 0.0).await.unwrap_err();
+        assert!(error.to_string().contains("embedding identity"));
         let _ = fs::remove_dir_all(root);
     }
 }
