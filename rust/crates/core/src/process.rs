@@ -17,6 +17,12 @@ pub struct LlamaServerProcess {
     pid: Option<u32>,
     is_alive: Arc<AtomicBool>,
     adopted: bool,
+    #[cfg(any(test, feature = "test-helpers"))]
+    kill_started: Option<Arc<Notify>>,
+    #[cfg(any(test, feature = "test-helpers"))]
+    kill_release: Option<Arc<Notify>>,
+    #[cfg(any(test, feature = "test-helpers"))]
+    kill_error: Option<String>,
 }
 
 impl LlamaServerProcess {
@@ -82,6 +88,12 @@ impl LlamaServerProcess {
             pid,
             is_alive,
             adopted: false,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_started: None,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_release: None,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_error: None,
         })
     }
 
@@ -101,6 +113,12 @@ impl LlamaServerProcess {
             pid: Some(pid),
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: true,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_started: None,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_release: None,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_error: None,
         }))
     }
 
@@ -113,6 +131,43 @@ impl LlamaServerProcess {
             pid,
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
+            kill_started: None,
+            kill_release: None,
+            kill_error: None,
+        }
+    }
+
+    /// Internal test helper for pausing cleanup after ownership transfer.
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mock_blocking(
+        pid: Option<u32>,
+        kill_started: Arc<Notify>,
+        kill_release: Arc<Notify>,
+    ) -> Self {
+        Self {
+            child: None,
+            pid,
+            is_alive: Arc::new(AtomicBool::new(true)),
+            adopted: false,
+            kill_started: Some(kill_started),
+            kill_release: Some(kill_release),
+            kill_error: None,
+        }
+    }
+
+    /// Internal test helper for exercising a failed termination request.
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mock_failing(pid: Option<u32>, error: impl Into<String>) -> Self {
+        Self {
+            child: None,
+            pid,
+            is_alive: Arc::new(AtomicBool::new(true)),
+            adopted: false,
+            kill_started: None,
+            kill_release: None,
+            kill_error: Some(error.into()),
         }
     }
 
@@ -120,6 +175,18 @@ impl LlamaServerProcess {
     /// Returns the elapsed duration in milliseconds.
     pub async fn kill(&mut self) -> Result<u64> {
         let start = Instant::now();
+        #[cfg(any(test, feature = "test-helpers"))]
+        {
+            if let Some(error) = &self.kill_error {
+                anyhow::bail!("{error}");
+            }
+            if let (Some(kill_started), Some(kill_release)) =
+                (&self.kill_started, &self.kill_release)
+            {
+                kill_started.notify_waiters();
+                kill_release.notified().await;
+            }
+        }
         if self.child.is_some() && self.is_alive() {
             info!(
                 "Stopping llama-server process (PID {:?}) to free VRAM...",
@@ -687,30 +754,37 @@ impl ProcessRegistry {
                 continue;
             }
 
+            let mut transition = LifecycleTransitionGuard::new(
+                self.lifecycle.clone(),
+                self.lifecycle_state.clone(),
+                self.lifecycle_notify.clone(),
+            );
             let start = Instant::now();
-            let mut process = self.take_server_process().await;
-            let result = match process.as_mut() {
-                Some(process) => process.kill().await,
-                None => Ok(0),
+            let Some(process) = self.take_server_process().await else {
+                self.set_lifecycle_state(LifecycleState::Unloaded, None)
+                    .await;
+                transition.commit();
+                return Ok(start.elapsed().as_millis() as u64);
             };
-            match result {
-                Ok(kill_ms) => {
-                    self.set_lifecycle_state(LifecycleState::Unloaded, None)
-                        .await;
-                    return Ok(start.elapsed().as_millis().max(kill_ms as u128) as u64);
-                }
+
+            let cleanup = tokio::spawn(finish_unload(
+                self.server_process.clone(),
+                self.lifecycle.clone(),
+                self.lifecycle_state.clone(),
+                self.lifecycle_notify.clone(),
+                process,
+                start,
+            ));
+            transition.commit();
+            return match cleanup.await {
+                Ok(result) => result,
                 Err(error) => {
-                    if let Some(process) = process.take() {
-                        if process.is_alive() {
-                            let mut guard = self.server_process.lock().await;
-                            *guard = Some(process);
-                        }
-                    }
+                    let error = anyhow::anyhow!("unload cleanup task failed: {error}");
                     self.set_lifecycle_state(LifecycleState::Failed, Some(error.to_string()))
                         .await;
-                    return Err(error.context("failed to unload llama-server"));
+                    Err(error)
                 }
-            }
+            };
         }
     }
 
@@ -727,11 +801,14 @@ impl ProcessRegistry {
     }
 
     async fn set_lifecycle_state(&self, state: LifecycleState, error: Option<String>) {
-        let mut inner = self.lifecycle.lock().await;
-        inner.state = state;
-        inner.last_error = error;
-        self.lifecycle_state.store(state.as_u8(), Ordering::SeqCst);
-        self.lifecycle_notify.notify_waiters();
+        publish_lifecycle_state(
+            self.lifecycle.clone(),
+            self.lifecycle_state.clone(),
+            self.lifecycle_notify.clone(),
+            state,
+            error,
+        )
+        .await;
     }
 
     /// Adopt a configured server that is already listening on its API port.
@@ -821,14 +898,101 @@ impl Drop for LifecycleTransitionGuard {
         if self.committed {
             return;
         }
+        let lifecycle = self.lifecycle.clone();
+        let lifecycle_state = self.lifecycle_state.clone();
+        let lifecycle_notify = self.lifecycle_notify.clone();
         self.lifecycle_state
             .store(LifecycleState::Failed.as_u8(), Ordering::SeqCst);
-        if let Ok(mut inner) = self.lifecycle.try_lock() {
-            inner.state = LifecycleState::Failed;
-            inner.last_error = Some("lifecycle transition was cancelled".to_string());
-        }
         self.lifecycle_notify.notify_waiters();
+
+        if !try_mark_cancelled_transition(&lifecycle, &lifecycle_notify) {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let mut inner = lifecycle.lock().await;
+                    if matches!(
+                        inner.state,
+                        LifecycleState::Loading | LifecycleState::Unloading
+                    ) {
+                        inner.state = LifecycleState::Failed;
+                        inner.last_error = Some("lifecycle transition was cancelled".to_string());
+                        lifecycle_state.store(LifecycleState::Failed.as_u8(), Ordering::SeqCst);
+                    }
+                    lifecycle_notify.notify_waiters();
+                });
+            }
+        }
     }
+}
+
+fn try_mark_cancelled_transition(
+    lifecycle: &Arc<Mutex<LifecycleInner>>,
+    lifecycle_notify: &Notify,
+) -> bool {
+    let Ok(mut inner) = lifecycle.try_lock() else {
+        return false;
+    };
+    if matches!(
+        inner.state,
+        LifecycleState::Loading | LifecycleState::Unloading
+    ) {
+        inner.state = LifecycleState::Failed;
+        inner.last_error = Some("lifecycle transition was cancelled".to_string());
+    }
+    lifecycle_notify.notify_waiters();
+    true
+}
+
+async fn finish_unload(
+    server_process: Arc<Mutex<Option<LlamaServerProcess>>>,
+    lifecycle: Arc<Mutex<LifecycleInner>>,
+    lifecycle_state: Arc<AtomicU8>,
+    lifecycle_notify: Arc<Notify>,
+    mut process: LlamaServerProcess,
+    start: Instant,
+) -> Result<u64> {
+    match process.kill().await {
+        Ok(kill_ms) => {
+            publish_lifecycle_state(
+                lifecycle,
+                lifecycle_state,
+                lifecycle_notify,
+                LifecycleState::Unloaded,
+                None,
+            )
+            .await;
+            Ok(start.elapsed().as_millis().max(kill_ms as u128) as u64)
+        }
+        Err(error) => {
+            if process.is_alive() {
+                let mut guard = server_process.lock().await;
+                *guard = Some(process);
+            }
+            let message = error.to_string();
+            publish_lifecycle_state(
+                lifecycle,
+                lifecycle_state,
+                lifecycle_notify,
+                LifecycleState::Failed,
+                Some(message),
+            )
+            .await;
+            Err(error.context("failed to unload llama-server"))
+        }
+    }
+}
+
+async fn publish_lifecycle_state(
+    lifecycle: Arc<Mutex<LifecycleInner>>,
+    lifecycle_state: Arc<AtomicU8>,
+    lifecycle_notify: Arc<Notify>,
+    state: LifecycleState,
+    error: Option<String>,
+) {
+    let mut inner = lifecycle.lock().await;
+    inner.state = state;
+    inner.last_error = error;
+    lifecycle_state.store(state.as_u8(), Ordering::SeqCst);
+    lifecycle_notify.notify_waiters();
 }
 
 impl Default for ProcessRegistry {
@@ -900,6 +1064,118 @@ mod tests {
             .await
             .expect("unload after leases drop");
         assert_eq!(registry.lifecycle_state(), LifecycleState::Unloaded);
+    }
+
+    #[tokio::test]
+    async fn cancelled_unload_waiting_for_process_lock_recovers() {
+        let registry = Arc::new(ProcessRegistry::new());
+        registry.mark_ready_for_test().await;
+        let process_slot = registry.get_server_process();
+        let mut process_guard = process_slot.lock().await;
+        *process_guard = Some(LlamaServerProcess::mock(Some(12345)));
+
+        let unload = {
+            let registry = registry.clone();
+            tokio::spawn(async move { registry.unload_server().await })
+        };
+        tokio::task::yield_now().await;
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Unloading);
+
+        unload.abort();
+        let _ = unload.await;
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Failed);
+        drop(process_guard);
+
+        registry
+            .unload_server()
+            .await
+            .expect("a later unload completes after cancellation");
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Unloaded);
+        assert!(process_slot.lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn cancelled_unload_after_transfer_keeps_owned_cleanup_running() {
+        let registry = Arc::new(ProcessRegistry::new());
+        registry.mark_ready_for_test().await;
+        let kill_started = Arc::new(Notify::new());
+        let kill_release = Arc::new(Notify::new());
+        *registry.get_server_process().lock().await = Some(LlamaServerProcess::mock_blocking(
+            Some(12345),
+            kill_started.clone(),
+            kill_release.clone(),
+        ));
+
+        let started = kill_started.notified();
+        let unload = {
+            let registry = registry.clone();
+            tokio::spawn(async move { registry.unload_server().await })
+        };
+        started.await;
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Unloading);
+        unload.abort();
+        let _ = unload.await;
+
+        let completed = registry.lifecycle_notify.notified();
+        kill_release.notify_waiters();
+        completed.await;
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Unloaded);
+        assert!(registry.get_server_process().lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn simultaneous_unloads_share_one_cleanup_owner() {
+        let registry = Arc::new(ProcessRegistry::new());
+        registry.mark_ready_for_test().await;
+        let kill_started = Arc::new(Notify::new());
+        let kill_release = Arc::new(Notify::new());
+        *registry.get_server_process().lock().await = Some(LlamaServerProcess::mock_blocking(
+            Some(12345),
+            kill_started.clone(),
+            kill_release.clone(),
+        ));
+
+        let first = {
+            let registry = registry.clone();
+            tokio::spawn(async move { registry.unload_server().await })
+        };
+        kill_started.notified().await;
+        let second = {
+            let registry = registry.clone();
+            tokio::spawn(async move { registry.unload_server().await })
+        };
+        tokio::task::yield_now().await;
+        kill_release.notify_waiters();
+
+        assert!(first.await.unwrap().is_ok());
+        assert!(second.await.unwrap().is_ok());
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Unloaded);
+    }
+
+    #[tokio::test]
+    async fn failed_unload_restores_live_process_and_reports_failure() {
+        let registry = ProcessRegistry::new();
+        registry.mark_ready_for_test().await;
+        *registry.get_server_process().lock().await = Some(LlamaServerProcess::mock_failing(
+            Some(12345),
+            "injected termination failure",
+        ));
+
+        let error = registry
+            .unload_server()
+            .await
+            .expect_err("termination failure must reach the caller");
+        assert!(format!("{error:#}").contains("injected termination failure"));
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Failed);
+        assert!(registry
+            .lifecycle_error()
+            .is_some_and(|error| error.contains("injected termination failure")));
+        assert!(registry
+            .get_server_process()
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(LlamaServerProcess::is_alive));
     }
 
     #[test]
