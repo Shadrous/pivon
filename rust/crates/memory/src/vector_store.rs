@@ -11,6 +11,62 @@ const TURBOVEC_MAGIC_V1: &[u8; 6] = b"TVEC01";
 const TURBOVEC_MAGIC_V2: &[u8; 6] = b"TVEC02";
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(windows)]
+fn replace_durable_file(temp_path: &Path, target_path: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, ReplaceFileW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let temp_wide: Vec<u16> = temp_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target_wide: Vec<u16> = target_path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // ReplaceFileW preserves the old target until the replacement succeeds.
+    let replaced = unsafe {
+        ReplaceFileW(
+            target_wide.as_ptr(),
+            temp_wide.as_ptr(),
+            std::ptr::null(),
+            0,
+            null_mut(),
+            null_mut(),
+        )
+    };
+    if replaced != 0 {
+        return Ok(());
+    }
+
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(2) {
+        let moved = unsafe {
+            MoveFileExW(
+                temp_wide.as_ptr(),
+                target_wide.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if moved != 0 {
+            return Ok(());
+        }
+        return Err(std::io::Error::last_os_error());
+    }
+    Err(error)
+}
+
+#[cfg(not(windows))]
+fn replace_durable_file(temp_path: &Path, target_path: &Path) -> std::io::Result<()> {
+    fs::rename(temp_path, target_path)
+}
+
 /// Supported quantization resolutions for TurboVec storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -452,22 +508,10 @@ impl TurboVecIndex {
             return Err(error);
         }
 
-        let replace_result = fs::rename(&temp_path, path);
-        if let Err(error) = replace_result {
-            #[cfg(windows)]
-            let windows_result = if error.kind() == std::io::ErrorKind::AlreadyExists {
-                fs::remove_file(path).and_then(|_| fs::rename(&temp_path, path))
-            } else {
-                Err(error)
-            };
-            #[cfg(not(windows))]
-            let windows_result: std::io::Result<()> = Err(error);
-
-            if let Err(replace_error) = windows_result {
-                let _ = fs::remove_file(&temp_path);
-                return Err(replace_error)
-                    .with_context(|| format!("Failed to replace vector store at {:?}", path));
-            }
+        if let Err(replace_error) = replace_durable_file(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(replace_error)
+                .with_context(|| format!("Failed to replace vector store at {:?}", path));
         }
 
         Ok(())

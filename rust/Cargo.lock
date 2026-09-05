@@ -1502,6 +1502,7 @@ dependencies = [
  "tracing",
  "urlencoding",
  "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
