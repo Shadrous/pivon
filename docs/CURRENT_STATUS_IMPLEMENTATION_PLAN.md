@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **repairs required; next task R03**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **repairs required; next task R04**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -25,7 +25,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 |---|---|---|---|
 | [R01](implementation/REPAIRS.md#r01) | Literal folder reconciliation | Done | `4b591fc`; `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory` (36 passed), `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`, `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-memory -- -D warnings`, `git diff --check`; no live hardware or user acceptance checks run. |
 | [R02](implementation/REPAIRS.md#r02) | Cancellation-safe unload | Done | `56790de`; `cargo test --manifest-path rust/Cargo.toml -p piertanova-core` (49 passed), `cargo test --manifest-path rust/Cargo.toml -p piertanova-daemon` (7 passed), `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`, `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-core -p piertanova-daemon -- -D warnings`, `git diff --check`; no live hardware or user acceptance checks run. |
-| [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Todo | |
+| [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Done | `fa2c6eb`; MCP client 9 tests, core 51 tests, API 23 tests; `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; affected `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-mcp-client -p piertanova-core -p piertanova-api -- -D warnings`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
 | [R04](implementation/REPAIRS.md#r04) | Immediate policy revocation | Todo | |
 | [R05](implementation/REPAIRS.md#r05) | Interrupted publication recovery | Todo | |
 | [R06](implementation/REPAIRS.md#r06) | Independent writers and readers | Todo | |
@@ -87,13 +87,13 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R02 - cancellation-safe unload - Done
-Behavior: unload owns its transition before suspension; post-transfer cleanup runs in an owned task and publishes terminal state; failed termination restores live ownership.
-Commit: 56790de
-Checks: core 49 passed; daemon 7 passed; cargo fmt check; affected clippy -D warnings; git diff --check.
+Task: R03 - cached MCP capabilities - Done
+Behavior: unknown MCP wrappers are unrestricted external tools; offline schema/direct dispatch blocks cached tools; offline cache revocation stops app-owned transports; configured MCP startup remains blocked offline and optional MCP failures leave native chat usable.
+Commit: fa2c6eb
+Checks: MCP client 9, core 51, API 23 tests passed; cargo fmt check; affected clippy -D warnings; git diff --check.
 Unresolved: no live hardware or user acceptance checks run; independent confirmation remains pending.
-Next: R03 in implementation/REPAIRS.md; mcp-client/core/api cached MCP policy.
-Outstanding: R03 implementation; independent confirmation and user acceptance afterward.
+Next: implement R04 in implementation/REPAIRS.md; current shared policy revocation in core/tool execution and direct routes.
+Outstanding: R04 and later remediation tasks; independent confirmation and user acceptance afterward.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
