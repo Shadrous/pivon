@@ -82,11 +82,16 @@ async fn main() -> Result<()> {
     )?;
 
     // 2. Initialize ToolDispatcher with Native Tools
-    let mut dispatcher = ToolDispatcher::new();
+    let mut dispatcher = ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::new(
+        config.internet_enabled,
+    ));
     dispatcher.register_all(runtime_services.native_tools());
 
     // 3. Load MCP Servers from the same application-owned path used by GUI.
-    dispatcher.register_all(piertanova_core::mcp::configured_mcp_tools(&config).await);
+    match piertanova_core::mcp::configured_mcp_tools(&config).await {
+        Ok(tools) => dispatcher.register_all(tools),
+        Err(error) => eprintln!("MCP tools unavailable: {}", error),
+    }
 
     println!("\n╔══════════════════════════════════════════════════════════╗");
     println!("║       🌟 Piertanova CLI v0.5.0 (M12 SearXNG & Tools)     ║");

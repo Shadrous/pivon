@@ -1,4 +1,4 @@
-use crate::Tool;
+use crate::{Tool, ToolCapability};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
 use piertanova_memory::SearchGraphPipeline;
@@ -73,6 +73,10 @@ impl Tool for DeepSearchTool {
 
     fn is_mutating(&self) -> bool {
         false
+    }
+
+    fn capability(&self, _args: &Value) -> ToolCapability {
+        ToolCapability::PublicNetwork
     }
 
     async fn execute(&self, args: Value) -> Result<String> {

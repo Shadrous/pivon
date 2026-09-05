@@ -732,6 +732,7 @@ pub async fn install_bridge_skill(source: String, skill_name: Option<String>) ->
         std::fs::copy(&skill_file, target_dir.join("SKILL.md"))?;
         return Ok(format!("skill installed into {}", target_dir.display()));
     }
+    crate::settings::get_config().require_public_network("online skill installation")?;
     let tool = piertanova_tools::SkillInstallTool::default();
     tool.execute(serde_json::json!({
         "repo_or_url": source,

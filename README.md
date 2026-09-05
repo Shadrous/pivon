@@ -1,16 +1,16 @@
 # Piertanova
 
-A lightweight, privacy-first AI assistant that runs entirely on your machine, learns from your interactions, and provides instant help via a beautiful hotkey-activated overlay.
+A lightweight, privacy-first AI assistant with local inference and storage, optional online tools, and instant help via a hotkey-activated overlay.
 
 ## Features
 
-- **100% Local** — All data stays on your machine. No cloud, no telemetry, no tracking.
+- **Local by Default** — Inference and storage stay on your machine; optional online tools are controlled by an enforced offline setting.
 - **Lightweight** — Runs a 3B parameter model in ~3.5 GB VRAM. Designed for entry-level hardware.
 - **Hot-Swappable Models** — Use any GGUF model. Default: `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` (2.62 GB QAT).
 - **Conversation-First Learning** — Learns from your interactions, not surveillance.
 - **Smart Search** — Parallel search with learned preferences and source trust scoring.
 - **Beautiful GUI** — Flutter desktop overlay with Spotlight-style hotkey activation.
-- **MCP Compatible** — Connect to thousands of existing MCP tool servers.
+- **MCP Compatible** — Connect to configured MCP tool servers when external execution is enabled.
 - **Resource Aware** — Automatically unloads when your system needs GPU/RAM (sub-10ms VRAM recovery).
 
 ## Architecture
@@ -19,7 +19,7 @@ A lightweight, privacy-first AI assistant that runs entirely on your machine, le
 - **Frontend**: Flutter (desktop) — overlay GUI with acrylic effects
 - **Bridge**: `flutter_rust_bridge` v2 — type-safe Dart ↔ Rust FFI
 - **Inference**: Managed `llama-server` (CUDA 13.3) — OpenAI-compatible SSE streaming with process supervisor
-- **RAG**: TurboVec (vector index) + LanceDB (metadata) + nomic-embed-text-v2 (embeddings)
+- **RAG**: TurboVec (vector index) + SQLite (metadata) + nomic-embed-text-v2 (embeddings)
 - **Storage**: SQLite (conversations, settings) + JSONL (activity logs)
 
 ## Hardware Requirements

@@ -54,11 +54,11 @@ pub async fn execute_deep_search(
     max_subqueries: Option<usize>,
     trust_weight: Option<f64>,
 ) -> Result<SearchGraphResult> {
+    let config = crate::settings::get_config();
+    config.require_public_network("deep search")?;
     let pipeline = SearchGraphPipeline::new(configured_trust_store()?);
     let subs = max_subqueries.unwrap_or(3);
-    let weight = trust_weight
-        .unwrap_or_else(|| crate::settings::get_config().trust_weight)
-        .clamp(0.0, 1.0);
+    let weight = trust_weight.unwrap_or(config.trust_weight).clamp(0.0, 1.0);
     pipeline.execute(&query, subs, weight).await
 }
 

@@ -477,7 +477,7 @@ class _SettingsDialogState extends State<SettingsDialog>
           title: const Text('Internet / Web Search Tools',
               style: AppTypography.bodyRegular),
           subtitle: const Text(
-              'Enable web research and remote documentation querying',
+              'Allow optional public web tools; offline mode also blocks online skills and external MCP/shell execution',
               style: AppTypography.caption),
           value: _draftConfig.internetEnabled,
           activeThumbColor: AppColors.primary,

@@ -747,6 +747,7 @@ impl InferenceEngine {
         E: FnMut(ToolEngineEvent) + Send,
         C: FnMut(StreamChunkEvent) + Send,
     {
+        self.config.validate_offline_endpoints()?;
         let _guard = GenerationGuard::new();
         let url = format!(
             "http://{}:{}/v1/chat/completions",
@@ -1017,7 +1018,6 @@ impl InferenceEngine {
 
                     // 2. Second pass: Execute in parallel with JoinSet
                     let mut join_set = tokio::task::JoinSet::new();
-                    let internet_enabled = self.config.internet_enabled;
 
                     for (idx, call_id, tool_name, args_val, is_safe_mode, rejected) in
                         runnable_calls
@@ -1040,15 +1040,6 @@ impl InferenceEngine {
                                     call_id,
                                     tool_name,
                                     "Tool execution was rejected by the user. Please inform the user."
-                                        .to_string(),
-                                    false,
-                                )
-                            } else if tool_name == "web_search" && !internet_enabled {
-                                (
-                                    idx,
-                                    call_id,
-                                    tool_name,
-                                    "Web search is currently disabled by the user in settings. Please inform the user."
                                         .to_string(),
                                     false,
                                 )

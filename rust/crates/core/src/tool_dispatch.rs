@@ -1,4 +1,4 @@
-use piertanova_tools::Tool;
+use piertanova_tools::{Tool, ToolExecutionPolicy};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,6 +8,7 @@ use tracing::{debug, info};
 #[derive(Default, Clone)]
 pub struct ToolDispatcher {
     tools: HashMap<String, Arc<dyn Tool>>,
+    policy: ToolExecutionPolicy,
 }
 
 impl ToolDispatcher {
@@ -15,7 +16,26 @@ impl ToolDispatcher {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
+            policy: ToolExecutionPolicy::allow_all(),
         }
+    }
+
+    /// Create a dispatcher with the application's network/execution policy.
+    pub fn with_policy(policy: ToolExecutionPolicy) -> Self {
+        Self {
+            tools: HashMap::new(),
+            policy,
+        }
+    }
+
+    /// Replace the policy used for schema filtering and dispatch checks.
+    pub fn set_policy(&mut self, policy: ToolExecutionPolicy) {
+        self.policy = policy;
+    }
+
+    /// Return the policy currently applied by this dispatcher.
+    pub fn policy(&self) -> ToolExecutionPolicy {
+        self.policy
     }
 
     /// Register a single tool with the dispatcher.
@@ -64,6 +84,9 @@ impl ToolDispatcher {
         let mut defs = Vec::new();
 
         for tool in self.tools.values() {
+            if !self.policy.allows(tool.capability(&Value::Null)) && !tool.supports_offline() {
+                continue;
+            }
             defs.push(json!({
                 "type": "function",
                 "function": {
@@ -84,6 +107,11 @@ impl ToolDispatcher {
             .get(name)
             .ok_or_else(|| anyhow::anyhow!("Unknown tool '{}'", name))?;
 
+        let capability = tool.capability(&args);
+        if !self.policy.allows(capability) {
+            return Err(self.policy.blocked_error(name, capability));
+        }
+
         debug!("Dispatching tool '{}' with arguments: {}", name, args);
         tool.execute(args).await
     }
@@ -93,6 +121,7 @@ impl ToolDispatcher {
 mod tests {
     use super::*;
     use async_trait::async_trait;
+    use piertanova_tools::{ToolCapability, WebSearchTool};
 
     struct DummyTool {
         name: String,
@@ -161,5 +190,34 @@ mod tests {
         let res = dispatcher.dispatch("non_existent_tool", json!({})).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().to_string().contains("Unknown tool"));
+    }
+
+    #[tokio::test]
+    async fn offline_policy_filters_and_blocks_network_tools() {
+        let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::new(false));
+        dispatcher.register(Arc::new(WebSearchTool::default()));
+        dispatcher.register(Arc::new(DummyTool {
+            name: "local_dummy".to_string(),
+            mutating: false,
+        }));
+
+        let definitions = dispatcher.openai_tools_definitions();
+        assert!(definitions
+            .as_array()
+            .expect("tool definitions should be an array")
+            .iter()
+            .all(|definition| definition["function"]["name"] != "web_search"));
+        assert!(definitions
+            .as_array()
+            .expect("tool definitions should be an array")
+            .iter()
+            .any(|definition| definition["function"]["name"] == "local_dummy"));
+
+        let error = dispatcher
+            .dispatch("web_search", json!({ "query": "should not request" }))
+            .await
+            .expect_err("offline dispatch must be rejected before HTTP");
+        assert!(error.to_string().contains("public-network"));
+        assert!(!ToolExecutionPolicy::new(false).allows(ToolCapability::PublicNetwork));
     }
 }

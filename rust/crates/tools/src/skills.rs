@@ -1,4 +1,4 @@
-use crate::Tool;
+use crate::{Tool, ToolCapability};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -270,6 +270,18 @@ impl Tool for SkillFinderTool {
         })
     }
 
+    fn capability(&self, args: &serde_json::Value) -> ToolCapability {
+        if args.get("search_online").and_then(|value| value.as_bool()) == Some(false) {
+            ToolCapability::LocalOnly
+        } else {
+            ToolCapability::PublicNetwork
+        }
+    }
+
+    fn supports_offline(&self) -> bool {
+        true
+    }
+
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
         let query = args["query"]
             .as_str()
@@ -498,6 +510,10 @@ impl Tool for SkillInstallTool {
 
     fn is_mutating(&self) -> bool {
         true
+    }
+
+    fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
+        ToolCapability::PublicNetwork
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {

@@ -1,4 +1,4 @@
-use crate::Tool;
+use crate::{Tool, ToolCapability};
 use async_trait::async_trait;
 use serde_json::json;
 use std::path::Path;
@@ -64,6 +64,10 @@ impl Tool for ShellExecTool {
 
     fn is_mutating(&self) -> bool {
         true
+    }
+
+    fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
+        ToolCapability::UnrestrictedExternal
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {

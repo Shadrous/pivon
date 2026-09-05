@@ -4,11 +4,11 @@
 //! two frontends from silently exposing different tool sets.
 
 use crate::config::PiertanovaConfig;
-use piertanova_mcp_client::McpRegistry;
+use piertanova_mcp_client::{McpRegistry, McpServersConfig};
 use piertanova_tools::Tool;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Resolve the MCP configuration used by both interactive frontends.
 pub fn configured_mcp_path(config: &PiertanovaConfig) -> PathBuf {
@@ -25,27 +25,42 @@ pub fn configured_mcp_path(config: &PiertanovaConfig) -> PathBuf {
 /// Connection failures remain isolated to the affected server. Native tools
 /// and the rest of the application must remain usable when an optional MCP
 /// command is unavailable.
-pub async fn configured_mcp_tools(config: &PiertanovaConfig) -> Vec<Arc<dyn Tool>> {
+pub async fn configured_mcp_tools(config: &PiertanovaConfig) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
     let path = configured_mcp_path(config);
-    match McpRegistry::init_from_config_file(&path).await {
-        Ok(registry) => {
-            let tools = registry.collect_all_tools().await;
-            if !tools.is_empty() {
-                info!(
-                    "Registered {} MCP tools from {}",
-                    tools.len(),
-                    path.display()
-                );
-            }
-            tools
-        }
-        Err(error) => {
-            warn!(
-                "MCP configuration could not be loaded from {}: {}",
-                path.display(),
-                error
+    if !config.internet_enabled && path.exists() {
+        let configured = McpServersConfig::load(&path)?;
+        if !configured.mcp_servers.is_empty() {
+            anyhow::bail!(
+                "MCP startup blocked while internet access is disabled; configured stdio programs are unrestricted external execution"
             );
-            Vec::new()
         }
+    }
+
+    let registry = McpRegistry::init_from_config_file(&path).await?;
+    let tools = registry.collect_all_tools().await;
+    if !tools.is_empty() {
+        info!(
+            "Registered {} MCP tools from {}",
+            tools.len(),
+            path.display()
+        );
+    }
+    Ok(tools)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn offline_policy_blocks_configured_stdio_startup() {
+        let mut config = PiertanovaConfig::default();
+        config.internet_enabled = false;
+
+        let error = match configured_mcp_tools(&config).await {
+            Ok(_) => panic!("configured MCP programs must not start offline"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("MCP startup blocked"));
     }
 }

@@ -219,6 +219,7 @@ pub fn get_config() -> PiertanovaConfig {
 
 /// Save updated configuration to disk and update cached memory state.
 pub fn save_config(config: PiertanovaConfig) -> Result<()> {
+    config.validate_offline_endpoints()?;
     let config_path = get_default_config_path();
     let toml_str =
         toml::to_string_pretty(&config).context("Failed to serialize configuration to TOML")?;

@@ -5,7 +5,7 @@ use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_core::{RuntimePolicy, RuntimeServices};
 use piertanova_memory::{MetadataStore, SessionRecord, SessionTreeNode};
-use piertanova_tools::default_native_tools_with_trust_weight;
+use piertanova_tools::{default_native_tools_with_trust_weight, ToolExecutionPolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -220,10 +220,10 @@ pub enum StreamEvent {
 
 /// Single Source of Truth: Return full list of OpenAI-compatible tool definitions from the Rust ToolDispatcher.
 pub fn get_all_tool_definitions() -> Value {
-    let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register_all(default_native_tools_with_trust_weight(
-        crate::settings::get_config().trust_weight,
-    ));
+    let config = crate::settings::get_config();
+    let mut dispatcher =
+        ToolDispatcher::with_policy(ToolExecutionPolicy::new(config.internet_enabled));
+    dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
     if let Some(mcp_tools) = MCP_TOOLS.get() {
         if let Ok(mcp_tools) = mcp_tools.lock() {
             if let Some(mcp_tools) = mcp_tools.as_ref() {
@@ -384,6 +384,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     }
 
     let config = config_override.unwrap_or_else(crate::settings::get_config);
+    config.validate_offline_endpoints()?;
 
     if config.debug_mode {
         // The user turn is already persisted by ContextManager above. Keep
@@ -399,7 +400,8 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     // 2. Setup Dispatcher with native and configured MCP tools. The MCP
     // registry is owned here so GUI and CLI execute the same tool surface.
-    let mut dispatcher = ToolDispatcher::new();
+    let mut dispatcher =
+        ToolDispatcher::with_policy(ToolExecutionPolicy::new(config.internet_enabled));
     dispatcher.register_all(get_runtime_services()?.native_tools());
     let mcp_tools = if let Some(cache) = MCP_TOOLS.get() {
         cache.lock().ok().and_then(|cache| cache.clone())
@@ -408,15 +410,20 @@ pub(crate) async fn send_message_stream_to_emitter(
     };
     let mcp_tools = match mcp_tools {
         Some(tools) => tools,
-        None => {
-            let tools = piertanova_core::mcp::configured_mcp_tools(&config).await;
-            MCP_TOOLS
-                .get_or_init(|| Mutex::new(None))
-                .lock()
-                .map(|mut cached| *cached = Some(tools.clone()))
-                .map_err(|_| anyhow::anyhow!("MCP tool cache lock poisoned"))?;
-            tools
-        }
+        None => match piertanova_core::mcp::configured_mcp_tools(&config).await {
+            Ok(tools) => {
+                MCP_TOOLS
+                    .get_or_init(|| Mutex::new(None))
+                    .lock()
+                    .map(|mut cached| *cached = Some(tools.clone()))
+                    .map_err(|_| anyhow::anyhow!("MCP tool cache lock poisoned"))?;
+                tools
+            }
+            Err(error) => {
+                tracing::warn!("MCP tools unavailable: {}", error);
+                Vec::new()
+            }
+        },
     };
     dispatcher.register_all(mcp_tools.clone());
 

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use tracing::{info, warn};
 
 /// Top-level configuration for Piertanova.
@@ -232,7 +234,7 @@ impl Default for PiertanovaConfig {
             context_length: 16384,
             temperature: 0.7,
             system_prompt: concat!(
-                "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. ",
+                "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
                 "When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. ",
                 "NEVER narrate your planning steps or explain what you plan to do before calling a tool. ",
                 "Provide your conversational response only after receiving tool results.",
@@ -268,6 +270,32 @@ impl Default for PiertanovaConfig {
 }
 
 impl PiertanovaConfig {
+    /// Reject non-loopback inference endpoints while offline mode is active.
+    ///
+    /// The embedding client is intentionally loopback-only; the configurable
+    /// inference host is the endpoint that must be validated at this boundary.
+    pub fn validate_offline_endpoints(&self) -> anyhow::Result<()> {
+        if self.internet_enabled || is_loopback_host(&self.server_host) {
+            return Ok(());
+        }
+
+        anyhow::bail!(
+            "offline mode requires the inference server host '{}' to be loopback (localhost, 127.0.0.1, or ::1)",
+            self.server_host
+        )
+    }
+
+    /// Require public-network access for an app-controlled remote operation.
+    pub fn require_public_network(&self, operation: &str) -> anyhow::Result<()> {
+        if !self.internet_enabled {
+            anyhow::bail!(
+                "{} is unavailable while internet access is disabled",
+                operation
+            );
+        }
+        Ok(())
+    }
+
     /// Clamp the UI/CLI reasoning selector to the supported three-level range.
     pub fn normalized_thinking_level(&self) -> u8 {
         self.thinking_level.clamp(1, 3)
@@ -492,4 +520,40 @@ mod tests {
         config.thinking_level = 255;
         assert_eq!(config.normalized_thinking_level(), 3);
     }
+
+    #[test]
+    fn offline_policy_accepts_only_loopback_inference_hosts() {
+        let mut config = PiertanovaConfig::default();
+        config.internet_enabled = false;
+
+        for host in ["localhost", "127.0.0.1", "::1", "[::1]"] {
+            config.server_host = host.to_string();
+            config
+                .validate_offline_endpoints()
+                .unwrap_or_else(|error| panic!("{host} should be accepted offline: {error:#}"));
+        }
+
+        config.server_host = "inference.example.com".to_string();
+        let error = config
+            .validate_offline_endpoints()
+            .expect_err("remote inference host must be rejected offline");
+        assert!(error.to_string().contains("loopback"));
+    }
+
+    #[test]
+    fn public_network_operations_are_rejected_when_offline() {
+        let mut config = PiertanovaConfig::default();
+        config.internet_enabled = false;
+        let error = config
+            .require_public_network("deep search")
+            .expect_err("public operation must be rejected offline");
+        assert!(error.to_string().contains("internet access is disabled"));
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || IpAddr::from_str(host.trim_matches(['[', ']']))
+            .map(|address| address.is_loopback())
+            .unwrap_or(false)
 }

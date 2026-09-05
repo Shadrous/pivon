@@ -27,6 +27,79 @@ pub use time::GetCurrentTimeTool;
 pub use trust_tool::RateSourceTrustTool;
 pub use web_search::WebSearchTool;
 
+/// Capability required by a tool execution.
+///
+/// This is separate from [`Tool::is_mutating`]: a local file write is
+/// mutating but does not require public network access, while an external MCP
+/// program has unrestricted host access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCapability {
+    /// The operation is confined to local application or user data.
+    LocalOnly,
+    /// The operation may contact a public or remote HTTP service.
+    PublicNetwork,
+    /// The operation starts or invokes an external host program.
+    UnrestrictedExternal,
+}
+
+/// Application network/execution policy shared by tool dispatch boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolExecutionPolicy {
+    internet_enabled: bool,
+}
+
+impl Default for ToolExecutionPolicy {
+    fn default() -> Self {
+        Self::allow_all()
+    }
+}
+
+impl ToolExecutionPolicy {
+    /// Create a policy from the user's public-network setting.
+    pub const fn new(internet_enabled: bool) -> Self {
+        Self { internet_enabled }
+    }
+
+    /// Policy that permits all registered tool capabilities.
+    pub const fn allow_all() -> Self {
+        Self::new(true)
+    }
+
+    /// Whether public network and unrestricted external execution are enabled.
+    pub const fn internet_enabled(self) -> bool {
+        self.internet_enabled
+    }
+
+    /// Check a capability without executing anything.
+    pub const fn allows(self, capability: ToolCapability) -> bool {
+        match capability {
+            ToolCapability::LocalOnly => true,
+            ToolCapability::PublicNetwork | ToolCapability::UnrestrictedExternal => {
+                self.internet_enabled
+            }
+        }
+    }
+
+    /// Return a user-facing error for a blocked capability.
+    pub fn blocked_error(self, tool_name: &str, capability: ToolCapability) -> anyhow::Error {
+        anyhow::anyhow!(
+            "tool '{}' is unavailable while internet access is disabled (capability: {})",
+            tool_name,
+            capability.as_str()
+        )
+    }
+}
+
+impl ToolCapability {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalOnly => "local-only",
+            Self::PublicNetwork => "public-network",
+            Self::UnrestrictedExternal => "unrestricted-external",
+        }
+    }
+}
+
 /// Unified Tool Trait for all native and MCP tools.
 #[async_trait]
 pub trait Tool: Send + Sync {
@@ -42,6 +115,21 @@ pub trait Tool: Send + Sync {
     /// Whether this tool mutates state or executes shell commands (used for safety gates).
     fn is_mutating(&self) -> bool {
         false
+    }
+
+    /// Return the capability required for this argument set.
+    ///
+    /// Argument-dependent tools can expose a local-only mode while retaining
+    /// a public-network mode, for example `find_skills(search_online=false)`.
+    fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
+        ToolCapability::LocalOnly
+    }
+
+    /// Whether the tool has at least one usable local-only argument mode.
+    /// This keeps conditional tools visible in offline schemas so their local
+    /// mode remains discoverable.
+    fn supports_offline(&self) -> bool {
+        self.capability(&serde_json::Value::Null) == ToolCapability::LocalOnly
     }
 
     /// Execute the tool with JSON arguments and return string output.
@@ -137,4 +225,43 @@ pub fn default_native_tools_schemas() -> serde_json::Value {
         })
         .collect();
     serde_json::Value::Array(definitions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn capability_metadata_distinguishes_network_and_external_tools() {
+        assert_eq!(
+            WebSearchTool::default().capability(&json!({})),
+            ToolCapability::PublicNetwork
+        );
+        assert_eq!(
+            DeepSearchTool::with_default_trust_weight(0.35).capability(&json!({})),
+            ToolCapability::PublicNetwork
+        );
+        assert_eq!(
+            ShellExecTool::default().capability(&json!({})),
+            ToolCapability::UnrestrictedExternal
+        );
+    }
+
+    #[test]
+    fn conditional_skill_tools_keep_local_modes_offline() {
+        let finder = SkillFinderTool::default();
+        assert_eq!(
+            finder.capability(&json!({ "search_online": false })),
+            ToolCapability::LocalOnly
+        );
+        assert!(finder.supports_offline());
+
+        let installer = SkillInstallTool::default();
+        assert_eq!(
+            installer.capability(&json!({ "repo_or_url": "owner/repository" })),
+            ToolCapability::PublicNetwork
+        );
+        assert!(!installer.supports_offline());
+    }
 }
