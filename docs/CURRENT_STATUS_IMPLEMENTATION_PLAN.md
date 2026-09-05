@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **repairs required; next task R01**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **repairs required; next task R02**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -23,7 +23,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 
 | Task | Outcome | State | Commit / exact checks / remaining issue |
 |---|---|---|---|
-| [R01](implementation/REPAIRS.md#r01) | Literal folder reconciliation | Doing | |
+| [R01](implementation/REPAIRS.md#r01) | Literal folder reconciliation | Done | `4b591fc`; `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory` (36 passed), `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`, `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-memory -- -D warnings`, `git diff --check`; no live hardware or user acceptance checks run. |
 | [R02](implementation/REPAIRS.md#r02) | Cancellation-safe unload | Todo | |
 | [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Todo | |
 | [R04](implementation/REPAIRS.md#r04) | Immediate policy revocation | Todo | |
@@ -87,13 +87,16 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R01 Doing — literal folder reconciliation
+Task: R01 - literal folder reconciliation - Done
 Baseline: 5d5a27a
 Evidence: prior confirmation passed 136 Rust / 37 Flutter tests and static gates;
           six additional regression probes failed (REV-2 through REV-7).
-Next: implement R01 in memory metadata/rescan owners; read REV-5.
-First owners: memory/src/metadata.rs path query and retriever.rs rescan cleanup.
-Outstanding: R01-P07; independent confirmation and user acceptance afterward.
+Behavior: escaped, separator-bounded metadata scopes; traversal/identity errors preserve uncertain records and report failures.
+Commit: 4b591fc
+Checks: memory crate 36 passed; cargo fmt check; memory clippy -D warnings; git diff --check.
+Unresolved: no live hardware or user acceptance checks run; independent confirmation remains pending.
+Next: R02 in implementation/REPAIRS.md; core/src/process.rs unload lifecycle.
+Outstanding: R02 implementation; independent confirmation and user acceptance afterward.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
