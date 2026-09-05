@@ -23,7 +23,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 
 | Task | Outcome | State | Commit / exact checks / remaining issue |
 |---|---|---|---|
-| [R01](implementation/REPAIRS.md#r01) | Literal folder reconciliation | Ready | |
+| [R01](implementation/REPAIRS.md#r01) | Literal folder reconciliation | Doing | |
 | [R02](implementation/REPAIRS.md#r02) | Cancellation-safe unload | Todo | |
 | [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Todo | |
 | [R04](implementation/REPAIRS.md#r04) | Immediate policy revocation | Todo | |
@@ -87,11 +87,11 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: plan redesign only; no implementation cards completed
+Task: R01 Doing — literal folder reconciliation
 Baseline: 5d5a27a
 Evidence: prior confirmation passed 136 Rust / 37 Flutter tests and static gates;
           six additional regression probes failed (REV-2 through REV-7).
-Next: R01 in implementation/REPAIRS.md; read REV-5.
+Next: implement R01 in memory metadata/rescan owners; read REV-5.
 First owners: memory/src/metadata.rs path query and retriever.rs rescan cleanup.
 Outstanding: R01-P07; independent confirmation and user acceptance afterward.
 ```

@@ -384,11 +384,15 @@ impl MetadataStore {
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
-        let prefix = format!("{}/", directory.trim_end_matches(['/', '\\']));
+        let directory = directory.trim_end_matches(['/', '\\']);
+        let prefix = format!("{directory}/");
+        let escaped_prefix = escape_like_pattern(&prefix);
         let mut stmt = conn.prepare(
-            "SELECT id, path, sha256_hash, chunk_count, updated_at FROM documents WHERE path LIKE ?1",
+            "SELECT id, path, sha256_hash, chunk_count, updated_at \
+             FROM documents \
+             WHERE path = ?1 OR path LIKE ?2 ESCAPE '\\'",
         )?;
-        let rows = stmt.query_map(params![format!("{}%", prefix)], |row| {
+        let rows = stmt.query_map(params![directory, format!("{escaped_prefix}%")], |row| {
             Ok(DocumentMetadata {
                 id: row.get(0)?,
                 path: row.get(1)?,
@@ -1445,6 +1449,13 @@ impl MetadataStore {
     }
 }
 
+fn escape_like_pattern(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1506,6 +1517,38 @@ mod tests {
         assert_eq!(deleted_ids.len(), 2);
         assert_eq!(store.count_documents().unwrap(), 0);
         assert_eq!(store.count_chunks().unwrap(), 0);
+    }
+
+    #[test]
+    fn list_documents_under_path_uses_literal_separator_bounded_matching() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        for (id, path) in [
+            ("root", "C:/workspace/data_a"),
+            ("nested", "C:/workspace/data_a/nested/file.txt"),
+            ("sibling", "C:/workspace/dataXa/file.txt"),
+            ("percent", "C:/workspace/data%_literal/file.txt"),
+        ] {
+            store
+                .insert_or_update_document(id, path, "hash", &[])
+                .unwrap();
+        }
+
+        let data_a = store
+            .list_documents_under_path("C:/workspace/data_a/")
+            .unwrap();
+        assert_eq!(
+            data_a
+                .iter()
+                .map(|document| document.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["root", "nested"]
+        );
+
+        let literal_percent = store
+            .list_documents_under_path("C:/workspace/data%_literal")
+            .unwrap();
+        assert_eq!(literal_percent.len(), 1);
+        assert_eq!(literal_percent[0].id, "percent");
     }
 
     #[test]

@@ -480,9 +480,6 @@ impl RagPipeline {
 
     /// Index all eligible files within a directory recursively.
     pub async fn index_directory(&self, dir_path: &Path) -> Result<IngestionStats> {
-        let start = Instant::now();
-        let mut stats = IngestionStats::default();
-
         if !dir_path.exists() || !dir_path.is_dir() {
             anyhow::bail!("Path {:?} is not a directory", dir_path);
         }
@@ -490,8 +487,39 @@ impl RagPipeline {
         info!("Starting directory indexing: {:?}", dir_path);
 
         let normalized_dir = normalize_document_path(dir_path)?;
+        self.index_directory_entries(&normalized_dir, WalkDir::new(dir_path))
+            .await
+    }
+
+    async fn index_directory_entries<I>(
+        &self,
+        normalized_dir: &str,
+        entries: I,
+    ) -> Result<IngestionStats>
+    where
+        I: IntoIterator<Item = walkdir::Result<walkdir::DirEntry>>,
+    {
+        let start = Instant::now();
+        let mut stats = IngestionStats::default();
         let mut seen_paths = std::collections::HashSet::new();
-        for entry in WalkDir::new(dir_path).into_iter().filter_map(|e| e.ok()) {
+        let mut traversal_failed = false;
+
+        for entry_result in entries {
+            let entry = match entry_result {
+                Ok(entry) => entry,
+                Err(error) => {
+                    traversal_failed = true;
+                    stats.files_failed += 1;
+                    let path = error.path().map_or_else(
+                        || "<unknown path>".to_string(),
+                        |path| path.display().to_string(),
+                    );
+                    stats
+                        .failures
+                        .push(format!("Failed to walk {path}: {error}"));
+                    continue;
+                }
+            };
             let path = entry.path();
 
             if entry.file_type().is_dir() {
@@ -504,9 +532,19 @@ impl RagPipeline {
                 }
 
                 if Self::is_indexable_file(path) {
-                    if let Ok(normalized) = normalize_document_path(path) {
-                        seen_paths.insert(normalized);
-                    }
+                    let normalized = match normalize_document_path(path) {
+                        Ok(normalized) => normalized,
+                        Err(error) => {
+                            traversal_failed = true;
+                            stats.files_failed += 1;
+                            stats.failures.push(format!(
+                                "Failed to establish document identity for {}: {error}",
+                                path.display()
+                            ));
+                            continue;
+                        }
+                    };
+                    seen_paths.insert(normalized);
                     match self.index_file(path).await {
                         Ok(Some(chunk_count)) => {
                             stats.files_indexed += 1;
@@ -526,23 +564,27 @@ impl RagPipeline {
         }
 
         // An explicit rescan also removes records for files deleted since the
-        // previous scan, but only within the requested directory.
-        for document in self
-            .metadata_store
-            .list_documents_under_path(&normalized_dir)?
-        {
-            if !seen_paths.contains(&document.path) || !Path::new(&document.path).is_file() {
-                let chunk_ids = self
-                    .metadata_store
-                    .delete_document_by_path(&document.path)?;
-                let mut lock = self
-                    .vector_store
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?;
-                for chunk_id in chunk_ids {
-                    lock.remove(&chunk_id);
+        // previous scan, but only within the requested directory. A traversal
+        // error leaves part of the scope uncertain, so no record is treated as
+        // deleted until a complete enumeration succeeds.
+        if !traversal_failed {
+            for document in self
+                .metadata_store
+                .list_documents_under_path(normalized_dir)?
+            {
+                if !seen_paths.contains(&document.path) || !Path::new(&document.path).is_file() {
+                    let chunk_ids = self
+                        .metadata_store
+                        .delete_document_by_path(&document.path)?;
+                    let mut lock = self
+                        .vector_store
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("Failed to lock vector store"))?;
+                    for chunk_id in chunk_ids {
+                        lock.remove(&chunk_id);
+                    }
+                    stats.files_removed += 1;
                 }
-                stats.files_removed += 1;
             }
         }
 
@@ -822,6 +864,106 @@ mod tests {
         assert_eq!(stats.files_removed, 1);
         assert_eq!(pipeline.metadata_store.count_documents().unwrap(), 0);
         assert_eq!(pipeline.vector_count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r01_literal_rescan_preserves_sibling_after_reopen() {
+        let root = test_root("literal-rescan");
+        let folder_a = root.join("data_a");
+        let folder_x = root.join("dataXa");
+        let source_a = folder_a.join("alpha.txt");
+        let source_x = folder_x.join("beta.txt");
+        let vectors = root.join("state").join("index.tvec");
+        let db = root.join("state").join("metadata.db");
+        fs::create_dir_all(&folder_a).unwrap();
+        fs::create_dir_all(&folder_x).unwrap();
+        fs::write(&source_a, "alpha source").unwrap();
+        fs::write(&source_x, "beta sibling source").unwrap();
+        let normalized_source_a = normalize_document_path(&source_a).unwrap();
+        let normalized_source_x = normalize_document_path(&source_x).unwrap();
+
+        let first = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        first.index_directory(&folder_a).await.unwrap();
+        first.index_directory(&folder_x).await.unwrap();
+        drop(first);
+
+        fs::remove_file(&source_a).unwrap();
+        let reopened = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let stats = reopened.index_directory(&folder_a).await.unwrap();
+        assert_eq!(stats.files_removed, 1);
+        assert!(reopened
+            .metadata_store
+            .get_document(&normalized_source_x)
+            .unwrap()
+            .is_some());
+
+        let results = reopened
+            .search("beta sibling source", 5, -1.0)
+            .await
+            .unwrap();
+        assert!(results
+            .iter()
+            .any(|result| result.doc_path == normalized_source_x));
+        assert!(!results
+            .iter()
+            .any(|result| result.doc_path == normalized_source_a));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r01_traversal_error_preserves_uncertain_records() {
+        let root = test_root("traversal-error");
+        let source = root.join("source.txt");
+        fs::write(&source, "source that must remain on uncertain rescan").unwrap();
+        let normalized_source = normalize_document_path(&source).unwrap();
+        let pipeline = RagPipeline::new(
+            None,
+            None,
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        pipeline.index_directory(&root).await.unwrap();
+        fs::remove_file(&source).unwrap();
+
+        let missing = root.join("missing-subtree");
+        let traversal_error = WalkDir::new(&missing)
+            .into_iter()
+            .next()
+            .expect("missing root produces a traversal result")
+            .expect_err("missing root produces a traversal error");
+        let entries = WalkDir::new(&root)
+            .into_iter()
+            .chain(std::iter::once(Err(traversal_error)));
+        let stats = pipeline
+            .index_directory_entries(&normalize_document_path(&root).unwrap(), entries)
+            .await
+            .unwrap();
+
+        assert_eq!(stats.files_removed, 0);
+        assert_eq!(stats.files_failed, 1);
+        assert!(stats
+            .failures
+            .iter()
+            .any(|failure| failure.contains("Failed to walk")));
+        assert!(pipeline
+            .metadata_store
+            .get_document(&normalized_source)
+            .unwrap()
+            .is_some());
         let _ = fs::remove_dir_all(root);
     }
 
