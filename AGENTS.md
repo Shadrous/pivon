@@ -81,14 +81,15 @@ If vendored dependencies or models are missing:
 
 ### Current audit and implementation handoff (2026-09-05)
 
-- **⏳ Current-status remediation — Packets A through D complete, Packet E next:** [Worker implementation plan](docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md) is the active sequential handoff for GPT 5.6 Luna on High. It covers test isolation, configured storage, offline policy, real CPU embeddings, lifecycle/VRAM truth, context/session ownership, scheduling, skills, trust semantics, global hotkeys, packaging, and durable conversational memory. The older stale-code plan is historical.
+- **⏳ Current-status remediation — Packets A through D complete; Packet E deterministic slice complete with live gates pending; Packet F next:** [Worker implementation plan](docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md) is the active sequential handoff for GPT 5.6 Luna on High. It covers test isolation, configured storage, offline policy, real CPU embeddings, lifecycle/VRAM truth, context/session ownership, scheduling, skills, trust semantics, global hotkeys, packaging, and durable conversational memory. The older stale-code plan is historical.
 - **Packet A verification:** Commit `f61d728` completed TEST-1, TEST-2, KEEP-1, and DOC-1. Workspace Rust tests passed reproducibly (22 API, 39 core, 7 daemon, 9 MCP, 24 memory, 18 tools), the two prior regressions passed in five exact reruns, clippy and formatting passed, and `scripts/test_flutter.ps1` passed all 37 Flutter tests using an isolated temporary data root. FRB generation still emits a dependency-version warning; GPU/hotkey/clean-install/timing gates remain pending.
 - **Test-isolation contract:** API read-only status tests use an in-memory scheduler store and do not start the daemon scheduler; native bridge tests set `PIERTANOVA_TEST_DATA_DIR` before library initialization; custom-path skill readers use private discovered snapshots; release builds do not enable test-only mocks.
 - **Packet B storage contract:** `RuntimeServices` resolves the configured data directory once and owns one shared `MetadataStore`/`RagPipeline` pair for API, CLI, and daemon tool construction. Durable database/index failures are surfaced; schema-only tools have no implicit CWD or memory store. TurboVec writes use versioned generations and same-directory replacement, while missing/corrupt/stale indexes report rebuild-required and cache wipes invalidate the active owner. Document IDs are normalized-path based; content hashes only control change detection.
 - **Packet B verification:** Commits `b2ca445` and `6f931c0` added isolated temporary-root coverage for path identity, empty updates, deleted-source rescans, wipe/reindex, and corrupt/missing index recovery, with native Windows atomic replacement APIs for durable index files. Workspace Rust tests passed with 22 API, 39 core, 7 daemon, 9 MCP, 28 memory, and 18 tools tests; clippy and formatting are clean; bridge boundary check passed. Cross-process write contention and true interrupted-process recovery remain live/follow-up gates.
 - **Packet C verification:** Commit `13920e7` added `ToolCapability` metadata and a shared dispatcher policy that blocks public-network and unrestricted-external tools offline, preserves `find_skills(search_online=false)`, filters unusable schemas, and rechecks arguments at dispatch. Direct deep-search and remote skill-install API routes enforce the same setting; configured MCP stdio programs are not started offline; non-loopback inference hosts are rejected offline. README, default prompt, and settings wording now describe local inference/storage with optional online tools. Checks passed: workspace `cargo test` (22 API, 43 core, 7 daemon, 9 MCP, 28 memory, 20 tools), `cargo fmt --all -- --check`, workspace clippy `-D warnings`, `scripts/check_bridge_boundary.ps1`, `scripts/test_flutter.ps1` (37 Flutter tests), and `dart analyze`. FRB generation emitted the existing dependency-version warning. Live/manual network-positive, remote-endpoint, and inference-quality checks remain pending.
 - **Packet D embedding contract:** `CpuEmbedder` is a real loopback OpenAI-compatible client with strict unavailable/protocol errors, model-card `search_document:`/`search_query:` prefixes, count/index/dimension/finite/norm validation, and no production pseudo-vector fallback. `RuntimeServices` lazily owns a separately managed llama-server embedding process using the configured model/port, `--embedding`, `-ngl 0`, loopback binding, readiness timeout, and process cleanup; configured chunk sizes/overlap are passed into the pipeline. `EmbeddingProvider` is injectable for test-only deterministic vectors. TurboVec V3 persists embedding identity (endpoint, model, dimension, prefixes, normalization); legacy/mismatched indexes require rebuild, and ingestion reports per-file failures without persisting partial rebuilds. The bridge exposes non-starting embedding backend status and RAG progress/failures through existing DTO routes.
-- **Claims awaiting implementation or fresh evidence:** cross-session preference learning, global summon registration, model-aware VRAM admission, and end-to-end resource timings. Earlier milestone metrics above are historical records, not newly reproduced measurements. Unit mocks do not establish live GPU timing, gaming impact, or inference quality.
+- **Packet E lifecycle contract:** ProcessRegistry owns Unloaded/Loading/Ready/Unloading/Failed state, counted InferenceLease RAII admission, coordinated startup/unload, and configured-process adoption. VRAM ownership fields are optional when per-process attribution is unavailable, samples carry timestamps, and heavy-load debounce emits observed attributed pressure rather than fabricated utilization. The configured model budget is 3500 MB; unsupported GPU model configurations are rejected unless CPU layers are selected. GUI status displays lifecycle and telemetry availability without permanent timing or VRAM-freeing claims. Deterministic checks passed with 22 API, 45 core, 7 daemon, 9 MCP, 33 memory, 20 tools Rust tests and 37 Flutter tests; FRB generation retains the existing dependency-version warning.
+- **Claims awaiting implementation or fresh evidence:** cross-session preference learning, global summon registration, and end-to-end GPU lifecycle/resource timings. Earlier milestone metrics above are historical records, not newly reproduced measurements. Unit tests do not establish live GPU timing, gaming impact, process-argument/GPU observations, or inference quality.
 - **Protected data:** the tracked API runtime dump remains untouched; this documentation handoff does not authorize deleting it. Update the plan ledger and this current-status section as verified packets land; do not mark the roadmap complete from documentation changes alone.
 
 ### Technical Code Contracts
@@ -190,12 +191,26 @@ pub fn list_scheduled_tasks(enabled_only: bool) -> anyhow::Result<Vec<ScheduledT
 pub fn schedule_task(task_type: &str, schedule_type: &str, schedule_expr: &str, payload: &str, description: &str) -> anyhow::Result<String>;
 pub fn cancel_scheduled_task(task_id: &str) -> anyhow::Result<bool>;
 
+// 8. Core process lifecycle contract (rust/crates/core/src/process.rs)
+pub enum LifecycleState { Unloaded, Loading, Ready, Unloading, Failed }
+pub struct InferenceLease; // counted RAII admission; drop releases one lease
+impl ProcessRegistry {
+    pub fn lifecycle_state(&self) -> LifecycleState;
+    pub fn active_lease_count(&self) -> usize;
+    pub async fn acquire_inference_lease(&self) -> anyhow::Result<InferenceLease>;
+    pub async fn ensure_server_ready(&self, config: &PiertanovaConfig, client: &reqwest::Client) -> anyhow::Result<u64>;
+    pub async fn unload_server(&self) -> anyhow::Result<u64>;
+}
+
 // 8. Daemon, NVML Resource Monitor & Sleep/Wake Contracts (rust/crates/daemon/)
 pub struct VramSnapshot {
     pub total_mb: u64,
     pub used_mb: u64,
     pub free_mb: u64,
-    pub gpu_utilization_pct: u32,
+    pub external_used_mb: Option<u64>,
+    pub llama_server_used_mb: Option<u64>,
+    pub gpu_utilization_pct: Option<u32>,
+    pub sampled_at_unix_ms: u64,
 }
 
 pub struct ResourceMonitor {
@@ -205,17 +220,17 @@ pub struct ResourceMonitor {
 impl ResourceMonitor {
     pub fn new(poll_interval_ms: u64, vram_pressure_threshold_mb: u64) -> Self;
     pub fn poll_gpu_vram(&self) -> anyhow::Result<VramSnapshot>;
+    pub fn observe_heavy_load(&self) -> anyhow::Result<Option<HeavyLoadObservation>>;
     pub fn is_gaming_or_heavy_load(&self) -> bool;
 }
 
 pub struct SleepWakeController {
-    server_process: std::sync::Arc<tokio::sync::Mutex<Option<piertanova_core::process::LlamaServerProcess>>>,
     inactivity_timeout: std::time::Duration,
     last_activity: std::sync::Arc<std::sync::atomic::AtomicI64>,
 }
 impl SleepWakeController {
-    pub async fn sleep(&self) -> anyhow::Result<()>; // Terminates llama-server.exe in <10ms, freeing 100% VRAM
-    pub async fn wake(&self) -> anyhow::Result<()>;  // Spawns llama-server.exe in <1s
+    pub async fn sleep(&self) -> anyhow::Result<u64>;
+    pub async fn wake(&self) -> anyhow::Result<u64>;
     pub fn record_activity(&self);
     pub fn is_sleeping(&self) -> bool;
 }

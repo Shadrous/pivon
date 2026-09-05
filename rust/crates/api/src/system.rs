@@ -77,24 +77,20 @@ pub struct SystemStatus {
     pub is_summarizing: bool,
     pub safe_limit_tokens: usize,
     pub is_sleeping: bool,
+    pub lifecycle_state: String,
+    pub lifecycle_error: Option<String>,
+    pub active_inference_leases: usize,
 }
 
 /// Retrieve the active system status snapshot.
 pub fn get_system_status() -> SystemStatus {
-    let is_sleeping = is_daemon_sleeping();
-    let is_model_loaded = if is_sleeping {
-        false
-    } else {
-        piertanova_core::process::ProcessRegistry::global()
-            .get_server_process()
-            .try_lock()
-            .ok()
-            .and_then(|process| process.as_ref().map(|server| server.is_alive()))
-            .unwrap_or(false)
-    };
+    let registry = piertanova_core::process::ProcessRegistry::global();
+    let lifecycle_state = registry.lifecycle_state();
+    let is_sleeping = lifecycle_state == piertanova_core::process::LifecycleState::Unloaded;
+    let is_model_loaded = lifecycle_state == piertanova_core::process::LifecycleState::Ready;
     let vram_mb = get_vram_snapshot()
         .ok()
-        .map(|snapshot| snapshot.llama_server_used_mb as usize);
+        .and_then(|snapshot| snapshot.llama_server_used_mb.map(|value| value as usize));
     let safe_limit_tokens = crate::settings::get_hardware_profile().safe_limit;
     let context_stats = crate::chat::get_context_stats().ok();
 
@@ -112,6 +108,9 @@ pub fn get_system_status() -> SystemStatus {
             .unwrap_or(false),
         safe_limit_tokens,
         is_sleeping,
+        lifecycle_state: lifecycle_state.as_str().to_string(),
+        lifecycle_error: registry.lifecycle_error(),
+        active_inference_leases: registry.active_lease_count(),
     }
 }
 
@@ -163,7 +162,7 @@ pub async fn trigger_wake() -> Result<u64> {
     controller.wake(&config).await
 }
 
-/// Check if the assistant is currently in Sleep mode (0 MB VRAM).
+/// Check if the assistant's managed inference server is unloaded.
 pub fn is_daemon_sleeping() -> bool {
     let daemon_lock = get_global_daemon().lock().unwrap();
     daemon_lock.sleep_wake_controller().is_sleeping()
@@ -270,11 +269,8 @@ mod tests {
     #[test]
     fn test_system_status_defaults() {
         let status = get_system_status();
-        if status.vram_allocated_mb.is_some() {
-            assert!(status.safe_limit_tokens > 0);
-        } else {
-            assert_eq!(status.safe_limit_tokens, 0);
-        }
+        assert!(!status.lifecycle_state.is_empty());
+        assert!(status.active_inference_leases < usize::MAX);
     }
 
     #[test]

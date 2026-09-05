@@ -141,8 +141,8 @@ class WindowTitleBar extends StatelessWidget {
                             isSleeping ? AppColors.warning : AppColors.success,
                       ),
                       tooltip: isSleeping
-                          ? 'Engine is Sleeping (0 MB VRAM) - Click to Wake'
-                          : 'Engine is Active (<3.5 GB VRAM) - Click to Sleep (<10ms)',
+                          ? 'Engine is Unloaded - Click to Start'
+                          : 'Engine is Ready - Click to Unload',
                       onPressed: onToggleSleep,
                       padding: EdgeInsets.zero,
                       constraints:

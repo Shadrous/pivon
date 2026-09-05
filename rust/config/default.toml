@@ -18,6 +18,7 @@ disable_thinking = true
 
 # Maximum context window in tokens.
 context_length = 16384
+active_vram_budget_mb = 3500
 
 # Sampling temperature (0.0 = deterministic, 1.0+ = creative).
 temperature = 0.7

@@ -62,6 +62,9 @@ class SystemStatus {
   final bool isSummarizing;
   final int safeLimitTokens;
   final bool isSleeping;
+  final String lifecycleState;
+  final String? lifecycleError;
+  final int activeInferenceLeases;
 
   const SystemStatus({
     required this.isModelLoaded,
@@ -71,6 +74,9 @@ class SystemStatus {
     required this.isSummarizing,
     required this.safeLimitTokens,
     this.isSleeping = false,
+    this.lifecycleState = 'unloaded',
+    this.lifecycleError,
+    this.activeInferenceLeases = 0,
   });
 
   factory SystemStatus.fromJson(Map<String, dynamic> json) {
@@ -82,6 +88,9 @@ class SystemStatus {
       isSummarizing: json['is_summarizing'] as bool? ?? false,
       safeLimitTokens: json['safe_limit_tokens'] as int? ?? 0,
       isSleeping: json['is_sleeping'] as bool? ?? false,
+      lifecycleState: json['lifecycle_state'] as String? ?? 'unloaded',
+      lifecycleError: json['lifecycle_error'] as String?,
+      activeInferenceLeases: json['active_inference_leases'] as int? ?? 0,
     );
   }
 }

@@ -5,10 +5,9 @@ use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -181,19 +180,16 @@ pub enum ToolEngineEvent<'a> {
 pub use crate::process::LlamaServerProcess;
 use crate::process::ProcessRegistry;
 
-/// RAII Guard ensuring is_generating is safely reset when inference finishes or drops.
-struct GenerationGuard;
-
-impl GenerationGuard {
-    fn new() -> Self {
-        ProcessRegistry::global().set_generating(true);
-        Self
-    }
+/// RAII guard for one counted inference lease.
+struct GenerationGuard {
+    _lease: crate::process::InferenceLease,
 }
 
-impl Drop for GenerationGuard {
-    fn drop(&mut self) {
-        ProcessRegistry::global().set_generating(false);
+impl GenerationGuard {
+    async fn new() -> Result<Self> {
+        Ok(Self {
+            _lease: ProcessRegistry::global().acquire_inference_lease().await?,
+        })
     }
 }
 
@@ -330,9 +326,7 @@ fn partial_tag_suffix_length(input: &str, tags: &[&str]) -> usize {
 pub struct InferenceEngine {
     client: reqwest::Client,
     config: PiertanovaConfig,
-    server: Arc<Mutex<Option<LlamaServerProcess>>>,
     model_name: String,
-    is_loaded: Arc<AtomicBool>,
 }
 
 impl InferenceEngine {
@@ -342,70 +336,17 @@ impl InferenceEngine {
             .timeout(Duration::from_secs(120))
             .build()?;
 
-        let health_url = format!(
-            "http://{}:{}/health",
-            config.server_host, config.server_port
-        );
-
         let global_registry = ProcessRegistry::global();
-        let server_arc = global_registry.get_server_process();
-
-        // Check if a server is already running on the configured port
-        let already_running = match client.get(&health_url).send().await {
-            Ok(resp) => resp.status().is_success(),
-            Err(_) => false,
-        };
-
-        if !already_running {
-            let mut server_guard = server_arc.lock().await;
-            if server_guard.is_none() {
-                info!("No running llama-server found. Spawning local instance...");
-                let process = LlamaServerProcess::spawn(config).await?;
-                *server_guard = Some(process);
-            }
-            drop(server_guard);
-
-            // Poll /health until server is ready (up to 45 seconds)
-            info!("Waiting for llama-server to initialize model...");
-            let mut ready = false;
-            for _ in 0..90 {
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if let Ok(resp) = client.get(&health_url).send().await {
-                    if resp.status().is_success() {
-                        ready = true;
-                        break;
-                    }
-                }
-            }
-
-            if !ready {
-                let mut server_guard = server_arc.lock().await;
-                if let Some(mut p) = server_guard.take() {
-                    let _ = p.kill().await;
-                }
-                anyhow::bail!("llama-server failed to become ready within timeout");
-            }
-        } else {
-            if !global_registry.ensure_server_registered(config).await? {
-                anyhow::bail!(
-                    "llama-server is healthy on {} but its configured process could not be identified",
-                    health_url
-                );
-            }
-            info!(
-                "Found and registered existing llama-server running at {}",
-                health_url
-            );
-        }
-
-        info!("llama-server is online and ready for inference.");
+        let startup_ms = global_registry.ensure_server_ready(config, &client).await?;
+        info!(
+            "llama-server is ready for inference (startup {} ms).",
+            startup_ms
+        );
 
         Ok(Self {
             client,
             config: config.clone(),
-            server: server_arc,
             model_name: config.model_file.clone(),
-            is_loaded: Arc::new(AtomicBool::new(true)),
         })
     }
 
@@ -416,15 +357,14 @@ impl InferenceEngine {
 
     /// Check if the engine is loaded and active.
     pub fn is_loaded(&self) -> bool {
-        self.is_loaded.load(Ordering::SeqCst)
+        ProcessRegistry::global().lifecycle_state() == crate::process::LifecycleState::Ready
     }
 
     /// Unload the model and terminate llama-server, freeing 100% of GPU VRAM.
     pub fn unload(&mut self) {
-        self.is_loaded.store(false, Ordering::SeqCst);
-        let server_arc = self.server.clone();
+        let registry = ProcessRegistry::global();
         tokio::spawn(async move {
-            let _ = Self::unload_server(server_arc).await;
+            let _ = registry.unload_server().await;
         });
     }
 
@@ -432,17 +372,7 @@ impl InferenceEngine {
     /// Frontends use this before a reload or an explicit offload so a new
     /// model never races the previous llama-server instance.
     pub async fn unload_async(&mut self) -> Result<u64> {
-        self.is_loaded.store(false, Ordering::SeqCst);
-        Self::unload_server(self.server.clone()).await
-    }
-
-    async fn unload_server(server: Arc<Mutex<Option<LlamaServerProcess>>>) -> Result<u64> {
-        let mut lock = server.lock().await;
-        if let Some(mut process) = lock.take() {
-            process.kill().await
-        } else {
-            Ok(0)
-        }
+        ProcessRegistry::global().unload_server().await
     }
 
     /// Prepare chat messages, ensuring grounded environment context, tool guidance, and thinking suppression.
@@ -475,7 +405,7 @@ impl InferenceEngine {
 
     /// Send a single-shot chat completion request.
     pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String> {
-        let _guard = GenerationGuard::new();
+        let _guard = GenerationGuard::new().await?;
         let url = format!(
             "http://{}:{}/v1/chat/completions",
             self.config.server_host, self.config.server_port
@@ -554,7 +484,7 @@ impl InferenceEngine {
     where
         F: FnMut(StreamChunkEvent) + Send,
     {
-        let _guard = GenerationGuard::new();
+        let _guard = GenerationGuard::new().await?;
         let url = format!(
             "http://{}:{}/v1/chat/completions",
             self.config.server_host, self.config.server_port
@@ -748,7 +678,7 @@ impl InferenceEngine {
         C: FnMut(StreamChunkEvent) + Send,
     {
         self.config.validate_offline_endpoints()?;
-        let _guard = GenerationGuard::new();
+        let _guard = GenerationGuard::new().await?;
         let url = format!(
             "http://{}:{}/v1/chat/completions",
             self.config.server_host, self.config.server_port

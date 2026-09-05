@@ -8,6 +8,7 @@ class VramSnapshotModel {
   final int? externalUsedMb;
   final int? llamaServerUsedMb;
   final int? gpuUtilizationPct;
+  final int? sampledAtUnixMs;
 
   const VramSnapshotModel({
     this.available = false,
@@ -18,6 +19,7 @@ class VramSnapshotModel {
     this.externalUsedMb,
     this.llamaServerUsedMb,
     this.gpuUtilizationPct,
+    this.sampledAtUnixMs,
   });
 
   factory VramSnapshotModel.fromJson(Map<String, dynamic> json) {
@@ -30,6 +32,7 @@ class VramSnapshotModel {
       externalUsedMb: json['external_used_mb'] as int?,
       llamaServerUsedMb: json['llama_server_used_mb'] as int?,
       gpuUtilizationPct: json['gpu_utilization_pct'] as int?,
+      sampledAtUnixMs: json['sampled_at_unix_ms'] as int?,
     );
   }
 
@@ -42,6 +45,7 @@ class VramSnapshotModel {
         'external_used_mb': externalUsedMb,
         'llama_server_used_mb': llamaServerUsedMb,
         'gpu_utilization_pct': gpuUtilizationPct,
+        'sampled_at_unix_ms': sampledAtUnixMs,
       };
 }
 
@@ -118,6 +122,7 @@ class PiertanovaConfig {
   final String modelPath;
   final String modelFile;
   final int contextLength;
+  final int activeVramBudgetMb;
   final double temperature;
   final String systemPrompt;
   final int maxTokens;
@@ -143,6 +148,7 @@ class PiertanovaConfig {
     this.serverHost = '127.0.0.1',
     this.serverPort = 8080,
     this.contextLength = 16384,
+    this.activeVramBudgetMb = 3500,
     this.temperature = 0.7,
     this.systemPrompt =
         "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
@@ -170,6 +176,7 @@ class PiertanovaConfig {
       serverHost: json['server_host'] as String? ?? '127.0.0.1',
       serverPort: json['server_port'] as int? ?? 8080,
       contextLength: json['context_length'] as int? ?? 16384,
+      activeVramBudgetMb: json['active_vram_budget_mb'] as int? ?? 3500,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.7,
       systemPrompt: json['system_prompt'] as String? ??
           "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
@@ -200,6 +207,7 @@ class PiertanovaConfig {
         'server_host': serverHost,
         'server_port': serverPort,
         'context_length': contextLength,
+        'active_vram_budget_mb': activeVramBudgetMb,
         'temperature': temperature,
         'system_prompt': systemPrompt,
         'max_tokens': maxTokens,
@@ -224,6 +232,7 @@ class PiertanovaConfig {
     String? serverHost,
     int? serverPort,
     int? contextLength,
+    int? activeVramBudgetMb,
     double? temperature,
     String? systemPrompt,
     int? maxTokens,
@@ -247,6 +256,7 @@ class PiertanovaConfig {
       serverHost: serverHost ?? this.serverHost,
       serverPort: serverPort ?? this.serverPort,
       contextLength: contextLength ?? this.contextLength,
+      activeVramBudgetMb: activeVramBudgetMb ?? this.activeVramBudgetMb,
       temperature: temperature ?? this.temperature,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       maxTokens: maxTokens ?? this.maxTokens,

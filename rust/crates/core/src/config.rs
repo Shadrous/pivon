@@ -40,6 +40,10 @@ pub struct PiertanovaConfig {
     /// Maximum context length in tokens.
     pub context_length: usize,
 
+    /// Maximum active VRAM budget reserved for the configured inference model.
+    #[serde(default = "default_active_vram_budget_mb")]
+    pub active_vram_budget_mb: u64,
+
     /// Sampling temperature (0.0 = deterministic, 1.0+ = creative).
     pub temperature: f32,
 
@@ -177,6 +181,27 @@ fn default_heavy_load_vram_threshold_mb() -> u64 {
     4000
 }
 
+fn default_active_vram_budget_mb() -> u64 {
+    3500
+}
+
+/// Calibrated metadata for models whose runtime footprint is understood by the
+/// application. Unknown GGUFs must not inherit these estimates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelVramProfile {
+    pub model_weight_mb_fallback: u64,
+    pub kv_bytes_per_token: u64,
+    pub overhead_mb: u64,
+}
+
+const GEMMA_4_E2B_PROFILE: ModelVramProfile = ModelVramProfile {
+    model_weight_mb_fallback: 2620,
+    // This is the calibrated default runtime mode; no q4/q8 cache mode is
+    // assumed because the server arguments do not select one.
+    kv_bytes_per_token: 32 * 1024,
+    overhead_mb: 250,
+};
+
 fn default_server_path() -> PathBuf {
     PathBuf::from("bin/llama/llama-server.exe")
 }
@@ -232,6 +257,7 @@ impl Default for PiertanovaConfig {
             gpu_layers: default_gpu_layers(),
             disable_thinking: true,
             context_length: 16384,
+            active_vram_budget_mb: default_active_vram_budget_mb(),
             temperature: 0.7,
             system_prompt: concat!(
                 "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
@@ -270,6 +296,73 @@ impl Default for PiertanovaConfig {
 }
 
 impl PiertanovaConfig {
+    pub fn supported_model_vram_profile(&self) -> Option<ModelVramProfile> {
+        (self.model_file == "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf").then_some(GEMMA_4_E2B_PROFILE)
+    }
+
+    pub fn estimated_model_weight_mb(&self) -> Option<u64> {
+        let profile = self.supported_model_vram_profile()?;
+        Some(
+            std::fs::metadata(self.resolve_model_path())
+                .map(|metadata| metadata.len().saturating_add(1024 * 1024 - 1) / (1024 * 1024))
+                .unwrap_or(profile.model_weight_mb_fallback),
+        )
+    }
+
+    pub fn estimated_inference_vram_mb(&self) -> Option<u64> {
+        let profile = self.supported_model_vram_profile()?;
+        let model_mb = self.estimated_model_weight_mb()?;
+        let kv_mb = (self.context_length as u64)
+            .saturating_mul(profile.kv_bytes_per_token)
+            .div_ceil(1024 * 1024);
+        Some(
+            model_mb
+                .saturating_add(kv_mb)
+                .saturating_add(profile.overhead_mb),
+        )
+    }
+
+    /// Admit only known model/runtime combinations with enough observed GPU
+    /// capacity. CPU mode (`gpu_layers == 0`) remains available when GPU
+    /// telemetry or model calibration is unavailable.
+    pub fn validate_gpu_admission(&self) -> anyhow::Result<()> {
+        if self.gpu_layers <= 0 {
+            return Ok(());
+        }
+        let required_mb = self.estimated_inference_vram_mb().ok_or_else(|| {
+            anyhow::anyhow!(
+                "GPU admission is unavailable for unsupported model '{}'; set gpu_layers=0 for CPU mode",
+                self.model_file
+            )
+        })?;
+        if self.active_vram_budget_mb == 0 || required_mb > self.active_vram_budget_mb {
+            anyhow::bail!(
+                "GPU admission rejected: estimated {} MB exceeds configured active budget of {} MB",
+                required_mb,
+                self.active_vram_budget_mb
+            );
+        }
+
+        let nvml = nvml_wrapper::Nvml::init()
+            .map_err(|error| anyhow::anyhow!("GPU admission telemetry unavailable: {error}"))?;
+        let device = nvml
+            .device_by_index(0)
+            .map_err(|error| anyhow::anyhow!("GPU admission device unavailable: {error}"))?;
+        let free_mb = device
+            .memory_info()
+            .map_err(|error| anyhow::anyhow!("GPU admission memory unavailable: {error}"))?
+            .free
+            / (1024 * 1024);
+        if free_mb < required_mb {
+            anyhow::bail!(
+                "GPU admission rejected: {} MB is required but only {} MB is free",
+                required_mb,
+                free_mb
+            );
+        }
+        Ok(())
+    }
+
     /// Reject non-loopback inference endpoints while offline mode is active.
     ///
     /// The embedding client is intentionally loopback-only; the configurable
@@ -420,7 +513,7 @@ impl PiertanovaConfig {
             .unwrap_or_default();
 
         let base_prompt = format!(
-            "{base_prompt}\n\n<host_environment>\n- Operating System: {os} ({arch})\n- Workspace Directory: {cwd}\n- User Home: {home}\n- User Desktop: {desktop}\n- Execution Engine: Local Hardware Accelerator (Privacy-First, Sub-10ms VRAM Recovery)\n</host_environment>{skills}\n\n<tool_calling_guidance>\nIterative Tool Calling & Multi-Turn Refinement Rules:\n1. You can call tools multiple times across successive turns before providing your final answer to the user.\n2. If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), do NOT give up or invent data. Analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again.\n3. Gather all necessary facts across turns, then formulate your final synthesized response.\n\nAvailable Tool Trigger Guide:\n1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.\n2. Web Search & Research: Call `web_search` for quick lookups; call `deep_search` for multi-faceted research queries with domain trust scores.\n3. Agent Skills:\n   - Call `read_skills` with `skill_name: \"<name>\"` to read the full SKILL.md guide for any task covered by an installed skill.\n   - Call `read_skills` (without arguments) to list all installed skills with summaries.\n   - Call `find_skills` with `query: \"<topic>\"` to search for skills online or locally.\n   - Call `install_skill` with `repo_or_url: \"<repo>\"` to install a new skill.\n4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.\n5. Terminal: Call `shell_exec` for interactive shell commands.\n6. Task Scheduling & Management:\n   - Call `schedule_task` when asked to schedule any future or recurring task.\n     * Direct OS tasks: set `task_type='system_command'`.\n     * Autonomous AI tasks: set `task_type='agent_prompt'`.\n     * Reminders/alerts: set `task_type='reminder'`.\n   - Call `list_scheduled_tasks` to list scheduled tasks.\n   - Call `cancel_scheduled_task` to cancel a scheduled task.\n</tool_calling_guidance>",
+            "{base_prompt}\n\n<host_environment>\n- Operating System: {os} ({arch})\n- Workspace Directory: {cwd}\n- User Home: {home}\n- User Desktop: {desktop}\n- Execution Engine: Local managed inference server (VRAM telemetry may be unavailable)\n</host_environment>{skills}\n\n<tool_calling_guidance>\nIterative Tool Calling & Multi-Turn Refinement Rules:\n1. You can call tools multiple times across successive turns before providing your final answer to the user.\n2. If search results for a query are incomplete, ambiguous, or contain irrelevant entity collisions (such as infrastructure, monuments, or landmarks instead of a person), do NOT give up or invent data. Analyze what is missing, reformulate your query with specific distinguishing keywords (e.g. adding full names, 'biographical', 'physical', specific units, or language of origin), and call `web_search` again.\n3. Gather all necessary facts across turns, then formulate your final synthesized response.\n\nAvailable Tool Trigger Guide:\n1. Clock & Date: Call `get_current_time` whenever the user asks for the time, date, day of the week, or any relative date calculation.\n2. Web Search & Research: Call `web_search` for quick lookups; call `deep_search` for multi-faceted research queries with domain trust scores.\n3. Agent Skills:\n   - Call `read_skills` with `skill_name: \"<name>\"` to read the full SKILL.md guide for any task covered by an installed skill.\n   - Call `read_skills` (without arguments) to list all installed skills with summaries.\n   - Call `find_skills` with `query: \"<topic>\"` to search for skills online or locally.\n   - Call `install_skill` with `repo_or_url: \"<repo>\"` to install a new skill.\n4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.\n5. Terminal: Call `shell_exec` for interactive shell commands.\n6. Task Scheduling & Management:\n   - Call `schedule_task` when asked to schedule any future or recurring task.\n     * Direct OS tasks: set `task_type='system_command'`.\n     * Autonomous AI tasks: set `task_type='agent_prompt'`.\n     * Reminders/alerts: set `task_type='reminder'`.\n   - Call `list_scheduled_tasks` to list scheduled tasks.\n   - Call `cancel_scheduled_task` to cancel a scheduled task.\n</tool_calling_guidance>",
             base_prompt = self.system_prompt,
             os = os_str,
             arch = arch_str,
@@ -510,6 +603,20 @@ mod tests {
         config.disable_thinking = true;
         assert_eq!(config.effective_max_tokens(), 4096);
         assert_eq!(config.chat_template_kwargs()["enable_thinking"], false);
+    }
+
+    #[test]
+    fn gpu_admission_rejects_unknown_or_over_budget_gpu_models() {
+        let mut config = PiertanovaConfig::default();
+        config.model_file = "unknown-model.gguf".to_string();
+        assert!(config.validate_gpu_admission().is_err());
+
+        config.model_file = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf".to_string();
+        config.active_vram_budget_mb = 1;
+        assert!(config.validate_gpu_admission().is_err());
+
+        config.gpu_layers = 0;
+        assert!(config.validate_gpu_admission().is_ok());
     }
 
     #[test]

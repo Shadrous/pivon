@@ -1,6 +1,5 @@
 use anyhow::{bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::ContextBudget;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::Path;
@@ -107,6 +106,7 @@ pub struct HardwareProfile {
 
 /// Retrieve the active hardware profile with VRAM-aware context bounds.
 pub fn get_hardware_profile() -> HardwareProfile {
+    let config = get_config();
     let snapshot = crate::system::get_vram_snapshot().ok();
     let telemetry_available = snapshot.is_some();
     let vram_total_mb = snapshot
@@ -115,29 +115,53 @@ pub fn get_hardware_profile() -> HardwareProfile {
         .unwrap_or(0);
     let model_weight_mb = snapshot
         .as_ref()
-        .map(|snapshot| {
-            if snapshot.llama_server_used_mb > 0 {
-                snapshot.llama_server_used_mb as usize
-            } else {
-                let config = get_config();
-                std::fs::metadata(config.resolve_model_path())
-                    .map(|metadata| metadata.len().saturating_add(1024 * 1024 - 1) / (1024 * 1024))
-                    .unwrap_or(0) as usize
-            }
-        })
-        .unwrap_or(0);
+        .and_then(|snapshot| snapshot.llama_server_used_mb)
+        .filter(|value| *value > 0)
+        .or_else(|| config.estimated_model_weight_mb())
+        .unwrap_or(0) as usize;
 
-    let safe_limit = if telemetry_available && model_weight_mb > 0 {
-        let vram_bytes = (vram_total_mb as u64) * 1024 * 1024;
-        let model_bytes = (model_weight_mb as u64) * 1024 * 1024;
-        ContextBudget::calculate_safe_vram_context_limit(vram_bytes, model_bytes)
-    } else {
-        0
+    let available_for_app_mb = snapshot.as_ref().and_then(|snapshot| {
+        snapshot
+            .external_used_mb
+            .map(|external| snapshot.total_mb.saturating_sub(external))
+            .or_else(|| {
+                snapshot.llama_server_used_mb.map(|own| {
+                    snapshot
+                        .total_mb
+                        .saturating_sub(snapshot.used_mb)
+                        .saturating_add(own)
+                })
+            })
+            // Free capacity is directly observed even when per-process
+            // attribution is unavailable; it must not be relabeled external.
+            .or(Some(snapshot.free_mb))
+    });
+    let safe_limit = match (
+        telemetry_available,
+        config.supported_model_vram_profile(),
+        available_for_app_mb,
+    ) {
+        (true, Some(profile), Some(available_mb)) => {
+            let budget_mb = available_mb.min(config.active_vram_budget_mb);
+            let kv_bytes = profile.kv_bytes_per_token;
+            let reserved_mb = model_weight_mb as u64 + profile.overhead_mb;
+            let usable_kv_mb = budget_mb.saturating_sub(reserved_mb);
+            let estimated_tokens = usable_kv_mb
+                .saturating_mul(1024 * 1024)
+                .checked_div(kv_bytes)
+                .unwrap_or(0) as usize;
+            [4096, 8192, 16384, 32768, 65536, 131072]
+                .into_iter()
+                .filter(|step| *step <= estimated_tokens)
+                .max()
+                .unwrap_or(0)
+        }
+        _ => 0,
     };
 
     // Build stepped safe options: powers of 2 up to safe_limit (min 4096)
     let all_steps = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
-    let safe_context_steps: Vec<usize> = if telemetry_available && safe_limit > 0 {
+    let safe_context_steps: Vec<usize> = if safe_limit > 0 {
         all_steps
             .into_iter()
             .filter(|&step| step >= 4096 && step <= safe_limit)
@@ -147,13 +171,9 @@ pub fn get_hardware_profile() -> HardwareProfile {
     };
 
     // Default is 1 step conservative from safe_limit (e.g. 16384 for 32768 limit)
-    let default_context = if !telemetry_available {
-        0
-    } else if safe_limit > 4096 {
-        safe_limit / 2
-    } else {
-        4096
-    };
+    let default_context = safe_limit
+        .saturating_div(2)
+        .max(if safe_limit > 0 { 4096 } else { 0 });
 
     let gpu_name = piertanova_daemon::resource::ResourceMonitor::detect_gpu_name();
 
@@ -165,28 +185,33 @@ pub fn get_hardware_profile() -> HardwareProfile {
         safe_context_steps,
         safe_limit,
         default_context,
-        can_override: telemetry_available && model_weight_mb > 0,
+        can_override: telemetry_available
+            && model_weight_mb > 0
+            && config.supported_model_vram_profile().is_some(),
     }
 }
 
 /// Estimate static VRAM footprint for a given context length and KV quantization.
 pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
-    let model_weight_mb = 2680;
-
-    // KV cache per 1K tokens:
-    // FP16: ~50 MB per 1K
-    // Q8_0: ~25 MB per 1K
-    // Q4_0: ~13 MB per 1K
-    let mb_per_1k = match kv_quant {
-        "q4_0" | "q4_k" => 13,
-        "q8_0" => 25,
-        _ => 50, // default FP16
+    let config = get_config();
+    let Some(profile) = config.supported_model_vram_profile() else {
+        return 0;
     };
-
-    let kv_cache_mb = (context_length * mb_per_1k) / 1024;
-    let system_overhead_mb = 250; // CUDA context + workspace buffers
-
-    model_weight_mb + kv_cache_mb + system_overhead_mb
+    let Some(model_weight_mb) = config.estimated_model_weight_mb() else {
+        return 0;
+    };
+    if !kv_quant.eq_ignore_ascii_case("fp16") {
+        tracing::debug!(
+            requested = kv_quant,
+            "using calibrated default cache estimate; server arguments do not select q4/q8"
+        );
+    }
+    let kv_cache_mb = (context_length as u64)
+        .saturating_mul(profile.kv_bytes_per_token)
+        .div_ceil(1024 * 1024);
+    model_weight_mb
+        .saturating_add(kv_cache_mb)
+        .saturating_add(profile.overhead_mb) as usize
 }
 
 /// Validate that a requested context length is safe, unless experimental override is allowed.
@@ -249,8 +274,11 @@ mod tests {
         assert!(!profile.gpu_name.is_empty());
         if profile.telemetry_available {
             assert!(profile.vram_total_mb >= 4096);
-            assert!(profile.safe_limit >= 8192);
-            assert!(!profile.safe_context_steps.is_empty());
+            assert!(profile.safe_limit <= 131072);
+            assert!(profile
+                .safe_context_steps
+                .iter()
+                .all(|step| *step >= 4096 && *step <= profile.safe_limit));
         } else {
             assert_eq!(profile.vram_total_mb, 0);
             assert!(profile.safe_context_steps.is_empty());
@@ -264,22 +292,22 @@ mod tests {
         let vram_32k_q4 = estimate_vram_usage(32768, "q4_0");
 
         assert!(vram_16k_fp16 < vram_32k_fp16);
-        assert!(vram_32k_q4 < vram_32k_fp16);
-        // 16K FP16: 2680 + (16 * 50) + 250 = 3730 MB (<4 GB, safe for 6 GB card)
+        assert_eq!(vram_32k_q4, vram_32k_fp16);
+        // q4/q8 are not claimed unless the server arguments select those modes.
         assert!(vram_16k_fp16 < 4000);
     }
 
     #[test]
     fn test_validate_context_length_safe_and_override() {
-        validate_context_length(16384, false)
-            .unwrap_or_else(|error| panic!("16K context should be accepted: {error:#}"));
-        validate_context_length(32768, false)
-            .unwrap_or_else(|error| panic!("32K context should be accepted: {error:#}"));
-        let rejected = validate_context_length(65536, false);
-        assert!(
-            rejected.is_err(),
-            "65K context should be rejected without override"
-        );
+        let profile = get_hardware_profile();
+        if profile.telemetry_available && profile.safe_limit > 0 {
+            validate_context_length(profile.safe_limit, false).unwrap_or_else(|error| {
+                panic!("reported safe context should be accepted: {error:#}")
+            });
+            assert!(validate_context_length(profile.safe_limit.saturating_add(1), false).is_err());
+        } else {
+            assert!(validate_context_length(16384, false).is_err());
+        }
         validate_context_length(65536, true)
             .unwrap_or_else(|error| panic!("override should accept 65K context: {error:#}"));
     }

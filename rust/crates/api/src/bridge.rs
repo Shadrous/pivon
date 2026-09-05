@@ -29,6 +29,9 @@ pub struct BridgeSystemStatus {
     pub is_summarizing: bool,
     pub safe_limit_tokens: u64,
     pub is_sleeping: bool,
+    pub lifecycle_state: String,
+    pub lifecycle_error: Option<String>,
+    pub active_inference_leases: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -41,6 +44,7 @@ pub struct BridgeVramSnapshot {
     pub external_used_mb: Option<u64>,
     pub llama_server_used_mb: Option<u64>,
     pub gpu_utilization_pct: Option<u64>,
+    pub sampled_at_unix_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -149,6 +153,9 @@ pub async fn get_bridge_system_status() -> BridgeSystemStatus {
         is_summarizing: status.is_summarizing,
         safe_limit_tokens: status.safe_limit_tokens as u64,
         is_sleeping,
+        lifecycle_state: status.lifecycle_state,
+        lifecycle_error: status.lifecycle_error,
+        active_inference_leases: status.active_inference_leases as u64,
     }
 }
 
@@ -162,9 +169,10 @@ pub fn get_bridge_vram_snapshot() -> BridgeVramSnapshot {
             total_mb: Some(snapshot.total_mb),
             used_mb: Some(snapshot.used_mb),
             free_mb: Some(snapshot.free_mb),
-            external_used_mb: Some(snapshot.external_used_mb),
-            llama_server_used_mb: Some(snapshot.llama_server_used_mb),
-            gpu_utilization_pct: Some(snapshot.gpu_utilization_pct as u64),
+            external_used_mb: snapshot.external_used_mb,
+            llama_server_used_mb: snapshot.llama_server_used_mb,
+            gpu_utilization_pct: snapshot.gpu_utilization_pct.map(u64::from),
+            sampled_at_unix_ms: Some(snapshot.sampled_at_unix_ms),
         },
         Err(error) => BridgeVramSnapshot {
             available: false,
@@ -175,6 +183,7 @@ pub fn get_bridge_vram_snapshot() -> BridgeVramSnapshot {
             external_used_mb: None,
             llama_server_used_mb: None,
             gpu_utilization_pct: None,
+            sampled_at_unix_ms: None,
         },
     }
 }
@@ -277,6 +286,7 @@ pub struct BridgeConfig {
     pub gpu_layers: i32,
     pub disable_thinking: bool,
     pub context_length: u64,
+    pub active_vram_budget_mb: u64,
     pub temperature: f32,
     pub system_prompt: String,
     pub data_dir: String,
@@ -317,6 +327,7 @@ impl From<PiertanovaConfig> for BridgeConfig {
             gpu_layers: config.gpu_layers,
             disable_thinking: config.disable_thinking,
             context_length: config.context_length as u64,
+            active_vram_budget_mb: config.active_vram_budget_mb,
             temperature: config.temperature,
             system_prompt: config.system_prompt,
             data_dir: config.data_dir.display().to_string(),
@@ -359,6 +370,7 @@ impl BridgeConfig {
         config.gpu_layers = self.gpu_layers;
         config.disable_thinking = self.disable_thinking;
         config.context_length = self.context_length as usize;
+        config.active_vram_budget_mb = self.active_vram_budget_mb;
         config.temperature = self.temperature;
         config.system_prompt = self.system_prompt;
         config.data_dir = self.data_dir.into();

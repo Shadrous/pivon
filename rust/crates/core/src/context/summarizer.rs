@@ -109,6 +109,9 @@ impl HierarchicalSummarizer {
 
     /// Call llama-server chat completion endpoint for quick summarization.
     async fn call_llm_summary(&self, prompt: &str) -> Result<String> {
+        let _lease = crate::process::ProcessRegistry::global()
+            .acquire_inference_lease()
+            .await?;
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .build()?;

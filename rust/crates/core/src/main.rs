@@ -588,7 +588,7 @@ async fn main() -> Result<()> {
             } else if args == "vram" {
                 match live_vram_snapshot() {
                     Ok((total, used, free, llama, external, utilization)) => println!(
-                        "\n🎮 Live VRAM: {} MB used / {} MB total ({} MB free)\n  llama-server: {} MB\n  External processes: {} MB\n  GPU utilization: {}%\n",
+                        "\n🎮 Live VRAM: {} MB used / {} MB total ({} MB free)\n  llama-server: {:?} MB\n  External processes: {:?} MB\n  GPU utilization: {:?}\n",
                         used, total, free, llama, external, utilization
                     ),
                     Err(e) => println!("⚠️  Live VRAM telemetry unavailable: {}\n", e),
@@ -1127,7 +1127,9 @@ fn save_cli_config(path: &std::path::Path, config: &PiertanovaConfig) -> Result<
     Ok(())
 }
 
-fn live_vram_snapshot() -> Result<(u64, u64, u64, u64, u64, u32)> {
+type LiveVramSnapshot = (u64, u64, u64, Option<u64>, Option<u64>, Option<u32>);
+
+fn live_vram_snapshot() -> Result<LiveVramSnapshot> {
     let nvml = nvml_wrapper::Nvml::init()
         .map_err(|error| anyhow::anyhow!("NVML initialization failed: {}", error))?;
     let device = nvml
@@ -1164,13 +1166,9 @@ fn live_vram_snapshot() -> Result<(u64, u64, u64, u64, u64, u32)> {
                     }
                     nvml_wrapper::enums::device::UsedGpuMemory::Unavailable => None,
                 })
-        })
-        .unwrap_or(0);
-    let external = used.saturating_sub(llama);
-    let utilization = device
-        .utilization_rates()
-        .map(|rates| rates.gpu)
-        .unwrap_or(0);
+        });
+    let external = llama.map(|own| used.saturating_sub(own));
+    let utilization = device.utilization_rates().ok().map(|rates| rates.gpu);
     Ok((total, used, free, llama, external, utilization))
 }
 

@@ -1,11 +1,11 @@
 use crate::config::PiertanovaConfig;
 use anyhow::{Context, Result};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tracing::info;
 
 #[cfg(windows)]
@@ -36,6 +36,8 @@ impl LlamaServerProcess {
                 server_exe.display()
             );
         }
+
+        config.validate_gpu_admission()?;
 
         info!(
             "Spawning llama-server: {} -m {} -ngl {} -c {} --host {} --port {}",
@@ -114,7 +116,7 @@ impl LlamaServerProcess {
         }
     }
 
-    /// Kill the server child process to immediately free 100% of GPU VRAM.
+    /// Kill the server child process and wait until the child has exited.
     /// Returns the elapsed duration in milliseconds.
     pub async fn kill(&mut self) -> Result<u64> {
         let start = Instant::now();
@@ -136,18 +138,23 @@ impl LlamaServerProcess {
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
             let duration_ms = start.elapsed().as_millis() as u64;
-            info!("llama-server stopped in {} ms. VRAM freed.", duration_ms);
+            info!("llama-server stopped in {} ms.", duration_ms);
             Ok(duration_ms)
         } else if self.adopted {
             let pid = self
                 .pid
                 .ok_or_else(|| anyhow::anyhow!("adopted llama-server has no process ID"))?;
             terminate_adopted_process(pid).await?;
+            if process_exists(pid).await? {
+                anyhow::bail!(
+                    "adopted llama-server process {pid} still exists after termination request"
+                );
+            }
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
             let duration_ms = start.elapsed().as_millis() as u64;
             info!(
-                "Adopted llama-server process {} stopped in {} ms. VRAM freed.",
+                "Adopted llama-server process {} stopped in {} ms.",
                 pid, duration_ms
             );
             Ok(duration_ms)
@@ -202,15 +209,21 @@ async fn find_configured_server_pid(config: &PiertanovaConfig) -> Result<Option<
             .and_then(|name| name.to_str())
             .unwrap_or("llama-server.exe")
             .to_owned();
-        if process_name(pid)
+        if !process_name(pid)
             .await?
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case(&expected_name))
         {
-            return Ok(Some(pid));
+            return Ok(None);
         }
 
-        Ok(None)
+        let Some(actual_path) = process_executable_path(pid).await? else {
+            return Ok(None);
+        };
+        let expected_path = std::fs::canonicalize(config.resolve_server_path())
+            .unwrap_or_else(|_| config.resolve_server_path());
+        let actual_path = std::fs::canonicalize(actual_path).unwrap_or_default();
+        Ok((actual_path == expected_path).then_some(pid))
     }
 
     #[cfg(not(windows))]
@@ -234,6 +247,30 @@ async fn process_name(pid: u32) -> Result<Option<String>> {
         .and_then(|line| line.split('"').next())
         .map(str::to_owned);
     Ok(first_field)
+}
+
+#[cfg(windows)]
+async fn process_executable_path(pid: u32) -> Result<Option<std::path::PathBuf>> {
+    let filter = format!("ProcessId = {pid}");
+    let output = tokio::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "(Get-CimInstance Win32_Process -Filter '{}' -ErrorAction SilentlyContinue).ExecutablePath",
+                filter
+            ),
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .await
+        .context("failed to inspect llama-server executable path")?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok((!path.is_empty()).then(|| path.into()))
 }
 
 #[cfg(windows)]
@@ -299,11 +336,125 @@ async fn terminate_adopted_process(pid: u32) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
+async fn process_exists(pid: u32) -> Result<bool> {
+    Ok(process_name(pid).await?.is_some())
+}
+
+#[cfg(unix)]
+async fn process_exists(pid: u32) -> Result<bool> {
+    let output = tokio::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .output()
+        .await
+        .with_context(|| format!("failed to inspect process {pid}"))?;
+    Ok(output.status.success())
+}
+
+#[cfg(not(any(windows, unix)))]
+async fn process_exists(_pid: u32) -> Result<bool> {
+    Ok(false)
+}
+
+async fn is_healthy(client: &reqwest::Client, config: &PiertanovaConfig) -> bool {
+    client
+        .get(format!(
+            "http://{}:{}/health",
+            config.server_host, config.server_port
+        ))
+        .send()
+        .await
+        .is_ok_and(|response| response.status().is_success())
+}
+
+async fn wait_for_health(
+    client: &reqwest::Client,
+    config: &PiertanovaConfig,
+    timeout: Duration,
+    interval: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if is_healthy(client, config).await {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(interval).await;
+    }
+}
+
+/// Lifecycle state of the configured inference server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecycleState {
+    Unloaded,
+    Loading,
+    Ready,
+    Unloading,
+    Failed,
+}
+
+impl LifecycleState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unloaded => "unloaded",
+            Self::Loading => "loading",
+            Self::Ready => "ready",
+            Self::Unloading => "unloading",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            Self::Unloaded => 0,
+            Self::Loading => 1,
+            Self::Ready => 2,
+            Self::Unloading => 3,
+            Self::Failed => 4,
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Loading,
+            2 => Self::Ready,
+            3 => Self::Unloading,
+            4 => Self::Failed,
+            _ => Self::Unloaded,
+        }
+    }
+}
+
+struct LifecycleInner {
+    state: LifecycleState,
+    last_error: Option<String>,
+}
+
+/// A counted RAII lease for foreground, scheduled, or summarization inference.
+#[derive(Debug)]
+pub struct InferenceLease {
+    active_leases: Arc<AtomicUsize>,
+    lease_notify: Arc<Notify>,
+}
+
+impl Drop for InferenceLease {
+    fn drop(&mut self) {
+        self.active_leases.fetch_sub(1, Ordering::SeqCst);
+        self.lease_notify.notify_waiters();
+    }
+}
+
 /// Centralized Process Registry singleton ensuring single ownership of the active
 /// `llama-server.exe` instance between `InferenceEngine` and `SleepWakeController`.
 pub struct ProcessRegistry {
     server_process: Arc<Mutex<Option<LlamaServerProcess>>>,
-    is_generating: Arc<AtomicBool>,
+    active_leases: Arc<AtomicUsize>,
+    lease_notify: Arc<Notify>,
+    lifecycle: Arc<Mutex<LifecycleInner>>,
+    lifecycle_state: Arc<AtomicU8>,
+    lifecycle_notify: Arc<Notify>,
     last_activity_epoch_ms: Arc<AtomicI64>,
 }
 
@@ -319,7 +470,14 @@ impl ProcessRegistry {
 
         Self {
             server_process: Arc::new(Mutex::new(None)),
-            is_generating: Arc::new(AtomicBool::new(false)),
+            active_leases: Arc::new(AtomicUsize::new(0)),
+            lease_notify: Arc::new(Notify::new()),
+            lifecycle: Arc::new(Mutex::new(LifecycleInner {
+                state: LifecycleState::Unloaded,
+                last_error: None,
+            })),
+            lifecycle_state: Arc::new(AtomicU8::new(LifecycleState::Unloaded.as_u8())),
+            lifecycle_notify: Arc::new(Notify::new()),
             last_activity_epoch_ms: Arc::new(AtomicI64::new(now_ms)),
         }
     }
@@ -332,6 +490,229 @@ impl ProcessRegistry {
     /// Access the shared mutex protecting the underlying process handle.
     pub fn get_server_process(&self) -> Arc<Mutex<Option<LlamaServerProcess>>> {
         self.server_process.clone()
+    }
+
+    pub fn lifecycle_state(&self) -> LifecycleState {
+        LifecycleState::from_u8(self.lifecycle_state.load(Ordering::SeqCst))
+    }
+
+    pub fn lifecycle_error(&self) -> Option<String> {
+        self.lifecycle
+            .try_lock()
+            .ok()
+            .and_then(|inner| inner.last_error.clone())
+    }
+
+    pub fn active_lease_count(&self) -> usize {
+        self.active_leases.load(Ordering::SeqCst)
+    }
+
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub async fn mark_ready_for_test(&self) {
+        self.set_lifecycle_state(LifecycleState::Ready, None).await;
+    }
+
+    /// Acquire one inference lease. The lifecycle mutex makes the state check
+    /// and lease increment one admission operation, so unload cannot race it.
+    pub async fn acquire_inference_lease(&self) -> Result<InferenceLease> {
+        let inner = self.lifecycle.lock().await;
+        if inner.state != LifecycleState::Ready {
+            anyhow::bail!(
+                "inference is unavailable while server lifecycle is {}",
+                inner.state.as_str()
+            );
+        }
+        self.active_leases.fetch_add(1, Ordering::SeqCst);
+        self.record_activity();
+        Ok(InferenceLease {
+            active_leases: self.active_leases.clone(),
+            lease_notify: self.lease_notify.clone(),
+        })
+    }
+
+    pub fn is_generating(&self) -> bool {
+        self.active_lease_count() > 0
+    }
+
+    /// Ensure the configured server is healthy and represented by the registry.
+    /// Concurrent callers wait for the one owner performing startup.
+    pub async fn ensure_server_ready(
+        &self,
+        config: &PiertanovaConfig,
+        client: &reqwest::Client,
+    ) -> Result<u64> {
+        loop {
+            let notified = self.lifecycle_notify.notified();
+            let claim = {
+                let mut inner = self.lifecycle.lock().await;
+                match inner.state {
+                    LifecycleState::Loading | LifecycleState::Unloading => None,
+                    LifecycleState::Ready => Some(false),
+                    LifecycleState::Unloaded | LifecycleState::Failed => {
+                        inner.state = LifecycleState::Loading;
+                        inner.last_error = None;
+                        self.lifecycle_state
+                            .store(LifecycleState::Loading.as_u8(), Ordering::SeqCst);
+                        Some(true)
+                    }
+                }
+            };
+
+            let Some(owns_transition) = claim else {
+                notified.await;
+                continue;
+            };
+
+            if !owns_transition {
+                let healthy = is_healthy(client, config).await;
+                let registered = self.has_live_process().await;
+                if healthy && registered {
+                    return Ok(0);
+                }
+
+                let mut inner = self.lifecycle.lock().await;
+                if inner.state == LifecycleState::Ready {
+                    inner.state = LifecycleState::Loading;
+                    inner.last_error = None;
+                    self.lifecycle_state
+                        .store(LifecycleState::Loading.as_u8(), Ordering::SeqCst);
+                } else {
+                    continue;
+                }
+            }
+
+            let mut transition = LifecycleTransitionGuard::new(
+                self.lifecycle.clone(),
+                self.lifecycle_state.clone(),
+                self.lifecycle_notify.clone(),
+            );
+            let started = Instant::now();
+            let result = self.start_server(config, client).await;
+            match result {
+                Ok(()) => {
+                    transition.commit();
+                    self.set_lifecycle_state(LifecycleState::Ready, None).await;
+                    return Ok(started.elapsed().as_millis() as u64);
+                }
+                Err(error) => {
+                    transition.commit();
+                    self.set_lifecycle_state(LifecycleState::Failed, Some(error.to_string()))
+                        .await;
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    async fn start_server(
+        &self,
+        config: &PiertanovaConfig,
+        client: &reqwest::Client,
+    ) -> Result<()> {
+        if is_healthy(client, config).await && self.ensure_server_registered(config).await? {
+            return Ok(());
+        }
+
+        if let Some(mut stale) = self.take_server_process().await {
+            stale.kill().await?;
+        }
+
+        let process = LlamaServerProcess::spawn(config).await?;
+        if !wait_for_health(
+            client,
+            config,
+            Duration::from_secs(45),
+            Duration::from_millis(500),
+        )
+        .await
+        {
+            let mut process = process;
+            let _ = process.kill().await;
+            anyhow::bail!("llama-server failed to become ready within timeout");
+        }
+        if !process.is_alive() {
+            anyhow::bail!("llama-server exited before becoming ready");
+        }
+        let mut guard = self.server_process.lock().await;
+        *guard = Some(process);
+        Ok(())
+    }
+
+    /// Atomically exclude lifecycle changes from active inference and unload.
+    pub async fn unload_server(&self) -> Result<u64> {
+        loop {
+            let notified = self.lifecycle_notify.notified();
+            let should_wait = {
+                let mut inner = self.lifecycle.lock().await;
+                if self.active_lease_count() > 0 {
+                    anyhow::bail!(
+                        "cannot unload while {} inference lease(s) are active",
+                        self.active_lease_count()
+                    );
+                }
+                match inner.state {
+                    LifecycleState::Loading | LifecycleState::Unloading => true,
+                    LifecycleState::Unloaded => return Ok(0),
+                    LifecycleState::Ready | LifecycleState::Failed => {
+                        inner.state = LifecycleState::Unloading;
+                        inner.last_error = None;
+                        self.lifecycle_state
+                            .store(LifecycleState::Unloading.as_u8(), Ordering::SeqCst);
+                        false
+                    }
+                }
+            };
+            if should_wait {
+                notified.await;
+                continue;
+            }
+
+            let start = Instant::now();
+            let mut process = self.take_server_process().await;
+            let result = match process.as_mut() {
+                Some(process) => process.kill().await,
+                None => Ok(0),
+            };
+            match result {
+                Ok(kill_ms) => {
+                    self.set_lifecycle_state(LifecycleState::Unloaded, None)
+                        .await;
+                    return Ok(start.elapsed().as_millis().max(kill_ms as u128) as u64);
+                }
+                Err(error) => {
+                    if let Some(process) = process.take() {
+                        if process.is_alive() {
+                            let mut guard = self.server_process.lock().await;
+                            *guard = Some(process);
+                        }
+                    }
+                    self.set_lifecycle_state(LifecycleState::Failed, Some(error.to_string()))
+                        .await;
+                    return Err(error.context("failed to unload llama-server"));
+                }
+            }
+        }
+    }
+
+    async fn take_server_process(&self) -> Option<LlamaServerProcess> {
+        self.server_process.lock().await.take()
+    }
+
+    async fn has_live_process(&self) -> bool {
+        self.server_process
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(LlamaServerProcess::is_alive)
+    }
+
+    async fn set_lifecycle_state(&self, state: LifecycleState, error: Option<String>) {
+        let mut inner = self.lifecycle.lock().await;
+        inner.state = state;
+        inner.last_error = error;
+        self.lifecycle_state.store(state.as_u8(), Ordering::SeqCst);
+        self.lifecycle_notify.notify_waiters();
     }
 
     /// Adopt a configured server that is already listening on its API port.
@@ -355,20 +736,9 @@ impl ProcessRegistry {
         if guard.as_ref().is_none_or(|existing| !existing.is_alive()) {
             *guard = Some(process);
         }
+        drop(guard);
+        self.set_lifecycle_state(LifecycleState::Ready, None).await;
         Ok(true)
-    }
-
-    /// Mark whether an inference generation / streaming operation is actively running.
-    pub fn set_generating(&self, generating: bool) {
-        self.is_generating.store(generating, Ordering::SeqCst);
-        if generating {
-            self.record_activity();
-        }
-    }
-
-    /// Query whether an inference generation operation is actively running.
-    pub fn is_generating(&self) -> bool {
-        self.is_generating.load(Ordering::SeqCst)
     }
 
     /// Update the timestamp of the latest user / inference activity.
@@ -397,6 +767,47 @@ impl ProcessRegistry {
     }
 }
 
+struct LifecycleTransitionGuard {
+    lifecycle: Arc<Mutex<LifecycleInner>>,
+    lifecycle_state: Arc<AtomicU8>,
+    lifecycle_notify: Arc<Notify>,
+    committed: bool,
+}
+
+impl LifecycleTransitionGuard {
+    fn new(
+        lifecycle: Arc<Mutex<LifecycleInner>>,
+        lifecycle_state: Arc<AtomicU8>,
+        lifecycle_notify: Arc<Notify>,
+    ) -> Self {
+        Self {
+            lifecycle,
+            lifecycle_state,
+            lifecycle_notify,
+            committed: false,
+        }
+    }
+
+    fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for LifecycleTransitionGuard {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        self.lifecycle_state
+            .store(LifecycleState::Failed.as_u8(), Ordering::SeqCst);
+        if let Ok(mut inner) = self.lifecycle.try_lock() {
+            inner.state = LifecycleState::Failed;
+            inner.last_error = Some("lifecycle transition was cancelled".to_string());
+        }
+        self.lifecycle_notify.notify_waiters();
+    }
+}
+
 impl Default for ProcessRegistry {
     fn default() -> Self {
         Self::new()
@@ -412,10 +823,23 @@ mod tests {
         let registry = ProcessRegistry::new();
         assert!(!registry.is_generating());
 
-        registry.set_generating(true);
-        assert!(registry.is_generating());
+        let error = registry.acquire_inference_lease().await.unwrap_err();
+        assert!(error.to_string().contains("unloaded"));
 
-        registry.set_generating(false);
+        {
+            let mut state = registry.lifecycle.lock().await;
+            state.state = LifecycleState::Ready;
+            registry
+                .lifecycle_state
+                .store(LifecycleState::Ready.as_u8(), Ordering::SeqCst);
+        }
+        let lease = registry
+            .acquire_inference_lease()
+            .await
+            .expect("ready registry accepts inference");
+        assert!(registry.is_generating());
+        assert_eq!(registry.active_lease_count(), 1);
+        drop(lease);
         assert!(!registry.is_generating());
 
         let mut mock_process = LlamaServerProcess::mock(Some(12345));
@@ -426,6 +850,33 @@ mod tests {
         assert_eq!(kill_time, 0);
         assert!(!mock_process.is_alive());
         assert_eq!(mock_process.pid(), None);
+    }
+
+    #[tokio::test]
+    async fn test_nested_leases_block_unload_until_all_drop() {
+        let registry = ProcessRegistry::new();
+        registry.mark_ready_for_test().await;
+        let first = registry
+            .acquire_inference_lease()
+            .await
+            .expect("first lease is admitted");
+        let second = registry
+            .acquire_inference_lease()
+            .await
+            .expect("nested lease is admitted");
+        assert_eq!(registry.active_lease_count(), 2);
+        assert!(registry.unload_server().await.is_err());
+
+        drop(first);
+        assert_eq!(registry.active_lease_count(), 1);
+        assert!(registry.unload_server().await.is_err());
+        drop(second);
+        assert_eq!(registry.active_lease_count(), 0);
+        registry
+            .unload_server()
+            .await
+            .expect("unload after leases drop");
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Unloaded);
     }
 
     #[test]

@@ -43,6 +43,7 @@ class _SettingsDialogState extends State<SettingsDialog>
   List<ScheduledTaskModel> _scheduledTasks = [];
   bool _isSleeping = false;
   bool _isModelLoaded = false;
+  String _lifecycleState = 'unloaded';
   String? _lastTransitionStatus;
   Timer? _vramRefreshTimer;
   late final TextEditingController _systemPromptController;
@@ -109,6 +110,7 @@ class _SettingsDialogState extends State<SettingsDialog>
         _vramSnapshot = snap;
         _isSleeping = status.isSleeping;
         _isModelLoaded = status.isModelLoaded;
+        _lifecycleState = status.lifecycleState;
       });
     }
   }
@@ -120,7 +122,7 @@ class _SettingsDialogState extends State<SettingsDialog>
       if (mounted) {
         setState(() {
           _lastTransitionStatus = _isSleeping
-              ? 'Model unloaded in $ms ms (100% GPU VRAM freed)'
+              ? 'Model unloaded in $ms ms (VRAM state requires a fresh telemetry sample)'
               : 'Unload completed, but the engine is still active';
         });
       }
@@ -229,7 +231,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                           const SizedBox(width: 4),
                           Text(
                             _isSleeping
-                                ? 'SLEEP (0 MB VRAM)'
+                                ? 'UNLOADED (telemetry sampled separately)'
                                 : 'ACTIVE (live VRAM telemetry)',
                             style: AppTypography.monoSmall.copyWith(
                               fontSize: 10,
@@ -695,6 +697,14 @@ class _SettingsDialogState extends State<SettingsDialog>
                 ],
               ),
               const SizedBox(height: 12),
+              Text(
+                'Lifecycle: $_lifecycleState',
+                style: AppTypography.monoSmall.copyWith(
+                  fontSize: 10,
+                  color: AppColors.textMuted,
+                ),
+              ),
+              const SizedBox(height: 8),
 
               if (!telemetryAvailable)
                 Padding(
@@ -783,7 +793,7 @@ class _SettingsDialogState extends State<SettingsDialog>
         ),
         const SizedBox(height: 16),
 
-        // Sub-10ms Sleep Mode Control Card
+        // Managed model lifecycle control card
         Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
@@ -805,7 +815,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'SUB-10MS VRAM RECOVERY (SLEEP MODE)',
+                        'MODEL LIFECYCLE',
                         style: AppTypography.caption.copyWith(
                           fontWeight: FontWeight.bold,
                           color: AppColors.primary,
@@ -814,7 +824,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                       const SizedBox(height: 4),
                       Text(
                         _isSleeping
-                            ? 'Engine is sleeping. 100% GPU VRAM is free for gaming.'
+                            ? 'Engine is unloaded. The monitor reports system VRAM independently.'
                             : _isModelLoaded
                                 ? 'Engine is loaded in VRAM. Auto-wakes on new prompts.'
                                 : 'Engine is stopped. It will load on demand or when you press Load Model.',
@@ -827,7 +837,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                     ElevatedButton.icon(
                       onPressed: _wakeNow,
                       icon: const Icon(Icons.bolt, size: 14),
-                      label: Text(_isSleeping ? 'Wake Up (<1s)' : 'Load Model'),
+                      label: Text(_isSleeping ? 'Start Model' : 'Load Model'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.success,
                         foregroundColor: AppColors.background,
@@ -839,7 +849,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                     ElevatedButton.icon(
                       onPressed: _sleepNow,
                       icon: const Icon(Icons.bedtime_outlined, size: 14),
-                      label: const Text('Sleep Now (<10ms)'),
+                      label: const Text('Unload Model'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: AppColors.surfaceElevated,
                         foregroundColor: AppColors.warning,
@@ -1061,7 +1071,7 @@ class _SettingsDialogState extends State<SettingsDialog>
                   final badgeColor =
                       isSystemCmd ? AppColors.toolAccent : AppColors.success;
                   final badgeText = isSystemCmd
-                      ? 'SYSTEM COMMAND (0 MB VRAM)'
+                      ? 'SYSTEM COMMAND (model server not required)'
                       : 'AGENTIC PROMPT (AUTO WAKE)';
 
                   return Container(

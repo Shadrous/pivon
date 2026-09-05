@@ -16,7 +16,7 @@ pub enum JournalEventType {
     WakeInitiated,
     WakeCompleted { duration_ms: u64 },
     VramPressureDetected { external_mb: u64, limit_mb: u64 },
-    GamingDetected { gpu_util_pct: u32 },
+    GamingDetected { gpu_util_pct: Option<u32> },
     InactivityTimeoutTriggered { inactive_secs: u64 },
     ScheduledTaskExecuted { task_id: String },
     ScheduledTaskFailed { task_id: String },

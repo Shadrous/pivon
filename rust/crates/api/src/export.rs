@@ -86,9 +86,13 @@ pub fn export_debug_log_to_desktop(
     md.push_str(&format!("| **Active Model** | `{}` |\n", config.model_file));
     md.push_str(&format!("| **GPU Accelerator** | `{}` |\n", hw.gpu_name));
     if let Some(snap) = snap {
+        let gpu_load = snap
+            .gpu_utilization_pct
+            .map(|value| format!("{value}%"))
+            .unwrap_or_else(|| "Unavailable".to_string());
         md.push_str(&format!(
-            "| **VRAM Status** | {} MB Used / {} MB Total ({}% GPU Load) |\n",
-            snap.used_mb, snap.total_mb, snap.gpu_utilization_pct
+            "| **VRAM Status** | {} MB Used / {} MB Total ({} GPU Load) |\n",
+            snap.used_mb, snap.total_mb, gpu_load
         ));
     } else {
         md.push_str("| **VRAM Status** | Unavailable |\n");

@@ -294,7 +294,7 @@ impl TaskScheduler {
         }
     }
 
-    /// Execute an OS command directly using host shell without waking the model (0 MB VRAM).
+    /// Execute an OS command directly using host shell without waking the model.
     async fn execute_system_command(&self, command_str: &str) -> Result<String> {
         let trimmed = command_str.trim();
 
@@ -331,7 +331,7 @@ impl TaskScheduler {
         }
     }
 
-    /// Autonomous Agentic Task: Wakes LLM, executes prompt with tools, and returns to sleep (<10ms).
+    /// Autonomous Agentic Task: wakes the managed server, executes, then unloads it.
     async fn execute_agent_prompt(&self, prompt: &str, description: &str) -> Result<String> {
         let config = self
             .config
@@ -375,9 +375,9 @@ impl TaskScheduler {
             .chat_with_tools(&mut messages, &dispatcher, |_t, _a| true, |_e| {})
             .await;
 
-        // 3. Put model back to sleep to recover 100% GPU VRAM (<10ms)
+        // 3. Restore the unloaded lifecycle state after the scheduled turn.
         if let Some(ref controller) = self.sleep_controller {
-            info!("TaskScheduler putting llama-server back to Sleep mode (0 MB VRAM)...");
+            info!("TaskScheduler unloading llama-server after autonomous turn...");
             let _ = controller.sleep().await;
         }
 
@@ -445,9 +445,10 @@ mod tests {
                 total_mb: 6144,
                 used_mb: 5500,
                 free_mb: 644,
-                external_used_mb: 5500,
-                llama_server_used_mb: 0,
-                gpu_utilization_pct: 95,
+                external_used_mb: Some(5500),
+                llama_server_used_mb: Some(0),
+                gpu_utilization_pct: Some(95),
+                sampled_at_unix_ms: 1,
             }))
             .await;
 

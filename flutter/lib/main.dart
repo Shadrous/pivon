@@ -247,8 +247,8 @@ class _PiertanovaOverlayContainerState
 
       setState(() => _isSleeping = status.isSleeping);
       final message = status.isSleeping
-          ? 'Model unloaded in $ms ms (100% GPU VRAM freed)'
-          : 'Model resumed in $ms ms (Ready for inference)';
+          ? 'Model unloaded in $ms ms (system VRAM telemetry is sampled separately)'
+          : 'Model resumed in $ms ms (ready state confirmed)';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(message),

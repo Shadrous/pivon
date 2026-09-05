@@ -79,6 +79,7 @@ class RustBridgeService {
       serverHost: value.serverHost,
       serverPort: value.serverPort,
       contextLength: value.contextLength,
+      activeVramBudgetMb: value.activeVramBudgetMb,
       temperature: value.temperature,
       systemPrompt: value.systemPrompt,
       maxTokens: value.maxTokens,
@@ -117,6 +118,7 @@ class RustBridgeService {
       gpuLayers: current.gpuLayers,
       disableThinking: config.disableThinking,
       contextLength: config.contextLength,
+      activeVramBudgetMb: config.activeVramBudgetMb,
       temperature: config.temperature,
       systemPrompt: config.systemPrompt,
       dataDir: current.dataDir,
@@ -187,6 +189,9 @@ class RustBridgeService {
       isSummarizing: status.isSummarizing,
       safeLimitTokens: status.safeLimitTokens,
       isSleeping: status.isSleeping,
+      lifecycleState: status.lifecycleState,
+      lifecycleError: status.lifecycleError,
+      activeInferenceLeases: status.activeInferenceLeases,
     );
   }
 
@@ -202,6 +207,7 @@ class RustBridgeService {
       externalUsedMb: snapshot.externalUsedMb,
       llamaServerUsedMb: snapshot.llamaServerUsedMb,
       gpuUtilizationPct: snapshot.gpuUtilizationPct,
+      sampledAtUnixMs: snapshot.sampledAtUnixMs,
     );
   }
 
