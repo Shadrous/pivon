@@ -1,0 +1,65 @@
+# Confirmation findings and reproduction recipes
+
+Review baseline: `5d5a27a`, 2026-09-05. These findings reopen old packets B-E. Existing passing tests did not cover them. No implementation is performed by this plan rewrite.
+
+The confirmation pass ran 136 Rust tests (22 API, 45 core, 7 daemon, 9 MCP, 33 memory, 20 tools), 37 Flutter tests through `scripts/test_flutter.ps1`, formatting, workspace clippy, Dart analysis and the bridge boundary check successfully. FRB generation still warned about dependency versions. Six additional isolated regression probes failed: REV-2 through REV-7. REV-1, REV-8 and REV-9 are source findings, not claimed runtime reproductions. Earlier packet completion statements describe worker reports, not acceptance of these invariants.
+
+All recipes below must become permanent isolated regression coverage in the owning crate. The review's temporary probe project is not a required input. Use private temporary directories and injected deterministic embedding/process/transport dependencies. Never read repository runtime data or connect to an existing local service to reproduce a failure.
+
+## REV-1: cached MCP and stale offline policy
+
+`rust/crates/mcp-client/src/lib.rs::McpToolWrapper` inherits the Tool trait's LocalOnly default. `api/src/chat.rs` can reuse cached MCP tools while offline. The dispatcher receives a copied policy flag, so an already-created dispatcher does not reliably observe later revocation. Startup filtering alone is insufficient.
+
+Required regression: connect an injected MCP transport while online, cache its tool, construct the dispatcher, disable internet, and attempt both schema exposure and direct dispatch. Assert zero transport calls after revocation. Repeat while an approval is outstanding. Owners: R03/R04.
+
+## REV-2: cancelled unload leaves Unloading permanently
+
+`core/src/process.rs::unload_server` changes state before awaiting the process mutex without a cancellation guard covering that wait. Reproduced by holding the process mutex, polling unload until it suspends, cancelling/dropping unload, then releasing the mutex. The registry stays Unloading.
+
+Use synchronization barriers instead of timing guesses. Verify state convergence and that a later wake/unload completes; repeat cancellation after process ownership transfers. Owners: R02/R11.
+
+## REV-3: metadata changes are invisible to generation detection
+
+`memory/src/retriever.rs::index_file` commits document/chunk changes before durable vector publication. The generation marker changes during persist, not the metadata transaction. Reproduced: index old text and persist; change file, index without persist, drop owner; reopen. The matching generation incorrectly permits old vectors to hydrate newly committed chunk text.
+
+Expected: recovery explicitly required or a coherent old/new generation, never mixed content. Add interruption points before/after each durable boundary and assert same-hash retries recover. Owner: R05.
+
+## REV-4: separate owners overwrite each other's vectors
+
+Two RagPipeline owners opened against the same configured root retain independent snapshots. Reproduced even without overlapping calls: open both; first indexes/persists A; second indexes/persists B; reopen. Metadata contains both, but A's vectors are lost.
+
+Test independent owners, then independent subprocesses. A per-instance mutex does not solve this. The write protocol must lock across owners and refresh/check durable state before mutation. Reader freshness also needs a rule. Owner: R06.
+
+## REV-5: folder rescan crosses SQL wildcard boundaries
+
+`memory/src/metadata.rs` builds `WHERE path LIKE ?1` using an unescaped directory prefix. Reproduced by indexing sibling folders `data_a` and `dataXa`, then rescanning the first: underscore matches the other folder and deletion reconciliation removes unrelated metadata/vectors. Source files survive, but retrieval data is lost.
+
+Test literal underscores, percent signs, separator boundaries, neighboring names and failed directory enumeration. Cleanup must affect only positively enumerated scope. Owner: R01.
+
+## REV-6: partial rebuild relabels untouched vector spaces
+
+`memory/src/retriever.rs::index_folder` clears a global rebuild-required flag after one folder scan. Reproduced: index A and B under identity one; reopen with identity two; scan only A. Old B vectors can be persisted under identity two.
+
+Success must prove full document coverage or publish a separately coherent subset while explicitly keeping excluded documents unavailable. Default plan decision is a staged full rebuild of all registered documents. Test a failed/missing B and an unrelated empty folder; neither clears global recovery state. Owner: R07.
+
+## REV-7: any healthy embedding listener is accepted
+
+`memory/src/embedder.rs` returns from startup on health 200 before validating configured executable/model. Reproduced with a private loopback fixture server returning healthy and valid two-dimensional embeddings while configured executable/model paths do not exist. Port health proves neither model identity nor CPU execution. Persisted identity also does not detect replacement of model bytes under the same filename.
+
+Default: reject an unidentified listener. Verify owned process/configuration and model fingerprint; use a fixture server only inside tests. Do not make endpoint adoption a new optional product feature to avoid the fix. Owner: R08.
+
+## REV-8: saved configuration does not replace runtime owners
+
+`api/src/chat.rs` keeps RuntimeServices in a OnceLock. `update_runtime_config` updates context/prompt state but not all captured storage, embedding, chunking, endpoint and trust configuration. Saving a value can diverge from actual runtime behavior.
+
+Test through both configuration save routes and inspect subsequent real owner inputs. Define immediate, next-idle and restart-required changes explicitly; never report inactive values as active. Owners: R09/U02.
+
+## REV-9: recoverable storage errors became panics
+
+`api/src/system.rs` expects configured storage to be available; daemon initialization has similar assumptions. Fallible RuntimeServices construction is defeated by downstream expect calls.
+
+Open invalid, locked and unwritable temporary storage configurations through public initialization/status routes. Errors must reach GUI/CLI with recovery guidance and no durable-operation success or FFI panic. Owner: R10.
+
+## Additional verification debt
+
+R11 must distinguish running process allocation from model-weight estimates before adding KV cache; filename-based constants are not calibration evidence. R12 must finish embedding process cancellation/quit ownership. Context, scheduling, skills, trust, hotkey, packaging and durable memory findings remain in the original inventory and have new task cards. No fresh live GPU, inference-quality, global-hotkey or clean-install acceptance evidence exists from this review.
