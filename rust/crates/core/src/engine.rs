@@ -37,6 +37,39 @@ async fn send_inference_request(
     }
 }
 
+/// Await the next inference event while retaining the live cancellation and
+/// network-policy boundaries. The policy wrapper must own the pending
+/// `stream.next()` future so revocation also interrupts a stalled response.
+async fn next_inference_stream_item<S, T, E>(
+    stream: &mut S,
+    remote: bool,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<Option<Result<T, E>>>
+where
+    S: futures_core::Stream<Item = Result<T, E>> + Unpin,
+{
+    let next_item = async {
+        if remote {
+            piertanova_tools::run_with_public_policy(
+                async { Ok::<_, anyhow::Error>(stream.next().await) },
+                "remote inference",
+            )
+            .await
+        } else {
+            Ok(stream.next().await)
+        }
+    };
+
+    if let Some(token) = cancel_token {
+        tokio::select! {
+            item = next_item => item,
+            _ = token.cancelled() => anyhow::bail!("Inference cancelled by user."),
+        }
+    } else {
+        next_item.await
+    }
+}
+
 /// Role of a message in the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -565,22 +598,12 @@ impl InferenceEngine {
         let mut in_thought_block = false;
 
         loop {
-            if !is_loopback_host(&self.config.server_host)
-                && !piertanova_tools::ToolExecutionPolicy::current().internet_enabled()
-            {
-                anyhow::bail!("Remote inference interrupted by internet policy revocation.");
-            }
-
-            let next_item = if let Some(ref token) = cancel_token {
-                tokio::select! {
-                    item = stream.next() => item,
-                    _ = token.cancelled() => {
-                        anyhow::bail!("Streaming cancelled by user.");
-                    }
-                }
-            } else {
-                stream.next().await
-            };
+            let next_item = next_inference_stream_item(
+                &mut stream,
+                !is_loopback_host(&self.config.server_host),
+                cancel_token.as_ref(),
+            )
+            .await?;
 
             let event_res = match next_item {
                 Some(res) => res,
@@ -794,16 +817,12 @@ impl InferenceEngine {
             };
 
             loop {
-                let next_item = if let Some(ref token) = cancel_token {
-                    tokio::select! {
-                        item = stream.next() => item,
-                        _ = token.cancelled() => {
-                            anyhow::bail!("Inference cancelled by user.");
-                        }
-                    }
-                } else {
-                    stream.next().await
-                };
+                let next_item = next_inference_stream_item(
+                    &mut stream,
+                    !is_loopback_host(&self.config.server_host),
+                    cancel_token.as_ref(),
+                )
+                .await?;
 
                 let event_res = match next_item {
                     Some(res) => res,
@@ -1373,6 +1392,62 @@ fn try_extract_embedded_tool_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::SocketAddr;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::oneshot;
+
+    async fn stalled_inference_fixture() -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"fixture\"}}]}\n\n",
+                )
+                .await
+                .unwrap();
+            let _ = ready_tx.send(());
+
+            let _ = release_rx.await;
+        });
+
+        (port, ready_rx, release_tx)
+    }
+
+    fn isolated_remote_engine(port: u16) -> InferenceEngine {
+        let mut config = PiertanovaConfig::default();
+        config.model_path = std::env::temp_dir().join("piertanova-missing-model-root");
+        config.model_file = "deliberately-missing-model.gguf".to_string();
+        config.server_path = std::env::temp_dir().join("deliberately-missing-llama.exe");
+        config.server_host = "inference.test".to_string();
+        config.server_port = port;
+
+        let client = reqwest::Client::builder()
+            .resolve("inference.test", SocketAddr::from(([127, 0, 0, 1], port)))
+            .build()
+            .unwrap();
+
+        InferenceEngine {
+            model_name: config.model_file.clone(),
+            client,
+            config,
+        }
+    }
 
     #[test]
     fn test_strip_thought_tags() {
@@ -1521,5 +1596,54 @@ mod tests {
         assert!(serialized.contains("get_current_time"));
         assert!(serialized.contains("web_search"));
         assert!(serialized.contains("\"tool_choice\":\"auto\""));
+    }
+
+    #[tokio::test]
+    async fn policy_revocation_interrupts_both_stalled_inference_streams() {
+        let policy = piertanova_tools::ToolExecutionPolicy::current();
+        let previous_policy = policy.internet_enabled();
+        policy.set_internet_enabled(true);
+        ProcessRegistry::global().mark_ready_for_test().await;
+
+        for tool_stream in [false, true] {
+            let (port, ready, release) = stalled_inference_fixture().await;
+            let engine = isolated_remote_engine(port);
+            let mut messages = vec![ChatMessage::user("fixture request")];
+
+            let task = tokio::spawn(async move {
+                if tool_stream {
+                    let dispatcher = ToolDispatcher::new();
+                    engine
+                        .chat_with_tools_async_approval_streaming(
+                            &mut messages,
+                            &dispatcher,
+                            |_call_id, _tool_name, _args| async { true },
+                            |_| {},
+                            |_| {},
+                            None,
+                        )
+                        .await
+                } else {
+                    engine.chat_stream_detailed(&messages, |_| {}, None).await
+                }
+            });
+
+            ready.await.expect("fixture should send an initial event");
+            policy.set_internet_enabled(false);
+
+            let result = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .expect("policy revocation should interrupt a stalled stream")
+                .expect("stream task should not panic");
+            let error = result.expect_err("revoked remote stream must fail");
+            assert!(
+                piertanova_tools::is_policy_revoked(&error),
+                "unexpected stream error: {error:#}"
+            );
+            let _ = release.send(());
+            policy.set_internet_enabled(true);
+        }
+
+        policy.set_internet_enabled(previous_policy);
     }
 }
