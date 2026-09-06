@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use piertanova_memory::{MetadataStore, RagPipeline};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub use deep_search::DeepSearchTool;
 pub use file_ops::{FileReadTool, FileWriteTool};
@@ -48,6 +48,31 @@ pub enum ToolCapability {
 #[derive(Debug, Clone)]
 pub struct ToolExecutionPolicy {
     internet_enabled: Arc<AtomicBool>,
+}
+
+pub type PolicyRevocationHook = Arc<dyn Fn() + Send + Sync + 'static>;
+static POLICY_REVOCATION_HOOKS: OnceLock<Mutex<Vec<PolicyRevocationHook>>> = OnceLock::new();
+
+/// Register an app-owned cleanup callback invoked on an online-to-offline
+/// transition. Hooks are synchronous so resource shutdown starts before the
+/// policy setter returns, without requiring a later cache or request lookup.
+pub fn register_policy_revocation_hook(hook: PolicyRevocationHook) {
+    if let Ok(mut hooks) = POLICY_REVOCATION_HOOKS
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+    {
+        hooks.push(hook);
+    }
+}
+
+fn notify_policy_revocation() {
+    let hooks = POLICY_REVOCATION_HOOKS
+        .get()
+        .and_then(|hooks| hooks.lock().ok().map(|hooks| hooks.clone()))
+        .unwrap_or_default();
+    for hook in hooks {
+        hook();
+    }
 }
 
 /// Error returned when an application policy change interrupts a request.
@@ -182,7 +207,10 @@ impl ToolExecutionPolicy {
 
     /// Change this policy and notify all dispatchers that share it.
     pub fn set_internet_enabled(&self, enabled: bool) {
-        self.internet_enabled.store(enabled, Ordering::Release);
+        let was_enabled = self.internet_enabled.swap(enabled, Ordering::AcqRel);
+        if was_enabled && !enabled {
+            notify_policy_revocation();
+        }
     }
 
     /// Whether public network and unrestricted external execution are enabled.

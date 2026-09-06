@@ -1420,9 +1420,12 @@ fn try_extract_embedded_tool_call(
 mod tests {
     use super::*;
     use std::net::SocketAddr;
+    use std::sync::{Mutex as StdMutex, OnceLock};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
     use tokio::sync::oneshot;
+
+    static INFERENCE_POLICY_TEST_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
 
     async fn stalled_inference_fixture() -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1627,6 +1630,10 @@ mod tests {
 
     #[tokio::test]
     async fn policy_revocation_interrupts_both_stalled_inference_streams() {
+        let _test_lock = INFERENCE_POLICY_TEST_LOCK
+            .get_or_init(|| StdMutex::new(()))
+            .lock()
+            .unwrap();
         let policy = piertanova_tools::ToolExecutionPolicy::current();
         let previous_policy = policy.internet_enabled();
         policy.set_internet_enabled(true);
@@ -1676,6 +1683,10 @@ mod tests {
 
     #[tokio::test]
     async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
+        let _test_lock = INFERENCE_POLICY_TEST_LOCK
+            .get_or_init(|| StdMutex::new(()))
+            .lock()
+            .unwrap();
         let policy = piertanova_tools::ToolExecutionPolicy::current();
         let previous_policy = policy.internet_enabled();
         policy.set_internet_enabled(false);

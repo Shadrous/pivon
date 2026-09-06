@@ -23,6 +23,7 @@ static ACTIVE_DEBUG: OnceLock<Mutex<HashMap<u64, ActiveDebugSnapshot>>> = OnceLo
 static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 type McpToolList = Vec<Arc<dyn piertanova_tools::Tool>>;
 static MCP_TOOLS: OnceLock<Mutex<Option<McpToolList>>> = OnceLock::new();
+static MCP_POLICY_HOOK_REGISTERED: OnceLock<()> = OnceLock::new();
 
 /// Remove cached MCP wrappers and stop their app-owned transports.
 ///
@@ -37,6 +38,32 @@ fn clear_cached_mcp_tools() {
             tool.shutdown();
         }
     }
+}
+
+fn ensure_mcp_policy_hook() {
+    if MCP_POLICY_HOOK_REGISTERED.set(()).is_ok() {
+        piertanova_tools::register_policy_revocation_hook(Arc::new(clear_cached_mcp_tools));
+    }
+}
+
+fn cache_mcp_tools_if_online(tools: McpToolList) -> McpToolList {
+    let cache = MCP_TOOLS.get_or_init(|| Mutex::new(None));
+    let Ok(mut cached) = cache.lock() else {
+        for tool in &tools {
+            tool.shutdown();
+        }
+        return Vec::new();
+    };
+
+    if !ToolExecutionPolicy::current().internet_enabled() {
+        for tool in &tools {
+            tool.shutdown();
+        }
+        return Vec::new();
+    }
+
+    *cached = Some(tools.clone());
+    tools
 }
 
 /// Return cached MCP tools only while the current request permits external
@@ -377,6 +404,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     config_override: Option<PiertanovaConfig>,
     emitter: EventEmitter,
 ) -> Result<String> {
+    ensure_mcp_policy_hook();
     let cancel_token = {
         let mut streams = get_active_streams().lock().unwrap();
         streams.entry(stream_id).or_default().clone()
@@ -429,14 +457,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         Some(tools) => tools,
         None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
         None => match piertanova_core::mcp::configured_mcp_tools(&config).await {
-            Ok(tools) => {
-                MCP_TOOLS
-                    .get_or_init(|| Mutex::new(None))
-                    .lock()
-                    .map(|mut cached| *cached = Some(tools.clone()))
-                    .map_err(|_| anyhow::anyhow!("MCP tool cache lock poisoned"))?;
-                tools
-            }
+            Ok(tools) => cache_mcp_tools_if_online(tools),
             Err(error) => {
                 tracing::warn!("MCP tools unavailable: {}", error);
                 Vec::new()
@@ -754,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn offline_cache_revocation_shuts_down_cached_mcp_tools() {
+    fn offline_policy_immediately_clears_cached_mcp_tools() {
         let previous_policy = ToolExecutionPolicy::current().internet_enabled();
         let shutdowns = Arc::new(AtomicUsize::new(0));
         let probe = Arc::new(CachedExternalProbe {
@@ -766,9 +787,13 @@ mod tests {
             .expect("MCP cache lock")
             .replace(vec![probe]);
 
+        ensure_mcp_policy_hook();
         ToolExecutionPolicy::set_current_internet_enabled(false);
-        assert!(cached_mcp_tools().is_none());
         assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+        assert!(MCP_TOOLS
+            .get()
+            .and_then(|cache| cache.lock().ok().and_then(|cached| cached.clone()))
+            .is_none());
         ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
     }
 }

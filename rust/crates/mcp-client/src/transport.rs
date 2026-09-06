@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, Mutex};
@@ -29,7 +29,7 @@ pub trait McpTransport: Send + Sync {
 pub struct StdioProcessTransport {
     child: Arc<std::sync::Mutex<Option<Child>>>,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
-    pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
+    pending_requests: Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     next_id: AtomicU64,
 }
 
@@ -66,8 +66,8 @@ impl StdioProcessTransport {
             .take()
             .ok_or_else(|| anyhow::anyhow!("Failed to open stderr for MCP server"))?;
 
-        let pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending_requests: Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value>>>>> =
+            Arc::new(StdMutex::new(HashMap::new()));
 
         // Spawn stderr logger
         tokio::spawn(async move {
@@ -90,7 +90,9 @@ impl StdioProcessTransport {
                 if let Ok(resp) = serde_json::from_str::<JsonRpcResponse>(trimmed) {
                     if let Some(id_val) = resp.id {
                         if let Some(id) = id_val.as_u64() {
-                            let mut lock = pending_clone.lock().await;
+                            let Ok(mut lock) = pending_clone.lock() else {
+                                return;
+                            };
                             if let Some(sender) = lock.remove(&id) {
                                 if let Some(err) = resp.error {
                                     let _ = sender.send(Err(anyhow::anyhow!(
@@ -127,7 +129,10 @@ impl McpTransport for StdioProcessTransport {
 
         let (tx, rx) = oneshot::channel();
         {
-            let mut lock = self.pending_requests.lock().await;
+            let mut lock = self
+                .pending_requests
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP pending request lock poisoned"))?;
             lock.insert(id, tx);
         }
 
@@ -150,7 +155,10 @@ impl McpTransport for StdioProcessTransport {
                 anyhow::bail!("MCP server closed response channel unexpectedly")
             }
             Err(_) => {
-                let mut lock = self.pending_requests.lock().await;
+                let mut lock = self
+                    .pending_requests
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("MCP pending request lock poisoned"))?;
                 lock.remove(&id);
                 anyhow::bail!("MCP request '{}' timed out after 30s", method)
             }
@@ -174,6 +182,13 @@ impl McpTransport for StdioProcessTransport {
     }
 
     fn shutdown(&self) {
+        if let Ok(mut pending) = self.pending_requests.lock() {
+            for (_, sender) in pending.drain() {
+                let _ = sender.send(Err(anyhow::anyhow!(
+                    "MCP transport stopped by application policy"
+                )));
+            }
+        }
         if let Ok(mut child) = self.child.lock() {
             if let Some(mut child) = child.take() {
                 let _ = child.start_kill();
