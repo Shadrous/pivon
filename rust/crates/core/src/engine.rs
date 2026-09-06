@@ -19,6 +19,32 @@ fn is_loopback_host(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
+fn is_loopback_url(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(is_loopback_host)
+}
+
+/// Validate inference redirect destinations synchronously before reqwest
+/// forwards a request to them. Local inference may remain loopback-only while
+/// offline; remote destinations require the current public-network policy.
+fn inference_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let source_is_loopback = attempt.previous().first().is_some_and(is_loopback_url);
+        let destination_is_loopback = is_loopback_url(attempt.url());
+
+        if source_is_loopback && !destination_is_loopback {
+            return attempt.error("loopback inference cannot redirect to a public host");
+        }
+        if !destination_is_loopback
+            && !piertanova_tools::ToolExecutionPolicy::current()
+                .allows(piertanova_tools::ToolCapability::PublicNetwork)
+        {
+            return attempt.error("remote inference redirect revoked by application policy");
+        }
+
+        attempt.follow()
+    })
+}
+
 async fn send_inference_request(
     request: reqwest::RequestBuilder,
     server_host: &str,
@@ -393,6 +419,7 @@ impl InferenceEngine {
     pub async fn load(config: &PiertanovaConfig) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(120))
+            .redirect(inference_redirect_policy())
             .build()?;
 
         let global_registry = ProcessRegistry::global();
@@ -1643,6 +1670,85 @@ mod tests {
             let _ = release.send(());
             policy.set_internet_enabled(true);
         }
+
+        policy.set_internet_enabled(previous_policy);
+    }
+
+    #[tokio::test]
+    async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
+        let policy = piertanova_tools::ToolExecutionPolicy::current();
+        let previous_policy = policy.internet_enabled();
+        policy.set_internet_enabled(false);
+        ProcessRegistry::global().mark_ready_for_test().await;
+
+        let source_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let source_port = source_listener.local_addr().unwrap().port();
+        let destination_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let destination_port = destination_listener.local_addr().unwrap().port();
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+
+        tokio::spawn(async move {
+            let (mut socket, _) = source_listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    return;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let _ = ready_tx.send(());
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://public.test:{destination_port}/v1/chat/completions\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let _ = release_rx.await;
+        });
+
+        let mut config = PiertanovaConfig::default();
+        config.model_path = std::env::temp_dir().join("piertanova-missing-redirect-model-root");
+        config.model_file = "deliberately-missing-redirect-model.gguf".to_string();
+        config.server_path = std::env::temp_dir().join("deliberately-missing-redirect-llama.exe");
+        config.server_host = "127.0.0.1".to_string();
+        config.server_port = source_port;
+
+        let client = reqwest::Client::builder()
+            .redirect(inference_redirect_policy())
+            .resolve(
+                "public.test",
+                SocketAddr::from(([127, 0, 0, 1], destination_port)),
+            )
+            .build()
+            .unwrap();
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client,
+            config,
+        };
+
+        let task = tokio::spawn(async move { engine.chat(&[ChatMessage::user("redirect")]).await });
+        ready_rx
+            .await
+            .expect("source fixture should receive inference");
+        let error = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .expect("redirect validation should not stall")
+            .expect("inference task should not panic")
+            .expect_err("loopback-to-public redirect must be rejected");
+        let _ = release_tx.send(());
+        assert!(
+            error
+                .chain()
+                .any(|cause| cause.to_string().contains("loopback inference")),
+            "unexpected redirect error: {error:#}"
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), destination_listener.accept())
+                .await
+                .is_err()
+        );
 
         policy.set_internet_enabled(previous_policy);
     }
