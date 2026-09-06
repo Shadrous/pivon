@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **repairs required; next task R06**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **repairs required; R03/R04 corrections reopened; next task R04 correction 2**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -25,8 +25,8 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 |---|---|---|---|
 | [R01](implementation/REPAIRS.md#r01) | Literal folder reconciliation | Done | `4b591fc`; `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory` (36 passed), `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`, `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-memory -- -D warnings`, `git diff --check`; no live hardware or user acceptance checks run. |
 | [R02](implementation/REPAIRS.md#r02) | Cancellation-safe unload | Done | `56790de`; `cargo test --manifest-path rust/Cargo.toml -p piertanova-core` (49 passed), `cargo test --manifest-path rust/Cargo.toml -p piertanova-daemon` (7 passed), `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`, `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-core -p piertanova-daemon -- -D warnings`, `git diff --check`; no live hardware or user acceptance checks run. |
-| [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Done | `fa2c6eb`; MCP client 9 tests, core 51 tests, API 23 tests; `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; affected `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-mcp-client -p piertanova-core -p piertanova-api -- -D warnings`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
-| [R04](implementation/REPAIRS.md#r04) | Immediate policy revocation | Done | `3c30df2`; workspace tests: 150 passed (23 API, 53 core, 7 daemon, 9 MCP, 36 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
+| [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Done | Correction 1 commit `7836ccf`; focused core regression covers both stalled remote inference streaming paths with nonexistent model/executable fixtures; core tests 54 passed, affected clippy, workspace formatting, and `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. Corrections 2-3 remain under reopened R04. |
+| [R04](implementation/REPAIRS.md#r04) | Immediate policy revocation | Doing | Active correction 2: validate inference redirect destinations against the current policy before forwarding. Baseline implementation `3c30df2`; correction commit and focused regression pending. |
 | [R05](implementation/REPAIRS.md#r05) | Interrupted publication recovery | Done | `3ed14f0`; workspace tests: 151 passed (23 API, 53 core, 7 daemon, 9 MCP, 37 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
 | [R06](implementation/REPAIRS.md#r06) | Independent writers and readers | Todo | |
 | [R07](implementation/REPAIRS.md#r07) | Complete vector-space rebuild | Todo | |
@@ -87,13 +87,13 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R05 - interrupted publication recovery - Done
-Behavior: metadata mutations transactionally publish dirty/pending markers; vector replacement is atomic; final generation commit clears the marker; interrupted reopen requires explicit rebuild, including deletion and cache-wipe recovery.
-Commit: 3ed14f0
-Checks: workspace tests 151 passed (23 API, 53 core, 7 daemon, 9 MCP, 37 memory, 22 tools; doc-tests 0); cargo fmt check; workspace clippy -D warnings; bridge boundary check; git diff --check.
-Unresolved: no live hardware or user acceptance checks run; independent confirmation remains pending.
-Next: implement R06 in implementation/REPAIRS.md; enforce independent writer/reader exclusion.
-Outstanding: R06 implementation; independent confirmation and user acceptance afterward.
+Task: R04 correction 2 - inference redirect policy validation - Doing
+Behavior: Rust-owned inference requests will validate every redirect destination against the live network policy, preserving loopback-only local inference and rejecting loopback-to-public transitions.
+Commit: 7836ccf (correction 1); correction 2 pending
+Checks: correction 1 core suite 54 passed, affected clippy, workspace formatting, and git diff check; correction 2 focused regression pending.
+Unresolved: corrections 1-3 remain; no live hardware, public network, MCP service, or user acceptance checks run.
+Next: finish correction 2, then correction 3 immediate MCP shutdown/reconnection before R06.
+Outstanding: R03/R04 corrections 1-3; R06 remains deferred until all three are verified.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
