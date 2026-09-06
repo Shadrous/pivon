@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -116,6 +116,14 @@ pub struct StorageStats {
     pub trust_domain_count: usize,
     pub scheduled_task_count: usize,
     pub database_size_bytes: u64,
+}
+
+/// Durable metadata/vector publication state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VectorPublicationState {
+    pub committed_generation: u64,
+    pub pending_generation: Option<u64>,
+    pub dirty: bool,
 }
 
 /// Unified portable full backup payload container.
@@ -279,11 +287,35 @@ impl MetadataStore {
 
             CREATE TABLE IF NOT EXISTS vector_index_state (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                generation INTEGER NOT NULL
+                generation INTEGER NOT NULL,
+                pending_generation INTEGER,
+                dirty INTEGER NOT NULL DEFAULT 0
             );
             INSERT OR IGNORE INTO vector_index_state (id, generation) VALUES (1, 0);
             ",
         )?;
+
+        // Older databases only had the committed generation. Add the
+        // publication marker columns before any metadata mutation can commit.
+        let columns = {
+            let mut statement = conn.prepare("PRAGMA table_info(vector_index_state)")?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        if !columns.iter().any(|column| column == "pending_generation") {
+            conn.execute(
+                "ALTER TABLE vector_index_state ADD COLUMN pending_generation INTEGER",
+                [],
+            )?;
+        }
+        if !columns.iter().any(|column| column == "dirty") {
+            conn.execute(
+                "ALTER TABLE vector_index_state ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
 
         Ok(())
     }
@@ -351,30 +383,73 @@ impl MetadataStore {
             .map_err(Into::into)
     }
 
-    /// Return the last generation committed by the durable vector index.
-    pub fn get_vector_generation(&self) -> Result<u64> {
+    /// Return the durable metadata/vector publication marker.
+    pub fn get_vector_publication_state(&self) -> Result<VectorPublicationState> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
-        let generation: i64 = conn.query_row(
-            "SELECT generation FROM vector_index_state WHERE id = 1",
+        let (committed_generation, pending_generation, dirty): (i64, Option<i64>, i64) = conn
+            .query_row(
+                "SELECT generation, pending_generation, dirty FROM vector_index_state WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+        Ok(VectorPublicationState {
+            committed_generation: u64::try_from(committed_generation)
+                .context("Stored vector index generation is negative")?,
+            pending_generation: pending_generation
+                .map(|generation| {
+                    u64::try_from(generation)
+                        .context("Stored pending vector generation is negative")
+                })
+                .transpose()?,
+            dirty: dirty != 0,
+        })
+    }
+
+    /// Return the last generation committed by the durable vector index.
+    pub fn get_vector_generation(&self) -> Result<u64> {
+        Ok(self.get_vector_publication_state()?.committed_generation)
+    }
+
+    fn mark_vector_dirty_transaction(tx: &Transaction<'_>) -> Result<()> {
+        tx.execute(
+            "UPDATE vector_index_state
+             SET dirty = 1,
+                 pending_generation = COALESCE(pending_generation, generation + 1)
+             WHERE id = 1",
             [],
-            |row| row.get(0),
         )?;
-        u64::try_from(generation).context("Stored vector index generation is negative")
+        Ok(())
+    }
+
+    /// Mark metadata as awaiting vector publication in its own transaction.
+    pub fn mark_vector_dirty(&self) -> Result<()> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let tx = conn.transaction()?;
+        Self::mark_vector_dirty_transaction(&tx)?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Commit the generation marker after the vector file has been replaced.
-    pub fn set_vector_generation(&self, generation: u64) -> Result<()> {
-        let conn = self
+    pub fn commit_vector_generation(&self, generation: u64) -> Result<()> {
+        let mut conn = self
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
-        conn.execute(
-            "UPDATE vector_index_state SET generation = ?1 WHERE id = 1",
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE vector_index_state
+             SET generation = ?1, pending_generation = NULL, dirty = 0
+             WHERE id = 1",
             params![i64::try_from(generation).context("Vector generation exceeds SQLite range")?],
         )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -462,6 +537,9 @@ impl MetadataStore {
             }
         }
 
+        // The metadata transaction is the first durable boundary. A committed
+        // dirty marker means the matching vector generation is not yet safe.
+        Self::mark_vector_dirty_transaction(&tx)?;
         tx.commit()?;
         Ok(old_chunk_ids)
     }
@@ -486,7 +564,12 @@ impl MetadataStore {
             }
         }
 
-        tx.execute("DELETE FROM documents WHERE path = ?1", params![path])?;
+        let deleted = tx.execute("DELETE FROM documents WHERE path = ?1", params![path])?;
+        if deleted > 0 {
+            // Deletions follow the same dirty-metadata/pending-vector protocol
+            // as inserts and updates.
+            Self::mark_vector_dirty_transaction(&tx)?;
+        }
         tx.commit()?;
 
         Ok(chunk_ids)

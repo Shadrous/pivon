@@ -65,6 +65,13 @@ pub struct RagPipeline {
     write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PersistPoint {
+    None,
+    BeforeVectorReplace,
+    AfterVectorReplace,
+}
+
 /// Normalize an existing source path to a durable, platform-stable identity.
 pub fn normalize_document_path(path: &Path) -> Result<String> {
     let canonical = fs::canonicalize(path)
@@ -143,8 +150,15 @@ impl RagPipeline {
     ) -> Result<Self> {
         let dimension = embedder.dimension();
         let embedding_identity = embedder.identity().key();
-        let durable_generation = metadata_store.get_vector_generation()?;
+        let publication_state = metadata_store.get_vector_publication_state()?;
+        let durable_generation = publication_state.committed_generation;
         let mut rebuild_reason = None;
+        if publication_state.dirty {
+            rebuild_reason = Some(format!(
+                "metadata/vector publication is incomplete (pending generation {:?})",
+                publication_state.pending_generation
+            ));
+        }
 
         let vector_store = if let Some(vp) = vector_store_path {
             if vp.exists() {
@@ -207,34 +221,83 @@ impl RagPipeline {
 
     /// Save the current vector index to disk if a path is configured.
     pub fn persist(&self) -> Result<()> {
-        if let Some(ref path) = self.vector_path {
-            if self
-                .rebuild_required
-                .lock()
-                .map_err(|_| anyhow::anyhow!("Failed to inspect vector rebuild state"))?
-                .is_some()
-            {
-                anyhow::bail!("cannot persist RAG index before a complete embedding rebuild")
-            }
+        self.persist_at(PersistPoint::None)
+    }
+
+    fn persist_at(&self, interruption: PersistPoint) -> Result<()> {
+        let Some(path) = &self.vector_path else {
+            return Ok(());
+        };
+        if self
+            .rebuild_required
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to inspect vector rebuild state"))?
+            .is_some()
+        {
+            anyhow::bail!("cannot persist RAG index before a complete embedding rebuild")
+        }
+
+        let publication = self.metadata_store.get_vector_publication_state()?;
+        if !publication.dirty {
+            return Ok(());
+        }
+        let generation = publication
+            .pending_generation
+            .unwrap_or(publication.committed_generation.saturating_add(1));
+
+        // Publication protocol: metadata is committed dirty/pending first;
+        // the vector file is then atomically replaced; only after that durable
+        // boundary is the SQLite marker cleared and the generation committed.
+        {
             let mut lock = self
                 .vector_store
                 .lock()
                 .map_err(|_| anyhow::anyhow!("Failed to lock vector store for persist"))?;
-            let generation = lock
-                .generation()
-                .max(self.metadata_store.get_vector_generation()?)
-                .saturating_add(1);
             lock.set_embedding_identity(self.embedder.identity().key());
             lock.set_generation(generation);
-            lock.save_to_disk(path)?;
-            self.metadata_store.set_vector_generation(generation)?;
-            debug!("TurboVec index persisted to {:?}", path);
+            if interruption == PersistPoint::BeforeVectorReplace {
+                if let Ok(mut state) = self.rebuild_required.lock() {
+                    *state = Some("vector publication interrupted before replacement".to_string());
+                }
+                anyhow::bail!("interrupted before vector publication");
+            }
+            if let Err(error) = lock.save_to_disk(path) {
+                if let Ok(mut state) = self.rebuild_required.lock() {
+                    *state = Some(format!("vector publication failed: {error}"));
+                }
+                return Err(anyhow::anyhow!(
+                    "failed to publish vector index {:?}: {error}",
+                    path
+                ));
+            }
         }
+        if interruption == PersistPoint::AfterVectorReplace {
+            if let Ok(mut state) = self.rebuild_required.lock() {
+                *state = Some("vector publication interrupted after replacement".to_string());
+            }
+            anyhow::bail!("interrupted after vector publication");
+        }
+
+        if let Err(error) = self.metadata_store.commit_vector_generation(generation) {
+            if let Ok(mut state) = self.rebuild_required.lock() {
+                *state = Some(format!("vector publication commit failed: {error}"));
+            }
+            return Err(error);
+        }
+        debug!("TurboVec index persisted to {:?}", path);
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn persist_with_interruption(&self, point: PersistPoint) -> Result<()> {
+        self.persist_at(point)
     }
 
     /// Clear the active index and its exact owned durable file.
     pub fn clear_cache(&self) -> Result<bool> {
+        if self.vector_path.is_some() {
+            self.metadata_store.mark_vector_dirty()?;
+        }
         let removed = if let Some(path) = &self.vector_path {
             if path.exists() {
                 fs::remove_file(path)
@@ -843,6 +906,153 @@ mod tests {
         )
         .unwrap();
         assert!(corrupt.search("durable source", 3, 0.0).await.is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r05_interrupted_publication_requires_rebuild_and_recovers() {
+        let root = test_root("publication-recovery");
+        let source = root.join("source.txt");
+        let vectors = root.join("vectors").join("index.tvec");
+        let db = root.join("db").join("metadata.db");
+        fs::write(&source, "initial durable content").unwrap();
+
+        let pipeline = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        pipeline.index_directory(&root).await.unwrap();
+        assert!(
+            !pipeline
+                .metadata_store
+                .get_vector_publication_state()
+                .unwrap()
+                .dirty
+        );
+
+        // A metadata commit without the matching vector publication must not
+        // hydrate the old vector file after the owner is reopened.
+        fs::write(&source, "metadata is newer than the vector artifact").unwrap();
+        pipeline.index_file(&source).await.unwrap();
+        let dirty = pipeline
+            .metadata_store
+            .get_vector_publication_state()
+            .unwrap();
+        assert!(dirty.dirty);
+        assert!(dirty.pending_generation.is_some());
+        drop(pipeline);
+
+        let reopened = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(reopened.search("metadata is newer", 3, 0.0).await.is_err());
+        reopened.index_directory(&root).await.unwrap();
+        assert!(
+            !reopened
+                .metadata_store
+                .get_vector_publication_state()
+                .unwrap()
+                .dirty
+        );
+
+        // Failure before replacement leaves the previous durable artifact
+        // intact while the dirty marker still forces recovery on reopen.
+        let previous_artifact = fs::read(&vectors).unwrap();
+        fs::write(&source, "before replacement interruption").unwrap();
+        reopened.index_file(&source).await.unwrap();
+        assert!(reopened
+            .persist_with_interruption(PersistPoint::BeforeVectorReplace)
+            .is_err());
+        assert_eq!(fs::read(&vectors).unwrap(), previous_artifact);
+        drop(reopened);
+
+        let before_recovery = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(before_recovery
+            .search("before replacement", 3, 0.0)
+            .await
+            .is_err());
+        before_recovery.index_directory(&root).await.unwrap();
+
+        // Failure after atomic replacement but before the final SQLite marker
+        // is also recoverable and is never treated as a clean generation.
+        fs::write(&source, "after replacement interruption").unwrap();
+        before_recovery.index_file(&source).await.unwrap();
+        assert!(before_recovery
+            .persist_with_interruption(PersistPoint::AfterVectorReplace)
+            .is_err());
+        drop(before_recovery);
+
+        let final_owner = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(final_owner
+            .search("after replacement", 3, 0.0)
+            .await
+            .is_err());
+        final_owner.index_directory(&root).await.unwrap();
+        let results = final_owner
+            .search("after replacement", 3, 0.0)
+            .await
+            .unwrap();
+        assert!(!results.is_empty());
+        assert!(
+            !final_owner
+                .metadata_store
+                .get_vector_publication_state()
+                .unwrap()
+                .dirty
+        );
+
+        // A cache wipe is a durable invalidation boundary too: a fresh owner
+        // must rebuild rather than silently treating the missing artifact as
+        // an empty, clean index.
+        assert!(final_owner.clear_cache().unwrap());
+        assert!(
+            final_owner
+                .metadata_store
+                .get_vector_publication_state()
+                .unwrap()
+                .dirty
+        );
+        drop(final_owner);
+
+        let wiped_owner = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(wiped_owner
+            .search("after replacement", 3, 0.0)
+            .await
+            .is_err());
+        wiped_owner.index_directory(&root).await.unwrap();
+        assert!(
+            !wiped_owner
+                .metadata_store
+                .get_vector_publication_state()
+                .unwrap()
+                .dirty
+        );
+
         let _ = fs::remove_dir_all(root);
     }
 
