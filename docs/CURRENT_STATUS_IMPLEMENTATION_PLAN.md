@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **repairs required; next task R05**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **repairs required; next task R06**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -27,7 +27,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R02](implementation/REPAIRS.md#r02) | Cancellation-safe unload | Done | `56790de`; `cargo test --manifest-path rust/Cargo.toml -p piertanova-core` (49 passed), `cargo test --manifest-path rust/Cargo.toml -p piertanova-daemon` (7 passed), `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`, `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-core -p piertanova-daemon -- -D warnings`, `git diff --check`; no live hardware or user acceptance checks run. |
 | [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Done | `fa2c6eb`; MCP client 9 tests, core 51 tests, API 23 tests; `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; affected `cargo clippy --manifest-path rust/Cargo.toml -p piertanova-mcp-client -p piertanova-core -p piertanova-api -- -D warnings`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
 | [R04](implementation/REPAIRS.md#r04) | Immediate policy revocation | Done | `3c30df2`; workspace tests: 150 passed (23 API, 53 core, 7 daemon, 9 MCP, 36 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
-| [R05](implementation/REPAIRS.md#r05) | Interrupted publication recovery | Todo | |
+| [R05](implementation/REPAIRS.md#r05) | Interrupted publication recovery | Done | `3ed14f0`; workspace tests: 151 passed (23 API, 53 core, 7 daemon, 9 MCP, 37 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
 | [R06](implementation/REPAIRS.md#r06) | Independent writers and readers | Todo | |
 | [R07](implementation/REPAIRS.md#r07) | Complete vector-space rebuild | Todo | |
 | [R08](implementation/REPAIRS.md#r08) | Embedding backend identity | Todo | |
@@ -87,13 +87,13 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R04 - immediate policy revocation - Done
-Behavior: production dispatchers share one atomically updated policy; execution rechecks after approval and on direct tool/API routes; public HTTP, deep-search fan-out, online skills, shell/MCP, scheduled commands, and remote inference observe revocation; redirect policies reject loopback-to-public transitions and pending public response bodies are cancellable.
-Commit: 3c30df2
-Checks: workspace tests 150 passed (23 API, 53 core, 7 daemon, 9 MCP, 36 memory, 22 tools); cargo fmt check; workspace clippy -D warnings; bridge boundary check; git diff --check.
+Task: R05 - interrupted publication recovery - Done
+Behavior: metadata mutations transactionally publish dirty/pending markers; vector replacement is atomic; final generation commit clears the marker; interrupted reopen requires explicit rebuild, including deletion and cache-wipe recovery.
+Commit: 3ed14f0
+Checks: workspace tests 151 passed (23 API, 53 core, 7 daemon, 9 MCP, 37 memory, 22 tools; doc-tests 0); cargo fmt check; workspace clippy -D warnings; bridge boundary check; git diff --check.
 Unresolved: no live hardware or user acceptance checks run; independent confirmation remains pending.
-Next: implement R05 in implementation/REPAIRS.md; make metadata/vector publication interruption-safe.
-Outstanding: R05 implementation; independent confirmation and user acceptance afterward.
+Next: implement R06 in implementation/REPAIRS.md; enforce independent writer/reader exclusion.
+Outstanding: R06 implementation; independent confirmation and user acceptance afterward.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
