@@ -6,6 +6,8 @@ The confirmation pass ran 136 Rust tests (22 API, 45 core, 7 daemon, 9 MCP, 33 m
 
 All recipes below must become permanent isolated regression coverage in the owning crate. The review's temporary probe project is not a required input. Use private temporary directories and injected deterministic embedding/process/transport dependencies. Never read repository runtime data or connect to an existing local service to reproduce a failure.
 
+Disposition update (2026-09-06): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`. The permanent regressions now cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, and fresh online reconnection. Remaining open recipes are tracked by the active ledger, beginning with R06.
+
 ## REV-1: cached MCP and stale offline policy
 
 `rust/crates/mcp-client/src/lib.rs::McpToolWrapper` inherits the Tool trait's LocalOnly default. `api/src/chat.rs` can reuse cached MCP tools while offline. The dispatcher receives a copied policy flag, so an already-created dispatcher does not reliably observe later revocation. Startup filtering alone is insufficient.
