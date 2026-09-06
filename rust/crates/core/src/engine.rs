@@ -11,6 +11,32 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+async fn send_inference_request(
+    request: reqwest::RequestBuilder,
+    server_host: &str,
+) -> Result<reqwest::Response> {
+    if is_loopback_host(server_host) {
+        request
+            .send()
+            .await
+            .context("Failed to send chat completion request to llama-server")
+    } else {
+        piertanova_tools::run_with_public_policy(
+            async move { request.send().await.map_err(anyhow::Error::from) },
+            "remote inference",
+        )
+        .await
+    }
+}
+
 /// Role of a message in the conversation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -405,6 +431,7 @@ impl InferenceEngine {
 
     /// Send a single-shot chat completion request.
     pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String> {
+        self.config.validate_offline_endpoints()?;
         let _guard = GenerationGuard::new().await?;
         let url = format!(
             "http://{}:{}/v1/chat/completions",
@@ -424,23 +451,27 @@ impl InferenceEngine {
             tool_choice: None,
         };
 
-        let resp = self
-            .client
-            .post(&url)
-            .json(&req_body)
-            .send()
-            .await
-            .context("Failed to send chat completion request to llama-server")?;
+        let resp = send_inference_request(
+            self.client.post(&url).json(&req_body),
+            &self.config.server_host,
+        )
+        .await?;
 
         if !resp.status().is_success() {
             let err_text = resp.text().await.unwrap_or_default();
             anyhow::bail!("llama-server error: {}", err_text);
         }
 
-        let parsed: ChatCompletionResponse = resp
-            .json()
-            .await
-            .context("Failed to parse chat response from llama-server")?;
+        let parsed: ChatCompletionResponse = if is_loopback_host(&self.config.server_host) {
+            resp.json()
+                .await
+                .context("Failed to parse chat response from llama-server")?
+        } else {
+            let body =
+                piertanova_tools::read_public_response_body(resp, "remote inference").await?;
+            serde_json::from_slice(&body)
+                .context("Failed to parse chat response from llama-server")?
+        };
 
         let mut content = parsed
             .choices
@@ -484,6 +515,7 @@ impl InferenceEngine {
     where
         F: FnMut(StreamChunkEvent) + Send,
     {
+        self.config.validate_offline_endpoints()?;
         let _guard = GenerationGuard::new().await?;
         let url = format!(
             "http://{}:{}/v1/chat/completions",
@@ -503,12 +535,15 @@ impl InferenceEngine {
             tool_choice: None,
         };
 
-        let req_future = self.client.post(&url).json(&req_body).send();
+        let req_future = send_inference_request(
+            self.client.post(&url).json(&req_body),
+            &self.config.server_host,
+        );
 
         let resp = if let Some(ref token) = cancel_token {
             tokio::select! {
                 res = req_future => {
-                    res.context("Failed to send streaming request to llama-server")?
+                    res?
                 }
                 _ = token.cancelled() => {
                     anyhow::bail!("Streaming cancelled by user.");
@@ -530,6 +565,12 @@ impl InferenceEngine {
         let mut in_thought_block = false;
 
         loop {
+            if !is_loopback_host(&self.config.server_host)
+                && !piertanova_tools::ToolExecutionPolicy::current().internet_enabled()
+            {
+                anyhow::bail!("Remote inference interrupted by internet policy revocation.");
+            }
+
             let next_item = if let Some(ref token) = cancel_token {
                 tokio::select! {
                     item = stream.next() => item,
@@ -691,6 +732,7 @@ impl InferenceEngine {
         };
 
         for turn in 0..self.config.max_tool_turns {
+            self.config.validate_offline_endpoints()?;
             if let Some(ref token) = cancel_token {
                 if token.is_cancelled() {
                     anyhow::bail!("Inference cancelled by user.");
@@ -716,12 +758,15 @@ impl InferenceEngine {
                 },
             };
 
-            let req_future = self.client.post(&url).json(&req_body).send();
+            let req_future = send_inference_request(
+                self.client.post(&url).json(&req_body),
+                &self.config.server_host,
+            );
 
             let resp = if let Some(ref token) = cancel_token {
                 tokio::select! {
                     res = req_future => {
-                        res.context("Failed to send chat completion request to llama-server")?
+                        res?
                     }
                     _ = token.cancelled() => {
                         anyhow::bail!("Inference cancelled by user.");

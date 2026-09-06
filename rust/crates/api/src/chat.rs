@@ -41,8 +41,8 @@ fn clear_cached_mcp_tools() {
 
 /// Return cached MCP tools only while the current request permits external
 /// execution. An offline request also revokes and disconnects any prior cache.
-fn cached_mcp_tools(config: &PiertanovaConfig) -> Option<McpToolList> {
-    if !config.internet_enabled {
+fn cached_mcp_tools() -> Option<McpToolList> {
+    if !ToolExecutionPolicy::current().internet_enabled() {
         clear_cached_mcp_tools();
         return None;
     }
@@ -249,10 +249,9 @@ pub enum StreamEvent {
 /// Single Source of Truth: Return full list of OpenAI-compatible tool definitions from the Rust ToolDispatcher.
 pub fn get_all_tool_definitions() -> Value {
     let config = crate::settings::get_config();
-    let mut dispatcher =
-        ToolDispatcher::with_policy(ToolExecutionPolicy::new(config.internet_enabled));
+    let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
     dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
-    if let Some(mcp_tools) = cached_mcp_tools(&config) {
+    if let Some(mcp_tools) = cached_mcp_tools() {
         dispatcher.register_all(mcp_tools);
     }
     dispatcher.openai_tools_definitions()
@@ -424,12 +423,11 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     // 2. Setup Dispatcher with native and configured MCP tools. The MCP
     // registry is owned here so GUI and CLI execute the same tool surface.
-    let mut dispatcher =
-        ToolDispatcher::with_policy(ToolExecutionPolicy::new(config.internet_enabled));
+    let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
     dispatcher.register_all(get_runtime_services()?.native_tools());
-    let mcp_tools = match cached_mcp_tools(&config) {
+    let mcp_tools = match cached_mcp_tools() {
         Some(tools) => tools,
-        None if !config.internet_enabled => Vec::new(),
+        None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
         None => match piertanova_core::mcp::configured_mcp_tools(&config).await {
             Ok(tools) => {
                 MCP_TOOLS
@@ -757,6 +755,7 @@ mod tests {
 
     #[test]
     fn offline_cache_revocation_shuts_down_cached_mcp_tools() {
+        let previous_policy = ToolExecutionPolicy::current().internet_enabled();
         let shutdowns = Arc::new(AtomicUsize::new(0));
         let probe = Arc::new(CachedExternalProbe {
             shutdowns: shutdowns.clone(),
@@ -767,11 +766,9 @@ mod tests {
             .expect("MCP cache lock")
             .replace(vec![probe]);
 
-        let config = PiertanovaConfig {
-            internet_enabled: false,
-            ..PiertanovaConfig::default()
-        };
-        assert!(cached_mcp_tools(&config).is_none());
+        ToolExecutionPolicy::set_current_internet_enabled(false);
+        assert!(cached_mcp_tools().is_none());
         assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+        ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
     }
 }

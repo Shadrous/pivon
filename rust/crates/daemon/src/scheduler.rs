@@ -5,7 +5,7 @@ use piertanova_core::engine::{ChatMessage, InferenceEngine};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_core::RuntimeServices;
 use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
-use piertanova_tools::schedule::compute_next_run_at;
+use piertanova_tools::{schedule::compute_next_run_at, ToolExecutionPolicy};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -50,6 +50,7 @@ impl TaskScheduler {
         journal: Option<Arc<AppJournal>>,
         config: &PiertanovaConfig,
     ) -> Self {
+        ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         let store = store.unwrap_or_else(|| {
             let path = config.resolve_data_dir().join("db").join("piertanova.db");
             MetadataStore::open(&path)
@@ -99,6 +100,7 @@ impl TaskScheduler {
 
     /// Apply the live application configuration to future scheduled work.
     pub fn set_config(&self, config: &PiertanovaConfig) {
+        ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         if let Ok(mut current) = self.config.write() {
             *current = config.clone();
         }
@@ -296,6 +298,14 @@ impl TaskScheduler {
 
     /// Execute an OS command directly using host shell without waking the model.
     async fn execute_system_command(&self, command_str: &str) -> Result<String> {
+        let policy = ToolExecutionPolicy::current();
+        if !policy.allows(piertanova_tools::ToolCapability::UnrestrictedExternal) {
+            return Err(policy.blocked_error(
+                "scheduled system command",
+                piertanova_tools::ToolCapability::UnrestrictedExternal,
+            ));
+        }
+
         let trimmed = command_str.trim();
 
         #[cfg(target_os = "windows")]

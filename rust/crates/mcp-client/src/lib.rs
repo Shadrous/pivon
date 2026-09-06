@@ -204,6 +204,10 @@ impl Tool for McpToolWrapper {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        let policy = piertanova_tools::ToolExecutionPolicy::current();
+        if !policy.allows(ToolCapability::UnrestrictedExternal) {
+            return Err(policy.blocked_error(&self.tool_name, ToolCapability::UnrestrictedExternal));
+        }
         self.client.call_tool(&self.original_name, args).await
     }
 }

@@ -11,6 +11,8 @@ pub mod web_search;
 
 use async_trait::async_trait;
 use piertanova_memory::{MetadataStore, RagPipeline};
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub use deep_search::DeepSearchTool;
@@ -43,50 +45,167 @@ pub enum ToolCapability {
 }
 
 /// Application network/execution policy shared by tool dispatch boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ToolExecutionPolicy {
-    internet_enabled: bool,
+    internet_enabled: Arc<AtomicBool>,
 }
+
+/// Error returned when an application policy change interrupts a request.
+#[derive(Debug)]
+pub struct PolicyRevoked {
+    tool_name: String,
+    capability: ToolCapability,
+}
+
+impl fmt::Display for PolicyRevoked {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "tool '{}' is unavailable while internet access is disabled (capability: {})",
+            self.tool_name,
+            self.capability.as_str()
+        )
+    }
+}
+
+impl std::error::Error for PolicyRevoked {}
+
+/// Identify an interruption caused by the live application policy.
+pub fn is_policy_revoked(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<PolicyRevoked>().is_some()
+}
+
+/// Send a public request while observing policy revocation.
+///
+/// Dropping the request future cancels the in-flight HTTP operation when the
+/// user disables internet access. The short polling interval keeps the
+/// revocation boundary independent from provider response latency.
+pub async fn send_public_request(
+    request: reqwest::RequestBuilder,
+    tool_name: &str,
+) -> anyhow::Result<reqwest::Response> {
+    run_with_public_policy(
+        async move {
+            request.send().await.map_err(|error| {
+                anyhow::anyhow!("public request for '{}' failed: {}", tool_name, error)
+            })
+        },
+        tool_name,
+    )
+    .await
+}
+
+/// Run an app-owned public operation while observing policy revocation.
+pub async fn run_with_public_policy<F, T>(future: F, tool_name: &str) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    run_with_policy(ToolExecutionPolicy::current(), future, tool_name).await
+}
+
+/// Run a public operation against an explicitly injected policy.
+pub async fn run_with_policy<F, T>(
+    policy: ToolExecutionPolicy,
+    future: F,
+    tool_name: &str,
+) -> anyhow::Result<T>
+where
+    F: std::future::Future<Output = anyhow::Result<T>>,
+{
+    if !policy.allows(ToolCapability::PublicNetwork) {
+        return Err(policy.blocked_error(tool_name, ToolCapability::PublicNetwork));
+    }
+
+    let mut future = Box::pin(future);
+    loop {
+        tokio::select! {
+            result = &mut future => return result,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {
+                if !policy.allows(ToolCapability::PublicNetwork) {
+                    return Err(policy.blocked_error(tool_name, ToolCapability::PublicNetwork));
+                }
+            }
+        }
+    }
+}
+
+/// Read a public response body while observing policy revocation.
+pub async fn read_public_response_body(
+    response: reqwest::Response,
+    tool_name: &str,
+) -> anyhow::Result<Vec<u8>> {
+    run_with_public_policy(
+        async move {
+            response
+                .bytes()
+                .await
+                .map(|bytes| bytes.to_vec())
+                .map_err(|error| {
+                    anyhow::anyhow!("public response for '{}' failed: {}", tool_name, error)
+                })
+        },
+        tool_name,
+    )
+    .await
+}
+
+static CURRENT_POLICY: std::sync::OnceLock<ToolExecutionPolicy> = std::sync::OnceLock::new();
 
 impl Default for ToolExecutionPolicy {
     fn default() -> Self {
-        Self::allow_all()
+        Self::current()
     }
 }
 
 impl ToolExecutionPolicy {
     /// Create a policy from the user's public-network setting.
-    pub const fn new(internet_enabled: bool) -> Self {
-        Self { internet_enabled }
+    pub fn new(internet_enabled: bool) -> Self {
+        Self {
+            internet_enabled: Arc::new(AtomicBool::new(internet_enabled)),
+        }
     }
 
     /// Policy that permits all registered tool capabilities.
-    pub const fn allow_all() -> Self {
+    pub fn allow_all() -> Self {
         Self::new(true)
     }
 
+    /// Return the process-wide policy shared by all production dispatchers.
+    pub fn current() -> Self {
+        CURRENT_POLICY.get_or_init(|| Self::new(true)).clone()
+    }
+
+    /// Update the process-wide policy after a validated configuration change.
+    pub fn set_current_internet_enabled(enabled: bool) {
+        Self::current().set_internet_enabled(enabled);
+    }
+
+    /// Change this policy and notify all dispatchers that share it.
+    pub fn set_internet_enabled(&self, enabled: bool) {
+        self.internet_enabled.store(enabled, Ordering::Release);
+    }
+
     /// Whether public network and unrestricted external execution are enabled.
-    pub const fn internet_enabled(self) -> bool {
-        self.internet_enabled
+    pub fn internet_enabled(&self) -> bool {
+        self.internet_enabled.load(Ordering::Acquire)
     }
 
     /// Check a capability without executing anything.
-    pub const fn allows(self, capability: ToolCapability) -> bool {
+    pub fn allows(&self, capability: ToolCapability) -> bool {
         match capability {
             ToolCapability::LocalOnly => true,
             ToolCapability::PublicNetwork | ToolCapability::UnrestrictedExternal => {
-                self.internet_enabled
+                self.internet_enabled()
             }
         }
     }
 
     /// Return a user-facing error for a blocked capability.
-    pub fn blocked_error(self, tool_name: &str, capability: ToolCapability) -> anyhow::Error {
-        anyhow::anyhow!(
-            "tool '{}' is unavailable while internet access is disabled (capability: {})",
-            tool_name,
-            capability.as_str()
-        )
+    pub fn blocked_error(&self, tool_name: &str, capability: ToolCapability) -> anyhow::Error {
+        anyhow::Error::new(PolicyRevoked {
+            tool_name: tool_name.to_string(),
+            capability,
+        })
     }
 }
 
@@ -253,6 +372,70 @@ mod tests {
             ShellExecTool::default().capability(&json!({})),
             ToolCapability::UnrestrictedExternal
         );
+    }
+
+    #[test]
+    fn shared_policy_observes_revocation() {
+        let owner = ToolExecutionPolicy::new(true);
+        let observer = owner.clone();
+        assert!(observer.allows(ToolCapability::PublicNetwork));
+
+        owner.set_internet_enabled(false);
+
+        assert!(!observer.allows(ToolCapability::PublicNetwork));
+        assert!(!observer.allows(ToolCapability::UnrestrictedExternal));
+        assert!(observer.allows(ToolCapability::LocalOnly));
+    }
+
+    #[tokio::test]
+    async fn public_response_body_stops_after_revocation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 32\r\n\r\n")
+                .await
+                .unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let _ = socket.write_all(b"delayed body after revocation").await;
+        });
+
+        let client = reqwest::Client::new();
+        let response = send_public_request(
+            client.get(format!("http://{address}/delayed")),
+            "private-test-request",
+        )
+        .await
+        .unwrap();
+        let policy = ToolExecutionPolicy::new(true);
+        let policy_owner = policy.clone();
+        let body_task = tokio::spawn(run_with_policy(
+            policy,
+            async move {
+                response
+                    .bytes()
+                    .await
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(|error| anyhow::anyhow!("private response failed: {error}"))
+            },
+            "private-test-request",
+        ));
+
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        policy_owner.set_internet_enabled(false);
+        let error = tokio::time::timeout(std::time::Duration::from_millis(500), body_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .expect_err("revocation must interrupt a pending response body");
+        assert!(is_policy_revoked(&error));
+        server.await.unwrap();
     }
 
     #[test]

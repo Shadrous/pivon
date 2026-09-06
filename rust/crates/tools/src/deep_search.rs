@@ -80,6 +80,11 @@ impl Tool for DeepSearchTool {
     }
 
     async fn execute(&self, args: Value) -> Result<String> {
+        let policy = crate::ToolExecutionPolicy::current();
+        if !policy.allows(ToolCapability::PublicNetwork) {
+            return Err(policy.blocked_error(self.name(), ToolCapability::PublicNetwork));
+        }
+
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
@@ -109,9 +114,11 @@ impl Tool for DeepSearchTool {
             None => SearchGraphPipeline::open_default()?,
         };
 
-        let result = pipeline
-            .execute(query.trim(), max_subqueries, trust_weight)
-            .await?;
+        let result = crate::run_with_public_policy(
+            pipeline.execute(query.trim(), max_subqueries, trust_weight),
+            self.name(),
+        )
+        .await?;
 
         Ok(result.synthesized_summary)
     }

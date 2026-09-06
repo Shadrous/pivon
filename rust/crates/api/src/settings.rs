@@ -1,5 +1,6 @@
 use anyhow::{bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
+use piertanova_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::Path;
@@ -46,6 +47,7 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
         if let Ok(data_dir) = std::env::var("PIERTANOVA_TEST_DATA_DIR") {
             config.data_dir = PathBuf::from(data_dir);
         }
+        ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         Mutex::new(config)
     })
 }
@@ -260,6 +262,7 @@ pub fn save_config(config: PiertanovaConfig) -> Result<()> {
 
     let mut cached = get_cached_config().lock().unwrap();
     *cached = config;
+    ToolExecutionPolicy::set_current_internet_enabled(cached.internet_enabled);
     info!("Updated configuration saved to {}", config_path.display());
     Ok(())
 }

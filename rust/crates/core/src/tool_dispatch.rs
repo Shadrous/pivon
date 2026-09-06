@@ -5,10 +5,16 @@ use std::sync::Arc;
 use tracing::{debug, info};
 
 /// Multi-tool registry and dispatcher for native and MCP tools.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct ToolDispatcher {
     tools: HashMap<String, Arc<dyn Tool>>,
     policy: ToolExecutionPolicy,
+}
+
+impl Default for ToolDispatcher {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ToolDispatcher {
@@ -16,7 +22,7 @@ impl ToolDispatcher {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
-            policy: ToolExecutionPolicy::allow_all(),
+            policy: ToolExecutionPolicy::current(),
         }
     }
 
@@ -35,7 +41,7 @@ impl ToolDispatcher {
 
     /// Return the policy currently applied by this dispatcher.
     pub fn policy(&self) -> ToolExecutionPolicy {
-        self.policy
+        self.policy.clone()
     }
 
     /// Register a single tool with the dispatcher.
@@ -286,5 +292,24 @@ mod tests {
             .expect("online cached external tool should run");
         assert_eq!(output, "unexpected external call");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn dispatcher_observes_policy_revocation_after_creation() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let policy = ToolExecutionPolicy::new(true);
+        let mut dispatcher = ToolDispatcher::with_policy(policy.clone());
+        dispatcher.register(Arc::new(ExternalTool {
+            calls: calls.clone(),
+        }));
+
+        policy.set_internet_enabled(false);
+
+        let error = dispatcher
+            .dispatch("cached_mcp_tool", json!({}))
+            .await
+            .expect_err("revoked policy must block an existing dispatcher");
+        assert!(error.to_string().contains("unrestricted-external"));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 }

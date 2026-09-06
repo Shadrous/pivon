@@ -9,6 +9,30 @@ use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use walkdir::WalkDir;
 
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let source_is_loopback = attempt.previous().first().is_some_and(is_loopback_url);
+        if source_is_loopback && !is_loopback_url(attempt.url()) {
+            return attempt.error("loopback endpoint cannot redirect to public host");
+        }
+        if !crate::ToolExecutionPolicy::current().allows(crate::ToolCapability::PublicNetwork) {
+            return attempt.error("public request revoked by application policy");
+        }
+        attempt.follow()
+    })
+}
+
+fn is_loopback_url(url: &reqwest::Url) -> bool {
+    match url.host_str() {
+        Some("localhost") => true,
+        Some(host) => host
+            .parse::<std::net::IpAddr>()
+            .map(|address| address.is_loopback())
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
 /// Frontmatter metadata parsed from SKILL.md.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SkillMetadata {
@@ -317,6 +341,11 @@ impl Tool for SkillFinderTool {
 
         // 2. Search online skills market if requested
         if search_online {
+            let policy = crate::ToolExecutionPolicy::current();
+            if !policy.allows(crate::ToolCapability::PublicNetwork) {
+                return Err(policy.blocked_error(self.name(), crate::ToolCapability::PublicNetwork));
+            }
+
             output.push_str("### 🌐 Online Skills Market & Repositories:\n");
 
             let mut online_results: Vec<OnlineSkillResult> = Vec::new();
@@ -326,6 +355,7 @@ impl Tool for SkillFinderTool {
                 reqwest::Client::builder()
                     .user_agent("Piertanova-AI-Agent/0.2.0")
                     .timeout(Duration::from_secs(8))
+                    .redirect(redirect_policy())
                     .build()
                     .unwrap_or_default()
             });
@@ -335,31 +365,44 @@ impl Tool for SkillFinderTool {
                 urlencoding::encode(&query)
             );
 
-            if let Ok(resp) = client.get(&github_url).send().await {
-                if resp.status().is_success() {
-                    if let Ok(search_data) = resp.json::<GitHubSearchResponse>().await {
-                        for item in search_data.items {
-                            if !online_results
-                                .iter()
-                                .any(|r| r.repo.eq_ignore_ascii_case(&item.full_name))
+            match crate::send_public_request(client.get(&github_url), self.name()).await {
+                Err(error) if crate::is_policy_revoked(&error) => return Err(error),
+                Ok(resp) => {
+                    if resp.status().is_success() {
+                        let body = match crate::read_public_response_body(resp, self.name()).await {
+                            Err(error) if crate::is_policy_revoked(&error) => return Err(error),
+                            Ok(body) => body,
+                            Err(_) => Vec::new(),
+                        };
+                        if !body.is_empty() {
+                            if let Ok(search_data) =
+                                serde_json::from_slice::<GitHubSearchResponse>(&body)
                             {
-                                online_results.push(OnlineSkillResult {
-                                    name: item.full_name.clone(),
-                                    repo: item.full_name.clone(),
-                                    description: item
-                                        .description
-                                        .unwrap_or_else(|| "No description provided.".to_string()),
-                                    url: item.html_url,
-                                    install_command: format!(
-                                        "npx skills add {} --yes",
-                                        item.full_name
-                                    ),
-                                    stars: Some(item.stargazers_count),
-                                });
+                                for item in search_data.items {
+                                    if !online_results
+                                        .iter()
+                                        .any(|r| r.repo.eq_ignore_ascii_case(&item.full_name))
+                                    {
+                                        online_results.push(OnlineSkillResult {
+                                            name: item.full_name.clone(),
+                                            repo: item.full_name.clone(),
+                                            description: item.description.unwrap_or_else(|| {
+                                                "No description provided.".to_string()
+                                            }),
+                                            url: item.html_url,
+                                            install_command: format!(
+                                                "npx skills add {} --yes",
+                                                item.full_name
+                                            ),
+                                            stars: Some(item.stargazers_count),
+                                        });
+                                    }
+                                }
                             }
                         }
                     }
                 }
+                Err(_) => {}
             }
 
             if online_results.is_empty() {
@@ -517,6 +560,11 @@ impl Tool for SkillInstallTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        let policy = crate::ToolExecutionPolicy::current();
+        if !policy.allows(crate::ToolCapability::PublicNetwork) {
+            return Err(policy.blocked_error(self.name(), crate::ToolCapability::PublicNetwork));
+        }
+
         let repo_or_url = args["repo_or_url"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'repo_or_url' parameter"))?;
@@ -546,6 +594,7 @@ impl Tool for SkillInstallTool {
             reqwest::Client::builder()
                 .user_agent("Piertanova-AI-Agent/0.2.0")
                 .timeout(Duration::from_secs(15))
+                .redirect(redirect_policy())
                 .build()
                 .unwrap_or_default()
         });
@@ -565,11 +614,12 @@ impl Tool for SkillInstallTool {
                 )
             };
 
-        let resp = client.get(&download_url).send().await?;
+        let resp = crate::send_public_request(client.get(&download_url), self.name()).await?;
         if !resp.status().is_success() {
             // Try master branch fallback
             let fallback_url = download_url.replace("/main/", "/master/");
-            let fallback_resp = client.get(&fallback_url).send().await?;
+            let fallback_resp =
+                crate::send_public_request(client.get(&fallback_url), self.name()).await?;
             if !fallback_resp.status().is_success() {
                 anyhow::bail!(
                     "Failed to download SKILL.md from '{}'. Please check repository name or install manually with: `npx skills add {}`",
@@ -577,7 +627,9 @@ impl Tool for SkillInstallTool {
                     repo_or_url
                 );
             }
-            let body = fallback_resp.text().await?;
+            let body = String::from_utf8(
+                crate::read_public_response_body(fallback_resp, self.name()).await?,
+            )?;
             let dest_file = target_skill_dir.join("SKILL.md");
             fs::write(&dest_file, body)?;
             return Ok(format!(
@@ -588,7 +640,7 @@ impl Tool for SkillInstallTool {
             ));
         }
 
-        let body = resp.text().await?;
+        let body = String::from_utf8(crate::read_public_response_body(resp, self.name()).await?)?;
         let dest_file = target_skill_dir.join("SKILL.md");
         fs::write(&dest_file, body)?;
 

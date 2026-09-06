@@ -8,6 +8,7 @@ use crate::chat::{self, EventEmitter, StreamEvent};
 use anyhow::Result;
 use flutter_rust_bridge::frb;
 use piertanova_core::config::PiertanovaConfig;
+use piertanova_tools::ToolExecutionPolicy;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -208,6 +209,7 @@ fn effective_config(options: &BridgeChatOptions) -> PiertanovaConfig {
     }
     if let Some(enable_internet) = options.enable_internet {
         config.internet_enabled = enable_internet;
+        ToolExecutionPolicy::set_current_internet_enabled(enable_internet);
     }
     config
 }
@@ -753,7 +755,13 @@ pub async fn install_bridge_skill(source: String, skill_name: Option<String>) ->
         std::fs::copy(&skill_file, target_dir.join("SKILL.md"))?;
         return Ok(format!("skill installed into {}", target_dir.display()));
     }
-    crate::settings::get_config().require_public_network("online skill installation")?;
+    let policy = ToolExecutionPolicy::current();
+    if !policy.allows(piertanova_tools::ToolCapability::PublicNetwork) {
+        return Err(policy.blocked_error(
+            "online skill installation",
+            piertanova_tools::ToolCapability::PublicNetwork,
+        ));
+    }
     let tool = piertanova_tools::SkillInstallTool::default();
     tool.execute(serde_json::json!({
         "repo_or_url": source,
@@ -790,6 +798,7 @@ mod tests {
 
     #[test]
     fn bridge_chat_options_apply_thinking_level_to_runtime_config() {
+        let previous_policy = ToolExecutionPolicy::current().internet_enabled();
         let config = effective_config(&BridgeChatOptions {
             enable_thinking: Some(true),
             thinking_level: Some(3),
@@ -800,6 +809,7 @@ mod tests {
         assert_eq!(config.thinking_level, 3);
         assert!(!config.internet_enabled);
         assert_eq!(config.effective_max_tokens(), config.max_tokens);
+        ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
     }
 
     #[test]

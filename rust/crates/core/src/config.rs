@@ -1,3 +1,4 @@
+use piertanova_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::IpAddr;
@@ -368,7 +369,9 @@ impl PiertanovaConfig {
     /// The embedding client is intentionally loopback-only; the configurable
     /// inference host is the endpoint that must be validated at this boundary.
     pub fn validate_offline_endpoints(&self) -> anyhow::Result<()> {
-        if self.internet_enabled || is_loopback_host(&self.server_host) {
+        if (self.internet_enabled && ToolExecutionPolicy::current().internet_enabled())
+            || is_loopback_host(&self.server_host)
+        {
             return Ok(());
         }
 
@@ -380,7 +383,7 @@ impl PiertanovaConfig {
 
     /// Require public-network access for an app-controlled remote operation.
     pub fn require_public_network(&self, operation: &str) -> anyhow::Result<()> {
-        if !self.internet_enabled {
+        if !self.internet_enabled || !ToolExecutionPolicy::current().internet_enabled() {
             anyhow::bail!(
                 "{} is unavailable while internet access is disabled",
                 operation
@@ -655,6 +658,22 @@ mod tests {
             .require_public_network("deep search")
             .expect_err("public operation must be rejected offline");
         assert!(error.to_string().contains("internet access is disabled"));
+    }
+
+    #[test]
+    fn live_policy_rejects_remote_inference_after_revocation() {
+        let previous_policy = ToolExecutionPolicy::current().internet_enabled();
+        ToolExecutionPolicy::set_current_internet_enabled(false);
+
+        let mut config = PiertanovaConfig::default();
+        config.server_host = "inference.example.com".to_string();
+        config.internet_enabled = true;
+        let error = config
+            .validate_offline_endpoints()
+            .expect_err("revoked live policy must reject remote inference");
+        assert!(error.to_string().contains("loopback"));
+
+        ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
     }
 }
 

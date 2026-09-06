@@ -71,6 +71,11 @@ impl Tool for ShellExecTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        let policy = crate::ToolExecutionPolicy::current();
+        if !policy.allows(ToolCapability::UnrestrictedExternal) {
+            return Err(policy.blocked_error(self.name(), ToolCapability::UnrestrictedExternal));
+        }
+
         let cmd_str = args["command"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'command' parameter"))?;

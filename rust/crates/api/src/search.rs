@@ -3,7 +3,7 @@ use piertanova_core::config::PiertanovaConfig;
 use piertanova_memory::{
     IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult, TrustRecord, TrustStore,
 };
-use piertanova_tools::rag_pipeline_for_store;
+use piertanova_tools::{rag_pipeline_for_store, run_with_public_policy};
 use std::path::Path;
 
 fn configured_trust_store() -> Result<TrustStore> {
@@ -59,7 +59,7 @@ pub async fn execute_deep_search(
     let pipeline = SearchGraphPipeline::new(configured_trust_store()?);
     let subs = max_subqueries.unwrap_or(3);
     let weight = trust_weight.unwrap_or(config.trust_weight).clamp(0.0, 1.0);
-    pipeline.execute(&query, subs, weight).await
+    run_with_public_policy(pipeline.execute(&query, subs, weight), "deep search").await
 }
 
 /// Look up the trust score and tier for a given domain or URL.

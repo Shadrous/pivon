@@ -81,10 +81,11 @@ async fn main() -> Result<()> {
         },
     )?;
 
+    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
+
     // 2. Initialize ToolDispatcher with Native Tools
-    let mut dispatcher = ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::new(
-        config.internet_enabled,
-    ));
+    let mut dispatcher =
+        ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::current());
     dispatcher.register_all(runtime_services.native_tools());
 
     // 3. Load MCP Servers from the same application-owned path used by GUI.
