@@ -3,7 +3,7 @@ use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::{ContextManager, ContextStats};
 use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
-use piertanova_core::{RuntimePolicy, RuntimeServices};
+use piertanova_core::{RuntimeConfigStatus, RuntimeCoordinator, RuntimePolicy, RuntimeServices};
 use piertanova_memory::{MetadataStore, SessionRecord, SessionTreeNode};
 use piertanova_tools::{default_native_tools_with_trust_weight, ToolExecutionPolicy};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 static CONTEXT_MGR: OnceLock<Mutex<ContextManager>> = OnceLock::new();
-static RUNTIME_SERVICES: OnceLock<RuntimeServices> = OnceLock::new();
+static RUNTIME_COORDINATOR: OnceLock<RuntimeCoordinator> = OnceLock::new();
 static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
 static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLock::new();
 static ACTIVE_DEBUG: OnceLock<Mutex<HashMap<u64, ActiveDebugSnapshot>>> = OnceLock::new();
@@ -85,9 +85,9 @@ struct ActiveDebugSnapshot {
     active_thought: String,
 }
 
-pub(crate) fn get_runtime_services() -> Result<&'static RuntimeServices> {
-    if let Some(services) = RUNTIME_SERVICES.get() {
-        return Ok(services);
+pub(crate) fn get_runtime_services() -> Result<Arc<RuntimeServices>> {
+    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+        return Ok(coordinator.services(active_stream_count() <= 1));
     }
 
     let config = crate::settings::get_config();
@@ -102,10 +102,12 @@ pub(crate) fn get_runtime_services() -> Result<&'static RuntimeServices> {
             trust_weight: config.trust_weight,
         },
     )?;
-    let _ = RUNTIME_SERVICES.set(services);
-    Ok(RUNTIME_SERVICES
+    let coordinator = RuntimeCoordinator::new(config, services);
+    let _ = RUNTIME_COORDINATOR.set(coordinator);
+    Ok(RUNTIME_COORDINATOR
         .get()
-        .expect("runtime services were initialized"))
+        .expect("runtime coordinator was initialized")
+        .services(active_stream_count() <= 1))
 }
 
 fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
@@ -123,11 +125,43 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
 }
 
 /// Apply prompt changes to the live context manager after settings persist.
-pub fn update_runtime_config(config: &PiertanovaConfig) {
+pub fn update_runtime_config(config: &PiertanovaConfig) -> Result<()> {
+    ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
+    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+        coordinator.apply_config(config.clone(), active_stream_count() == 0)?;
+    }
     if let Some(manager) = CONTEXT_MGR.get() {
         if let Ok(mut manager) = manager.lock() {
             manager.update_system_prompt(config);
         }
+    }
+    Ok(())
+}
+
+pub fn runtime_config_status() -> RuntimeConfigStatus {
+    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+        return coordinator.status();
+    }
+
+    let config = crate::settings::get_config();
+    RuntimeConfigStatus {
+        active_revision: 0,
+        saved_revision: 0,
+        active_data_dir: config.resolve_data_dir().display().to_string(),
+        saved_data_dir: config.resolve_data_dir().display().to_string(),
+        active_embedding_model_file: config.embedding_model_file.clone(),
+        saved_embedding_model_file: config.embedding_model_file.clone(),
+        active_chunk_size_chars: config.chunk_size_chars,
+        saved_chunk_size_chars: config.chunk_size_chars,
+        active_chunk_overlap_chars: config.chunk_overlap_chars,
+        saved_chunk_overlap_chars: config.chunk_overlap_chars,
+        active_internet_enabled: config.internet_enabled,
+        saved_internet_enabled: config.internet_enabled,
+        active_trust_weight: config.trust_weight,
+        saved_trust_weight: config.trust_weight,
+        replacement_pending: false,
+        restart_required: false,
+        pending_reason: None,
     }
 }
 
@@ -277,7 +311,11 @@ pub enum StreamEvent {
 pub fn get_all_tool_definitions() -> Value {
     let config = crate::settings::get_config();
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
+    if let Ok(services) = get_runtime_services() {
+        dispatcher.register_all(services.native_tools());
+    } else {
+        dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
+    }
     if let Some(mcp_tools) = cached_mcp_tools() {
         dispatcher.register_all(mcp_tools);
     }

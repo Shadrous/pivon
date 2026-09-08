@@ -409,7 +409,6 @@ pub fn save_bridge_config(config: BridgeConfig) -> Result<()> {
     let config = config.into_config();
     let result = crate::settings::save_config(config.clone());
     if result.is_ok() {
-        crate::chat::update_runtime_config(&config);
         crate::system::apply_daemon_config(&config);
     }
     result
@@ -427,10 +426,15 @@ pub fn save_bridge_config_json(config_json: String) -> Result<()> {
     let config: PiertanovaConfig = serde_json::from_str(&config_json)?;
     let result = crate::settings::save_config(config.clone());
     if result.is_ok() {
-        crate::chat::update_runtime_config(&config);
         crate::system::apply_daemon_config(&config);
     }
     result
+}
+
+/// Return saved-versus-active Rust runtime configuration state.
+#[frb(sync)]
+pub fn get_bridge_runtime_config_status_json() -> Result<String> {
+    to_json(&crate::chat::runtime_config_status())
 }
 
 fn to_json<T: Serialize>(value: &T) -> Result<String> {
@@ -796,6 +800,16 @@ pub fn scan_bridge_models_json() -> Result<String> {
 mod tests {
     use super::*;
 
+    struct ConfigRestore(PiertanovaConfig);
+
+    impl Drop for ConfigRestore {
+        fn drop(&mut self) {
+            if let Ok(json) = serde_json::to_string(&self.0) {
+                let _ = save_bridge_config_json(json);
+            }
+        }
+    }
+
     #[test]
     fn bridge_chat_options_apply_thinking_level_to_runtime_config() {
         let previous_policy = ToolExecutionPolicy::current().internet_enabled();
@@ -821,5 +835,41 @@ mod tests {
         });
 
         assert_eq!(config.thinking_level, 3);
+    }
+
+    #[test]
+    fn both_configuration_routes_share_the_rust_runtime_coordinator() {
+        let previous = crate::settings::get_config();
+        let _restore = ConfigRestore(previous.clone());
+        let mut config = previous.clone();
+        config.data_dir =
+            std::env::temp_dir().join(format!("piertanova-r09-api-{}", std::process::id()));
+        config.model_path = std::path::PathBuf::from("nonexistent-r09-model-root");
+        config.model_file = "nonexistent-r09-model.gguf".to_string();
+        config.server_path = std::path::PathBuf::from("nonexistent-r09-server.exe");
+        config.embedding_model_file = "nonexistent-r09-embedding.gguf".to_string();
+        config.trust_weight = 0.41;
+
+        save_bridge_config_json(
+            serde_json::to_string(&config).expect("serialize isolated R09 config"),
+        )
+        .expect("JSON configuration route should save");
+        let first: serde_json::Value = serde_json::from_str(
+            &get_bridge_runtime_config_status_json().expect("read first runtime status"),
+        )
+        .expect("decode first runtime status");
+        assert_eq!(first["active_trust_weight"], 0.41);
+        assert_eq!(first["saved_revision"], first["active_revision"]);
+
+        let mut typed = get_bridge_config();
+        typed.trust_weight = 0.77;
+        save_bridge_config(typed).expect("typed configuration route should save");
+        let second: serde_json::Value = serde_json::from_str(
+            &get_bridge_runtime_config_status_json().expect("read second runtime status"),
+        )
+        .expect("decode second runtime status");
+        assert_eq!(second["active_trust_weight"], 0.77);
+        assert_eq!(second["saved_trust_weight"], 0.77);
+        assert_eq!(second["saved_revision"], second["active_revision"]);
     }
 }

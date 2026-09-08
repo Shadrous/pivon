@@ -260,9 +260,12 @@ pub fn save_config(config: PiertanovaConfig) -> Result<()> {
         config_path.display()
     ))?;
 
+    let internet_enabled = config.internet_enabled;
     let mut cached = get_cached_config().lock().unwrap();
-    *cached = config;
-    ToolExecutionPolicy::set_current_internet_enabled(cached.internet_enabled);
+    *cached = config.clone();
+    drop(cached);
+    ToolExecutionPolicy::set_current_internet_enabled(internet_enabled);
+    crate::chat::update_runtime_config(&config)?;
     info!("Updated configuration saved to {}", config_path.display());
     Ok(())
 }
