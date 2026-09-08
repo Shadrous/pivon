@@ -1,7 +1,10 @@
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,9 +38,11 @@ struct EmbeddingData {
 pub struct EmbeddingIdentity {
     pub endpoint_url: String,
     pub model_name: String,
+    pub model_fingerprint: String,
     pub dimension: usize,
     pub query_prefix: String,
     pub document_prefix: String,
+    pub pooling: String,
     pub normalization: String,
 }
 
@@ -89,6 +94,8 @@ pub struct EmbedderConfig {
     pub query_prefix: String,
     #[serde(default = "default_document_prefix")]
     pub document_prefix: String,
+    #[serde(default = "default_pooling")]
+    pub pooling: String,
 }
 
 fn default_query_prefix() -> String {
@@ -97,6 +104,10 @@ fn default_query_prefix() -> String {
 
 fn default_document_prefix() -> String {
     "search_document: ".to_string()
+}
+
+fn default_pooling() -> String {
+    "mean".to_string()
 }
 
 impl Default for EmbedderConfig {
@@ -108,6 +119,7 @@ impl Default for EmbedderConfig {
             timeout_secs: 30,
             query_prefix: default_query_prefix(),
             document_prefix: default_document_prefix(),
+            pooling: default_pooling(),
         }
     }
 }
@@ -120,17 +132,36 @@ pub struct ManagedEmbeddingServerConfig {
     pub host: String,
     pub port: u16,
     pub readiness_timeout: Duration,
+    #[cfg(test)]
+    pub test_args: Option<Vec<String>>,
+    #[cfg(test)]
+    pub test_env: Vec<(String, String)>,
+}
+
+struct ManagedEmbeddingProcess {
+    child: Child,
+    executable_path: PathBuf,
+    arguments: Vec<String>,
 }
 
 struct ManagedEmbeddingServer {
     config: ManagedEmbeddingServerConfig,
     health_url: String,
+    models_url: String,
+    expected_model_name: String,
+    pooling: String,
     client: reqwest::Client,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<ManagedEmbeddingProcess>>,
 }
 
 impl ManagedEmbeddingServer {
-    fn new(config: ManagedEmbeddingServerConfig, health_url: String) -> Result<Self> {
+    fn new(
+        config: ManagedEmbeddingServerConfig,
+        health_url: String,
+        models_url: String,
+        expected_model_name: String,
+        pooling: String,
+    ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(500))
             .build()
@@ -138,103 +169,100 @@ impl ManagedEmbeddingServer {
         Ok(Self {
             config,
             health_url,
+            models_url,
+            expected_model_name,
+            pooling,
             client,
             child: Mutex::new(None),
         })
     }
 
     async fn is_ready(&self) -> bool {
-        self.client
-            .get(&self.health_url)
-            .send()
+        let owned_process = {
+            let mut child_guard = self.child.lock().await;
+            let Some(process) = child_guard.as_mut() else {
+                return false;
+            };
+            if !process.is_owned_by(self) {
+                *child_guard = None;
+                return false;
+            }
+            match process.child.try_wait() {
+                Ok(Some(_)) => {
+                    *child_guard = None;
+                    false
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            }
+        };
+        owned_process
+            && validate_backend_readiness(
+                &self.client,
+                &self.health_url,
+                &self.models_url,
+                &self.expected_model_name,
+            )
             .await
-            .is_ok_and(|response| response.status().is_success())
+            .is_ok()
     }
 
     async fn ensure_ready(&self) -> Result<()> {
-        if self.is_ready().await {
-            return Ok(());
-        }
+        validate_managed_artifacts(&self.config)?;
 
-        let mut child_guard = self.child.lock().await;
-        if self.is_ready().await {
-            return Ok(());
-        }
-
-        if let Some(child) = child_guard.as_mut() {
-            if child
-                .try_wait()
-                .context("failed to inspect embedding server process")?
-                .is_some()
-            {
-                *child_guard = None;
-                anyhow::bail!("managed embedding server exited before becoming ready");
+        {
+            let mut child_guard = self.child.lock().await;
+            if let Some(process) = child_guard.as_mut() {
+                if !process.is_owned_by(self)
+                    || process
+                        .child
+                        .try_wait()
+                        .context("failed to inspect embedding server process")?
+                        .is_some()
+                {
+                    *child_guard = None;
+                }
             }
-        } else {
-            if !self.config.executable_path.is_file() {
-                anyhow::bail!(
-                    "embedding server executable not found at {}",
-                    self.config.executable_path.display()
+
+            if child_guard.is_none() {
+                let arguments = self.command_arguments();
+                info!(
+                    "Starting managed CPU embedding server: {} with {} arguments",
+                    self.config.executable_path.display(),
+                    arguments.len()
                 );
+                let mut command = Command::new(&self.config.executable_path);
+                command
+                    .args(&arguments)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true);
+
+                #[cfg(test)]
+                command.envs(self.config.test_env.iter().cloned());
+
+                #[cfg(windows)]
+                command.creation_flags(0x08000000);
+
+                let child = command.spawn().with_context(|| {
+                    format!(
+                        "failed to start embedding server {}",
+                        self.config.executable_path.display()
+                    )
+                })?;
+                *child_guard = Some(ManagedEmbeddingProcess {
+                    child,
+                    executable_path: self.config.executable_path.clone(),
+                    arguments,
+                });
             }
-            if !self.config.model_path.is_file() {
-                anyhow::bail!(
-                    "embedding model not found at {}",
-                    self.config.model_path.display()
-                );
-            }
-
-            info!(
-                "Starting managed CPU embedding server: {} -m {} --embedding -ngl 0 --host {} --port {}",
-                self.config.executable_path.display(),
-                self.config.model_path.display(),
-                self.config.host,
-                self.config.port
-            );
-            let mut command = Command::new(&self.config.executable_path);
-            command
-                .arg("-m")
-                .arg(&self.config.model_path)
-                .arg("--embedding")
-                .arg("-ngl")
-                .arg("0")
-                .arg("--pooling")
-                .arg("mean")
-                .arg("--embd-normalize")
-                .arg("2")
-                .arg("--host")
-                .arg(&self.config.host)
-                .arg("--port")
-                .arg(self.config.port.to_string())
-                .arg("--no-warmup")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true);
-
-            #[cfg(windows)]
-            command.creation_flags(0x08000000);
-
-            let child = command.spawn().with_context(|| {
-                format!(
-                    "failed to start embedding server {}",
-                    self.config.executable_path.display()
-                )
-            })?;
-            *child_guard = Some(child);
         }
 
         let ready = tokio::time::timeout(self.config.readiness_timeout, async {
             loop {
                 if self.is_ready().await {
                     return true;
-                }
-                if child_guard
-                    .as_mut()
-                    .and_then(|child| child.try_wait().ok().flatten())
-                    .is_some()
-                {
-                    return false;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -243,10 +271,7 @@ impl ManagedEmbeddingServer {
         .unwrap_or(false);
 
         if !ready {
-            if let Some(mut child) = child_guard.take() {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-            }
+            self.stop().await;
             anyhow::bail!(
                 "managed embedding server did not become ready at {}",
                 self.health_url
@@ -254,6 +279,45 @@ impl ManagedEmbeddingServer {
         }
 
         Ok(())
+    }
+
+    fn command_arguments(&self) -> Vec<String> {
+        #[cfg(test)]
+        if let Some(arguments) = &self.config.test_args {
+            return arguments.clone();
+        }
+
+        vec![
+            "-m".to_string(),
+            self.config.model_path.display().to_string(),
+            "--embedding".to_string(),
+            "-ngl".to_string(),
+            "0".to_string(),
+            "--pooling".to_string(),
+            self.pooling.clone(),
+            "--embd-normalize".to_string(),
+            "2".to_string(),
+            "--host".to_string(),
+            self.config.host.clone(),
+            "--port".to_string(),
+            self.config.port.to_string(),
+            "--no-warmup".to_string(),
+        ]
+    }
+
+    async fn stop(&self) {
+        if let Some(mut process) = self.child.lock().await.take() {
+            let _ = process.child.kill().await;
+            let _ = process.child.wait().await;
+        }
+    }
+}
+
+impl ManagedEmbeddingProcess {
+    fn is_owned_by(&self, server: &ManagedEmbeddingServer) -> bool {
+        self.child.id().is_some()
+            && self.executable_path == server.config.executable_path
+            && self.arguments == server.command_arguments()
     }
 }
 
@@ -263,6 +327,7 @@ pub struct CpuEmbedder {
     client: reqwest::Client,
     config: EmbedderConfig,
     managed_server: Option<Arc<ManagedEmbeddingServer>>,
+    model_fingerprint: String,
 }
 
 impl CpuEmbedder {
@@ -278,6 +343,7 @@ impl CpuEmbedder {
             client,
             config,
             managed_server: None,
+            model_fingerprint: "unmanaged-endpoint".to_string(),
         }
     }
 
@@ -294,7 +360,15 @@ impl CpuEmbedder {
             );
         }
         let health_url = health_url(&config.endpoint_url)?;
-        let managed_server = ManagedEmbeddingServer::new(server_config, health_url)?;
+        let models_url = models_url(&config.endpoint_url)?;
+        let model_fingerprint = fingerprint_model(&server_config.model_path);
+        let managed_server = ManagedEmbeddingServer::new(
+            server_config,
+            health_url,
+            models_url,
+            config.model_name.clone(),
+            config.pooling.clone(),
+        )?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
             .build()
@@ -303,6 +377,7 @@ impl CpuEmbedder {
             client,
             config,
             managed_server: Some(Arc::new(managed_server)),
+            model_fingerprint,
         })
     }
 
@@ -319,23 +394,21 @@ impl CpuEmbedder {
     /// Return the configured backend state without starting a process.
     pub async fn backend_status(&self) -> EmbeddingBackendStatus {
         let Some(server) = &self.managed_server else {
-            return match health_url(&self.config.endpoint_url) {
-                Ok(url) => {
-                    if self
-                        .client
-                        .get(&url)
-                        .send()
-                        .await
-                        .is_ok_and(|response| response.status().is_success())
-                    {
-                        EmbeddingBackendStatus::Ready
-                    } else {
-                        EmbeddingBackendStatus::Unavailable(format!(
-                            "embedding server is not ready at {}",
-                            self.config.endpoint_url
-                        ))
-                    }
-                }
+            let readiness = health_url(&self.config.endpoint_url).and_then(|health| {
+                models_url(&self.config.endpoint_url).map(|models| (health, models))
+            });
+            return match readiness {
+                Ok((health, models)) => validate_backend_readiness(
+                    &self.client,
+                    &health,
+                    &models,
+                    &self.config.model_name,
+                )
+                .await
+                .map_or_else(
+                    |error| EmbeddingBackendStatus::Unavailable(error.to_string()),
+                    |_| EmbeddingBackendStatus::Ready,
+                ),
                 Err(error) => EmbeddingBackendStatus::Unavailable(error.to_string()),
             };
         };
@@ -396,6 +469,11 @@ impl CpuEmbedder {
         validate_loopback_endpoint(&self.config.endpoint_url)?;
         if let Some(server) = &self.managed_server {
             server.ensure_ready().await?;
+        } else {
+            let health = health_url(&self.config.endpoint_url)?;
+            let models = models_url(&self.config.endpoint_url)?;
+            validate_backend_readiness(&self.client, &health, &models, &self.config.model_name)
+                .await?;
         }
         Ok(())
     }
@@ -468,9 +546,11 @@ impl EmbeddingProvider for CpuEmbedder {
         EmbeddingIdentity {
             endpoint_url: self.config.endpoint_url.clone(),
             model_name: self.config.model_name.clone(),
+            model_fingerprint: self.model_fingerprint.clone(),
             dimension: self.config.dimension,
             query_prefix: self.config.query_prefix.clone(),
             document_prefix: self.config.document_prefix.clone(),
+            pooling: self.config.pooling.clone(),
             normalization: "l2".to_string(),
         }
     }
@@ -571,6 +651,94 @@ fn health_url(endpoint_url: &str) -> Result<String> {
     url.set_path("/health");
     url.set_query(None);
     Ok(url.to_string())
+}
+
+fn models_url(endpoint_url: &str) -> Result<String> {
+    let mut url = reqwest::Url::parse(endpoint_url).context("invalid embedding endpoint URL")?;
+    url.set_path("/v1/models");
+    url.set_query(None);
+    Ok(url.to_string())
+}
+
+fn validate_managed_artifacts(config: &ManagedEmbeddingServerConfig) -> Result<()> {
+    if !config.executable_path.is_file() {
+        anyhow::bail!(
+            "embedding server executable not found at {}",
+            config.executable_path.display()
+        );
+    }
+    if !config.model_path.is_file() {
+        anyhow::bail!(
+            "embedding model not found at {}",
+            config.model_path.display()
+        );
+    }
+    Ok(())
+}
+
+async fn validate_backend_readiness(
+    client: &reqwest::Client,
+    health_url: &str,
+    models_url: &str,
+    expected_model_name: &str,
+) -> Result<()> {
+    let health_response = client
+        .get(health_url)
+        .send()
+        .await
+        .with_context(|| format!("failed to query embedding health at {health_url}"))?;
+    if !health_response.status().is_success() {
+        anyhow::bail!(
+            "embedding health check returned HTTP {}",
+            health_response.status()
+        );
+    }
+
+    let models_response = client
+        .get(models_url)
+        .send()
+        .await
+        .with_context(|| format!("failed to query embedding models at {models_url}"))?;
+    if !models_response.status().is_success() {
+        anyhow::bail!(
+            "embedding model identity check returned HTTP {}",
+            models_response.status()
+        );
+    }
+    let models = models_response
+        .json::<serde_json::Value>()
+        .await
+        .context("embedding model identity response was malformed JSON")?;
+    let matches = models
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|entries| {
+            entries.iter().any(|entry| {
+                entry
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|model| model == expected_model_name)
+            })
+        });
+    if !matches {
+        anyhow::bail!("embedding backend model identity mismatch: expected {expected_model_name}");
+    }
+    Ok(())
+}
+
+fn fingerprint_model(path: &Path) -> String {
+    let Ok(mut file) = File::open(path) else {
+        return "unavailable".to_string();
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return format!("sha256:{:x}", hasher.finalize()),
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(_) => return "unavailable".to_string(),
+        }
+    }
 }
 
 fn validate_loopback_endpoint(endpoint_url: &str) -> Result<()> {
@@ -683,6 +851,8 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port: 8081,
                 readiness_timeout: Duration::from_millis(10),
+                test_args: None,
+                test_env: Vec::new(),
             }
         )
         .is_err());
@@ -754,18 +924,20 @@ mod tests {
         let body = body.to_string();
         let status = status.to_string();
         tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0_u8; 4096];
-            let _ = stream.read(&mut request).await;
-            if let Some(delay) = delay {
-                tokio::time::sleep(delay).await;
-                return;
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).await;
+                if let Some(delay) = delay {
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
             }
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
         });
         format!("http://{address}/v1/embeddings")
     }
@@ -777,6 +949,164 @@ mod tests {
             dimension: 2,
             timeout_secs: 1,
             ..EmbedderConfig::default()
+        }
+    }
+
+    async fn model_identity_server(model_body: &str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let model_body = model_body.to_string();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 4096];
+                let count = stream.read(&mut request).await.unwrap_or_default();
+                let request = String::from_utf8_lossy(&request[..count]);
+                let body = if request.starts_with("GET /v1/models") {
+                    model_body.as_str()
+                } else {
+                    "{}"
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        format!("http://{address}/v1/embeddings")
+    }
+
+    #[tokio::test]
+    async fn rejects_healthy_unidentified_listener() {
+        let endpoint = model_identity_server(r#"{"data":[{"id":"other-model"}]}"#).await;
+        let error = CpuEmbedder::new(test_config(endpoint))
+            .embed_documents(&["content"])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("model identity mismatch"));
+    }
+
+    #[tokio::test]
+    async fn rejects_healthy_listener_without_configured_artifacts() {
+        let endpoint = model_identity_server(r#"{"data":[{"id":"test-model"}]}"#).await;
+        let error = CpuEmbedder::with_managed_server(
+            test_config(endpoint),
+            ManagedEmbeddingServerConfig {
+                executable_path: PathBuf::from("deliberately-missing-embedding.exe"),
+                model_path: PathBuf::from("deliberately-missing-model.gguf"),
+                host: "127.0.0.1".to_string(),
+                port: 1,
+                readiness_timeout: Duration::from_millis(50),
+                test_args: None,
+                test_env: Vec::new(),
+            },
+        )
+        .unwrap()
+        .embed_documents(&["content"])
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("executable not found"));
+    }
+
+    #[test]
+    fn model_replacement_changes_cached_identity() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-embedding-identity-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("fixture-model.gguf");
+        std::fs::write(&model_path, b"model bytes one").unwrap();
+        let config = test_config("http://127.0.0.1:1/v1/embeddings".to_string());
+        let server_config = || ManagedEmbeddingServerConfig {
+            executable_path: PathBuf::from("deliberately-missing-embedding.exe"),
+            model_path: model_path.clone(),
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            readiness_timeout: Duration::from_millis(10),
+            test_args: None,
+            test_env: Vec::new(),
+        };
+        let first = CpuEmbedder::with_managed_server(config.clone(), server_config()).unwrap();
+        std::fs::write(&model_path, b"model bytes two").unwrap();
+        let second = CpuEmbedder::with_managed_server(config, server_config()).unwrap();
+        assert_ne!(
+            first.identity().model_fingerprint,
+            second.identity().model_fingerprint
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn managed_backend_requires_owned_fixture_and_validates_model() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-embedding-process-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("fixture-model.gguf");
+        std::fs::write(&model_path, b"not a real model").unwrap();
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let endpoint = format!("http://127.0.0.1:{port}/v1/embeddings");
+        let config = test_config(endpoint);
+        let embedder = CpuEmbedder::with_managed_server(
+            config,
+            ManagedEmbeddingServerConfig {
+                executable_path: std::env::current_exe().unwrap(),
+                model_path,
+                host: "127.0.0.1".to_string(),
+                port,
+                readiness_timeout: Duration::from_secs(5),
+                test_args: Some(vec![
+                    "--exact".to_string(),
+                    "embedder::tests::managed_embedding_fixture_process".to_string(),
+                    "--nocapture".to_string(),
+                ]),
+                test_env: vec![(
+                    "PIERTANOVA_EMBEDDING_FIXTURE_PORT".to_string(),
+                    port.to_string(),
+                )],
+            },
+        )
+        .unwrap();
+        let vectors = embedder
+            .embed_documents(&["fixture content"])
+            .await
+            .unwrap();
+        assert_eq!(vectors, vec![vec![0.6, 0.8]]);
+        drop(embedder);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn managed_embedding_fixture_process() {
+        let Ok(port) = std::env::var("PIERTANOVA_EMBEDDING_FIXTURE_PORT") else {
+            return;
+        };
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", port.parse::<u16>().unwrap())).unwrap();
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else {
+                continue;
+            };
+            let mut request = [0_u8; 4096];
+            let count = std::io::Read::read(&mut stream, &mut request).unwrap_or_default();
+            let request = String::from_utf8_lossy(&request[..count]);
+            let body = if request.starts_with("GET /health") {
+                "{}"
+            } else if request.starts_with("GET /v1/models") {
+                r#"{"data":[{"id":"test-model"}]}"#
+            } else {
+                r#"{"data":[{"embedding":[3.0,4.0],"index":0}]}"#
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = std::io::Write::write_all(&mut stream, response.as_bytes());
         }
     }
 
