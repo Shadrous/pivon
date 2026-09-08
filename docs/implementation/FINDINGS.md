@@ -6,7 +6,7 @@ The confirmation pass ran 136 Rust tests (22 API, 45 core, 7 daemon, 9 MCP, 33 m
 
 All recipes below must become permanent isolated regression coverage in the owning crate. The review's temporary probe project is not a required input. Use private temporary directories and injected deterministic embedding/process/transport dependencies. Never read repository runtime data or connect to an existing local service to reproduce a failure.
 
-Disposition update (2026-09-08): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`; R06 resolves independent-owner writer/reader coherence in `474b7db`; R07 resolves complete identity-rebuild coverage in `f8a4a94`; R08 resolves verified embedding backend identity in `b715f48`. The permanent regressions cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, fresh online reconnection, cross-process RAG contention, interrupted writers and stale readers, partial identity rebuilds, and unidentified embedding listeners. Remaining open recipes are tracked by the active ledger, beginning with R09.
+Disposition update (2026-09-08): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`; R06 resolves independent-owner writer/reader coherence in `474b7db`; R07 resolves complete identity-rebuild coverage in `f8a4a94`; R08 resolves verified embedding backend identity in `b715f48`; R09 resolves saved/runtime configuration coordination in `886f8da`. The permanent regressions cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, fresh online reconnection, cross-process RAG contention, interrupted writers and stale readers, partial identity rebuilds, unidentified embedding listeners, and both configuration save routes. Remaining open recipes are tracked by the active ledger, beginning with R10.
 
 ## REV-1: cached MCP and stale offline policy
 
@@ -52,9 +52,9 @@ Default: reject an unidentified listener. Verify owned process/configuration and
 
 ## REV-8: saved configuration does not replace runtime owners
 
-`api/src/chat.rs` keeps RuntimeServices in a OnceLock. `update_runtime_config` updates context/prompt state but not all captured storage, embedding, chunking, endpoint and trust configuration. Saving a value can diverge from actual runtime behavior.
+`api/src/chat.rs` kept RuntimeServices in a OnceLock. `update_runtime_config` updated context/prompt state but not all captured storage, embedding, chunking, endpoint and trust configuration. Saving a value could diverge from actual runtime behavior.
 
-Test through both configuration save routes and inspect subsequent real owner inputs. Define immediate, next-idle and restart-required changes explicitly; never report inactive values as active. Owners: R09/U02.
+Test through both configuration save routes and inspect subsequent real owner inputs. Define immediate, next-idle and restart-required changes explicitly; never report inactive values as active. Owners: R09/U02. Resolved for the Rust-owned coordinator by `886f8da`: revisioned active/saved state, immediate policy/trust updates, idle-boundary owner replacement with snapshot retention, failed-replacement preservation, and visible data-root restart status are covered by isolated core/API regressions. Flutter wording/control completion remains U02.
 
 ## REV-9: recoverable storage errors became panics
 

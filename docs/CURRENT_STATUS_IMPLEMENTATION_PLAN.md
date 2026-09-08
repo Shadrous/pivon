@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **repairs required; R03/R04 corrections through R08 complete; next task R09**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **repairs required; R03/R04 corrections through R09 complete; next task R10**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -31,7 +31,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R06](implementation/REPAIRS.md#r06) | Independent writers and readers | Done | `474b7db`; bounded OS file locking now covers RAG refresh/mutate/publish, independent owners reload clean generations, stale readers refresh or report recovery, and subprocess tests cover contention, interruption and lock release. Focused `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory r06_ -- --nocapture` (6 passed); workspace tests 160 passed (23 API, 55 core, 7 daemon, 10 MCP, 43 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary and `git diff --check` passed; no live hardware or user acceptance checks run. |
 | [R07](implementation/REPAIRS.md#r07) | Complete vector-space rebuild | Done | `f8a4a94`; staged complete rebuilds now enumerate every registered source before replacing the vector artifact, preserve the prior index on missing/unreadable/embedding/metadata failures, validate injected embeddings at the pipeline boundary, and recover dirty interrupted publications without relabeling old-space vectors. Focused `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory retriever::tests::r -- --nocapture` (12 passed); serialized workspace `cargo test --manifest-path rust/Cargo.toml --workspace -j 1 -- --test-threads=1` (163 tests passed: 23 API, 55 core, 7 daemon, 10 MCP, 46 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
 | [R08](implementation/REPAIRS.md#r08) | Embedding backend identity | Done | `b715f48`; managed readiness now validates configured executable/model artifacts before startup, accepts only an app-owned child with the expected command arguments, confirms `/health` plus `/v1/models` identity, and persists a cached SHA-256 model fingerprint with pooling and preprocessing conventions. Focused `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory embedder::tests -- --nocapture` (11 passed); serialized workspace `cargo test --manifest-path rust/Cargo.toml --workspace -j 1 -- --test-threads=1` (168 tests passed: 23 API, 55 core, 7 daemon, 10 MCP, 51 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, model download, public network, MCP service, or user acceptance checks run. |
-| [R09](implementation/REPAIRS.md#r09) | Coordinated live configuration | Todo | |
+| [R09](implementation/REPAIRS.md#r09) | Coordinated live configuration | Done | `886f8da`; Rust `RuntimeCoordinator` now revision-tracks saved versus active owners, applies policy/trust immediately, swaps embedding/model/chunk owners only at idle boundaries while preserving `Arc` snapshots, retains the prior owner after validated replacement failure, and exposes data-root restart status through a bridge JSON DTO. Focused regressions: 4 core coordinator tests and 1 API test covering both typed/JSON save routes; serialized workspace `cargo test --manifest-path rust/Cargo.toml --workspace -j 1 -- --test-threads=1` (173 tests passed: 24 API, 59 core, 7 daemon, 10 MCP, 51 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; workspace `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, model download, public network, MCP service, or user acceptance checks run. |
 | [R10](implementation/REPAIRS.md#r10) | Fallible storage initialization | Todo | |
 | [R11](implementation/REPAIRS.md#r11) | Lifecycle and admission closure | Todo | |
 | [R12](implementation/REPAIRS.md#r12) | Embedding cleanup and status | Todo | |
@@ -87,13 +87,13 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R08 - Done
-Behavior: verify configured embedding artifacts and the owned process before readiness, reject unidentified listeners, confirm the configured model through `/v1/models`, and include a cached model fingerprint plus preprocessing conventions in vector identity.
-Commits: `b715f48`
-Checks: focused embedder regressions (11 passed); serialized workspace tests (168 passed, doc-tests 0); workspace format, clippy, bridge boundary and diff checks passed.
-Unresolved: no live hardware, model download, public network, MCP service, or user acceptance checks are authorized; real CPU observations remain deferred.
-Next: R09 in `rust/crates/api/src/chat.rs`, `rust/crates/api/src/settings.rs`, bridge save routes, and `rust/crates/core/src/runtime.rs`.
-Outstanding: R09 onward; independent confirmation and user acceptance afterward.
+Task: R09 - Done
+Behavior: `RuntimeCoordinator` revision-tracks saved/runtime configuration, applies policy/trust immediately, replaces embedding/model/chunk owners only at idle boundaries while preserving active `Arc` snapshots, retains a usable prior owner after replacement failure, and exposes saved-versus-active data-root restart status through a Rust bridge JSON DTO. Both typed and JSON configuration routes use the same settings coordinator.
+Commits: `886f8da`
+Checks: focused coordinator regressions (4 core) and both-route bridge regression (1 API); serialized workspace tests (173 passed: 24 API, 59 core, 7 daemon, 10 MCP, 51 memory, 22 tools; doc-tests 0); workspace format, clippy, bridge boundary and diff checks passed.
+Unresolved: no live hardware, model download, public network, MCP service, or user acceptance checks are authorized; independent confirmation remains pending.
+Next: R10 in `rust/crates/api/src/system.rs`, `rust/crates/daemon/src/lib.rs`, RuntimeServices callers, and bridge initialization/status.
+Outstanding: storage initialization error propagation, then R11; independent confirmation and user acceptance afterward.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
