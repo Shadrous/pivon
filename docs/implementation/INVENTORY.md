@@ -66,12 +66,12 @@ This maps all 46 original IDs to the new cards. Initial entries are scope/status
 | DATA-1 | R09 | Shared runtime retained; independent-owner coherence resolved by R06, configuration remains reopened. |
 | DATA-2 | R10, S02 | Persistent store retained; panic/error handling reopened. |
 | DATA-3 | P05 | Exact cache artifact and R06 publication-lock coverage retained; release residue audit remains. |
-| DATA-4 | R07 | Interrupted commits and lost updates resolved by R05/R06; partial rebuild remains reopened. |
+| DATA-4 | R05-R07 | Interrupted commits, lost updates and partial identity rebuild resolved by `3ed14f0`, `474b7db` and `f8a4a94`; release residue audit remains. |
 | DATA-5 | R01 | Path IDs/empty updates retained; literal scoped cleanup reopened. |
 | DATA-6 | C02, C03, C05 | Stream/session/debug isolation still required. |
 | RAG-1 | P05, P07 | Production pseudo-vectors removed in D; verify release exclusion remains. |
 | RAG-2 | R08, R09, R12, P04 | Backend identity/lifecycle/configuration closure required. |
-| RAG-3 | R07, R08, R12 | Validation retained; identity/coverage reopened. |
+| RAG-3 | R08, R12 | Boundary validation and complete identity-rebuild coverage resolved by `f8a4a94`; backend identity/lifecycle closure remains. |
 | GPU-1 | R11 | Partial telemetry retained; verify propagation. |
 | GPU-2 | R11 | Budget/model argument correctness still required. |
 | GPU-3 | R02, R11, C04, C05 | Counted leases retained; cancellation closure required. |

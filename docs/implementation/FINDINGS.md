@@ -6,7 +6,7 @@ The confirmation pass ran 136 Rust tests (22 API, 45 core, 7 daemon, 9 MCP, 33 m
 
 All recipes below must become permanent isolated regression coverage in the owning crate. The review's temporary probe project is not a required input. Use private temporary directories and injected deterministic embedding/process/transport dependencies. Never read repository runtime data or connect to an existing local service to reproduce a failure.
 
-Disposition update (2026-09-08): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`; R06 now resolves independent-owner writer/reader coherence in `474b7db`. The permanent regressions cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, fresh online reconnection, cross-process RAG contention, interrupted writers and stale readers. Remaining open recipes are tracked by the active ledger, beginning with R07.
+Disposition update (2026-09-08): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`; R06 resolves independent-owner writer/reader coherence in `474b7db`; R07 resolves complete identity-rebuild coverage in `f8a4a94`. The permanent regressions cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, fresh online reconnection, cross-process RAG contention, interrupted writers and stale readers, and partial identity rebuilds. Remaining open recipes are tracked by the active ledger, beginning with R08.
 
 ## REV-1: cached MCP and stale offline policy
 
@@ -42,7 +42,7 @@ Test literal underscores, percent signs, separator boundaries, neighboring names
 
 `memory/src/retriever.rs::index_folder` clears a global rebuild-required flag after one folder scan. Reproduced: index A and B under identity one; reopen with identity two; scan only A. Old B vectors can be persisted under identity two.
 
-Success must prove full document coverage or publish a separately coherent subset while explicitly keeping excluded documents unavailable. Default plan decision is a staged full rebuild of all registered documents. Test a failed/missing B and an unrelated empty folder; neither clears global recovery state. Owner: R07.
+Success must prove full document coverage or publish a separately coherent subset while explicitly keeping excluded documents unavailable. Default plan decision is a staged full rebuild of all registered documents. Test a failed/missing B and an unrelated empty folder; neither clears global recovery state. Owner: R07. Resolved by `f8a4a94`: staged rebuilds require complete registered-source coverage, preserve the previous artifact on source/embedding/metadata failure or concurrent change, validate provider output at the pipeline boundary, and publish once only after the staged set is coherent.
 
 ## REV-7: any healthy embedding listener is accepted
 
