@@ -141,7 +141,7 @@ pub struct FullBackupPayload {
 /// Thread-safe SQLite metadata and document chunk store.
 #[derive(Clone)]
 pub struct MetadataStore {
-    conn: Arc<Mutex<Connection>>,
+    pub(crate) conn: Arc<Mutex<Connection>>,
 }
 
 impl MetadataStore {

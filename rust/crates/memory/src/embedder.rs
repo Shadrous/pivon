@@ -142,6 +142,7 @@ struct ManagedEmbeddingProcess {
     child: Child,
     executable_path: PathBuf,
     arguments: Vec<String>,
+    fingerprint_verified: bool,
 }
 
 struct ManagedEmbeddingServer {
@@ -149,6 +150,7 @@ struct ManagedEmbeddingServer {
     health_url: String,
     models_url: String,
     expected_model_name: String,
+    expected_fingerprint: String,
     pooling: String,
     client: reqwest::Client,
     child: Mutex<Option<ManagedEmbeddingProcess>>,
@@ -161,6 +163,7 @@ impl ManagedEmbeddingServer {
         models_url: String,
         expected_model_name: String,
         pooling: String,
+        expected_fingerprint: String,
     ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(500))
@@ -171,6 +174,7 @@ impl ManagedEmbeddingServer {
             health_url,
             models_url,
             expected_model_name,
+            expected_fingerprint,
             pooling,
             client,
             child: Mutex::new(None),
@@ -209,7 +213,6 @@ impl ManagedEmbeddingServer {
 
     async fn ensure_ready(&self) -> Result<()> {
         validate_managed_artifacts(&self.config)?;
-
         {
             let mut child_guard = self.child.lock().await;
             if let Some(process) = child_guard.as_mut() {
@@ -225,6 +228,7 @@ impl ManagedEmbeddingServer {
             }
 
             if child_guard.is_none() {
+                self.validate_model_fingerprint()?;
                 let arguments = self.command_arguments();
                 info!(
                     "Starting managed CPU embedding server: {} with {} arguments",
@@ -255,6 +259,7 @@ impl ManagedEmbeddingServer {
                     child,
                     executable_path: self.config.executable_path.clone(),
                     arguments,
+                    fingerprint_verified: false,
                 });
             }
         }
@@ -278,6 +283,29 @@ impl ManagedEmbeddingServer {
             );
         }
 
+        // Hash again only after a new child has loaded, never on warm queries.
+        // If bytes changed during loading, retain cleanup ownership and fail.
+        let mut child_guard = self.child.lock().await;
+        let process = child_guard
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("embedding process exited during readiness"))?;
+        if !process.fingerprint_verified {
+            if let Err(error) = self.validate_model_fingerprint() {
+                // Child has kill_on_drop; no caller may use this failed load.
+                *child_guard = None;
+                return Err(error);
+            }
+            process.fingerprint_verified = true;
+        }
+
+        Ok(())
+    }
+
+    fn validate_model_fingerprint(&self) -> Result<()> {
+        let current = fingerprint_model(&self.config.model_path);
+        if self.expected_fingerprint == "unavailable" || current != self.expected_fingerprint {
+            anyhow::bail!("embedding model artifact changed or could not be fingerprinted; recreate the runtime owner before loading it");
+        }
         Ok(())
     }
 
@@ -368,6 +396,7 @@ impl CpuEmbedder {
             models_url,
             config.model_name.clone(),
             config.pooling.clone(),
+            model_fingerprint.clone(),
         )?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
@@ -413,7 +442,14 @@ impl CpuEmbedder {
             };
         };
 
-        if server.is_ready().await {
+        if server.is_ready().await
+            && server
+                .child
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|process| process.fingerprint_verified)
+        {
             EmbeddingBackendStatus::Ready
         } else {
             EmbeddingBackendStatus::Unavailable(format!(
@@ -1036,6 +1072,53 @@ mod tests {
             second.identity().model_fingerprint
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn changed_or_late_installed_model_cannot_start_under_cached_identity() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-fingerprint-start-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("fixture.gguf");
+        let executable_path = root.join("not-an-executable.exe");
+        std::fs::write(&executable_path, b"non-executable fixture").unwrap();
+        let server_config = || ManagedEmbeddingServerConfig {
+            executable_path: executable_path.clone(),
+            model_path: model_path.clone(),
+            host: "127.0.0.1".to_string(),
+            port: 1,
+            readiness_timeout: Duration::from_millis(10),
+            test_args: None,
+            test_env: Vec::new(),
+        };
+        for initially_present in [false, true] {
+            if initially_present {
+                std::fs::write(&model_path, b"original bytes").unwrap();
+            }
+            let owner = CpuEmbedder::with_managed_server(
+                test_config("http://127.0.0.1:1/v1/embeddings".to_string()),
+                server_config(),
+            )
+            .unwrap();
+            std::fs::write(&model_path, b"replacement bytes").unwrap();
+            let error = owner.embed_documents(&["document"]).await.unwrap_err();
+            assert!(
+                error.to_string().contains("recreate the runtime owner"),
+                "{error:#}"
+            );
+            assert!(owner
+                .managed_server
+                .as_ref()
+                .unwrap()
+                .child
+                .lock()
+                .await
+                .is_none());
+            std::fs::remove_file(&model_path).unwrap();
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

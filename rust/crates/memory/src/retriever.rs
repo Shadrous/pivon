@@ -229,6 +229,7 @@ impl RagPipeline {
         let mut rebuild_reason = None;
         let mut full_rebuild_identity = None;
         if publication_state.dirty {
+            full_rebuild_identity = Some(embedding_identity.clone());
             rebuild_reason = Some(format!(
                 "metadata/vector publication is incomplete (pending generation {:?})",
                 publication_state.pending_generation
@@ -395,6 +396,7 @@ impl RagPipeline {
 
         let publication = self.metadata_store.get_vector_publication_state()?;
         if publication.dirty {
+            self.set_full_rebuild_identity(self.embedder.identity().key())?;
             let reason = format!(
                 "metadata/vector publication is incomplete (pending generation {:?})",
                 publication.pending_generation
@@ -462,6 +464,11 @@ impl RagPipeline {
 
         if let Ok(mut state) = self.rebuild_required.lock() {
             *state = None;
+        }
+        // Another owner may have completed recovery since this owner observed
+        // dirty metadata. A verified clean generation also retires that latch.
+        if let Ok(mut identity) = self.full_rebuild_identity.lock() {
+            *identity = None;
         }
         Ok(())
     }
@@ -870,6 +877,15 @@ impl RagPipeline {
         let _write_guard = self.write_lock.lock().await;
         let _durable_lock = self.acquire_durable_lock().await?;
         let entries = entries.into_iter().collect::<Vec<_>>();
+        // Recovery is global: a successful scan of one folder cannot certify
+        // vectors belonging to other registered folders after an interruption.
+        if self.vector_path.is_some() && self.metadata_store.get_vector_publication_state()?.dirty {
+            self.set_full_rebuild_identity(self.embedder.identity().key())?;
+        }
+        if let Err(error) = self.refresh_for_read_locked() {
+            self.set_rebuild_reason(error.to_string())?;
+            self.set_full_rebuild_identity(self.embedder.identity().key())?;
+        }
         if self.full_rebuild_identity()?.is_some() {
             return self.rebuild_embedding_space(entries).await;
         }
@@ -1565,6 +1581,80 @@ mod tests {
         .unwrap();
         assert!(corrupt.search("durable source", 3, 0.0).await.is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn partial_rescan_cannot_certify_another_folders_interrupted_update() {
+        for reopen in [false, true] {
+            let root = test_root("partial-dirty-recovery");
+            let a = root.join("a");
+            let b = root.join("b");
+            fs::create_dir_all(&a).unwrap();
+            fs::create_dir_all(&b).unwrap();
+            let source = a.join("one.md");
+            fs::write(&source, "OLD apple orchard red fruit").unwrap();
+            fs::write(b.join("two.md"), "OTHER ocean blue water").unwrap();
+            let db = root.join("fixture.db");
+            let vectors = root.join("fixture.tvec");
+            let open = || {
+                RagPipeline::new(
+                    Some(&vectors),
+                    Some(&db),
+                    DeterministicTestEmbedder::new(64),
+                    ChunkerConfig::default(),
+                )
+                .unwrap()
+            };
+            let writer = open();
+            writer.index_directory(&a).await.unwrap();
+            writer.index_directory(&b).await.unwrap();
+            let stale = open();
+            fs::write(&source, "NEW spacecraft lunar rocket").unwrap();
+            writer.index_file(&source).await.unwrap();
+            drop(writer);
+            let reader = if reopen {
+                drop(stale);
+                open()
+            } else {
+                stale
+            };
+            let observer = open();
+            assert!(observer.search("old content", 1, 0.0).await.is_err());
+            let durable_before = fs::read(&vectors).unwrap();
+            let partial = reader.index_directory(&b).await.unwrap();
+            assert!(partial.files_failed > 0);
+            assert_eq!(fs::read(&vectors).unwrap(), durable_before);
+            assert!(
+                reader
+                    .metadata_store
+                    .get_vector_publication_state()
+                    .unwrap()
+                    .dirty
+            );
+            assert!(reader
+                .search("OLD apple orchard red fruit", 10, 0.0)
+                .await
+                .is_err());
+            assert_eq!(reader.index_directory(&root).await.unwrap().files_failed, 0);
+            let hits = reader
+                .search("NEW spacecraft lunar rocket", 10, 0.9)
+                .await
+                .unwrap();
+            assert!(hits
+                .iter()
+                .any(|hit| hit.content == "NEW spacecraft lunar rocket"));
+            assert!(
+                !reader
+                    .metadata_store
+                    .get_vector_publication_state()
+                    .unwrap()
+                    .dirty
+            );
+            assert_eq!(observer.index_directory(&b).await.unwrap().files_failed, 0);
+            drop(observer);
+            drop(reader);
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[tokio::test]

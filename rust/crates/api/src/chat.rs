@@ -3,7 +3,9 @@ use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::{ContextManager, ContextStats};
 use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
-use piertanova_core::{RuntimeConfigStatus, RuntimeCoordinator, RuntimePolicy, RuntimeServices};
+use piertanova_core::{
+    RuntimeConfigStatus, RuntimeCoordinator, RuntimeLease, RuntimePolicy, RuntimeServices,
+};
 use piertanova_memory::{MetadataStore, SessionRecord, SessionTreeNode};
 use piertanova_tools::{default_native_tools_with_trust_weight, ToolExecutionPolicy};
 use serde::{Deserialize, Serialize};
@@ -16,7 +18,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 static CONTEXT_MGR: OnceLock<Mutex<ContextManager>> = OnceLock::new();
-static RUNTIME_COORDINATOR: OnceLock<RuntimeCoordinator> = OnceLock::new();
+static RUNTIME_COORDINATOR: OnceLock<Arc<RuntimeCoordinator>> = OnceLock::new();
+#[cfg(test)]
+static INITIALIZATION_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
 static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLock::new();
 static ACTIVE_DEBUG: OnceLock<Mutex<HashMap<u64, ActiveDebugSnapshot>>> = OnceLock::new();
@@ -85,12 +89,25 @@ struct ActiveDebugSnapshot {
     active_thought: String,
 }
 
-pub(crate) fn get_runtime_services() -> Result<Arc<RuntimeServices>> {
-    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
-        return Ok(coordinator.services(active_stream_count() <= 1));
-    }
+pub(crate) fn get_runtime_services() -> Result<RuntimeLease> {
+    Ok(get_runtime_coordinator()?.services())
+}
 
+pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
+    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+        return Ok(coordinator.clone());
+    }
+    let _transition = crate::settings::CONFIG_TRANSITION
+        .lock()
+        .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
+    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+        return Ok(coordinator.clone());
+    }
     let config = crate::settings::get_config();
+    #[cfg(test)]
+    if let Some(hook) = INITIALIZATION_HOOK.lock().unwrap().take() {
+        hook();
+    }
     #[cfg(test)]
     let store = MetadataStore::open_in_memory()?;
     #[cfg(not(test))]
@@ -102,12 +119,12 @@ pub(crate) fn get_runtime_services() -> Result<Arc<RuntimeServices>> {
             trust_weight: config.trust_weight,
         },
     )?;
-    let coordinator = RuntimeCoordinator::new(config, services);
+    let coordinator = Arc::new(RuntimeCoordinator::new(config, services));
     let _ = RUNTIME_COORDINATOR.set(coordinator);
     Ok(RUNTIME_COORDINATOR
         .get()
         .expect("runtime coordinator was initialized")
-        .services(active_stream_count() <= 1))
+        .clone())
 }
 
 fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
@@ -115,10 +132,8 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
         return Ok(mgr);
     }
 
-    let config = crate::settings::get_config();
-    let store = get_runtime_services()?.metadata_store();
-
-    let manager = ContextManager::new(store, &config);
+    let runtime = get_runtime_services()?;
+    let manager = ContextManager::new(runtime.metadata_store(), runtime.config());
     let _ = CONTEXT_MGR.set(Mutex::new(manager));
 
     Ok(CONTEXT_MGR.get().unwrap())
@@ -128,7 +143,7 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
 pub fn update_runtime_config(config: &PiertanovaConfig) -> Result<()> {
     ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
     if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
-        coordinator.apply_config(config.clone(), active_stream_count() == 0)?;
+        coordinator.apply_config(config.clone())?;
     }
     if let Some(manager) = CONTEXT_MGR.get() {
         if let Ok(mut manager) = manager.lock() {
@@ -459,6 +474,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         }
     }
     let _guard = StreamGuard(stream_id);
+    let runtime = get_runtime_services()?;
 
     let mgr = get_context_manager()?;
     if let Some(ref sid) = session_id {
@@ -472,7 +488,13 @@ pub(crate) async fn send_message_stream_to_emitter(
         guard.record_user_message(&message)?;
     }
 
-    let config = config_override.unwrap_or_else(crate::settings::get_config);
+    let mut config = runtime.config().clone();
+    // Per-turn options cannot activate pending model/storage configuration.
+    if let Some(options) = config_override {
+        config.disable_thinking = options.disable_thinking;
+        config.thinking_level = options.thinking_level;
+        config.internet_enabled = options.internet_enabled;
+    }
     config.validate_offline_endpoints()?;
 
     if config.debug_mode {
@@ -490,7 +512,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     // 2. Setup Dispatcher with native and configured MCP tools. The MCP
     // registry is owned here so GUI and CLI execute the same tool surface.
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(get_runtime_services()?.native_tools());
+    dispatcher.register_all(runtime.native_tools());
     let mcp_tools = match cached_mcp_tools() {
         Some(tools) => tools,
         None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
@@ -686,6 +708,43 @@ mod tests {
     use async_trait::async_trait;
     use piertanova_tools::{Tool, ToolCapability};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn save_during_initialization_cannot_publish_stale_configuration() {
+        if !crate::test_support::in_isolated_process(
+            "chat::tests::save_during_initialization_cannot_publish_stale_configuration",
+        ) {
+            return;
+        }
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *INITIALIZATION_HOOK.lock().unwrap() = Some(Box::new(move || {
+            read_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        }));
+        let initializer = std::thread::spawn(|| get_runtime_coordinator().unwrap());
+        read_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let mut config = crate::settings::get_config();
+        config.trust_weight = 0.83;
+        let (saved_tx, saved_rx) = std::sync::mpsc::channel();
+        let saver = std::thread::spawn(move || {
+            crate::settings::save_config(config).unwrap();
+            saved_tx.send(()).unwrap();
+        });
+        // The initializer holds the transition lock after reading the old
+        // config. A save must not finish until publication is complete.
+        assert!(saved_rx
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_err());
+        release_tx.send(()).unwrap();
+        let coordinator = initializer.join().unwrap();
+        saver.join().unwrap();
+        assert_eq!(crate::settings::get_config().trust_weight, 0.83);
+        assert_eq!(coordinator.status().active_trust_weight, 0.83);
+        assert_eq!(coordinator.services().trust_weight(), 0.83);
+    }
 
     #[test]
     fn test_api_session_lifecycle() {

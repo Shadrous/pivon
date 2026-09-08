@@ -9,6 +9,9 @@ use std::sync::{Mutex, OnceLock};
 use tracing::info;
 
 static CURRENT_CONFIG: OnceLock<Mutex<PiertanovaConfig>> = OnceLock::new();
+// Covers persistence, cached settings and first runtime publication as one
+// transition. Lock order: transition -> cached config -> runtime coordinator.
+pub(crate) static CONFIG_TRANSITION: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 fn test_config_root() -> PathBuf {
@@ -35,6 +38,8 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
         #[cfg(test)]
         {
             config.data_dir = test_data_dir();
+            config.model_path = test_config_root().join("nonexistent-models");
+            config.server_path = test_config_root().join("nonexistent-server.exe");
         }
         #[cfg(not(test))]
         let mut config = {
@@ -246,6 +251,9 @@ pub fn get_config() -> PiertanovaConfig {
 
 /// Save updated configuration to disk and update cached memory state.
 pub fn save_config(config: PiertanovaConfig) -> Result<()> {
+    let _transition = CONFIG_TRANSITION
+        .lock()
+        .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
     config.validate_offline_endpoints()?;
     let config_path = get_default_config_path();
     let toml_str =

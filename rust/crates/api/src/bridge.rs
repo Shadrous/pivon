@@ -839,6 +839,11 @@ mod tests {
 
     #[test]
     fn both_configuration_routes_share_the_rust_runtime_coordinator() {
+        if !crate::test_support::in_isolated_process(
+            "bridge::tests::both_configuration_routes_share_the_rust_runtime_coordinator",
+        ) {
+            return;
+        }
         let previous = crate::settings::get_config();
         let _restore = ConfigRestore(previous.clone());
         let mut config = previous.clone();
@@ -849,6 +854,10 @@ mod tests {
         config.server_path = std::path::PathBuf::from("nonexistent-r09-server.exe");
         config.embedding_model_file = "nonexistent-r09-embedding.gguf".to_string();
         config.trust_weight = 0.41;
+
+        // Exercise an initialized owner as well as both production save routes.
+        crate::settings::save_config(config.clone()).unwrap();
+        drop(crate::chat::get_runtime_services().unwrap());
 
         save_bridge_config_json(
             serde_json::to_string(&config).expect("serialize isolated R09 config"),

@@ -23,7 +23,7 @@ pub fn get_global_daemon() -> &'static Mutex<PiertanovaDaemon> {
         #[cfg(not(test))]
         let scheduler_store = None;
         let runtime_services = Some(
-            crate::chat::get_runtime_services()
+            crate::chat::get_runtime_coordinator()
                 .expect("configured runtime storage must be available"),
         );
         let daemon = PiertanovaDaemon::new_with_config_and_store_and_runtime(

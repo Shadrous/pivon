@@ -67,6 +67,23 @@ pub struct TrustStore {
 }
 
 impl TrustStore {
+    /// Share the active metadata connection, including isolated fixture stores.
+    pub fn from_metadata_store(metadata: &crate::MetadataStore) -> Result<Self> {
+        let db_path = metadata
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("metadata connection lock poisoned"))?
+            .path()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(":memory:"));
+        let store = Self {
+            conn: metadata.conn.clone(),
+            db_path,
+        };
+        store.ensure_seeded()?;
+        Ok(store)
+    }
+
     /// Opens or creates the SQLite trust store at the specified path.
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self> {
         let db_path_buf = db_path.as_ref().to_path_buf();

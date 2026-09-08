@@ -6,6 +6,7 @@ use piertanova_memory::{
 };
 use piertanova_tools::{native_tools_with_context, NativeToolContext, Tool};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -159,13 +160,43 @@ struct RuntimeState {
     active_revision: u64,
     saved_revision: u64,
     pending_reason: Option<String>,
+    active_operations: Arc<AtomicUsize>,
+}
+
+/// Admission and owner snapshot for one operation. Keep this value alive across
+/// all awaits and tool execution; dropping it releases admission on cancellation.
+pub struct RuntimeLease {
+    services: Arc<RuntimeServices>,
+    config: PiertanovaConfig,
+    // Fields drop in declaration order; release the snapshot before admission.
+    _admission: RuntimeAdmission,
+}
+
+struct RuntimeAdmission(Arc<AtomicUsize>);
+
+impl std::ops::Deref for RuntimeLease {
+    type Target = RuntimeServices;
+    fn deref(&self) -> &Self::Target {
+        &self.services
+    }
+}
+
+impl RuntimeLease {
+    pub fn config(&self) -> &PiertanovaConfig {
+        &self.config
+    }
+}
+
+impl Drop for RuntimeAdmission {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Coordinates the saved configuration and the current Rust runtime owner.
 ///
-/// Runtime consumers clone the `Arc` returned by [`RuntimeCoordinator::services`]
-/// at their boundary. Replacing the coordinator's owner therefore cannot alter
-/// an in-flight turn's metadata/index/embedding snapshot.
+/// Admission and configuration replacement share one lock. Callers cannot
+/// declare themselves idle from an unrelated stream counter.
 pub struct RuntimeCoordinator {
     state: Mutex<RuntimeState>,
 }
@@ -180,6 +211,7 @@ impl RuntimeCoordinator {
                 active_revision: 1,
                 saved_revision: 1,
                 pending_reason: None,
+                active_operations: Arc::new(AtomicUsize::new(0)),
             }),
         }
     }
@@ -187,37 +219,40 @@ impl RuntimeCoordinator {
     /// Return the current owner, applying a pending replacement only at idle.
     /// A failed replacement leaves the prior owner usable and records the
     /// reason in status for the settings surface.
-    pub fn services(&self, idle: bool) -> Arc<RuntimeServices> {
+    pub fn services(&self) -> RuntimeLease {
         let mut state = self
             .state
             .lock()
             .expect("runtime coordinator mutex poisoned");
-        if idle
+        if state.active_operations.load(Ordering::Acquire) == 0
             && state.pending_reason.is_some()
-            && !same_data_root(&state.active_config, &state.saved_config)
+            && same_data_root(&state.active_config, &state.saved_config)
         {
-            return state.services.clone();
-        }
-        if idle && state.pending_reason.is_some() {
             let saved = state.saved_config.clone();
-            if let Ok(replacement) = state.services.reconfigure(&saved) {
-                state.services = Arc::new(replacement);
-                state.active_config = saved;
-                state.active_revision = state.saved_revision;
-                state.pending_reason = None;
+            match state.services.reconfigure(&saved) {
+                Ok(replacement) => {
+                    state.services = Arc::new(replacement);
+                    state.active_config = saved;
+                    state.active_revision = state.saved_revision;
+                    state.pending_reason = None;
+                }
+                Err(error) => {
+                    state.pending_reason = Some(format!("saved runtime replacement failed validation; previous owner remains active: {error:#}"));
+                }
             }
         }
-        state.services.clone()
+        state.active_operations.fetch_add(1, Ordering::AcqRel);
+        RuntimeLease {
+            services: state.services.clone(),
+            config: state.active_config.clone(),
+            _admission: RuntimeAdmission(state.active_operations.clone()),
+        }
     }
 
     /// Apply a persisted configuration. Immediate policy fields are applied
     /// without changing storage ownership; model/embedding/chunk changes are
-    /// swapped only when the caller proves the runtime is idle.
-    pub fn apply_config(
-        &self,
-        config: PiertanovaConfig,
-        idle: bool,
-    ) -> Result<RuntimeConfigStatus> {
+    /// swapped only when the coordinator has no admitted operations.
+    pub fn apply_config(&self, config: PiertanovaConfig) -> Result<RuntimeConfigStatus> {
         let mut state = self
             .state
             .lock()
@@ -249,7 +284,7 @@ impl RuntimeCoordinator {
             return Ok(status_for(&state));
         }
 
-        if !idle {
+        if state.active_operations.load(Ordering::Acquire) != 0 {
             state.pending_reason = Some(
                 "runtime replacement is pending until active work reaches an idle boundary"
                     .to_string(),
@@ -348,11 +383,12 @@ mod tests {
     use std::path::PathBuf;
 
     fn test_config() -> PiertanovaConfig {
-        let mut config = PiertanovaConfig::default();
-        config.data_dir = PathBuf::from("nonexistent-r09-data-root");
-        config.model_path = PathBuf::from("nonexistent-r09-model-root");
-        config.server_path = PathBuf::from("nonexistent-r09-server.exe");
-        config
+        PiertanovaConfig {
+            data_dir: std::env::temp_dir().join("nonexistent-r09-data-root"),
+            model_path: std::env::temp_dir().join("nonexistent-r09-model-root"),
+            server_path: std::env::temp_dir().join("nonexistent-r09-server.exe"),
+            ..Default::default()
+        }
     }
 
     fn coordinator() -> RuntimeCoordinator {
@@ -372,17 +408,17 @@ mod tests {
     #[test]
     fn policy_updates_immediately_without_reusing_old_owner() {
         let coordinator = coordinator();
-        let old = coordinator.services(true);
+        let old = coordinator.services();
         let mut config = test_config();
         config.trust_weight = 0.91;
         config.internet_enabled = false;
 
         coordinator
-            .apply_config(config, true)
+            .apply_config(config)
             .expect("policy-only update should apply");
-        let current = coordinator.services(true);
+        let current = coordinator.services();
         assert_eq!(current.trust_weight(), 0.91);
-        assert!(!Arc::ptr_eq(&old, &current));
+        assert!(!Arc::ptr_eq(&old.services, &current.services));
         assert!(!coordinator.status().active_internet_enabled);
         assert_eq!(coordinator.status().active_trust_weight, 0.91);
     }
@@ -390,19 +426,28 @@ mod tests {
     #[test]
     fn owner_replacement_waits_for_idle_and_preserves_snapshot() {
         let coordinator = coordinator();
-        let old = coordinator.services(true);
+        let old = coordinator.services();
         let mut config = test_config();
         config.embedding_model_file = "new-nonexistent-embedding.gguf".to_string();
 
         coordinator
-            .apply_config(config, false)
+            .apply_config(config)
             .expect("busy save should remain pending");
-        let busy = coordinator.services(false);
-        assert!(Arc::ptr_eq(&old, &busy));
+        let busy = coordinator.services();
+        assert!(Arc::ptr_eq(&old.services, &busy.services));
         assert!(coordinator.status().replacement_pending);
-
-        let current = coordinator.services(true);
-        assert!(!Arc::ptr_eq(&old, &current));
+        drop(old);
+        assert!(coordinator.status().replacement_pending);
+        assert_ne!(
+            busy.config().embedding_model_file,
+            "new-nonexistent-embedding.gguf"
+        );
+        drop(busy);
+        let current = coordinator.services();
+        assert_eq!(
+            current.config().embedding_model_file,
+            "new-nonexistent-embedding.gguf"
+        );
         assert!(!coordinator.status().replacement_pending);
         assert_eq!(
             coordinator.status().active_embedding_model_file,
@@ -413,15 +458,15 @@ mod tests {
     #[test]
     fn failed_replacement_keeps_previous_owner_and_reports_pending_saved_state() {
         let coordinator = coordinator();
-        let old = coordinator.services(true);
+        let old = coordinator.services().services.clone();
         let mut config = test_config();
         config.chunk_overlap_chars = config.chunk_size_chars;
 
         let error = coordinator
-            .apply_config(config, true)
+            .apply_config(config)
             .expect_err("invalid replacement must fail");
         assert!(error.to_string().contains("previous owner remains active"));
-        assert!(Arc::ptr_eq(&old, &coordinator.services(true)));
+        assert!(Arc::ptr_eq(&old, &coordinator.services().services));
         let status = coordinator.status();
         assert!(status.replacement_pending);
         assert_eq!(status.active_chunk_overlap_chars, 200);
@@ -431,6 +476,34 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn cancelling_admitted_work_releases_pending_runtime_replacement() {
+        let coordinator = Arc::new(coordinator());
+        let (admitted_tx, admitted_rx) = tokio::sync::oneshot::channel();
+        let task_owner = coordinator.clone();
+        let task = tokio::spawn(async move {
+            let _runtime = task_owner.services();
+            admitted_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        admitted_rx.await.unwrap();
+        let mut config = test_config();
+        config.chunk_size_chars += 128;
+        coordinator.apply_config(config.clone()).unwrap();
+        assert!(coordinator.status().replacement_pending);
+        assert_ne!(
+            coordinator.services().config().chunk_size_chars,
+            config.chunk_size_chars
+        );
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            coordinator.services().config().chunk_size_chars,
+            config.chunk_size_chars
+        );
+        assert!(!coordinator.status().replacement_pending);
+    }
+
     #[test]
     fn data_root_change_is_visible_as_restart_required() {
         let coordinator = coordinator();
@@ -438,7 +511,7 @@ mod tests {
         config.data_dir = PathBuf::from("another-nonexistent-r09-data-root");
 
         coordinator
-            .apply_config(config, true)
+            .apply_config(config)
             .expect("data root changes are saved as restart-pending");
         let status = coordinator.status();
         assert!(status.restart_required);

@@ -64,4 +64,14 @@ Open invalid, locked and unwritable temporary storage configurations through pub
 
 ## Additional verification debt
 
+### R06–R09 confirmation corrections (2026-09-08)
+
+The post-R09 review reproduced partial dirty recovery publishing old vectors with new text (old query matched new content at 0.985), confirmed cached fingerprints surviving same-path model replacement, and found caller-guessed idle state, trust routes using the saved root, and a save/initialization race. The ordinary parallel API suite failed although the serialized suite passed.
+
+The correction in this handoff uses complete recovery coverage for dirty publications, retires stale recovery flags after another owner publishes a verified clean generation, validates model fingerprints before and after each child load, replaces idle booleans with operation leases, acquires daemon runtime services per scheduled run, shares active metadata with trust CRUD, and serializes first initialization with saves. Per-turn options cannot activate pending owner configuration.
+
+Permanent regressions: `partial_rescan_cannot_certify_another_folders_interrupted_update`, `changed_or_late_installed_model_cannot_start_under_cached_identity`, `owner_replacement_waits_for_idle_and_preserves_snapshot`, `cancelling_admitted_work_releases_pending_runtime_replacement`, `save_during_initialization_cannot_publish_stale_configuration`, `trust_routes_keep_the_active_store_until_restart`, and the strengthened two-route bridge test. Global API tests run in private subprocesses; local serialization tests inject their policy rather than inheriting concurrent global toggles. No production mock or test-only success path was added.
+
+Fresh ordinary parallel workspace tests: 178 passed (26 API, 60 core, 7 daemon, 10 MCP, 53 memory, 22 tools; doc-tests 0). Full command evidence is in the current handoff. The optional broader `clippy --workspace --all-targets -- -D warnings` exposed existing test-code lint debt (including standard mutex guards across awaits, default-field reassignment, range assertions and test-module placement); ordinary workspace clippy passes. P07 must resolve that broader gate, not describe it as clean. GPU/model-service/user acceptance remains unverified.
+
 R11 must distinguish running process allocation from model-weight estimates before adding KV cache; filename-based constants are not calibration evidence. R12 must finish embedding process cancellation/quit ownership. Context, scheduling, skills, trust, hotkey, packaging and durable memory findings remain in the original inventory and have new task cards. No fresh live GPU, inference-quality, global-hotkey or clean-install acceptance evidence exists from this review.

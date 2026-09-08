@@ -17,5 +17,7 @@ pub use engine::{
     ToolEngineEvent,
 };
 pub use process::{LlamaServerProcess, ProcessRegistry};
-pub use runtime::{RuntimeConfigStatus, RuntimeCoordinator, RuntimePolicy, RuntimeServices};
+pub use runtime::{
+    RuntimeConfigStatus, RuntimeCoordinator, RuntimeLease, RuntimePolicy, RuntimeServices,
+};
 pub use tool_dispatch::ToolDispatcher;

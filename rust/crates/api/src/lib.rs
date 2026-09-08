@@ -9,6 +9,9 @@ pub mod settings;
 pub mod skills;
 pub mod system;
 
+#[cfg(test)]
+mod test_support;
+
 pub use chat::{
     allocate_stream_id, approve_tool, branch_session, cancel_stream, create_session,
     get_all_tool_definitions, get_context_stats, get_session_tree, list_sessions,

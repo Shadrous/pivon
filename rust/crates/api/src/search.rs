@@ -7,15 +7,7 @@ use piertanova_tools::{rag_pipeline_for_store, run_with_public_policy};
 use std::path::Path;
 
 fn configured_trust_store() -> Result<TrustStore> {
-    #[cfg(test)]
-    return TrustStore::open_in_memory();
-
-    #[cfg(not(test))]
-    let config = crate::settings::get_config();
-    #[cfg(not(test))]
-    let db_path = config.resolve_data_dir().join("db").join("piertanova.db");
-    #[cfg(not(test))]
-    TrustStore::open(db_path)
+    TrustStore::from_metadata_store(&crate::chat::get_runtime_services()?.metadata_store())
 }
 
 /// Perform RAG semantic vector search over indexed documents.
@@ -131,6 +123,46 @@ mod tests {
             .await
             .unwrap_or_else(|error| panic!("isolated RAG search failed: {error:#}"));
         assert!(results.is_empty(), "a fresh isolated index must be empty");
+    }
+
+    #[test]
+    fn trust_routes_keep_the_active_store_until_restart() {
+        if !crate::test_support::in_isolated_process(
+            "search::tests::trust_routes_keep_the_active_store_until_restart",
+        ) {
+            return;
+        }
+        let runtime = crate::chat::get_runtime_services().unwrap();
+        let active_store = TrustStore::from_metadata_store(&runtime.metadata_store()).unwrap();
+        let original_root = runtime.config().resolve_data_dir();
+        let saved_root = unique_test_root("restart-pending");
+        let mut config = crate::settings::get_config();
+        config.data_dir = saved_root.path.clone();
+        crate::settings::save_config(config).unwrap();
+        set_domain_trust("review-fixture.invalid".into(), 8.0, Some(2)).unwrap();
+        assert_eq!(
+            active_store
+                .get_domain_trust("review-fixture.invalid")
+                .unwrap()
+                .trust_score,
+            8.0
+        );
+        record_domain_rating("review-fixture.invalid".into(), 9.0).unwrap();
+        assert_eq!(
+            get_domain_trust("review-fixture.invalid".into()).unwrap(),
+            active_store
+                .get_domain_trust("review-fixture.invalid")
+                .unwrap()
+        );
+        assert!(list_trusted_domains(10, 0, Some("review-fixture".into()))
+            .unwrap()
+            .iter()
+            .any(|r| r.domain == "review-fixture.invalid"));
+        assert!(delete_trusted_domain("review-fixture.invalid".into()).unwrap());
+        assert!(!saved_root.path.join("db/piertanova.db").exists());
+        let status = crate::chat::runtime_config_status();
+        assert!(status.restart_required);
+        assert_eq!(status.active_data_dir, original_root.display().to_string());
     }
 
     #[test]

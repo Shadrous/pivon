@@ -1601,7 +1601,8 @@ mod tests {
 
     #[test]
     fn test_chat_completion_request_payload_contains_tools() {
-        let mut dispatcher = ToolDispatcher::new();
+        let mut dispatcher =
+            ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::new(true));
         dispatcher.register(Arc::new(piertanova_tools::GetCurrentTimeTool));
         dispatcher.register(Arc::new(piertanova_tools::WebSearchTool::default()));
 

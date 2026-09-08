@@ -3,7 +3,7 @@ use chrono::Local;
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::engine::{ChatMessage, InferenceEngine};
 use piertanova_core::tool_dispatch::ToolDispatcher;
-use piertanova_core::RuntimeServices;
+use piertanova_core::RuntimeCoordinator;
 use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
 use piertanova_tools::{schedule::compute_next_run_at, ToolExecutionPolicy};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,7 +28,7 @@ pub struct TaskScheduler {
     vram_retry_delay_secs: AtomicU64,
     config: Arc<RwLock<PiertanovaConfig>>,
     cancel_token: CancellationToken,
-    runtime_services: Option<Arc<RuntimeServices>>,
+    runtime_services: Option<Arc<RuntimeCoordinator>>,
 }
 
 impl TaskScheduler {
@@ -75,7 +75,7 @@ impl TaskScheduler {
     }
 
     /// Attach the application-owned runtime services used by scheduled agent prompts.
-    pub fn with_runtime_services(mut self, runtime_services: Arc<RuntimeServices>) -> Self {
+    pub fn with_runtime_services(mut self, runtime_services: Arc<RuntimeCoordinator>) -> Self {
         self.runtime_services = Some(runtime_services);
         self
     }
@@ -343,11 +343,15 @@ impl TaskScheduler {
 
     /// Autonomous Agentic Task: wakes the managed server, executes, then unloads it.
     async fn execute_agent_prompt(&self, prompt: &str, description: &str) -> Result<String> {
-        let config = self
-            .config
-            .read()
-            .map_err(|_| anyhow::anyhow!("scheduler configuration lock poisoned"))?
-            .clone();
+        let runtime = self.runtime_services.as_ref().map(|owner| owner.services());
+        let config = if let Some(runtime) = &runtime {
+            runtime.config().clone()
+        } else {
+            self.config
+                .read()
+                .map_err(|_| anyhow::anyhow!("scheduler configuration lock poisoned"))?
+                .clone()
+        };
 
         // 1. Wake model if sleep controller is available
         if let Some(ref controller) = self.sleep_controller {
@@ -361,8 +365,7 @@ impl TaskScheduler {
         // 2. Instantiate real InferenceEngine with full tool suite
         let engine = InferenceEngine::load(&config).await?;
         let mut dispatcher = ToolDispatcher::new();
-        let native_tools = self
-            .runtime_services
+        let native_tools = runtime
             .as_ref()
             .map(|services| services.native_tools())
             .unwrap_or_else(|| {

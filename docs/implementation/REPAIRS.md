@@ -74,6 +74,8 @@ Maintain an explicit configuration revision and current runtime owner. Policy/tr
 
 Acceptance: save through both routes, then inspect subsequent tool/embedding/trust inputs; failed replacement retains prior owner; in-flight work never mixes configurations; data-root restart requirement is visible through DTOs. Run workspace and bridge gates. Flutter wording/control completion is U02.
 
+Confirmation correction: runtime admission is now owned by `RuntimeLease`, shared by chat, direct RAG and per-run scheduled work. Initialization and saves share `CONFIG_TRANSITION`; direct trust routes share the active metadata connection. Preserve the partial dirty-recovery and cached-artifact startup regressions in the memory crate, plus API subprocess regressions for global initialization and restart-pending trust CRUD. Do not restore caller-supplied idle flags or retain a daemon-lifetime runtime snapshot.
+
 ## R10
 
 **Storage failures reach users.** IDs: DATA-2, REV-9. Start: `api/src/system.rs`, `daemon/src/lib.rs`, RuntimeServices callers, bridge initialization/status.
@@ -81,6 +83,8 @@ Acceptance: save through both routes, then inspect subsequent tool/embedding/tru
 Replace storage-availability expect/panic paths with typed/fallible initialization and useful status. No hidden memory database may accept durable work. UI startup can show recoverable setup/storage error and offer configuration correction/retry without FFI panic; CLI exits or reports actionable failure. Keep read-only status non-starting. Trace all RuntimeServices construction consumers so one fixed route does not leave another panic path.
 
 Acceptance: invalid location, locked migration and unwritable temporary directory fail through public routes without panic or success. Retry with a valid root works; ordinary isolated status tests do not start scheduler/models. Run API/daemon/core suites. Never change real permissions or user data for these cases.
+
+Integration check: exercise first initialization racing a settings save and error/retry through both the bridge and daemon constructor. Keep one authoritative active store, including trust CRUD. If no owner initialized, corrected configuration may retry initialization; an already-active owner must retain the documented restart-only data-root behavior. Use the same production route with private fixture paths; do not replace it with an in-memory-success branch in the test.
 
 ## R11
 
@@ -90,6 +94,8 @@ Retain leases/state machine; cover actual child exit, PID reuse/unrelated listen
 
 Acceptance: deterministic adoption/crash/kill/config cases; table-driven budget limits at/below/above feasible capacity and argument consistency. Full workspace gates. Keep measured timings absent until real evidence; do not tune thresholds to pass synthetic benchmarks. Split lifecycle and budget into explicit subtasks if both require material redesign.
 
+Integration check: retain runtime admission across inference admission/wake/tool awaits. Save during one chat plus a concurrent RAG or scheduled operation; cancellation releases only the cancelled operation's lease. Neither a status lookup nor schema discovery may activate a pending replacement while work remains admitted.
+
 ## R12
 
 **Embedding lifecycle and status closure.** IDs: RAG-2/3. Start: `memory/src/embedder.rs` process manager, runtime replacement/quit cleanup, API backend status/progress DTOs.
@@ -97,3 +103,5 @@ Acceptance: deterministic adoption/crash/kill/config cases; table-driven budget 
 Ensure cancelled startup retains cleanup ownership, concurrent requests share one startup, failed readiness terminates owned children, replacement shuts down retired owners, and app quit stops the owned embedder. Reads of status never start services. Expose missing/starting/ready/failed and the current error without claiming readiness from configuration alone. Ensure configured chunks/overlap reach indexing and partial ingestion failures cross the bridge intact. Share established lifecycle primitives only where responsibilities match; embedding remains separate from GPU inference.
 
 Acceptance: cancel/readiness failure/concurrent start/quit tests observe no orphan process handles; status-only calls cause no startup; partial file failures remain visible. Run memory/core/API affected suites and bridge gate if DTOs change. Real model startup and GPU observation remain later user checks.
+
+Integration check: a model installed after owner creation or replaced at the same path must recreate/validate its owner before loading. Keep pre-load and post-load fingerprint validation once per child, with concurrent callers unable to skip verification. Cover the old child being retired during runtime replacement and the new child binding the same port. Tests must observe owned fixture-process termination, not only a changed status field.
