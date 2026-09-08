@@ -126,6 +126,7 @@ pub struct RagPipeline {
     chunker_config: ChunkerConfig,
     vector_path: Option<PathBuf>,
     rebuild_required: Arc<Mutex<Option<String>>>,
+    full_rebuild_identity: Arc<Mutex<Option<String>>>,
     local_pending_generation: Arc<Mutex<Option<u64>>>,
     write_lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -135,6 +136,14 @@ enum PersistPoint {
     None,
     BeforeVectorReplace,
     AfterVectorReplace,
+}
+
+struct StagedDocument {
+    doc_id: String,
+    path: String,
+    sha256_hash: String,
+    chunks: Vec<Chunk>,
+    embeddings: Vec<Vec<f32>>,
 }
 
 /// Normalize an existing source path to a durable, platform-stable identity.
@@ -218,6 +227,7 @@ impl RagPipeline {
         let publication_state = metadata_store.get_vector_publication_state()?;
         let durable_generation = publication_state.committed_generation;
         let mut rebuild_reason = None;
+        let mut full_rebuild_identity = None;
         if publication_state.dirty {
             rebuild_reason = Some(format!(
                 "metadata/vector publication is incomplete (pending generation {:?})",
@@ -246,6 +256,7 @@ impl RagPipeline {
                                 "vector index embedding identity differs from the configured backend"
                                     .to_string(),
                             );
+                            full_rebuild_identity = Some(embedding_identity.clone());
                         }
                         idx
                     }
@@ -255,17 +266,20 @@ impl RagPipeline {
                             idx.dimension(),
                             dimension
                         ));
+                        full_rebuild_identity = Some(embedding_identity.clone());
                         TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
                     }
                     Err(e) => {
                         warn!("TurboVec index at {:?} requires rebuild: {}", vp, e);
                         rebuild_reason = Some(format!("vector index is corrupt: {e}"));
+                        full_rebuild_identity = Some(embedding_identity.clone());
                         TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
                     }
                 }
             } else {
                 if metadata_store.count_documents()? > 0 {
                     rebuild_reason = Some("vector index is missing".to_string());
+                    full_rebuild_identity = Some(embedding_identity.clone());
                 }
                 TurboVecIndex::new(dimension, QuantizationLevel::SQ4)
             }
@@ -280,6 +294,7 @@ impl RagPipeline {
             chunker_config,
             vector_path: vector_store_path.map(|p| p.to_path_buf()),
             rebuild_required: Arc::new(Mutex::new(rebuild_reason)),
+            full_rebuild_identity: Arc::new(Mutex::new(full_rebuild_identity)),
             local_pending_generation: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
@@ -319,6 +334,60 @@ impl RagPipeline {
         Ok(())
     }
 
+    fn set_full_rebuild_identity(&self, identity: impl Into<String>) -> Result<()> {
+        let mut state = self
+            .full_rebuild_identity
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to update full rebuild state"))?;
+        *state = Some(identity.into());
+        Ok(())
+    }
+
+    fn full_rebuild_identity(&self) -> Result<Option<String>> {
+        self.full_rebuild_identity
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to inspect full rebuild state"))
+            .map(|state| state.clone())
+    }
+
+    fn validate_embedding_batch(
+        &self,
+        embeddings: &[Vec<f32>],
+        expected_count: usize,
+        label: &str,
+    ) -> Result<()> {
+        if embeddings.len() != expected_count {
+            anyhow::bail!(
+                "{label} embedding count mismatch: expected {}, got {}",
+                expected_count,
+                embeddings.len()
+            );
+        }
+        for (index, embedding) in embeddings.iter().enumerate() {
+            if embedding.len() != self.embedder.dimension() {
+                anyhow::bail!(
+                    "{label} embedding dimension mismatch at index {index}: expected {}, got {}",
+                    self.embedder.dimension(),
+                    embedding.len()
+                );
+            }
+            if embedding.is_empty() || embedding.iter().any(|value| !value.is_finite()) {
+                anyhow::bail!(
+                    "{label} embedding at index {index} is empty or contains non-finite values"
+                );
+            }
+            let norm = embedding
+                .iter()
+                .map(|value| value * value)
+                .sum::<f32>()
+                .sqrt();
+            if !norm.is_finite() || norm < 1e-8 {
+                anyhow::bail!("{label} embedding at index {index} has zero or invalid norm");
+            }
+        }
+        Ok(())
+    }
+
     fn refresh_for_read_locked(&self) -> Result<()> {
         let Some(path) = &self.vector_path else {
             return Ok(());
@@ -349,6 +418,7 @@ impl RagPipeline {
             if needs_reload {
                 let loaded = TurboVecIndex::load_from_disk(path).map_err(|error| {
                     let reason = format!("vector index is corrupt or unreadable: {error}");
+                    let _ = self.set_full_rebuild_identity(expected_identity.clone());
                     let _ = self.set_rebuild_reason(reason.clone());
                     anyhow::anyhow!("{reason}")
                 })?;
@@ -358,6 +428,7 @@ impl RagPipeline {
                         loaded.dimension(),
                         self.embedder.dimension()
                     );
+                    self.set_full_rebuild_identity(expected_identity.clone())?;
                     self.set_rebuild_reason(reason.clone())?;
                     anyhow::bail!("RAG index requires rebuild: {reason}");
                 }
@@ -373,6 +444,7 @@ impl RagPipeline {
                 if loaded.embedding_identity() != Some(expected_identity.as_str()) {
                     let reason =
                         "vector index embedding identity differs from the configured backend";
+                    self.set_full_rebuild_identity(expected_identity.clone())?;
                     self.set_rebuild_reason(reason)?;
                     anyhow::bail!("RAG index requires rebuild: {reason}");
                 }
@@ -383,6 +455,7 @@ impl RagPipeline {
             }
         } else if self.metadata_store.count_documents()? > 0 {
             let reason = "vector index is missing";
+            self.set_full_rebuild_identity(expected_identity)?;
             self.set_rebuild_reason(reason)?;
             anyhow::bail!("RAG index requires rebuild: {reason}");
         }
@@ -693,6 +766,7 @@ impl RagPipeline {
             let texts: Vec<&str> = chunks.iter().map(|c| c.content.as_str()).collect();
             self.embedder.embed_documents(&texts).await?
         };
+        self.validate_embedding_batch(&embeddings, chunks.len(), "document")?;
 
         // Update SQLite transactionally. The vector replacement follows this
         // commit; a failed vector write leaves an explicit rebuild-required state.
@@ -795,6 +869,10 @@ impl RagPipeline {
     {
         let _write_guard = self.write_lock.lock().await;
         let _durable_lock = self.acquire_durable_lock().await?;
+        let entries = entries.into_iter().collect::<Vec<_>>();
+        if self.full_rebuild_identity()?.is_some() {
+            return self.rebuild_embedding_space(entries).await;
+        }
         let start = Instant::now();
         let mut stats = IngestionStats::default();
         let mut seen_paths = std::collections::HashSet::new();
@@ -926,6 +1004,257 @@ impl RagPipeline {
         Ok(stats)
     }
 
+    async fn rebuild_embedding_space(
+        &self,
+        entries: Vec<walkdir::Result<walkdir::DirEntry>>,
+    ) -> Result<IngestionStats> {
+        let start = Instant::now();
+        let mut stats = IngestionStats::default();
+        let mut scanned_paths = std::collections::BTreeMap::new();
+
+        for entry_result in entries {
+            let entry = match entry_result {
+                Ok(entry) => entry,
+                Err(error) => {
+                    stats.files_failed += 1;
+                    let path = error.path().map_or_else(
+                        || "<unknown path>".to_string(),
+                        |path| path.display().to_string(),
+                    );
+                    stats
+                        .failures
+                        .push(format!("Failed to walk {path}: {error}"));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            if !entry.file_type().is_file()
+                || Self::is_ignored_dir(path)
+                || !Self::is_indexable_file(path)
+            {
+                continue;
+            }
+            match normalize_document_path(path) {
+                Ok(normalized) => {
+                    scanned_paths.insert(normalized, path.to_path_buf());
+                }
+                Err(error) => {
+                    stats.files_failed += 1;
+                    stats.failures.push(format!(
+                        "Failed to establish document identity for {}: {error}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+
+        if stats.files_failed > 0 {
+            stats.elapsed_ms = start.elapsed().as_millis();
+            return Ok(stats);
+        }
+
+        let publication = self.metadata_store.get_vector_publication_state()?;
+        let baseline_generation = publication.committed_generation;
+        let baseline_pending_generation = publication.pending_generation;
+        let registered_documents = self.metadata_store.list_documents()?;
+        let mut staged_documents = Vec::with_capacity(registered_documents.len());
+        let mut registered_paths = std::collections::HashSet::new();
+
+        // Every registered source must be present in this complete scan. A
+        // missing or unrelated directory is a recovery failure, not evidence
+        // that the document should be silently removed.
+        for document in &registered_documents {
+            registered_paths.insert(document.path.clone());
+            let Some(source_path) = scanned_paths.get(&document.path) else {
+                stats.files_failed += 1;
+                stats.failures.push(format!(
+                    "Registered source is outside the complete rebuild scan or unavailable: {}",
+                    document.path
+                ));
+                continue;
+            };
+            match self
+                .stage_source_document(source_path, &document.path, &document.id)
+                .await
+            {
+                Ok(staged) => staged_documents.push(staged),
+                Err(error) => {
+                    stats.files_failed += 1;
+                    stats.failures.push(format!("{}: {error}", document.path));
+                }
+            }
+        }
+
+        // New files discovered by the complete scan become registered only
+        // after every existing document has staged successfully.
+        for (path, source_path) in scanned_paths {
+            if registered_paths.contains(&path) {
+                continue;
+            }
+            let doc_id = stable_document_id(&path);
+            match self
+                .stage_source_document(&source_path, &path, &doc_id)
+                .await
+            {
+                Ok(staged) => staged_documents.push(staged),
+                Err(error) => {
+                    stats.files_failed += 1;
+                    stats
+                        .failures
+                        .push(format!("{}: {error}", source_path.display()));
+                }
+            }
+        }
+
+        if stats.files_failed > 0 {
+            stats.elapsed_ms = start.elapsed().as_millis();
+            return Ok(stats);
+        }
+
+        // The source files and metadata must still describe the staged space
+        // before any durable metadata mutation begins.
+        for staged in &staged_documents {
+            let content = match fs::read_to_string(&staged.path) {
+                Ok(content) => content,
+                Err(error) => {
+                    stats.files_failed += 1;
+                    stats.failures.push(format!(
+                        "failed to reread staged source {}: {error}",
+                        staged.path
+                    ));
+                    continue;
+                }
+            };
+            let current_hash = Self::compute_sha256(&content);
+            if current_hash != staged.sha256_hash {
+                stats.files_failed += 1;
+                stats.failures.push(format!(
+                    "source changed while staging the complete rebuild: {}",
+                    staged.path
+                ));
+            }
+        }
+        let current_publication = self.metadata_store.get_vector_publication_state()?;
+        let current_documents = self.metadata_store.list_documents()?;
+        if current_publication.dirty != publication.dirty
+            || current_publication.pending_generation != baseline_pending_generation
+            || current_publication.committed_generation != baseline_generation
+            || current_documents.len() != registered_documents.len()
+            || current_documents
+                .iter()
+                .zip(&registered_documents)
+                .any(|(current, baseline)| {
+                    current.id != baseline.id
+                        || current.path != baseline.path
+                        || current.sha256_hash != baseline.sha256_hash
+                })
+        {
+            stats.files_failed += 1;
+            stats.failures.push(
+                "metadata changed while staging the complete embedding rebuild; retry required"
+                    .to_string(),
+            );
+        }
+        if stats.files_failed > 0 {
+            stats.elapsed_ms = start.elapsed().as_millis();
+            return Ok(stats);
+        }
+
+        let identity = self
+            .full_rebuild_identity()?
+            .unwrap_or_else(|| self.embedder.identity().key());
+        let mut staged_vector =
+            TurboVecIndex::new(self.embedder.dimension(), QuantizationLevel::SQ4);
+        staged_vector.set_embedding_identity(identity);
+        let mut chunks_created = 0;
+        for staged in &staged_documents {
+            for (chunk, embedding) in staged.chunks.iter().zip(&staged.embeddings) {
+                staged_vector.add(&chunk.id, embedding)?;
+                chunks_created += 1;
+            }
+        }
+
+        for staged in &staged_documents {
+            self.metadata_store.insert_or_update_document(
+                &staged.doc_id,
+                &staged.path,
+                &staged.sha256_hash,
+                &staged.chunks,
+            )?;
+            self.remember_local_pending_generation()?;
+        }
+        if staged_documents.is_empty() {
+            self.metadata_store.mark_vector_dirty()?;
+            self.remember_local_pending_generation()?;
+        }
+
+        *self
+            .vector_store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to replace staged vector store"))? = staged_vector;
+        let previous_reason = self
+            .rebuild_required
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to inspect vector rebuild state"))?
+            .clone();
+        if let Ok(mut state) = self.rebuild_required.lock() {
+            *state = None;
+        }
+        if let Err(error) = self.persist_at_locked(PersistPoint::None) {
+            self.set_full_rebuild_identity(self.embedder.identity().key())?;
+            if previous_reason.is_some() {
+                if let Ok(mut state) = self.rebuild_required.lock() {
+                    *state = previous_reason;
+                }
+            }
+            return Err(error);
+        }
+        if let Ok(mut state) = self.full_rebuild_identity.lock() {
+            *state = None;
+        }
+
+        stats.files_indexed = staged_documents.len();
+        stats.chunks_created = chunks_created;
+        stats.elapsed_ms = start.elapsed().as_millis();
+        info!(
+            "Complete embedding rebuild published: {} files ({} chunks) in {}ms",
+            stats.files_indexed, stats.chunks_created, stats.elapsed_ms
+        );
+        Ok(stats)
+    }
+
+    async fn stage_source_document(
+        &self,
+        source_path: &Path,
+        normalized_path: &str,
+        doc_id: &str,
+    ) -> Result<StagedDocument> {
+        let actual_path = normalize_document_path(source_path)?;
+        if actual_path != normalized_path {
+            anyhow::bail!("source path identity changed from {normalized_path} to {actual_path}");
+        }
+        let content = fs::read_to_string(source_path)
+            .with_context(|| format!("failed to read source {:?}", source_path))?;
+        let chunks = self.chunk_document(doc_id, &content);
+        let embeddings = if chunks.is_empty() {
+            Vec::new()
+        } else {
+            let texts = chunks
+                .iter()
+                .map(|chunk| chunk.content.as_str())
+                .collect::<Vec<_>>();
+            self.embedder.embed_documents(&texts).await?
+        };
+        self.validate_embedding_batch(&embeddings, chunks.len(), "rebuild document")?;
+        Ok(StagedDocument {
+            doc_id: doc_id.to_string(),
+            path: normalized_path.to_string(),
+            sha256_hash: Self::compute_sha256(&content),
+            chunks,
+            embeddings,
+        })
+    }
+
     /// Semantic search across the indexed knowledge base with score threshold.
     pub async fn search(
         &self,
@@ -957,6 +1286,7 @@ impl RagPipeline {
 
         // 1. Embed query on CPU
         let query_vec = self.embedder.embed_query(query).await?;
+        self.validate_embedding_batch(std::slice::from_ref(&query_vec), 1, "query")?;
 
         // 2. Query TurboVec
         let hit_scores = {
@@ -1010,7 +1340,8 @@ mod tests {
     use crate::{
         CpuEmbedder, DeterministicTestEmbedder, EmbedderConfig, DEFAULT_EMBEDDING_DIMENSION,
     };
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use tokio::sync::Notify;
 
     fn test_root(label: &str) -> PathBuf {
         static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
@@ -1021,6 +1352,85 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    struct IdentityTestEmbedder {
+        inner: DeterministicTestEmbedder,
+        model_name: String,
+        fail_marker: Option<String>,
+    }
+
+    impl IdentityTestEmbedder {
+        fn new(model_name: &str) -> Self {
+            Self {
+                inner: DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+                model_name: model_name.to_string(),
+                fail_marker: None,
+            }
+        }
+
+        fn failing_on(mut self, marker: &str) -> Self {
+            self.fail_marker = Some(marker.to_string());
+            self
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for IdentityTestEmbedder {
+        fn dimension(&self) -> usize {
+            self.inner.dimension()
+        }
+
+        fn identity(&self) -> crate::embedder::EmbeddingIdentity {
+            let mut identity = self.inner.identity();
+            identity.model_name = self.model_name.clone();
+            identity
+        }
+
+        async fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+            if self
+                .fail_marker
+                .as_deref()
+                .is_some_and(|marker| texts.iter().any(|text| text.contains(marker)))
+            {
+                anyhow::bail!("injected embedding failure for staged source");
+            }
+            self.inner.embed_documents(texts).await
+        }
+
+        async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+            self.inner.embed_query(text).await
+        }
+    }
+
+    struct GatedIdentityTestEmbedder {
+        inner: IdentityTestEmbedder,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+        entered: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for GatedIdentityTestEmbedder {
+        fn dimension(&self) -> usize {
+            self.inner.dimension()
+        }
+
+        fn identity(&self) -> crate::embedder::EmbeddingIdentity {
+            self.inner.identity()
+        }
+
+        async fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+            if !self.entered.swap(true, Ordering::SeqCst) {
+                self.started.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.embed_documents(texts).await
+        }
+
+        async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+            self.inner.embed_query(text).await
+        }
     }
 
     #[tokio::test]
@@ -1108,7 +1518,7 @@ mod tests {
         .unwrap();
         pipeline.index_directory(&root).await.unwrap();
         assert!(vectors.exists());
-        assert_eq!(pipeline.clear_cache().unwrap(), true);
+        assert!(pipeline.clear_cache().unwrap());
         assert!(!vectors.exists());
         assert_eq!(pipeline.vector_count(), 0);
         let stats = pipeline.index_directory(&root).await.unwrap();
@@ -1443,9 +1853,11 @@ mod tests {
         first.index_directory(&root).await.unwrap();
         drop(first);
 
-        let mut config = EmbedderConfig::default();
-        config.endpoint_url = "http://127.0.0.1:8082/v1/embeddings".to_string();
-        config.model_name = "different-model".to_string();
+        let config = EmbedderConfig {
+            endpoint_url: "http://127.0.0.1:8082/v1/embeddings".to_string(),
+            model_name: "different-model".to_string(),
+            ..Default::default()
+        };
         let second = RagPipeline::new(
             Some(&vectors),
             Some(&db),
@@ -1455,6 +1867,219 @@ mod tests {
         .unwrap();
         let error = second.search("stable", 3, 0.0).await.unwrap_err();
         assert!(error.to_string().contains("embedding identity"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r07_identity_rebuild_requires_complete_coverage_and_preserves_old_index() {
+        let root = test_root("complete-rebuild");
+        let folder_a = root.join("a");
+        let folder_b = root.join("b");
+        let unrelated = root.join("unrelated");
+        let source_a = folder_a.join("a.txt");
+        let source_b = folder_b.join("b.txt");
+        let vectors = root.join("state").join("index.tvec");
+        let db = root.join("state").join("metadata.db");
+        fs::create_dir_all(&folder_a).unwrap();
+        fs::create_dir_all(&folder_b).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+        fs::write(&source_a, "alpha rebuild source").unwrap();
+        fs::write(&source_b, "beta rebuild source").unwrap();
+
+        let initial = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            IdentityTestEmbedder::new("space-one"),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        initial.index_directory(&root).await.unwrap();
+        let old_artifact = fs::read(&vectors).unwrap();
+        drop(initial);
+
+        let partial = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            IdentityTestEmbedder::new("space-two"),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let partial_stats = partial.index_directory(&folder_a).await.unwrap();
+        assert!(partial_stats.files_failed > 0);
+        assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+        assert!(partial.search("alpha rebuild", 3, 0.0).await.is_err());
+
+        let unrelated_stats = partial.index_directory(&unrelated).await.unwrap();
+        assert!(unrelated_stats.files_failed > 0);
+        assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+
+        fs::remove_file(&source_b).unwrap();
+        let missing_stats = partial.index_directory(&root).await.unwrap();
+        assert!(missing_stats.files_failed > 0);
+        assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+        fs::write(&source_b, "beta rebuild source").unwrap();
+
+        let failing = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            IdentityTestEmbedder::new("space-two").failing_on("beta rebuild"),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let failed_embedding = failing.index_directory(&root).await.unwrap();
+        assert!(failed_embedding.files_failed > 0);
+        assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+
+        let rebuilt = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            IdentityTestEmbedder::new("space-two"),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let stats = rebuilt.index_directory(&root).await.unwrap();
+        assert_eq!(stats.files_failed, 0);
+        assert_eq!(stats.files_indexed, 2);
+        assert_ne!(fs::read(&vectors).unwrap(), old_artifact);
+        let loaded = TurboVecIndex::load_from_disk(&vectors).unwrap();
+        assert!(loaded
+            .embedding_identity()
+            .is_some_and(|identity| identity.contains("space-two")));
+        drop(rebuilt);
+
+        let reopened = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            IdentityTestEmbedder::new("space-two"),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(!reopened
+            .search("alpha rebuild", 3, 0.0)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!reopened
+            .search("beta rebuild", 3, 0.0)
+            .await
+            .unwrap()
+            .is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r07_concurrent_metadata_change_aborts_staged_rebuild() {
+        let root = test_root("rebuild-concurrent-change");
+        let source_a = root.join("a.txt");
+        let source_b = root.join("b.txt");
+        let vectors = root.join("state").join("index.tvec");
+        let db = root.join("state").join("metadata.db");
+        fs::write(&source_a, "alpha concurrent source").unwrap();
+        fs::write(&source_b, "beta concurrent source").unwrap();
+
+        let initial = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            IdentityTestEmbedder::new("space-one"),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        initial.index_directory(&root).await.unwrap();
+        let old_artifact = fs::read(&vectors).unwrap();
+        drop(initial);
+
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let rebuilding = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            GatedIdentityTestEmbedder {
+                inner: IdentityTestEmbedder::new("space-two"),
+                started: started.clone(),
+                release: release.clone(),
+                entered: AtomicBool::new(false),
+            },
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let rebuilding_task = {
+            let pipeline = rebuilding.clone();
+            let root = root.clone();
+            tokio::spawn(async move { pipeline.index_directory(&root).await.unwrap() })
+        };
+        started.notified().await;
+
+        let external = MetadataStore::open(&db).unwrap();
+        let normalized_b = normalize_document_path(&source_b).unwrap();
+        external
+            .insert_or_update_document(
+                &stable_document_id(&normalized_b),
+                &normalized_b,
+                &RagPipeline::compute_sha256("external metadata change"),
+                &[],
+            )
+            .unwrap();
+        release.notify_one();
+
+        let stats = rebuilding_task.await.unwrap();
+        assert!(stats.files_failed > 0);
+        assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+        assert!(rebuilding.search("alpha concurrent", 3, 0.0).await.is_err());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r07_rejects_invalid_injected_embedding_at_pipeline_boundary() {
+        let root = test_root("invalid-rebuild-embedding");
+        let source = root.join("source.txt");
+        fs::write(&source, "invalid embedding source").unwrap();
+        let vectors = root.join("state").join("index.tvec");
+        let db = root.join("state").join("metadata.db");
+
+        let valid = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            IdentityTestEmbedder::new("space-one"),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        valid.index_directory(&root).await.unwrap();
+        let old_artifact = fs::read(&vectors).unwrap();
+        drop(valid);
+
+        struct InvalidProvider;
+        #[async_trait::async_trait]
+        impl EmbeddingProvider for InvalidProvider {
+            fn dimension(&self) -> usize {
+                DEFAULT_EMBEDDING_DIMENSION
+            }
+
+            fn identity(&self) -> crate::embedder::EmbeddingIdentity {
+                let mut identity =
+                    DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION).identity();
+                identity.model_name = "space-two".to_string();
+                identity
+            }
+
+            async fn embed_documents(&self, _texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+                Ok(vec![vec![f32::NAN; DEFAULT_EMBEDDING_DIMENSION]])
+            }
+
+            async fn embed_query(&self, _text: &str) -> Result<Vec<f32>> {
+                Ok(vec![f32::NAN; DEFAULT_EMBEDDING_DIMENSION])
+            }
+        }
+
+        let invalid = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            InvalidProvider,
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let stats = invalid.index_directory(&root).await.unwrap();
+        assert!(stats.files_failed > 0);
+        assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
         let _ = fs::remove_dir_all(root);
     }
 

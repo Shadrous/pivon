@@ -480,6 +480,29 @@ impl MetadataStore {
             .map_err(Into::into)
     }
 
+    /// List every registered source document in stable path order.
+    pub fn list_documents(&self) -> Result<Vec<DocumentMetadata>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, path, sha256_hash, chunk_count, updated_at
+             FROM documents ORDER BY path",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(DocumentMetadata {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                sha256_hash: row.get(2)?,
+                chunk_count: row.get::<_, i64>(3)? as usize,
+                updated_at: row.get::<_, i64>(4)? as u64,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
     /// Insert or update a document and its associated chunks.
     pub fn insert_or_update_document(
         &self,

@@ -606,9 +606,11 @@ pub struct DeterministicTestEmbedder {
 #[cfg(any(test, feature = "test-helpers"))]
 impl DeterministicTestEmbedder {
     pub fn new(dimension: usize) -> Self {
-        let mut config = EmbedderConfig::default();
-        config.dimension = dimension;
-        config.endpoint_url = "http://127.0.0.1:0/v1/embeddings".to_string();
+        let config = EmbedderConfig {
+            dimension,
+            endpoint_url: "http://127.0.0.1:0/v1/embeddings".to_string(),
+            ..Default::default()
+        };
         Self {
             embedder: CpuEmbedder::new(config),
         }
