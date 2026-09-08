@@ -2,14 +2,78 @@ use crate::embedder::{EmbeddingBackendStatus, EmbeddingProvider};
 use crate::metadata::{Chunk, MetadataStore};
 use crate::vector_store::{QuantizationLevel, TurboVecIndex};
 use anyhow::{Context, Result};
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 use walkdir::WalkDir;
+
+const DURABLE_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+const DURABLE_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
+/// OS-owned exclusion for the complete metadata/vector publication protocol.
+/// The lock file is intentionally separate from the vector artifact so an
+/// interrupted replacement cannot remove the coordination object.
+struct DurableFileLock {
+    file: File,
+}
+
+impl DurableFileLock {
+    fn acquire(path: &Path) -> Result<Self> {
+        Self::acquire_with_timeout(path, DURABLE_LOCK_TIMEOUT)
+    }
+
+    fn acquire_with_timeout(path: &Path, timeout: Duration) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create lock directory {:?}", parent))?;
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .with_context(|| format!("failed to open RAG lock {:?}", path))?;
+        let deadline = Instant::now() + timeout;
+
+        loop {
+            match file.try_lock_exclusive() {
+                Ok(()) => return Ok(Self { file }),
+                Err(error) if is_lock_contended(&error) && Instant::now() < deadline => {
+                    thread::sleep(DURABLE_LOCK_RETRY_INTERVAL);
+                }
+                Err(error) if is_lock_contended(&error) => {
+                    anyhow::bail!(
+                        "retryable RAG storage lock timeout for {:?}: {}",
+                        path,
+                        error
+                    );
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("failed to acquire RAG lock {:?}", path));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for DurableFileLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+fn is_lock_contended(error: &std::io::Error) -> bool {
+    error.kind() == ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(32 | 33))
+}
 
 /// Configuration for the recursive text & code chunker.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +126,7 @@ pub struct RagPipeline {
     chunker_config: ChunkerConfig,
     vector_path: Option<PathBuf>,
     rebuild_required: Arc<Mutex<Option<String>>>,
+    local_pending_generation: Arc<Mutex<Option<u64>>>,
     write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -215,16 +280,152 @@ impl RagPipeline {
             chunker_config,
             vector_path: vector_store_path.map(|p| p.to_path_buf()),
             rebuild_required: Arc::new(Mutex::new(rebuild_reason)),
+            local_pending_generation: Arc::new(Mutex::new(None)),
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
         })
     }
 
-    /// Save the current vector index to disk if a path is configured.
-    pub fn persist(&self) -> Result<()> {
-        self.persist_at(PersistPoint::None)
+    fn durable_lock_path(&self) -> Option<PathBuf> {
+        self.vector_path.as_ref().map(|path| {
+            let mut lock_path = path.as_os_str().to_os_string();
+            lock_path.push(".lock");
+            PathBuf::from(lock_path)
+        })
     }
 
-    fn persist_at(&self, interruption: PersistPoint) -> Result<()> {
+    async fn acquire_durable_lock(&self) -> Result<Option<DurableFileLock>> {
+        let Some(path) = self.durable_lock_path() else {
+            return Ok(None);
+        };
+        tokio::task::spawn_blocking(move || DurableFileLock::acquire(&path))
+            .await
+            .context("RAG storage lock task failed")?
+            .map(Some)
+    }
+
+    fn acquire_durable_lock_sync(&self) -> Result<Option<DurableFileLock>> {
+        match self.durable_lock_path() {
+            Some(path) => DurableFileLock::acquire(&path).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn set_rebuild_reason(&self, reason: impl Into<String>) -> Result<()> {
+        let mut state = self
+            .rebuild_required
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to update vector rebuild state"))?;
+        *state = Some(reason.into());
+        Ok(())
+    }
+
+    fn refresh_for_read_locked(&self) -> Result<()> {
+        let Some(path) = &self.vector_path else {
+            return Ok(());
+        };
+
+        let publication = self.metadata_store.get_vector_publication_state()?;
+        if publication.dirty {
+            let reason = format!(
+                "metadata/vector publication is incomplete (pending generation {:?})",
+                publication.pending_generation
+            );
+            self.set_rebuild_reason(reason.clone())?;
+            anyhow::bail!("RAG index requires rebuild: {reason}");
+        }
+
+        let expected_identity = self.embedder.identity().key();
+        if path.exists() {
+            let needs_reload = {
+                let current = self
+                    .vector_store
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("failed to lock vector store"))?;
+                current.dimension() != self.embedder.dimension()
+                    || current.generation() != publication.committed_generation
+                    || current.embedding_identity() != Some(expected_identity.as_str())
+            };
+
+            if needs_reload {
+                let loaded = TurboVecIndex::load_from_disk(path).map_err(|error| {
+                    let reason = format!("vector index is corrupt or unreadable: {error}");
+                    let _ = self.set_rebuild_reason(reason.clone());
+                    anyhow::anyhow!("{reason}")
+                })?;
+                if loaded.dimension() != self.embedder.dimension() {
+                    let reason = format!(
+                        "vector dimension {} does not match embedder dimension {}",
+                        loaded.dimension(),
+                        self.embedder.dimension()
+                    );
+                    self.set_rebuild_reason(reason.clone())?;
+                    anyhow::bail!("RAG index requires rebuild: {reason}");
+                }
+                if loaded.generation() != publication.committed_generation {
+                    let reason = format!(
+                        "vector generation {} does not match committed metadata generation {}",
+                        loaded.generation(),
+                        publication.committed_generation
+                    );
+                    self.set_rebuild_reason(reason.clone())?;
+                    anyhow::bail!("RAG index requires rebuild: {reason}");
+                }
+                if loaded.embedding_identity() != Some(expected_identity.as_str()) {
+                    let reason =
+                        "vector index embedding identity differs from the configured backend";
+                    self.set_rebuild_reason(reason)?;
+                    anyhow::bail!("RAG index requires rebuild: {reason}");
+                }
+                *self
+                    .vector_store
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("failed to lock vector store"))? = loaded;
+            }
+        } else if self.metadata_store.count_documents()? > 0 {
+            let reason = "vector index is missing";
+            self.set_rebuild_reason(reason)?;
+            anyhow::bail!("RAG index requires rebuild: {reason}");
+        }
+
+        if let Ok(mut state) = self.rebuild_required.lock() {
+            *state = None;
+        }
+        Ok(())
+    }
+
+    fn prepare_for_mutation_locked(&self) -> Result<()> {
+        self.refresh_for_read_locked()?;
+        if let Some(reason) = self
+            .rebuild_required
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to inspect vector rebuild state"))?
+            .clone()
+        {
+            anyhow::bail!("cannot mutate RAG index before recovery: {reason}");
+        }
+        Ok(())
+    }
+
+    fn remember_local_pending_generation(&self) -> Result<()> {
+        let pending_generation = self
+            .metadata_store
+            .get_vector_publication_state()?
+            .pending_generation;
+        let mut local_pending = self
+            .local_pending_generation
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to update local publication state"))?;
+        *local_pending = pending_generation;
+        Ok(())
+    }
+
+    /// Save the current vector index to disk if a path is configured.
+    pub fn persist(&self) -> Result<()> {
+        let _durable_lock = self.acquire_durable_lock_sync()?;
+        self.persist_at_locked(PersistPoint::None)
+    }
+
+    fn persist_at_locked(&self, interruption: PersistPoint) -> Result<()> {
         let Some(path) = &self.vector_path else {
             return Ok(());
         };
@@ -239,11 +440,26 @@ impl RagPipeline {
 
         let publication = self.metadata_store.get_vector_publication_state()?;
         if !publication.dirty {
+            if let Ok(mut local_pending) = self.local_pending_generation.lock() {
+                *local_pending = None;
+            }
             return Ok(());
         }
         let generation = publication
             .pending_generation
             .unwrap_or(publication.committed_generation.saturating_add(1));
+        let local_pending = self
+            .local_pending_generation
+            .lock()
+            .map_err(|_| anyhow::anyhow!("failed to inspect local publication state"))?
+            .to_owned();
+        if local_pending != Some(generation) {
+            let reason = format!(
+                "durable publication generation {generation} was not prepared by this owner"
+            );
+            self.set_rebuild_reason(reason.clone())?;
+            anyhow::bail!("RAG index requires rebuild: {reason}");
+        }
 
         // Publication protocol: metadata is committed dirty/pending first;
         // the vector file is then atomically replaced; only after that durable
@@ -284,19 +500,27 @@ impl RagPipeline {
             }
             return Err(error);
         }
+        if let Ok(mut local_pending) = self.local_pending_generation.lock() {
+            *local_pending = None;
+        }
         debug!("TurboVec index persisted to {:?}", path);
         Ok(())
     }
 
     #[cfg(test)]
     fn persist_with_interruption(&self, point: PersistPoint) -> Result<()> {
-        self.persist_at(point)
+        let _durable_lock = self.acquire_durable_lock_sync()?;
+        self.persist_at_locked(point)
     }
 
     /// Clear the active index and its exact owned durable file.
     pub fn clear_cache(&self) -> Result<bool> {
+        let _durable_lock = self.acquire_durable_lock_sync()?;
         if self.vector_path.is_some() {
             self.metadata_store.mark_vector_dirty()?;
+            if let Ok(mut local_pending) = self.local_pending_generation.lock() {
+                *local_pending = None;
+            }
         }
         let removed = if let Some(path) = &self.vector_path {
             if path.exists() {
@@ -410,6 +634,12 @@ impl RagPipeline {
     /// Index a single file with incremental SHA-256 hash checking.
     pub async fn index_file(&self, path: &Path) -> Result<Option<usize>> {
         let _write_guard = self.write_lock.lock().await;
+        let _durable_lock = self.acquire_durable_lock().await?;
+        self.prepare_for_mutation_locked()?;
+        self.index_file_locked(path).await
+    }
+
+    async fn index_file_locked(&self, path: &Path) -> Result<Option<usize>> {
         if !path.exists() || !path.is_file() {
             anyhow::bail!("Path {:?} is not a readable file", path);
         }
@@ -472,6 +702,7 @@ impl RagPipeline {
             &sha256_hash,
             &chunks,
         )?;
+        self.remember_local_pending_generation()?;
 
         // Update vector store
         let vector_update = {
@@ -562,10 +793,23 @@ impl RagPipeline {
     where
         I: IntoIterator<Item = walkdir::Result<walkdir::DirEntry>>,
     {
+        let _write_guard = self.write_lock.lock().await;
+        let _durable_lock = self.acquire_durable_lock().await?;
         let start = Instant::now();
         let mut stats = IngestionStats::default();
         let mut seen_paths = std::collections::HashSet::new();
         let mut traversal_failed = false;
+
+        let publication = self.metadata_store.get_vector_publication_state()?;
+        let recovering_dirty_publication = publication.dirty
+            || self
+                .rebuild_required
+                .lock()
+                .map_err(|_| anyhow::anyhow!("failed to inspect vector rebuild state"))?
+                .is_some();
+        if !recovering_dirty_publication {
+            self.prepare_for_mutation_locked()?;
+        }
 
         for entry_result in entries {
             let entry = match entry_result {
@@ -608,7 +852,7 @@ impl RagPipeline {
                         }
                     };
                     seen_paths.insert(normalized);
-                    match self.index_file(path).await {
+                    match self.index_file_locked(path).await {
                         Ok(Some(chunk_count)) => {
                             stats.files_indexed += 1;
                             stats.chunks_created += chunk_count;
@@ -639,6 +883,7 @@ impl RagPipeline {
                     let chunk_ids = self
                         .metadata_store
                         .delete_document_by_path(&document.path)?;
+                    self.remember_local_pending_generation()?;
                     let mut lock = self
                         .vector_store
                         .lock()
@@ -662,7 +907,7 @@ impl RagPipeline {
                     *state = None;
                 }
             }
-            if let Err(error) = self.persist() {
+            if let Err(error) = self.persist_at_locked(PersistPoint::None) {
                 if let Some(reason) = rebuild_reason {
                     if let Ok(mut state) = self.rebuild_required.lock() {
                         *state = Some(reason);
@@ -691,6 +936,9 @@ impl RagPipeline {
         if query.trim().is_empty() {
             return Ok(Vec::new());
         }
+
+        let _durable_lock = self.acquire_durable_lock().await?;
+        self.refresh_for_read_locked()?;
 
         if let Ok(state) = self.rebuild_required.lock() {
             if let Some(reason) = state.as_deref() {
@@ -1208,5 +1456,289 @@ mod tests {
         let error = second.search("stable", 3, 0.0).await.unwrap_err();
         assert!(error.to_string().contains("embedding identity"));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r06_independent_owners_refresh_before_mutating() {
+        let root = test_root("independent-owners");
+        let source_a = root.join("a.txt");
+        let source_b = root.join("b.txt");
+        let vectors = root.join("state").join("index.tvec");
+        let db = root.join("state").join("metadata.db");
+        fs::write(&source_a, "alpha owner content").unwrap();
+        fs::write(&source_b, "beta owner content").unwrap();
+
+        // The deterministic provider is deliberately test-only; no configured
+        // model or executable path is consulted by this isolated fixture.
+        let first = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let second = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+
+        first.index_file(&source_a).await.unwrap();
+        let stale_persist = second.persist().unwrap_err();
+        assert!(stale_persist.to_string().contains("requires rebuild"));
+        first.persist().unwrap();
+
+        let stale_reader_results = second.search("alpha owner", 5, -1.0).await.unwrap();
+        assert!(stale_reader_results
+            .iter()
+            .any(|result| result.doc_path == normalize_document_path(&source_a).unwrap()));
+
+        // `second` was opened before A published. Its mutation must refresh A
+        // under the cross-process lock instead of overwriting A's vectors.
+        second.index_file(&source_b).await.unwrap();
+        second.persist().unwrap();
+        assert_eq!(second.metadata_store.count_documents().unwrap(), 2);
+
+        let reopened = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(reopened
+            .search("alpha owner", 5, -1.0)
+            .await
+            .unwrap()
+            .iter()
+            .any(|result| result.doc_path == normalize_document_path(&source_a).unwrap()));
+        assert!(reopened
+            .search("beta owner", 5, -1.0)
+            .await
+            .unwrap()
+            .iter()
+            .any(|result| result.doc_path == normalize_document_path(&source_b).unwrap()));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn r06_competing_directory_owners_serialize_full_publication() {
+        let root = test_root("competing-owners");
+        let folder_a = root.join("folder-a");
+        let folder_b = root.join("folder-b");
+        let vectors = root.join("state").join("index.tvec");
+        let db = root.join("state").join("metadata.db");
+        fs::create_dir_all(&folder_a).unwrap();
+        fs::create_dir_all(&folder_b).unwrap();
+        fs::write(folder_a.join("a.txt"), "concurrent alpha content").unwrap();
+        fs::write(folder_b.join("b.txt"), "concurrent beta content").unwrap();
+
+        let first = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        let second = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+
+        let (first_result, second_result) = tokio::join!(
+            first.index_directory(&folder_a),
+            second.index_directory(&folder_b)
+        );
+        first_result.unwrap();
+        second_result.unwrap();
+
+        let reopened = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(reopened.metadata_store.count_documents().unwrap(), 2);
+        assert_eq!(reopened.vector_count(), 2);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn r06_process_lock_timeout_is_retryable_and_process_exit_releases() {
+        let root = test_root("process-lock");
+        let lock_path = root.join("state").join("index.tvec.lock");
+        let ready_path = root.join("ready");
+        let release_path = root.join("release");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "retriever::tests::r06_lock_child_holds_until_process_exit",
+                "--nocapture",
+            ])
+            .env("PIERTANOVA_R06_CHILD_LOCK", &lock_path)
+            .env("PIERTANOVA_R06_CHILD_READY", &ready_path)
+            .env("PIERTANOVA_R06_CHILD_RELEASE", &release_path)
+            .spawn()
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ready_path.exists() && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        assert!(
+            ready_path.exists(),
+            "child process did not acquire RAG lock"
+        );
+
+        let timeout_error =
+            match DurableFileLock::acquire_with_timeout(&lock_path, Duration::from_millis(75)) {
+                Ok(_) => panic!("a competing RAG writer unexpectedly acquired the lock"),
+                Err(error) => error,
+            };
+        assert!(timeout_error.to_string().contains("retryable"));
+
+        fs::write(&release_path, b"exit").unwrap();
+        assert!(child.wait().unwrap().success());
+        let recovered = DurableFileLock::acquire_with_timeout(&lock_path, Duration::from_secs(1));
+        assert!(recovered.is_ok(), "OS-released RAG lock did not recover");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn r06_private_subprocess_harness_preserves_shared_root_updates() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+
+        let sequential_root = test_root("subprocess-sequential");
+        fs::write(sequential_root.join("a.txt"), "subprocess alpha content").unwrap();
+        fs::write(sequential_root.join("b.txt"), "subprocess beta content").unwrap();
+        assert!(spawn_r06_pipeline_child(&sequential_root, "a")
+            .wait()
+            .unwrap()
+            .success());
+        assert!(spawn_r06_pipeline_child(&sequential_root, "b")
+            .wait()
+            .unwrap()
+            .success());
+        let sequential = RagPipeline::new(
+            Some(&sequential_root.join("state").join("index.tvec")),
+            Some(&sequential_root.join("state").join("metadata.db")),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(sequential.metadata_store.count_documents().unwrap(), 2);
+
+        let competing_root = test_root("subprocess-competing");
+        fs::write(competing_root.join("a.txt"), "competing alpha content").unwrap();
+        fs::write(competing_root.join("b.txt"), "competing beta content").unwrap();
+        let mut child_a = spawn_r06_pipeline_child(&competing_root, "a");
+        let mut child_b = spawn_r06_pipeline_child(&competing_root, "b");
+        assert!(child_a.wait().unwrap().success());
+        assert!(child_b.wait().unwrap().success());
+        let competing = RagPipeline::new(
+            Some(&competing_root.join("state").join("index.tvec")),
+            Some(&competing_root.join("state").join("metadata.db")),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(competing.metadata_store.count_documents().unwrap(), 2);
+        assert_eq!(competing.vector_count(), 2);
+
+        let interrupted_root = test_root("subprocess-interrupted");
+        let interrupted_source = interrupted_root.join("source.txt");
+        fs::write(&interrupted_source, "interrupted subprocess content").unwrap();
+        assert!(spawn_r06_pipeline_child(&interrupted_root, "interrupt")
+            .wait()
+            .unwrap()
+            .success());
+        let interrupted = RagPipeline::new(
+            Some(&interrupted_root.join("state").join("index.tvec")),
+            Some(&interrupted_root.join("state").join("metadata.db")),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        assert!(runtime
+            .block_on(interrupted.search("interrupted subprocess", 3, 0.0))
+            .is_err());
+        runtime
+            .block_on(interrupted.index_directory(&interrupted_root))
+            .unwrap();
+        assert!(!runtime
+            .block_on(interrupted.search("interrupted subprocess", 3, 0.0))
+            .unwrap()
+            .is_empty());
+
+        let _ = fs::remove_dir_all(sequential_root);
+        let _ = fs::remove_dir_all(competing_root);
+        let _ = fs::remove_dir_all(interrupted_root);
+    }
+
+    fn spawn_r06_pipeline_child(root: &Path, role: &str) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "retriever::tests::r06_pipeline_child_updates_shared_root",
+                "--nocapture",
+            ])
+            .env("PIERTANOVA_R06_PIPELINE_ROOT", root)
+            .env("PIERTANOVA_R06_PIPELINE_ROLE", role)
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn r06_pipeline_child_updates_shared_root() {
+        let Ok(root) = std::env::var("PIERTANOVA_R06_PIPELINE_ROOT") else {
+            return;
+        };
+        let role = std::env::var("PIERTANOVA_R06_PIPELINE_ROLE").unwrap();
+        let root = PathBuf::from(root);
+        let source = root.join(match role.as_str() {
+            "b" => "b.txt",
+            "interrupt" => "source.txt",
+            _ => "a.txt",
+        });
+        let vectors = root.join("state").join("index.tvec");
+        let db = root.join("state").join("metadata.db");
+        let pipeline = RagPipeline::new(
+            Some(&vectors),
+            Some(&db),
+            DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+            ChunkerConfig::default(),
+        )
+        .unwrap();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(pipeline.index_file(&source))
+            .unwrap();
+        if role == "interrupt" {
+            std::process::exit(0);
+        }
+        pipeline.persist().unwrap();
+    }
+
+    #[test]
+    fn r06_lock_child_holds_until_process_exit() {
+        let Ok(lock_path) = std::env::var("PIERTANOVA_R06_CHILD_LOCK") else {
+            return;
+        };
+        let ready_path = PathBuf::from(std::env::var("PIERTANOVA_R06_CHILD_READY").unwrap());
+        let release_path = PathBuf::from(std::env::var("PIERTANOVA_R06_CHILD_RELEASE").unwrap());
+        let _lock = DurableFileLock::acquire(Path::new(&lock_path)).unwrap();
+        fs::write(ready_path, b"ready").unwrap();
+        while !release_path.exists() {
+            thread::yield_now();
+        }
+        // Deliberately bypass Drop so the operating system, rather than the
+        // test helper, proves that a dead writer cannot strand the lock.
+        std::process::exit(0);
     }
 }
