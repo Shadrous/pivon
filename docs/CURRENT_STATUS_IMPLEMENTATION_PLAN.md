@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **repairs required; R03/R04 corrections complete; next task R06**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **repairs required; R03/R04 corrections and R06 complete; next task R07**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -28,7 +28,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R03](implementation/REPAIRS.md#r03) | Cached MCP capabilities | Done | Baseline `fa2c6eb`; correction 1 commit `7836ccf` covers both stalled remote inference streaming paths with nonexistent model/executable fixtures. Workspace tests: 154 passed (23 API, 55 core, 7 daemon, 10 MCP, 37 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary, and `git diff --check` passed; no live hardware, public network, MCP service, or user acceptance checks run. |
 | [R04](implementation/REPAIRS.md#r04) | Immediate policy revocation | Done | Baseline `3c30df2`; correction 2 `5122244` validates inference redirect destinations, and correction 3 `ed1a95e` immediately shuts down app-owned MCP resources across startup races and reconnection. Workspace tests: 154 passed (23 API, 55 core, 7 daemon, 10 MCP, 37 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary, and `git diff --check` passed; no live hardware, public network, MCP service, or user acceptance checks run. |
 | [R05](implementation/REPAIRS.md#r05) | Interrupted publication recovery | Done | `3ed14f0`; workspace tests: 151 passed (23 API, 53 core, 7 daemon, 9 MCP, 37 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`; no live hardware, public network, MCP service, or user acceptance checks run. |
-| [R06](implementation/REPAIRS.md#r06) | Independent writers and readers | Todo | |
+| [R06](implementation/REPAIRS.md#r06) | Independent writers and readers | Done | `474b7db`; bounded OS file locking now covers RAG refresh/mutate/publish, independent owners reload clean generations, stale readers refresh or report recovery, and subprocess tests cover contention, interruption and lock release. Focused `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory r06_ -- --nocapture` (6 passed); workspace tests 160 passed (23 API, 55 core, 7 daemon, 10 MCP, 43 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary and `git diff --check` passed; no live hardware or user acceptance checks run. |
 | [R07](implementation/REPAIRS.md#r07) | Complete vector-space rebuild | Todo | |
 | [R08](implementation/REPAIRS.md#r08) | Embedding backend identity | Todo | |
 | [R09](implementation/REPAIRS.md#r09) | Coordinated live configuration | Todo | |
@@ -87,13 +87,13 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R03/R04 confirmation corrections 1-3 - Done
-Behavior: both Rust inference streaming paths interrupt stalled remote reads on policy revocation; inference redirects are validated before forwarding; app-owned MCP transports register before handshake, drain pending requests on shutdown, and reconnect cleanly online while API cache insertion remains revocation-safe.
-Commits: `7836ccf`, `5122244`, `ed1a95e`
-Checks: workspace tests 154 passed (23 API, 55 core, 7 daemon, 10 MCP, 37 memory, 22 tools; doc-tests 0); cargo fmt check; workspace clippy -D warnings; bridge boundary check; git diff --check.
+Task: R06 - Done
+Behavior: `RagPipeline` uses a bounded OS-owned lock across durable refresh/mutation/publication, rejects stale owners, refreshes stale readers, and preserves recovery after an interrupted writer or process exit.
+Commits: `474b7db`
+Checks: focused R06 memory tests 6 passed; workspace tests 160 passed (23 API, 55 core, 7 daemon, 10 MCP, 43 memory, 22 tools; doc-tests 0); `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; workspace clippy `-D warnings`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `git diff --check`.
 Unresolved: no live hardware, public network, MCP service, or user acceptance checks run; independent confirmation remains pending.
-Next: implement R06 in implementation/REPAIRS.md; enforce independent writer/reader exclusion.
-Outstanding: R06 implementation; independent confirmation and user acceptance afterward.
+Next: implement R07 in `rust/crates/memory/src/retriever.rs`; complete vector-space rebuild coverage.
+Outstanding: R07 and later ledger tasks; independent confirmation and user acceptance afterward.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.

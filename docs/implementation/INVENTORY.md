@@ -63,10 +63,10 @@ This maps all 46 original IDs to the new cards. Initial entries are scope/status
 |---|---|---|
 | NET-1 | R03, R04, S03 | Reopened: cached MCP/current policy. |
 | NET-2 | R03, R04, K02 | Reopened: direct routes and redirects. |
-| DATA-1 | R06, R09 | Shared runtime retained; independent owners/configuration reopened. |
+| DATA-1 | R09 | Shared runtime retained; independent-owner coherence resolved by R06, configuration remains reopened. |
 | DATA-2 | R10, S02 | Persistent store retained; panic/error handling reopened. |
-| DATA-3 | R05, R06, P05 | Exact cache artifact fix retained; verify new publication/locking protocol. |
-| DATA-4 | R05, R06, R07 | Reopened: interrupted commits, lost updates, partial rebuild. |
+| DATA-3 | P05 | Exact cache artifact and R06 publication-lock coverage retained; release residue audit remains. |
+| DATA-4 | R07 | Interrupted commits and lost updates resolved by R05/R06; partial rebuild remains reopened. |
 | DATA-5 | R01 | Path IDs/empty updates retained; literal scoped cleanup reopened. |
 | DATA-6 | C02, C03, C05 | Stream/session/debug isolation still required. |
 | RAG-1 | P05, P07 | Production pseudo-vectors removed in D; verify release exclusion remains. |

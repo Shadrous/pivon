@@ -6,7 +6,7 @@ The confirmation pass ran 136 Rust tests (22 API, 45 core, 7 daemon, 9 MCP, 33 m
 
 All recipes below must become permanent isolated regression coverage in the owning crate. The review's temporary probe project is not a required input. Use private temporary directories and injected deterministic embedding/process/transport dependencies. Never read repository runtime data or connect to an existing local service to reproduce a failure.
 
-Disposition update (2026-09-06): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`. The permanent regressions now cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, and fresh online reconnection. Remaining open recipes are tracked by the active ledger, beginning with R06.
+Disposition update (2026-09-08): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`; R06 now resolves independent-owner writer/reader coherence in `474b7db`. The permanent regressions cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, fresh online reconnection, cross-process RAG contention, interrupted writers and stale readers. Remaining open recipes are tracked by the active ledger, beginning with R07.
 
 ## REV-1: cached MCP and stale offline policy
 
@@ -30,7 +30,7 @@ Expected: recovery explicitly required or a coherent old/new generation, never m
 
 Two RagPipeline owners opened against the same configured root retain independent snapshots. Reproduced even without overlapping calls: open both; first indexes/persists A; second indexes/persists B; reopen. Metadata contains both, but A's vectors are lost.
 
-Test independent owners, then independent subprocesses. A per-instance mutex does not solve this. The write protocol must lock across owners and refresh/check durable state before mutation. Reader freshness also needs a rule. Owner: R06.
+Test independent owners, then independent subprocesses. A per-instance mutex does not solve this. The write protocol must lock across owners and refresh/check durable state before mutation. Reader freshness also needs a rule. Owner: R06. Resolved by the bounded OS-owned publication lock, durable-generation refresh, stale-owner rejection and isolated subprocess regressions in `474b7db`; R07 remains responsible for full embedding-space rebuild coverage.
 
 ## REV-5: folder rescan crosses SQL wildcard boundaries
 
