@@ -6,7 +6,7 @@ The confirmation pass ran 136 Rust tests (22 API, 45 core, 7 daemon, 9 MCP, 33 m
 
 All recipes below must become permanent isolated regression coverage in the owning crate. The review's temporary probe project is not a required input. Use private temporary directories and injected deterministic embedding/process/transport dependencies. Never read repository runtime data or connect to an existing local service to reproduce a failure.
 
-Disposition update (2026-09-08): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`; R06 resolves independent-owner writer/reader coherence in `474b7db`; R07 resolves complete identity-rebuild coverage in `f8a4a94`. The permanent regressions cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, fresh online reconnection, cross-process RAG contention, interrupted writers and stale readers, and partial identity rebuilds. Remaining open recipes are tracked by the active ledger, beginning with R08.
+Disposition update (2026-09-08): R03/R04 corrections 1-3 are implemented and covered by commits `7836ccf`, `5122244`, and `ed1a95e`; R06 resolves independent-owner writer/reader coherence in `474b7db`; R07 resolves complete identity-rebuild coverage in `f8a4a94`; R08 resolves verified embedding backend identity in `b715f48`. The permanent regressions cover stalled remote inference streams, loopback-to-public inference redirects, immediate MCP shutdown during startup races, fresh online reconnection, cross-process RAG contention, interrupted writers and stale readers, partial identity rebuilds, and unidentified embedding listeners. Remaining open recipes are tracked by the active ledger, beginning with R09.
 
 ## REV-1: cached MCP and stale offline policy
 
@@ -48,7 +48,7 @@ Success must prove full document coverage or publish a separately coherent subse
 
 `memory/src/embedder.rs` returns from startup on health 200 before validating configured executable/model. Reproduced with a private loopback fixture server returning healthy and valid two-dimensional embeddings while configured executable/model paths do not exist. Port health proves neither model identity nor CPU execution. Persisted identity also does not detect replacement of model bytes under the same filename.
 
-Default: reject an unidentified listener. Verify owned process/configuration and model fingerprint; use a fixture server only inside tests. Do not make endpoint adoption a new optional product feature to avoid the fix. Owner: R08.
+Default: reject an unidentified listener. Verify owned process/configuration and model fingerprint; use a fixture server only inside tests. Do not make endpoint adoption a new optional product feature to avoid the fix. Owner: R08. Resolved by `b715f48`: configured artifacts are checked before readiness, only the managed child with its expected arguments can become ready, `/v1/models` must name the configured model, and a cached SHA-256 model fingerprint invalidates same-filename replacement.
 
 ## REV-8: saved configuration does not replace runtime owners
 

@@ -70,8 +70,8 @@ This maps all 46 original IDs to the new cards. Initial entries are scope/status
 | DATA-5 | R01 | Path IDs/empty updates retained; literal scoped cleanup reopened. |
 | DATA-6 | C02, C03, C05 | Stream/session/debug isolation still required. |
 | RAG-1 | P05, P07 | Production pseudo-vectors removed in D; verify release exclusion remains. |
-| RAG-2 | R08, R09, R12, P04 | Backend identity/lifecycle/configuration closure required. |
-| RAG-3 | R08, R12 | Boundary validation and complete identity-rebuild coverage resolved by `f8a4a94`; backend identity/lifecycle closure remains. |
+| RAG-2 | R09, R12, P04 | Managed CPU lifecycle and backend identity resolved by `b715f48`; coordinated configuration/status closure remains. |
+| RAG-3 | R12 | Boundary validation, complete identity-rebuild coverage and model identity resolved by `f8a4a94` and `b715f48`; cleanup/status closure remains. |
 | GPU-1 | R11 | Partial telemetry retained; verify propagation. |
 | GPU-2 | R11 | Budget/model argument correctness still required. |
 | GPU-3 | R02, R11, C04, C05 | Counted leases retained; cancellation closure required. |
