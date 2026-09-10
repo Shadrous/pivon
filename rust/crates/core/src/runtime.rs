@@ -140,6 +140,16 @@ impl RuntimeServices {
         self.rag_pipeline.clone()
     }
 
+    /// Stop the CPU embedding process owned by this runtime snapshot.
+    pub async fn shutdown(&self) {
+        self.rag_pipeline.shutdown().await;
+    }
+
+    /// Request immediate termination while replacing a retired owner.
+    pub fn shutdown_now(&self) {
+        self.rag_pipeline.shutdown_now();
+    }
+
     pub fn native_tools(&self) -> Vec<Arc<dyn Tool>> {
         native_tools_with_context(&NativeToolContext::new(
             self.metadata_store.clone(),
@@ -231,6 +241,7 @@ impl RuntimeCoordinator {
             let saved = state.saved_config.clone();
             match state.services.reconfigure(&saved) {
                 Ok(replacement) => {
+                    state.services.shutdown_now();
                     state.services = Arc::new(replacement);
                     state.active_config = saved;
                     state.active_revision = state.saved_revision;
@@ -295,6 +306,7 @@ impl RuntimeCoordinator {
         let replacement = state.services.reconfigure(&config);
         match replacement {
             Ok(replacement) => {
+                state.services.shutdown_now();
                 state.services = Arc::new(replacement);
                 state.active_config = config;
                 state.active_revision = state.saved_revision;
@@ -317,6 +329,17 @@ impl RuntimeCoordinator {
             .lock()
             .expect("runtime coordinator mutex poisoned");
         status_for(&state)
+    }
+
+    /// Shut down all processes owned by the active runtime snapshot.
+    pub async fn shutdown(&self) {
+        let services = self
+            .state
+            .lock()
+            .expect("runtime coordinator mutex poisoned")
+            .services
+            .clone();
+        services.shutdown().await;
     }
 }
 

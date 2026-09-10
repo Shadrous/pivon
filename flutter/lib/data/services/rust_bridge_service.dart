@@ -222,6 +222,11 @@ class RustBridgeService {
     return rust_bridge.triggerBridgeWake();
   }
 
+  Future<void> shutdownRuntime() async {
+    _requireRust();
+    await rust_bridge.shutdownBridgeRuntime();
+  }
+
   Future<void> setAutostart(
       {required bool enabled, required bool startMinimized}) async {
     _requireRust();

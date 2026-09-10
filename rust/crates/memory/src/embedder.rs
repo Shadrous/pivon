@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::watch;
 use tracing::{debug, info};
 
 /// Default embedding vector dimension for nomic-embed-text-v2.
@@ -55,8 +55,10 @@ impl EmbeddingIdentity {
 /// Coarse backend state for status surfaces and diagnostics.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum EmbeddingBackendStatus {
+    Missing(String),
+    Starting,
     Ready,
-    Unavailable(String),
+    Failed(String),
 }
 
 /// Failure categories surfaced by the production embedding boundary.
@@ -79,6 +81,8 @@ pub trait EmbeddingProvider: Send + Sync {
     async fn backend_status(&self) -> EmbeddingBackendStatus {
         EmbeddingBackendStatus::Ready
     }
+    fn shutdown(&self) {}
+    async fn shutdown_async(&self) {}
     async fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>>;
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>>;
 }
@@ -153,7 +157,9 @@ struct ManagedEmbeddingServer {
     expected_fingerprint: String,
     pooling: String,
     client: reqwest::Client,
-    child: Mutex<Option<ManagedEmbeddingProcess>>,
+    child: std::sync::Mutex<Option<ManagedEmbeddingProcess>>,
+    status: watch::Sender<EmbeddingBackendStatus>,
+    shutdown_requested: std::sync::atomic::AtomicBool,
 }
 
 impl ManagedEmbeddingServer {
@@ -169,6 +175,8 @@ impl ManagedEmbeddingServer {
             .timeout(Duration::from_millis(500))
             .build()
             .context("failed to construct embedding readiness client")?;
+        let initial_status = initial_managed_status(&config);
+        let (status, _) = watch::channel(initial_status);
         Ok(Self {
             config,
             health_url,
@@ -177,128 +185,227 @@ impl ManagedEmbeddingServer {
             expected_fingerprint,
             pooling,
             client,
-            child: Mutex::new(None),
+            child: std::sync::Mutex::new(None),
+            status,
+            shutdown_requested: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
-    async fn is_ready(&self) -> bool {
-        let owned_process = {
-            let mut child_guard = self.child.lock().await;
-            let Some(process) = child_guard.as_mut() else {
-                return false;
-            };
-            if !process.is_owned_by(self) {
-                *child_guard = None;
-                return false;
-            }
-            match process.child.try_wait() {
-                Ok(Some(_)) => {
-                    *child_guard = None;
-                    false
-                }
-                Ok(None) => true,
-                Err(_) => false,
-            }
-        };
-        owned_process
-            && validate_backend_readiness(
-                &self.client,
-                &self.health_url,
-                &self.models_url,
-                &self.expected_model_name,
-            )
-            .await
-            .is_ok()
+    fn status(&self) -> EmbeddingBackendStatus {
+        self.status.borrow().clone()
     }
 
-    async fn ensure_ready(&self) -> Result<()> {
-        validate_managed_artifacts(&self.config)?;
-        {
-            let mut child_guard = self.child.lock().await;
-            if let Some(process) = child_guard.as_mut() {
-                if !process.is_owned_by(self)
-                    || process
+    fn set_status(&self, status: EmbeddingBackendStatus) {
+        self.status.send_replace(status);
+    }
+
+    async fn ensure_ready(self: &Arc<Self>) -> Result<()> {
+        validate_loopback_endpoint(&self.health_url)?;
+        loop {
+            if self
+                .shutdown_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                anyhow::bail!("managed embedding server is shut down; recreate the runtime owner")
+            }
+
+            let mut wait_for_startup = false;
+            {
+                let mut child_guard = self
+                    .child
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("embedding process lock poisoned"))?;
+                if let Some(process) = child_guard.as_mut() {
+                    if !process.is_owned_by(self) {
+                        *child_guard = None;
+                        self.set_status(EmbeddingBackendStatus::Failed(
+                            "managed embedding listener is not owned by this runtime".to_string(),
+                        ));
+                    } else if process
                         .child
                         .try_wait()
                         .context("failed to inspect embedding server process")?
                         .is_some()
-                {
-                    *child_guard = None;
+                    {
+                        *child_guard = None;
+                        self.set_status(EmbeddingBackendStatus::Failed(
+                            "managed embedding server exited before readiness".to_string(),
+                        ));
+                    } else if matches!(self.status(), EmbeddingBackendStatus::Ready) {
+                        return Ok(());
+                    } else {
+                        wait_for_startup = true;
+                    }
+                } else if matches!(self.status(), EmbeddingBackendStatus::Starting) {
+                    wait_for_startup = true;
+                } else {
+                    if let Err(error) = validate_managed_artifacts(&self.config) {
+                        self.set_status(initial_managed_status(&self.config));
+                        return Err(error);
+                    }
+                    if let Err(error) = self.validate_model_fingerprint() {
+                        self.set_status(EmbeddingBackendStatus::Failed(error.to_string()));
+                        return Err(error);
+                    }
+                    let arguments = self.command_arguments();
+                    info!(
+                        "Starting managed CPU embedding server: {} with {} arguments",
+                        self.config.executable_path.display(),
+                        arguments.len()
+                    );
+                    let mut command = Command::new(&self.config.executable_path);
+                    command
+                        .args(&arguments)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .kill_on_drop(true);
+
+                    #[cfg(test)]
+                    command.envs(self.config.test_env.iter().cloned());
+
+                    #[cfg(windows)]
+                    command.creation_flags(0x08000000);
+
+                    let child = match command.spawn().with_context(|| {
+                        format!(
+                            "failed to start embedding server {}",
+                            self.config.executable_path.display()
+                        )
+                    }) {
+                        Ok(child) => child,
+                        Err(error) => {
+                            self.set_status(EmbeddingBackendStatus::Failed(error.to_string()));
+                            return Err(error);
+                        }
+                    };
+                    *child_guard = Some(ManagedEmbeddingProcess {
+                        child,
+                        executable_path: self.config.executable_path.clone(),
+                        arguments,
+                        fingerprint_verified: false,
+                    });
+                    self.set_status(EmbeddingBackendStatus::Starting);
+                    wait_for_startup = true;
+
+                    // The startup owner is deliberately detached from the
+                    // request future. Cancellation of one caller must not
+                    // abandon the child handle or create a second starter.
+                    let server = Arc::clone(self);
+                    tokio::spawn(async move { server.complete_startup().await });
                 }
             }
 
-            if child_guard.is_none() {
-                self.validate_model_fingerprint()?;
-                let arguments = self.command_arguments();
-                info!(
-                    "Starting managed CPU embedding server: {} with {} arguments",
-                    self.config.executable_path.display(),
-                    arguments.len()
-                );
-                let mut command = Command::new(&self.config.executable_path);
-                command
-                    .args(&arguments)
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .kill_on_drop(true);
-
-                #[cfg(test)]
-                command.envs(self.config.test_env.iter().cloned());
-
-                #[cfg(windows)]
-                command.creation_flags(0x08000000);
-
-                let child = command.spawn().with_context(|| {
-                    format!(
-                        "failed to start embedding server {}",
-                        self.config.executable_path.display()
-                    )
-                })?;
-                *child_guard = Some(ManagedEmbeddingProcess {
-                    child,
-                    executable_path: self.config.executable_path.clone(),
-                    arguments,
-                    fingerprint_verified: false,
-                });
+            if wait_for_startup {
+                let mut status = self.status.subscribe();
+                loop {
+                    let current = status.borrow().clone();
+                    match current {
+                        EmbeddingBackendStatus::Ready => return Ok(()),
+                        EmbeddingBackendStatus::Failed(error)
+                        | EmbeddingBackendStatus::Missing(error) => anyhow::bail!(error),
+                        EmbeddingBackendStatus::Starting => {
+                            status
+                                .changed()
+                                .await
+                                .map_err(|_| anyhow::anyhow!("embedding startup state closed"))?;
+                        }
+                    }
+                }
             }
         }
+    }
 
+    async fn complete_startup(self: Arc<Self>) {
+        let mut last_error = String::new();
         let ready = tokio::time::timeout(self.config.readiness_timeout, async {
             loop {
-                if self.is_ready().await {
-                    return true;
+                if self
+                    .shutdown_requested
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
+                    anyhow::bail!("managed embedding server shutdown during startup");
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                match self.check_ready().await {
+                    Ok(()) => break Ok(()),
+                    Err(error) => {
+                        last_error = error.to_string();
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
             }
         })
-        .await
-        .unwrap_or(false);
+        .await;
 
-        if !ready {
+        let result = match ready {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::anyhow!(
+                "managed embedding server did not become ready at {}{}",
+                self.health_url,
+                if last_error.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {last_error}")
+                }
+            )),
+        };
+
+        if let Err(error) = result {
             self.stop().await;
-            anyhow::bail!(
-                "managed embedding server did not become ready at {}",
-                self.health_url
-            );
+            self.set_status(EmbeddingBackendStatus::Failed(error.to_string()));
+            return;
         }
 
-        // Hash again only after a new child has loaded, never on warm queries.
-        // If bytes changed during loading, retain cleanup ownership and fail.
-        let mut child_guard = self.child.lock().await;
-        let process = child_guard
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("embedding process exited during readiness"))?;
-        if !process.fingerprint_verified {
-            if let Err(error) = self.validate_model_fingerprint() {
-                // Child has kill_on_drop; no caller may use this failed load.
+        let fingerprint_result = self
+            .child
+            .lock()
+            .map_err(|_| anyhow::anyhow!("embedding process lock poisoned"))
+            .and_then(|mut child_guard| {
+                let process = child_guard
+                    .as_mut()
+                    .ok_or_else(|| anyhow::anyhow!("embedding process exited during readiness"))?;
+                self.validate_model_fingerprint()?;
+                process.fingerprint_verified = true;
+                Ok(())
+            });
+        if let Err(error) = fingerprint_result {
+            self.stop().await;
+            self.set_status(EmbeddingBackendStatus::Failed(error.to_string()));
+        } else {
+            self.set_status(EmbeddingBackendStatus::Ready);
+        }
+    }
+
+    async fn check_ready(&self) -> Result<()> {
+        {
+            let mut child_guard = self
+                .child
+                .lock()
+                .map_err(|_| anyhow::anyhow!("embedding process lock poisoned"))?;
+            let process = child_guard
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("embedding process is not running"))?;
+            if !process.is_owned_by(self) {
                 *child_guard = None;
-                return Err(error);
+                anyhow::bail!("managed embedding listener is not owned by this runtime");
             }
-            process.fingerprint_verified = true;
+            if process
+                .child
+                .try_wait()
+                .context("failed to inspect embedding server process")?
+                .is_some()
+            {
+                *child_guard = None;
+                anyhow::bail!("managed embedding server exited during readiness");
+            }
         }
-
-        Ok(())
+        validate_backend_readiness(
+            &self.client,
+            &self.health_url,
+            &self.models_url,
+            &self.expected_model_name,
+        )
+        .await
     }
 
     fn validate_model_fingerprint(&self) -> Result<()> {
@@ -334,11 +441,50 @@ impl ManagedEmbeddingServer {
     }
 
     async fn stop(&self) {
-        if let Some(mut process) = self.child.lock().await.take() {
+        let process = self.child.lock().ok().and_then(|mut child| child.take());
+        if let Some(mut process) = process {
             let _ = process.child.kill().await;
             let _ = process.child.wait().await;
         }
     }
+
+    fn shutdown_now(&self) {
+        self.shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_status(EmbeddingBackendStatus::Failed(
+            "managed embedding server shut down".to_string(),
+        ));
+        if let Ok(mut child_guard) = self.child.lock() {
+            if let Some(mut process) = child_guard.take() {
+                let _ = process.child.start_kill();
+            }
+        }
+    }
+
+    async fn shutdown(&self) {
+        self.shutdown_requested
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.set_status(EmbeddingBackendStatus::Failed(
+            "managed embedding server shut down".to_string(),
+        ));
+        self.stop().await;
+    }
+}
+
+fn initial_managed_status(config: &ManagedEmbeddingServerConfig) -> EmbeddingBackendStatus {
+    if !config.executable_path.is_file() {
+        return EmbeddingBackendStatus::Missing(format!(
+            "embedding server executable not found at {}",
+            config.executable_path.display()
+        ));
+    }
+    if !config.model_path.is_file() {
+        return EmbeddingBackendStatus::Missing(format!(
+            "embedding model not found at {}",
+            config.model_path.display()
+        ));
+    }
+    EmbeddingBackendStatus::Missing("managed embedding server is not running".to_string())
 }
 
 impl ManagedEmbeddingProcess {
@@ -435,28 +581,40 @@ impl CpuEmbedder {
                 )
                 .await
                 .map_or_else(
-                    |error| EmbeddingBackendStatus::Unavailable(error.to_string()),
+                    |error| EmbeddingBackendStatus::Failed(error.to_string()),
                     |_| EmbeddingBackendStatus::Ready,
                 ),
-                Err(error) => EmbeddingBackendStatus::Unavailable(error.to_string()),
+                Err(error) => EmbeddingBackendStatus::Failed(error.to_string()),
             };
         };
 
-        if server.is_ready().await
-            && server
-                .child
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|process| process.fingerprint_verified)
+        let status = server.status();
+        let process_state = server.child.lock().ok().map(|mut child_guard| {
+            let Some(process) = child_guard.as_mut() else {
+                return false;
+            };
+            if process.child.try_wait().ok().flatten().is_some() {
+                *child_guard = None;
+                return false;
+            }
+            true
+        });
+        if !process_state.unwrap_or(false)
+            && matches!(
+                status,
+                EmbeddingBackendStatus::Ready | EmbeddingBackendStatus::Starting
+            )
         {
-            EmbeddingBackendStatus::Ready
-        } else {
-            EmbeddingBackendStatus::Unavailable(format!(
-                "managed embedding server is not ready at {}",
-                self.config.endpoint_url
-            ))
+            let failed = EmbeddingBackendStatus::Failed(
+                "managed embedding server exited before status could be confirmed".to_string(),
+            );
+            server.set_status(failed.clone());
+            return failed;
         }
+        if !process_state.unwrap_or(false) && matches!(status, EmbeddingBackendStatus::Missing(_)) {
+            return initial_managed_status(&server.config);
+        }
+        status
     }
 
     /// Compute L2 normalization of a float slice.
@@ -588,6 +746,18 @@ impl EmbeddingProvider for CpuEmbedder {
             document_prefix: self.config.document_prefix.clone(),
             pooling: self.config.pooling.clone(),
             normalization: "l2".to_string(),
+        }
+    }
+
+    fn shutdown(&self) {
+        if let Some(server) = &self.managed_server {
+            server.shutdown_now();
+        }
+    }
+
+    async fn shutdown_async(&self) {
+        if let Some(server) = &self.managed_server {
+            server.shutdown().await;
         }
     }
 
@@ -1114,7 +1284,7 @@ mod tests {
                 .unwrap()
                 .child
                 .lock()
-                .await
+                .expect("embedding process lock")
                 .is_none());
             std::fs::remove_file(&model_path).unwrap();
         }
@@ -1155,12 +1325,105 @@ mod tests {
             },
         )
         .unwrap();
-        let vectors = embedder
-            .embed_documents(&["fixture content"])
-            .await
-            .unwrap();
-        assert_eq!(vectors, vec![vec![0.6, 0.8]]);
+        let (first, second) = tokio::join!(
+            embedder.embed_documents(&["fixture content"]),
+            embedder.embed_documents(&["second fixture content"])
+        );
+        assert_eq!(first.unwrap(), vec![vec![0.6, 0.8]]);
+        assert_eq!(second.unwrap(), vec![vec![0.6, 0.8]]);
+        assert!(matches!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Ready
+        ));
+        embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .shutdown()
+            .await;
+        assert!(embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .is_none());
         drop(embedder);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn managed_status_is_read_only_and_cancelled_startup_keeps_cleanup_owner() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-embedding-cancel-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("fixture-model.gguf");
+        std::fs::write(&model_path, b"not a real model").unwrap();
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let endpoint = format!("http://127.0.0.1:{port}/v1/embeddings");
+        let embedder = CpuEmbedder::with_managed_server(
+            test_config(endpoint),
+            ManagedEmbeddingServerConfig {
+                executable_path: std::env::current_exe().unwrap(),
+                model_path,
+                host: "127.0.0.1".to_string(),
+                port,
+                readiness_timeout: Duration::from_secs(5),
+                test_args: Some(vec![
+                    "--exact".to_string(),
+                    "embedder::tests::managed_embedding_fixture_process".to_string(),
+                    "--nocapture".to_string(),
+                ]),
+                test_env: vec![
+                    (
+                        "PIERTANOVA_EMBEDDING_FIXTURE_PORT".to_string(),
+                        port.to_string(),
+                    ),
+                    (
+                        "PIERTANOVA_EMBEDDING_FIXTURE_DELAY_MS".to_string(),
+                        "250".to_string(),
+                    ),
+                ],
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Missing(_)
+        ));
+        assert!(embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .is_none());
+
+        let task_embedder = embedder.clone();
+        let task = tokio::spawn(async move {
+            let _ = task_embedder.embed_documents(&["cancelled startup"]).await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        task.abort();
+        let _ = task.await;
+        assert!(matches!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Starting | EmbeddingBackendStatus::Ready
+        ));
+
+        let server = embedder.managed_server.as_ref().expect("managed server");
+        server.shutdown().await;
+        assert!(server
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1178,6 +1441,9 @@ mod tests {
             let mut request = [0_u8; 4096];
             let count = std::io::Read::read(&mut stream, &mut request).unwrap_or_default();
             let request = String::from_utf8_lossy(&request[..count]);
+            if let Ok(delay) = std::env::var("PIERTANOVA_EMBEDDING_FIXTURE_DELAY_MS") {
+                std::thread::sleep(Duration::from_millis(delay.parse().unwrap_or_default()));
+            }
             let body = if request.starts_with("GET /health") {
                 "{}"
             } else if request.starts_with("GET /v1/models") {

@@ -709,6 +709,12 @@ pub async fn get_bridge_embedding_status_json() -> Result<String> {
     to_json(&status)
 }
 
+/// Stop all Rust-owned background processes before the desktop closes.
+pub async fn shutdown_bridge_runtime() -> Result<()> {
+    crate::system::stop_daemon()?;
+    crate::chat::shutdown_runtime().await
+}
+
 /// Index a folder through the Rust RAG pipeline.
 pub async fn index_bridge_folder(path: String) -> Result<String> {
     to_json(&crate::search::index_folder(path).await?)

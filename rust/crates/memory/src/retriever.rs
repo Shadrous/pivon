@@ -1348,6 +1348,19 @@ impl RagPipeline {
     pub async fn embedding_backend_status(&self) -> EmbeddingBackendStatus {
         self.embedder.backend_status().await
     }
+
+    /// Stop the managed embedding backend owned by this pipeline.
+    pub async fn shutdown(&self) {
+        self.embedder.shutdown_async().await;
+    }
+
+    /// Request immediate termination of the managed embedding backend.
+    ///
+    /// This synchronous hook is used while swapping runtime owners, where the
+    /// coordinator cannot hold its state mutex across an async await.
+    pub fn shutdown_now(&self) {
+        self.embedder.shutdown();
+    }
 }
 
 #[cfg(test)]

@@ -120,6 +120,7 @@ class _PiertanovaOverlayContainerState
               'the model is still loaded after the unload request');
         }
       }
+      await RustBridgeService().shutdownRuntime();
       await _windowService.forceClose();
     } catch (error) {
       if (mounted) {

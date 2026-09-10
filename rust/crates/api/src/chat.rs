@@ -124,6 +124,24 @@ pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
         .ok_or_else(|| anyhow::anyhow!("runtime coordinator initialization did not publish"))
 }
 
+/// Cancel request-owned work and stop the active runtime's managed children.
+///
+/// This is called by the desktop quit path after inference unload. It is kept
+/// in the API owner so bridge callers cannot bypass runtime cleanup by closing
+/// the window directly.
+pub(crate) async fn shutdown_runtime() -> Result<()> {
+    if let Ok(streams) = get_active_streams().lock() {
+        for token in streams.values() {
+            token.cancel();
+        }
+    }
+    clear_cached_mcp_tools();
+    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+        coordinator.shutdown().await;
+    }
+    Ok(())
+}
+
 fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
     if let Some(mgr) = CONTEXT_MGR.get() {
         return Ok(mgr);

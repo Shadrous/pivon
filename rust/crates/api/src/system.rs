@@ -43,6 +43,17 @@ pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PiertanovaDaemon>> {
         .ok_or_else(|| anyhow::anyhow!("global daemon initialization did not publish"))
 }
 
+/// Stop the process-owned daemon without constructing it if it was never used.
+pub fn stop_daemon() -> anyhow::Result<()> {
+    if let Some(daemon) = GLOBAL_DAEMON.get() {
+        daemon
+            .lock()
+            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?
+            .stop();
+    }
+    Ok(())
+}
+
 /// Apply persisted daemon preferences to the live Rust daemon.
 pub fn apply_daemon_config(
     config: &piertanova_core::config::PiertanovaConfig,
