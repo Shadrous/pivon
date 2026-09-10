@@ -68,7 +68,7 @@ This maps all 46 original IDs to the new cards. Initial entries are scope/status
 | DATA-3 | P05 | Exact cache artifact and R06 publication-lock coverage retained; release residue audit remains. |
 | DATA-4 | R05-R07 | Baselines `3ed14f0`, `474b7db`, `f8a4a94`; confirmation correction requires complete coverage for dirty recovery and lets stale observers resume after another owner recovers. Partial rescans preserve the artifact and recovery flag. Release residue audit remains. |
 | DATA-5 | R01 | Path IDs/empty updates retained; literal scoped cleanup reopened. |
-| DATA-6 | C02, C03, C05 | Stream/session/debug isolation still required. |
+| DATA-6 | C02, C03, C05 | C02 stream/session isolation resolved in `9aa32fe`; session-correct diagnostics (C03) and owned cancellation (C05) remain. |
 | RAG-1 | P05, P07 | Production pseudo-vectors removed in D; verify release exclusion remains. |
 | RAG-2 | R09, R12, P04 | Baselines `b715f48`/`886f8da`; confirmation correction validates cached fingerprints before/after child loading and retains runtime admission during work. Missing-at-construction and same-path replacement fail safely. Lifecycle cleanup/status and setup remain R12/P04. |
 | RAG-3 | R12 | Boundary validation, complete identity-rebuild coverage and model identity resolved by `f8a4a94` and `b715f48`; cleanup/status closure remains. |
