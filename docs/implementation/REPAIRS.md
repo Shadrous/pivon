@@ -110,7 +110,7 @@ Acceptance: table-driven budget tests cover limits at/below/above feasible capac
 
 ## R12
 
-**Reopened after review of `3214986`; next active task.** See C2-2 in FINDINGS.md. Preserve shared detached startup and artifact checks; close attempt ownership before continuing C01.
+**Completed in `7cce5d1` after review of `3214986`.** See C2-2 in FINDINGS.md. Shared detached startup and artifact checks are preserved; attempt ownership is closed before continuing C01.
 
 **Embedding lifecycle and status closure.** IDs: RAG-2/3. Start: `memory/src/embedder.rs` process manager, runtime replacement/quit cleanup, API backend status/progress DTOs.
 
@@ -123,3 +123,5 @@ Integration check: a model installed after owner creation or replaced at the sam
 Correction: each startup attempt must own an identifiable child/generation and its completion/cleanup. A status read observing exit may expose failure, but must not allow the still-running old starter to stop or certify a later child. Make successful readiness publication conditional on the same live attempt and non-retired owner under the lifecycle synchronization boundary. Shutdown must remain terminal even if an HTTP readiness check or fingerprint validation just completed. Waiters must not accept stale Ready after retirement. Do not solve this with another unchecked atomic flag or a delay before retry.
 
 Required deterministic regressions through the existing managed fixture process: (1) start A, observe its exit through `backend_status`, start B, then release A's delayed completion/failure; B survives and retains its own status, (2) pause after successful validation but before publication, shut down, then resume; Ready is never republished and waiting callers fail, (3) retire an owner and start its replacement on the same port, observing child termination and successful replacement. Put barriers at actual transition boundaries; keep test instrumentation out of release builds. Run memory/core/API and ordinary parallel workspace gates. Source review establishes these race windows; record failing-before and passing-after runtime evidence here when corrected.
+
+Correction evidence: `ManagedEmbeddingLifecycle` assigns each child a generation under the lifecycle mutex; `backend_status`, failure cleanup, Ready publication, replacement and shutdown all verify that generation and terminal state before acting. The managed fixture regressions `stale_startup_completion_cannot_stop_replacement_attempt`, `shutdown_during_ready_publication_cannot_republish_ready`, and `retired_embedding_owner_releases_port_for_replacement_owner` passed, along with the existing 13 lifecycle checks. The pre-fix source-confirmed failure was C2-2's unowned late `stop()` path; after `7cce5d1`, the focused embedder suite passed 16 tests and the ordinary parallel workspace passed 205 tests. No DTO changed, so Flutter bindings were not regenerated; real model/GPU and user acceptance remain pending.
