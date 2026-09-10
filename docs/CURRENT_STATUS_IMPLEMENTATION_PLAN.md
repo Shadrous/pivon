@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **R12 complete; next task C01**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **C02 complete; next task C03**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -51,8 +51,8 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R11b](implementation/REPAIRS.md#r11b) | Hardware/context budget closure | Done | `88d123b`; Rust now distinguishes CPU, partial, and full GPU offload, rejects negative `-ngl`, scales estimated GPU weights by offloaded layers, keeps estimates separate from measured process allocation, and uses one profile-based context-budget calculation. Zero/unknown/unsupported/infeasible budgets remain unavailable. Targeted tests: 11 core config, 5 core budget, 6 API settings; ordinary parallel workspace tests: 192 passed (33 API, 67 core, 7 daemon, 10 MCP, 53 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary, and diff checks passed. No live GPU/model or user-acceptance check run. |
 | [R11](implementation/REPAIRS.md#r11) | Lifecycle and admission integration acceptance | Done | `7652945`; direct RAG and embedding-status paths retain their `RuntimeLease` across awaits, while the production status/schema regression proves pending runtime replacement stays inactive during admitted work and activates only after the last operation releases. Multi-operation cancellation proves one cancelled task cannot release another task's admission. Focused regressions: 6 core runtime tests and 1 isolated API integration test; ordinary parallel workspace tests: 194 passed (34 API, 68 core, 7 daemon, 10 MCP, 53 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary, and diff checks passed. No live model/GPU or user-acceptance check run. |
 | [R12](implementation/REPAIRS.md#r12) | Embedding cleanup and status | Done | `a8d5909`; managed embedding startup is single-owner and cancellation-safe, reports Missing/Starting/Ready/Failed without status-triggered startup, validates ownership and model fingerprints before/after each child load, and shuts down retired/runtime-owned children on replacement and application quit. Focused embedder regressions: 13 passed; ordinary parallel workspace tests: 195 passed (34 API, 68 core, 7 daemon, 10 MCP, 54 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary, `scripts/test_flutter.ps1` (37 passed; existing FRB dependency warning), Dart analysis and `git diff --check` passed. Live model/GPU observation and user acceptance remain pending. |
-| [C01](implementation/CONTEXT.md#c01) | Actual request accounting | Todo | |
-| [C02](implementation/CONTEXT.md#c02) | Stream and session ownership | Todo | |
+| [C01](implementation/CONTEXT.md#c01) | Actual request accounting | Done | `8f94f06`; exact sorted dispatcher schemas drive context budgeting and telemetry; accounting describes the sent window, tool schemas, summaries, skills, RAG, and generation reserve without storage-backed schema startup. Shared Rust/Flutter gates pass; live inference capture and user acceptance remain pending. |
+| [C02](implementation/CONTEXT.md#c02) | Stream and session ownership | Done | `8f94f06`; foreground chat admission is single-active and RAII-released, streams bind immutable session identity plus a stream-local branch cursor, tool results/final persistence use that binding, per-session accounting survives selection changes, and Flutter ignores late events for another displayed session while retaining rejected drafts. Regressions cover overlap rejection, switch/branch plus SQLite reopen, and busy draft retention. Shared Rust/Flutter gates pass; live inference capture and user acceptance remain pending. |
 | [C03](implementation/CONTEXT.md#c03) | Session-correct diagnostics | Todo | |
 | [C04](implementation/CONTEXT.md#c04) | Owned summarization | Todo | |
 | [C05](implementation/CONTEXT.md#c05) | Owned cancellation | Todo | |
@@ -103,12 +103,11 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R12 - Done; next C01.
-Behavior: Managed embedding startup now has one detached startup owner shared by concurrent callers, so caller cancellation retains a cleanup handle. Status is side-effect free and explicitly reports Missing, Starting, Ready, or Failed with the current error. Model artifacts and ownership are validated before spawn and after readiness; retired runtime owners and application quit stop managed embedding children. The bridge quit path now stops the daemon, MCP transports, inference streams, and embedding owner.
-Commit: `a8d5909`.
-Checks: `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory embedder::tests -- --nocapture` (13 passed); `cargo test --manifest-path rust/Cargo.toml --workspace --quiet` (195 passed: 34/68/7/10/54/22); `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `scripts/check_bridge_boundary.ps1`; `scripts/test_flutter.ps1` (37 passed; existing FRB dependency warning); `dart analyze`; `git diff --check`.
-Remaining: live model/GPU telemetry, real listener adoption, and user acceptance remain pending; protected data untouched.
-Next: C01 actual request accounting in `rust/crates/core/src/context/`, API context telemetry, and Flutter meter consumers.
+Task: C02 - Done; next C03.
+Behavior: Rust now admits one foreground chat at a time and keeps admission until the stream task exits. Each stream binds a session and branch cursor without consulting the mutable foreground selection for assembly, tool-result callbacks, final persistence, or context stats; per-session accounting survives switches. Flutter rejects overlapping submissions without clearing the draft and ignores late events for a different displayed session. C01 accounting and C02 implementation are committed together at `8f94f06`.
+Checks: `cargo test --manifest-path rust/Cargo.toml --workspace --quiet` (200 passed: 36/71/7/10/54/22); `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `powershell -ExecutionPolicy Bypass -File scripts/check_bridge_boundary.ps1`; `powershell -ExecutionPolicy Bypass -File scripts/test_flutter.ps1` (39 passed; existing FRB dependency-version warning); `dart analyze`; `git diff --check`.
+Remaining: live outgoing-request capture, live model/GPU observation, and user acceptance remain pending; protected data untouched.
+Next: C03 session-correct diagnostics in `rust/crates/core/src/debug.rs`, `api/src/bridge.rs`, export API, and Flutter debug repository.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
