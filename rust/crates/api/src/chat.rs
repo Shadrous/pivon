@@ -740,6 +740,54 @@ mod tests {
     }
 
     #[test]
+    fn status_and_schema_do_not_replace_runtime_while_work_is_admitted() {
+        if !crate::test_support::in_isolated_process(
+            "chat::tests::status_and_schema_do_not_replace_runtime_while_work_is_admitted",
+        ) {
+            return;
+        }
+
+        let mut initial = crate::settings::get_config();
+        initial.data_dir =
+            std::env::temp_dir().join(format!("piertanova-r11-runtime-{}", std::process::id()));
+        initial.model_path = std::path::PathBuf::from("nonexistent-r11-model-root");
+        initial.model_file = "nonexistent-r11-model.gguf".to_string();
+        initial.server_path = std::path::PathBuf::from("nonexistent-r11-server.exe");
+        initial.embedding_model_file = "nonexistent-r11-embedding.gguf".to_string();
+        crate::settings::save_config(initial.clone()).unwrap();
+
+        let admitted = get_runtime_services().unwrap();
+        let mut pending = initial.clone();
+        pending.chunk_size_chars += 128;
+        crate::settings::save_config(pending.clone()).unwrap();
+
+        let status_before_reads = runtime_config_status();
+        assert!(status_before_reads.replacement_pending);
+        assert_eq!(
+            status_before_reads.active_chunk_size_chars,
+            initial.chunk_size_chars
+        );
+
+        let _system_status = crate::system::get_system_status();
+        let _tool_schema = get_all_tool_definitions().unwrap();
+        let status_during_work = runtime_config_status();
+        assert!(status_during_work.replacement_pending);
+        assert_eq!(
+            status_during_work.active_chunk_size_chars,
+            initial.chunk_size_chars,
+        );
+
+        drop(admitted);
+        let _tool_schema_after_idle = get_all_tool_definitions().unwrap();
+        let status_after_work = runtime_config_status();
+        assert!(!status_after_work.replacement_pending);
+        assert_eq!(
+            status_after_work.active_chunk_size_chars,
+            pending.chunk_size_chars
+        );
+    }
+
+    #[test]
     fn test_api_session_lifecycle() {
         let session = create_session(Some("API Test Session".to_string())).unwrap();
         assert_eq!(session.title, "API Test Session");

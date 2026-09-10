@@ -704,10 +704,8 @@ pub async fn search_bridge_knowledge_base(query: String, top_k: u64) -> Result<S
 
 /// Report configured CPU embedding backend readiness without starting it.
 pub async fn get_bridge_embedding_status_json() -> Result<String> {
-    let status = crate::chat::get_runtime_services()?
-        .rag_pipeline()
-        .embedding_backend_status()
-        .await;
+    let runtime = crate::chat::get_runtime_services()?;
+    let status = runtime.rag_pipeline().embedding_backend_status().await;
     to_json(&status)
 }
 

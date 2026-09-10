@@ -12,10 +12,8 @@ fn configured_trust_store() -> Result<TrustStore> {
 
 /// Perform RAG semantic vector search over indexed documents.
 pub async fn search_knowledge_base(query: String, top_k: usize) -> Result<Vec<SearchResult>> {
-    crate::chat::get_runtime_services()?
-        .rag_pipeline()
-        .search(&query, top_k, 0.0)
-        .await
+    let runtime = crate::chat::get_runtime_services()?;
+    runtime.rag_pipeline().search(&query, top_k, 0.0).await
 }
 
 #[allow(dead_code)]
@@ -34,7 +32,8 @@ async fn search_knowledge_base_with_config(
 
 /// Recursively index a folder of code / markdown documents for RAG grounding.
 pub async fn index_folder(path: String) -> Result<IngestionStats> {
-    crate::chat::get_runtime_services()?
+    let runtime = crate::chat::get_runtime_services()?;
+    runtime
         .rag_pipeline()
         .index_directory(Path::new(&path))
         .await

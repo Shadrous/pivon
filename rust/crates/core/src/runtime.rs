@@ -504,6 +504,49 @@ mod tests {
         assert!(!coordinator.status().replacement_pending);
     }
 
+    #[tokio::test]
+    async fn cancelling_one_operation_keeps_another_admitted() {
+        let coordinator = Arc::new(coordinator());
+        let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+        let (second_tx, second_rx) = tokio::sync::oneshot::channel();
+
+        let first_owner = coordinator.clone();
+        let first = tokio::spawn(async move {
+            let _runtime = first_owner.services();
+            first_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        let second_owner = coordinator.clone();
+        let second = tokio::spawn(async move {
+            let _runtime = second_owner.services();
+            second_tx.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        first_rx.await.unwrap();
+        second_rx.await.unwrap();
+        let mut config = test_config();
+        config.chunk_size_chars += 256;
+        coordinator.apply_config(config.clone()).unwrap();
+        assert!(coordinator.status().replacement_pending);
+
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert!(coordinator.status().replacement_pending);
+        assert_ne!(
+            coordinator.services().config().chunk_size_chars,
+            config.chunk_size_chars
+        );
+
+        second.abort();
+        assert!(second.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            coordinator.services().config().chunk_size_chars,
+            config.chunk_size_chars
+        );
+        assert!(!coordinator.status().replacement_pending);
+    }
+
     #[test]
     fn data_root_change_is_visible_as_restart_required() {
         let coordinator = coordinator();
