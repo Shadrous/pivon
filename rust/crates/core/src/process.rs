@@ -12,11 +12,35 @@ use tracing::info;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// Managed llama-server child process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServerConfigIdentity {
+    model_path: std::path::PathBuf,
+    server_path: std::path::PathBuf,
+    server_host: String,
+    server_port: u16,
+    gpu_layers: i32,
+    context_length: usize,
+}
+
+impl ServerConfigIdentity {
+    fn from_config(config: &PiertanovaConfig) -> Self {
+        Self {
+            model_path: config.resolve_model_path(),
+            server_path: config.resolve_server_path(),
+            server_host: config.server_host.clone(),
+            server_port: config.server_port,
+            gpu_layers: config.gpu_layers,
+            context_length: config.context_length,
+        }
+    }
+}
+
 pub struct LlamaServerProcess {
     child: Option<Child>,
     pid: Option<u32>,
     is_alive: Arc<AtomicBool>,
     adopted: bool,
+    identity: Option<ServerConfigIdentity>,
     #[cfg(any(test, feature = "test-helpers"))]
     kill_started: Option<Arc<Notify>>,
     #[cfg(any(test, feature = "test-helpers"))]
@@ -88,6 +112,7 @@ impl LlamaServerProcess {
             pid,
             is_alive,
             adopted: false,
+            identity: Some(ServerConfigIdentity::from_config(config)),
             #[cfg(any(test, feature = "test-helpers"))]
             kill_started: None,
             #[cfg(any(test, feature = "test-helpers"))]
@@ -113,6 +138,7 @@ impl LlamaServerProcess {
             pid: Some(pid),
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: true,
+            identity: Some(ServerConfigIdentity::from_config(config)),
             #[cfg(any(test, feature = "test-helpers"))]
             kill_started: None,
             #[cfg(any(test, feature = "test-helpers"))]
@@ -131,10 +157,20 @@ impl LlamaServerProcess {
             pid,
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
+            identity: None,
             kill_started: None,
             kill_release: None,
             kill_error: None,
         }
+    }
+
+    /// Internal test helper for a process whose configured identity is known.
+    #[cfg(any(test, feature = "test-helpers"))]
+    #[doc(hidden)]
+    pub fn mock_configured(config: &PiertanovaConfig, pid: Option<u32>) -> Self {
+        let mut process = Self::mock(pid);
+        process.identity = Some(ServerConfigIdentity::from_config(config));
+        process
     }
 
     /// Internal test helper for pausing cleanup after ownership transfer.
@@ -150,6 +186,7 @@ impl LlamaServerProcess {
             pid,
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
+            identity: None,
             kill_started: Some(kill_started),
             kill_release: Some(kill_release),
             kill_error: None,
@@ -165,6 +202,7 @@ impl LlamaServerProcess {
             pid,
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
+            identity: None,
             kill_started: None,
             kill_release: None,
             kill_error: Some(error.into()),
@@ -211,6 +249,10 @@ impl LlamaServerProcess {
             let pid = self
                 .pid
                 .ok_or_else(|| anyhow::anyhow!("adopted llama-server has no process ID"))?;
+            if !self.refresh_alive().await {
+                self.pid = None;
+                return Ok(0);
+            }
             terminate_adopted_process(pid).await?;
             if process_exists(pid).await? {
                 anyhow::bail!(
@@ -237,7 +279,7 @@ impl LlamaServerProcess {
         self.is_alive.load(Ordering::SeqCst)
     }
 
-    fn refresh_alive(&mut self) -> bool {
+    async fn refresh_alive(&mut self) -> bool {
         if !self.is_alive() {
             return false;
         }
@@ -249,16 +291,38 @@ impl LlamaServerProcess {
                     false
                 }
                 Ok(None) => true,
-                Err(_) => self.is_alive(),
+                Err(_) => {
+                    self.is_alive.store(false, Ordering::SeqCst);
+                    self.pid = None;
+                    false
+                }
             }
-        } else {
+        } else if !self.adopted {
             self.is_alive()
+        } else {
+            let Some(pid) = self.pid else {
+                self.is_alive.store(false, Ordering::SeqCst);
+                return false;
+            };
+            let Some(identity) = self.identity.as_ref() else {
+                return self.is_alive();
+            };
+            let alive = process_matches_identity(pid, identity).await;
+            if !alive {
+                self.is_alive.store(false, Ordering::SeqCst);
+                self.pid = None;
+            }
+            alive
         }
     }
 
     /// Retrieve the OS process ID if running.
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    fn identity(&self) -> Option<&ServerConfigIdentity> {
+        self.identity.as_ref()
     }
 }
 
@@ -295,6 +359,7 @@ async fn find_configured_server_pid(config: &PiertanovaConfig) -> Result<Option<
             .and_then(|name| name.to_str())
             .unwrap_or("llama-server.exe")
             .to_owned();
+        let identity = ServerConfigIdentity::from_config(config);
         if !process_name(pid)
             .await?
             .as_deref()
@@ -302,14 +367,9 @@ async fn find_configured_server_pid(config: &PiertanovaConfig) -> Result<Option<
         {
             return Ok(None);
         }
-
-        let Some(actual_path) = process_executable_path(pid).await? else {
-            return Ok(None);
-        };
-        let expected_path = std::fs::canonicalize(config.resolve_server_path())
-            .unwrap_or_else(|_| config.resolve_server_path());
-        let actual_path = std::fs::canonicalize(actual_path).unwrap_or_default();
-        Ok((actual_path == expected_path).then_some(pid))
+        Ok(process_matches_identity(pid, &identity)
+            .await
+            .then_some(pid))
     }
 
     #[cfg(not(windows))]
@@ -427,6 +487,117 @@ async fn process_exists(pid: u32) -> Result<bool> {
     Ok(process_name(pid).await?.is_some())
 }
 
+async fn process_matches_identity(pid: u32, identity: &ServerConfigIdentity) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(name) = process_name(pid).await.ok().flatten() else {
+            return false;
+        };
+        let Some(expected_name) = identity
+            .server_path
+            .file_name()
+            .and_then(|name| name.to_str())
+        else {
+            return false;
+        };
+        if !name.eq_ignore_ascii_case(expected_name) {
+            return false;
+        }
+        let Some(actual_path) = process_executable_path(pid).await.ok().flatten() else {
+            return false;
+        };
+        let expected_path = std::fs::canonicalize(&identity.server_path)
+            .unwrap_or_else(|_| identity.server_path.clone());
+        let actual_path = std::fs::canonicalize(actual_path).unwrap_or_default();
+        if actual_path != expected_path {
+            return false;
+        }
+        let Some(command_line) = process_command_line(pid).await.ok().flatten() else {
+            return false;
+        };
+        command_line_matches_identity(&command_line, identity)
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = identity;
+        process_exists(pid).await.unwrap_or(false)
+    }
+}
+
+#[cfg(windows)]
+async fn process_command_line(pid: u32) -> Result<Option<String>> {
+    let filter = format!("ProcessId = {pid}");
+    let output = tokio::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!(
+                "(Get-CimInstance Win32_Process -Filter '{}' -ErrorAction SilentlyContinue).CommandLine",
+                filter
+            ),
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .await
+        .context("failed to inspect llama-server command line")?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let command_line = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok((!command_line.is_empty()).then_some(command_line))
+}
+
+#[cfg(windows)]
+fn command_line_matches_identity(command_line: &str, identity: &ServerConfigIdentity) -> bool {
+    let args = split_windows_command_line(command_line);
+    let lower_args: Vec<_> = args.iter().map(|arg| arg.to_ascii_lowercase()).collect();
+    let value_after = |flag: &str| {
+        lower_args
+            .iter()
+            .position(|arg| arg == flag)
+            .and_then(|index| lower_args.get(index + 1))
+    };
+    value_after("-m").is_some_and(|value| same_path_text(value, &identity.model_path))
+        && value_after("-ngl").is_some_and(|value| value == &identity.gpu_layers.to_string())
+        && value_after("-c").is_some_and(|value| value == &identity.context_length.to_string())
+        && value_after("--host")
+            .is_some_and(|value| value == &identity.server_host.to_ascii_lowercase())
+        && value_after("--port").is_some_and(|value| value == &identity.server_port.to_string())
+}
+
+#[cfg(windows)]
+fn same_path_text(actual: &str, expected: &std::path::Path) -> bool {
+    let actual = std::fs::canonicalize(actual).unwrap_or_else(|_| std::path::PathBuf::from(actual));
+    let expected = std::fs::canonicalize(expected).unwrap_or_else(|_| expected.to_path_buf());
+    actual
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&expected.to_string_lossy())
+}
+
+#[cfg(windows)]
+fn split_windows_command_line(command_line: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in command_line.chars() {
+        match character {
+            '"' => quoted = !quoted,
+            character if character.is_whitespace() && !quoted => {
+                if !current.is_empty() {
+                    args.push(std::mem::take(&mut current));
+                }
+            }
+            character => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        args.push(current);
+    }
+    args
+}
+
 #[cfg(unix)]
 async fn process_exists(pid: u32) -> Result<bool> {
     let output = tokio::process::Command::new("kill")
@@ -516,6 +687,7 @@ impl LifecycleState {
 struct LifecycleInner {
     state: LifecycleState,
     last_error: Option<String>,
+    active_config: Option<ServerConfigIdentity>,
 }
 
 /// A counted RAII lease for foreground, scheduled, or summarization inference.
@@ -561,6 +733,7 @@ impl ProcessRegistry {
             lifecycle: Arc::new(Mutex::new(LifecycleInner {
                 state: LifecycleState::Unloaded,
                 last_error: None,
+                active_config: None,
             })),
             lifecycle_state: Arc::new(AtomicU8::new(LifecycleState::Unloaded.as_u8())),
             lifecycle_notify: Arc::new(Notify::new()),
@@ -596,12 +769,41 @@ impl ProcessRegistry {
     #[cfg(any(test, feature = "test-helpers"))]
     #[doc(hidden)]
     pub async fn mark_ready_for_test(&self) {
+        let process_slot = self.get_server_process();
+        let mut process = process_slot.lock().await;
+        if process.is_none() {
+            *process = Some(LlamaServerProcess::mock(Some(1)));
+        }
         self.set_lifecycle_state(LifecycleState::Ready, None).await;
     }
 
     /// Acquire one inference lease. The lifecycle mutex makes the state check
     /// and lease increment one admission operation, so unload cannot race it.
     pub async fn acquire_inference_lease(&self) -> Result<InferenceLease> {
+        {
+            let inner = self.lifecycle.lock().await;
+            if inner.state != LifecycleState::Ready {
+                anyhow::bail!(
+                    "inference is unavailable while server lifecycle is {}",
+                    inner.state.as_str()
+                );
+            }
+        }
+        if !self.has_live_process().await {
+            let mut inner = self.lifecycle.lock().await;
+            if inner.state == LifecycleState::Ready {
+                inner.state = LifecycleState::Failed;
+                inner.last_error =
+                    Some("configured llama-server process is no longer alive".to_string());
+                self.lifecycle_state
+                    .store(LifecycleState::Failed.as_u8(), Ordering::SeqCst);
+                self.lifecycle_notify.notify_waiters();
+            }
+            anyhow::bail!(
+                "inference is unavailable because the configured llama-server process is not alive"
+            );
+        }
+
         let inner = self.lifecycle.lock().await;
         if inner.state != LifecycleState::Ready {
             anyhow::bail!(
@@ -628,15 +830,35 @@ impl ProcessRegistry {
         config: &PiertanovaConfig,
         client: &reqwest::Client,
     ) -> Result<u64> {
+        let desired_identity = ServerConfigIdentity::from_config(config);
         loop {
             let notified = self.lifecycle_notify.notified();
             let claim = {
                 let mut inner = self.lifecycle.lock().await;
                 match inner.state {
                     LifecycleState::Loading | LifecycleState::Unloading => None,
-                    LifecycleState::Ready => Some(false),
+                    LifecycleState::Ready
+                        if inner.active_config.as_ref() == Some(&desired_identity) =>
+                    {
+                        Some(false)
+                    }
+                    LifecycleState::Ready => {
+                        if self.active_lease_count() > 0 {
+                            anyhow::bail!(
+                                "cannot replace the inference server while {} inference lease(s) are active",
+                                self.active_lease_count()
+                            );
+                        }
+                        inner.state = LifecycleState::Loading;
+                        inner.active_config = None;
+                        inner.last_error = None;
+                        self.lifecycle_state
+                            .store(LifecycleState::Loading.as_u8(), Ordering::SeqCst);
+                        Some(true)
+                    }
                     LifecycleState::Unloaded | LifecycleState::Failed => {
                         inner.state = LifecycleState::Loading;
+                        inner.active_config = None;
                         inner.last_error = None;
                         self.lifecycle_state
                             .store(LifecycleState::Loading.as_u8(), Ordering::SeqCst);
@@ -660,6 +882,7 @@ impl ProcessRegistry {
                 let mut inner = self.lifecycle.lock().await;
                 if inner.state == LifecycleState::Ready {
                     inner.state = LifecycleState::Loading;
+                    inner.active_config = None;
                     inner.last_error = None;
                     self.lifecycle_state
                         .store(LifecycleState::Loading.as_u8(), Ordering::SeqCst);
@@ -701,7 +924,13 @@ impl ProcessRegistry {
         }
 
         if let Some(mut stale) = self.take_server_process().await {
-            stale.kill().await?;
+            if let Err(error) = stale.kill().await {
+                if stale.is_alive() {
+                    let mut guard = self.server_process.lock().await;
+                    *guard = Some(stale);
+                }
+                return Err(error.context("failed to replace the existing llama-server"));
+            }
         }
 
         let process = LlamaServerProcess::spawn(config).await?;
@@ -722,6 +951,9 @@ impl ProcessRegistry {
         }
         let mut guard = self.server_process.lock().await;
         *guard = Some(process);
+        drop(guard);
+        let mut inner = self.lifecycle.lock().await;
+        inner.active_config = Some(ServerConfigIdentity::from_config(config));
         Ok(())
     }
 
@@ -793,11 +1025,11 @@ impl ProcessRegistry {
     }
 
     async fn has_live_process(&self) -> bool {
-        self.server_process
-            .lock()
-            .await
-            .as_mut()
-            .is_some_and(LlamaServerProcess::refresh_alive)
+        let mut guard = self.server_process.lock().await;
+        match guard.as_mut() {
+            Some(process) => process.refresh_alive().await,
+            None => false,
+        }
     }
 
     async fn set_lifecycle_state(&self, state: LifecycleState, error: Option<String>) {
@@ -817,8 +1049,17 @@ impl ProcessRegistry {
     /// this call. A healthy HTTP endpoint alone is not sufficient because the
     /// sleep path must be able to terminate the backing process.
     pub async fn ensure_server_registered(&self, config: &PiertanovaConfig) -> Result<bool> {
-        if self.has_live_process().await {
-            return Ok(true);
+        let desired_identity = ServerConfigIdentity::from_config(config);
+        {
+            let mut guard = self.server_process.lock().await;
+            if let Some(process) = guard.as_mut() {
+                if process.refresh_alive().await && process.identity() == Some(&desired_identity) {
+                    drop(guard);
+                    let mut inner = self.lifecycle.lock().await;
+                    inner.active_config = Some(desired_identity);
+                    return Ok(true);
+                }
+            }
         }
 
         let Some(process) = LlamaServerProcess::adopt_existing(config).await? else {
@@ -837,6 +1078,9 @@ impl ProcessRegistry {
             *guard = Some(process);
         }
         drop(guard);
+        let mut inner = self.lifecycle.lock().await;
+        inner.active_config = Some(desired_identity);
+        drop(inner);
         self.set_lifecycle_state(LifecycleState::Ready, None).await;
         Ok(true)
     }
@@ -991,6 +1235,9 @@ async fn publish_lifecycle_state(
     let mut inner = lifecycle.lock().await;
     inner.state = state;
     inner.last_error = error;
+    if state == LifecycleState::Unloaded {
+        inner.active_config = None;
+    }
     lifecycle_state.store(state.as_u8(), Ordering::SeqCst);
     lifecycle_notify.notify_waiters();
 }
@@ -1020,6 +1267,7 @@ mod tests {
                 .lifecycle_state
                 .store(LifecycleState::Ready.as_u8(), Ordering::SeqCst);
         }
+        *registry.get_server_process().lock().await = Some(LlamaServerProcess::mock(Some(12345)));
         let lease = registry
             .acquire_inference_lease()
             .await
@@ -1037,6 +1285,107 @@ mod tests {
         assert_eq!(kill_time, 0);
         assert!(!mock_process.is_alive());
         assert_eq!(mock_process.pid(), None);
+    }
+
+    #[tokio::test]
+    async fn ready_state_with_exited_child_is_not_admitted() {
+        let registry = ProcessRegistry::new();
+        {
+            let mut state = registry.lifecycle.lock().await;
+            state.state = LifecycleState::Ready;
+            registry
+                .lifecycle_state
+                .store(LifecycleState::Ready.as_u8(), Ordering::SeqCst);
+        }
+
+        let error = registry
+            .acquire_inference_lease()
+            .await
+            .expect_err("ready without an owned process must not admit inference");
+        assert!(error.to_string().contains("process is not alive"));
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Failed);
+    }
+
+    #[tokio::test]
+    async fn actual_child_exit_is_observed_before_admission() {
+        #[cfg(windows)]
+        let child = Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .spawn()
+            .expect("spawn disposable Windows child");
+        #[cfg(unix)]
+        let child = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("spawn disposable POSIX child");
+
+        let mut process = LlamaServerProcess {
+            pid: child.id(),
+            child: Some(child),
+            is_alive: Arc::new(AtomicBool::new(true)),
+            adopted: false,
+            identity: None,
+            kill_started: None,
+            kill_release: None,
+            kill_error: None,
+        };
+        process
+            .child
+            .as_mut()
+            .expect("managed child")
+            .wait()
+            .await
+            .expect("reap disposable child");
+        assert!(!process.refresh_alive().await);
+        assert!(!process.is_alive());
+        assert_eq!(process.pid(), None);
+    }
+
+    #[tokio::test]
+    async fn active_lease_blocks_idle_model_replacement() {
+        let registry = ProcessRegistry::new();
+        let current = PiertanovaConfig::default();
+        let mut replacement = current.clone();
+        replacement.model_file = "replacement.gguf".to_string();
+        *registry.get_server_process().lock().await =
+            Some(LlamaServerProcess::mock_configured(&current, Some(12345)));
+        {
+            let mut state = registry.lifecycle.lock().await;
+            state.state = LifecycleState::Ready;
+            state.active_config = Some(ServerConfigIdentity::from_config(&current));
+            registry
+                .lifecycle_state
+                .store(LifecycleState::Ready.as_u8(), Ordering::SeqCst);
+        }
+        let lease = registry
+            .acquire_inference_lease()
+            .await
+            .expect("configured live process is admitted");
+        let client = reqwest::Client::new();
+        let error = registry
+            .ensure_server_ready(&replacement, &client)
+            .await
+            .expect_err("replacement must wait for the active lease");
+        assert!(error.to_string().contains("active"));
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Ready);
+        drop(lease);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn adopted_identity_rejects_pid_reuse_with_different_arguments() {
+        let mut config = PiertanovaConfig::default();
+        config.model_path = std::path::PathBuf::from(r"C:\models");
+        config.model_file = "model.gguf".to_string();
+        config.server_path = std::path::PathBuf::from(r"C:\llama\llama-server.exe");
+        config.gpu_layers = 24;
+        config.context_length = 8192;
+        let identity = ServerConfigIdentity::from_config(&config);
+        let matching = r#""C:\llama\llama-server.exe" -m "C:\models\model.gguf" -ngl 24 -c 8192 --host 127.0.0.1 --port 8080"#;
+        let reused = r#""C:\llama\llama-server.exe" -m "C:\models\other.gguf" -ngl 24 -c 8192 --host 127.0.0.1 --port 8080"#;
+
+        assert!(command_line_matches_identity(matching, &identity));
+        assert!(!command_line_matches_identity(reused, &identity));
     }
 
     #[tokio::test]

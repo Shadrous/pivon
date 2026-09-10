@@ -96,6 +96,18 @@ Acceptance: deterministic adoption/crash/kill/config cases; table-driven budget 
 
 Integration check: retain runtime admission across inference admission/wake/tool awaits. Save during one chat plus a concurrent RAG or scheduled operation; cancellation releases only the cancelled operation's lease. Neither a status lookup nor schema discovery may activate a pending replacement while work remains admitted.
 
+### R11a
+
+**Lifecycle and admission closure.** Owner: `core/src/process.rs` plus daemon `sleep_wake.rs` lifecycle entrypoints. Preserve the existing lease/state-machine design while proving actual child exit, PID reuse/unrelated listener rejection, configured adoption, concurrent startup ownership, and unload/model-swap behavior. A cancelled or failed transition must publish a truthful terminal state, release only its own admission, and leave later wake/unload operations convergent. Use barriers and private fixture processes, not timing guesses or process-wide test serialization.
+
+Acceptance: permanent regressions cover child crash detection, unrelated listener/PID reuse, configured adoption, concurrent startup with one owner, cancellation before/after ownership transfer, failed kill, and an idle model swap; subsequent wake/unload succeeds or reports the real retained owner. Run core and daemon suites plus the ordinary parallel workspace gate. R11b owns VRAM/context accounting.
+
+### R11b
+
+**Hardware and context budget closure.** Owner: `core/src/config.rs`, `core/src/context/budget.rs`, API settings telemetry, and daemon `resource.rs`. Distinguish measured process allocation from calibrated model estimates; account for KV cache and runtime overhead exactly once. Unknown model/GPU allocation remains unavailable or uses explicit CPU mode; negative offload values are validated, zero budget never clamps to an unsafe minimum, and filename/file-size constants are not calibration evidence. Keep timing claims absent without live evidence.
+
+Acceptance: table-driven budget tests cover limits at/below/above feasible capacity, zero/unknown telemetry, unsupported models, negative/zero/partial GPU-layer values, and consistency between effective llama-server arguments and admission. Run core, API, daemon and ordinary workspace gates. R11 is the final integration acceptance card.
+
 ## R12
 
 **Embedding lifecycle and status closure.** IDs: RAG-2/3. Start: `memory/src/embedder.rs` process manager, runtime replacement/quit cleanup, API backend status/progress DTOs.
