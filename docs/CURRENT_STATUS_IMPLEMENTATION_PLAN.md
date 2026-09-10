@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **R11b complete; next task R11**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
+Status: **R11 complete; next task R12**. Redesigned 2026-09-05 after confirmation of commit `5d5a27a`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -49,7 +49,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R10](implementation/REPAIRS.md#r10) | Fallible storage initialization | Done | `7971f5d`; daemon/scheduler and API runtime initialization now propagate typed SQLite/storage errors, status reports recoverable storage failures without starting scheduler/model services, config-save retry uses the shared durable owner, and tool/schedule routes no longer fall back to hidden stores. Isolated API regressions cover invalid/non-directory roots, exclusive SQLite locks, unwritable targets, bridge error/retry, and non-starting status. Workspace tests: 182 passed (30 API, 60 core, 7 daemon, 10 MCP, 53 memory, 22 tools; doc-tests 0); workspace clippy `-D warnings`; formatting; bridge boundary; `scripts/test_flutter.ps1` (37 passed; existing FRB dependency warning); `dart analyze`; `git diff --check`. Hardware/user acceptance and P07 all-target test-lint debt remain pending. |
 | [R11a](implementation/REPAIRS.md#r11a) | Lifecycle and admission closure | Done | `348e04e`; verified owned child/adopted identity, actual child-exit detection, PID/argument reuse rejection, idle replacement admission and cancellation/failed-unload convergence. Targeted process tests: 13 passed; daemon tests: 7 passed; ordinary parallel workspace tests: 186 passed (30 API, 64 core, 7 daemon, 10 MCP, 53 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary and diff checks passed. No live model/GPU/user-acceptance check run. |
 | [R11b](implementation/REPAIRS.md#r11b) | Hardware/context budget closure | Done | `88d123b`; Rust now distinguishes CPU, partial, and full GPU offload, rejects negative `-ngl`, scales estimated GPU weights by offloaded layers, keeps estimates separate from measured process allocation, and uses one profile-based context-budget calculation. Zero/unknown/unsupported/infeasible budgets remain unavailable. Targeted tests: 11 core config, 5 core budget, 6 API settings; ordinary parallel workspace tests: 192 passed (33 API, 67 core, 7 daemon, 10 MCP, 53 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary, and diff checks passed. No live GPU/model or user-acceptance check run. |
-| [R11](implementation/REPAIRS.md#r11) | Lifecycle and admission integration acceptance | Todo | Depends on R11a, R11b |
+| [R11](implementation/REPAIRS.md#r11) | Lifecycle and admission integration acceptance | Done | `7652945`; direct RAG and embedding-status paths retain their `RuntimeLease` across awaits, while the production status/schema regression proves pending runtime replacement stays inactive during admitted work and activates only after the last operation releases. Multi-operation cancellation proves one cancelled task cannot release another task's admission. Focused regressions: 6 core runtime tests and 1 isolated API integration test; ordinary parallel workspace tests: 194 passed (34 API, 68 core, 7 daemon, 10 MCP, 53 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary, and diff checks passed. No live model/GPU or user-acceptance check run. |
 | [R12](implementation/REPAIRS.md#r12) | Embedding cleanup and status | Todo | |
 | [C01](implementation/CONTEXT.md#c01) | Actual request accounting | Todo | |
 | [C02](implementation/CONTEXT.md#c02) | Stream and session ownership | Todo | |
@@ -103,12 +103,12 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: R11b - Done; next R11.
-Behavior: Rust configuration distinguishes CPU, partial, and full GPU offload and rejects negative `-ngl`; model-weight estimates scale by offloaded layers and remain separate from measured process allocation. `ContextBudget` owns profile-based stepped limits, so zero/unknown/unsupported/infeasible capacity is unavailable instead of clamped to 4K. API settings no longer double-count running allocation, KV cache, or overhead, and config saves validate GPU layers. Existing daemon telemetry remains unavailable-aware.
-Commit: `88d123b`.
-Checks: targeted core config (11), core budget (5), and API settings (6); `cargo test --manifest-path rust/Cargo.toml --workspace --quiet` (192 passed: 33/67/7/10/53/22); `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `scripts/check_bridge_boundary.ps1`; `git diff --check`.
-Remaining: live GPU/model telemetry, real listener adoption, and user acceptance remain pending; protected data untouched.
-Next: R11 lifecycle/admission integration acceptance across runtime, API, daemon, and production callers.
+Task: R11 - Done; next R12.
+Behavior: Runtime admission now stays held through direct RAG and embedding-status awaits. A production API regression exercises settings replacement during admitted work: status and tool-schema reads keep the old owner active, then the first post-idle schema read activates the replacement. A two-operation cancellation regression proves each task releases only its own admission.
+Commit: `7652945`.
+Checks: core runtime regressions (6), isolated API integration regression (1); `cargo test --manifest-path rust/Cargo.toml --workspace --quiet` (194 passed: 34/68/7/10/53/22); `cargo clippy --manifest-path rust/Cargo.toml --workspace -- -D warnings`; `cargo fmt --manifest-path rust/Cargo.toml --all -- --check`; `scripts/check_bridge_boundary.ps1`; `git diff --check`.
+Remaining: live model/GPU telemetry, real listener adoption, and user acceptance remain pending; protected data untouched.
+Next: R12 embedding lifecycle and status closure in `rust/crates/memory/src/embedder.rs`, runtime replacement/quit cleanup, and API status/progress routes.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
