@@ -1,0 +1,21 @@
+# Worker planning observations
+
+Owner: independent reviewer/planning agent. Purpose: preserve evidence for a future **Plan creation for 5.6 Luna worker agents** skill requested by the user. No skill is created now. Execution state belongs only to CURRENT_STATUS_IMPLEMENTATION_PLAN.md; these notes contain no model recommendation or implementation prompt.
+
+The user reports that several workers exhausted their context within a packet. Repository evidence supports the failure patterns below, but does not establish that they are unique to a particular model or caused by context compaction. Treat proposed causes as planning hypotheses, not measured model characteristics.
+
+| Observed pattern | Repository evidence | Planning safeguard |
+|---|---|---|
+| A helper satisfies a contract while the real caller bypasses it. | R09 owner snapshots escaped admitted lifetimes; C01 tests the assembled window while the engine adds further requests. | Name the production entrypoint and final consumer in each card. Require a captured external effect: HTTP payload, reopened SQLite content or child termination. Keep helper tests, but do not use them as end-to-end acceptance. |
+| Persistence is tested after writing, not after continuing from the saved state. | C02 persists tool results without the assistant call group; bound writes may leave the optional-session foreground continuation stale. | Require save → reopen → next real operation, including relational/protocol validity. Check the complete transaction rather than one record or count. |
+| Stable entity identity is mistaken for operation identity. | C02 session-ID guards cannot reject an older A fetch after A → B → A; R12 old startup cleanup can target a replacement child. | Record owner ID plus attempt/selection generation. Explicitly test old completion after replacement, success, failure and cancellation. |
+| Local accounting refactors leave downstream arithmetic unchanged. | C01 separates summary/RAG partitions but allocates history using only the reduced system partition. | Test conservation and capacity separately, with all relevant partitions nonzero and inputs at/over the limit. Trace every consumer of a renamed/redefined quantity. |
+| Shared returned identity hides duplicate side effects. | R10 all first callers receive the same OnceLock pointer, but four constructors ran before publication. | Count actual construction/start/dispatch effects under a deterministic barrier; final pointer equality is insufficient. Include lock order in the correction. |
+| A single event path is patched while adjacent paths remain unowned. | C02 guards normal stream events but leaves `onError`, delayed stats and return-to-session behavior inconsistent. | Enumerate event/future classes before editing; use a small transition matrix covering start, switch-away, return, terminal, error and disposal. |
+| Completion prose claims more than the test proves. | C01 handoff says actual requests but defers payload capture; C02 claims accounting survives switching while switch deletes it. | For each claim give a named test and observable assertion. Label source inspection, isolated runtime tests and hardware evidence separately; do not defer safe scripted integration tests to user acceptance. |
+
+For future plan design, prefer one invariant with a short transaction trace over a broad file-edit checklist. Give the worker starting files, a concrete failing scenario, the required observable result and adjacent behavior to preserve. Put the strongest integration regression early, before broad edits. Require a checkpoint containing current invariant, changed files, exact failing command and next action when context is tight; do not depend on conversational recall.
+
+Do not turn this into an exhaustive checklist pasted into every card. Select the applicable failure transitions, keep one authoritative handoff, and split oversized work before implementation. A passing retry or serialized suite must never replace a reproducible ordinary parallel result.
+
+Evidence baseline: prior R06–R09 confirmation in FINDINGS.md and through-C02 review of `3214986` on 2026-09-10. Update these observations only when a later review supplies concrete new evidence; do not automatically attribute every defect to worker capability.

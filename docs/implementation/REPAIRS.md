@@ -110,6 +110,8 @@ Acceptance: table-driven budget tests cover limits at/below/above feasible capac
 
 ## R12
 
+**Reopened after review of `3214986`; next active task.** See C2-2 in FINDINGS.md. Preserve shared detached startup and artifact checks; close attempt ownership before continuing C01.
+
 **Embedding lifecycle and status closure.** IDs: RAG-2/3. Start: `memory/src/embedder.rs` process manager, runtime replacement/quit cleanup, API backend status/progress DTOs.
 
 Ensure cancelled startup retains cleanup ownership, concurrent requests share one startup, failed readiness terminates owned children, replacement shuts down retired owners, and app quit stops the owned embedder. Reads of status never start services. Expose missing/starting/ready/failed and the current error without claiming readiness from configuration alone. Ensure configured chunks/overlap reach indexing and partial ingestion failures cross the bridge intact. Share established lifecycle primitives only where responsibilities match; embedding remains separate from GPU inference.
@@ -117,3 +119,7 @@ Ensure cancelled startup retains cleanup ownership, concurrent requests share on
 Acceptance: cancel/readiness failure/concurrent start/quit tests observe no orphan process handles; status-only calls cause no startup; partial file failures remain visible. Run memory/core/API affected suites and bridge gate if DTOs change. Real model startup and GPU observation remain later user checks.
 
 Integration check: a model installed after owner creation or replaced at the same path must recreate/validate its owner before loading. Keep pre-load and post-load fingerprint validation once per child, with concurrent callers unable to skip verification. Cover the old child being retired during runtime replacement and the new child binding the same port. Tests must observe owned fixture-process termination, not only a changed status field.
+
+Correction: each startup attempt must own an identifiable child/generation and its completion/cleanup. A status read observing exit may expose failure, but must not allow the still-running old starter to stop or certify a later child. Make successful readiness publication conditional on the same live attempt and non-retired owner under the lifecycle synchronization boundary. Shutdown must remain terminal even if an HTTP readiness check or fingerprint validation just completed. Waiters must not accept stale Ready after retirement. Do not solve this with another unchecked atomic flag or a delay before retry.
+
+Required deterministic regressions through the existing managed fixture process: (1) start A, observe its exit through `backend_status`, start B, then release A's delayed completion/failure; B survives and retains its own status, (2) pause after successful validation but before publication, shut down, then resume; Ready is never republished and waiting callers fail, (3) retire an owner and start its replacement on the same port, observing child termination and successful replacement. Put barriers at actual transition boundaries; keep test instrumentation out of release builds. Run memory/core/API and ordinary parallel workspace gates. Source review establishes these race windows; record failing-before and passing-after runtime evidence here when corrected.
