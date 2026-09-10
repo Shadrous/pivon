@@ -29,6 +29,11 @@ pub struct ContextStats {
     pub total_branch_messages: usize,
     pub included_history_messages: usize,
     pub request_accounted: bool,
+    pub effective_generation_reserve: usize,
+    pub request_framing_tokens: usize,
+    pub request_input_tokens: usize,
+    pub request_total_tokens: usize,
+    pub request_fits_context: bool,
     pub system_tokens: usize,
     pub tool_schema_tokens: usize,
     pub skills_tokens: usize,
@@ -550,6 +555,25 @@ impl ContextManager {
         self.get_context_stats_in(&context)
     }
 
+    /// Publish accounting captured at the actual inference HTTP boundary.
+    /// This is intentionally separate from assembly: tool turns can append
+    /// messages after the initial window has already been built.
+    pub fn record_request_accounting(
+        &self,
+        session_id: &str,
+        accounting: ContextAccounting,
+    ) -> Result<()> {
+        self.require_session(&SessionContext {
+            session_id: session_id.to_string(),
+            leaf_id: None,
+        })?;
+        self.last_request_accounting
+            .lock()
+            .map_err(|_| anyhow::anyhow!("request accounting lock poisoned"))?
+            .insert(session_id.to_string(), accounting);
+        Ok(())
+    }
+
     /// Return stats for a stream-owned session context rather than whichever
     /// session the user selected most recently.
     pub fn get_context_stats_in(&self, context: &SessionContext) -> Result<ContextStats> {
@@ -580,6 +604,11 @@ impl ContextManager {
             total_branch_messages: branch.len(),
             included_history_messages: accounting.included_history_messages,
             request_accounted: accounting.assembled_tokens > 0,
+            effective_generation_reserve: accounting.generation_reserve,
+            request_framing_tokens: accounting.framing_tokens,
+            request_input_tokens: accounting.assembled_tokens,
+            request_total_tokens: accounting.request_total_tokens,
+            request_fits_context: accounting.fits_context,
             system_tokens: accounting.system_tokens,
             tool_schema_tokens: accounting.tool_schema_tokens,
             skills_tokens: accounting.skills_tokens,
@@ -834,7 +863,8 @@ mod tests {
                 + stats.skills_tokens
                 + stats.convo_tokens
                 + stats.summary_tokens
-                + stats.injected_tokens,
+                + stats.injected_tokens
+                + stats.request_framing_tokens,
             "assembled_tokens must strictly equal the sum of all individual partitions"
         );
     }
@@ -867,7 +897,10 @@ mod tests {
         assert_eq!(stats.convo_tokens, 0);
         assert_eq!(
             stats.assembled_tokens,
-            stats.system_tokens + stats.tool_schema_tokens + stats.skills_tokens
+            stats.system_tokens
+                + stats.tool_schema_tokens
+                + stats.skills_tokens
+                + stats.request_framing_tokens
         );
     }
 

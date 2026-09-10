@@ -180,17 +180,37 @@ async fn main() -> Result<()> {
         context_manager.record_user_message(&prompt)?;
         let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
         let mut assembled = context_manager.assemble_context(tools_schema.as_ref())?;
+        let initial_accounting = assembled.accounting.clone();
+        let accounting_session_id = context_manager
+            .active_session_id()
+            .ok_or_else(|| anyhow::anyhow!("no active session for request accounting"))?;
+        let accounting_manager = &context_manager;
 
         print!("\x1b[32m🤖\x1b[0m ");
         io::stdout().flush()?;
         let initial_len = assembled.messages.len();
 
         match engine
-            .chat_with_tools(
+            .chat_with_tools_async_approval_streaming_with_accounting(
                 &mut assembled.messages,
                 &dispatcher,
-                approve_fn,
+                {
+                    move |_call_id, tool_name, args| {
+                        let approved = approve_fn(&tool_name, &args);
+                        async move { approved }
+                    }
+                },
                 event_handler,
+                |_| {},
+                {
+                    let session_id = accounting_session_id.clone();
+                    move |accounting| {
+                        let _ =
+                            accounting_manager.record_request_accounting(&session_id, accounting);
+                    }
+                },
+                Some(initial_accounting),
+                None,
             )
             .await
         {
@@ -991,6 +1011,11 @@ async fn main() -> Result<()> {
 
         let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
         let mut assembled = context_manager.assemble_context(tools_schema.as_ref())?;
+        let initial_accounting = assembled.accounting.clone();
+        let accounting_session_id = context_manager
+            .active_session_id()
+            .ok_or_else(|| anyhow::anyhow!("no active session for request accounting"))?;
+        let accounting_manager = &context_manager;
 
         print!("\x1b[32m🤖 Thinking...\x1b[0m ");
         io::stdout().flush()?;
@@ -998,11 +1023,26 @@ async fn main() -> Result<()> {
         let initial_msg_count = assembled.messages.len();
 
         match engine
-            .chat_with_tools(
+            .chat_with_tools_async_approval_streaming_with_accounting(
                 &mut assembled.messages,
                 &dispatcher,
-                approve_fn,
+                {
+                    move |_call_id, tool_name, args| {
+                        let approved = approve_fn(&tool_name, &args);
+                        async move { approved }
+                    }
+                },
                 event_handler,
+                |_| {},
+                {
+                    let session_id = accounting_session_id.clone();
+                    move |accounting| {
+                        let _ =
+                            accounting_manager.record_request_accounting(&session_id, accounting);
+                    }
+                },
+                Some(initial_accounting),
+                None,
             )
             .await
         {

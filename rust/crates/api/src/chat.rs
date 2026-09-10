@@ -583,6 +583,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         guard.assemble_context_in(&context, tools_schema.as_ref())?
     };
 
+    let initial_accounting = assembled.accounting.clone();
     let mut chat_messages = assembled.messages;
 
     // 4. Check if cancellation fired early
@@ -643,7 +644,7 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     let mut streamed_content = false;
     let final_content = match engine
-        .chat_with_tools_async_approval_streaming(
+        .chat_with_tools_async_approval_streaming_with_accounting(
             &mut chat_messages,
             &dispatcher,
             should_approve,
@@ -699,6 +700,23 @@ pub(crate) async fn send_message_stream_to_emitter(
                     emit_event(&emitter, StreamEvent::Token { delta });
                 }
             },
+            {
+                let stream_context = stream_context.clone();
+                move |accounting| {
+                    if let (Ok(context), Ok(guard)) = (stream_context.lock(), mgr.lock()) {
+                        if let Err(error) =
+                            guard.record_request_accounting(context.session_id(), accounting)
+                        {
+                            tracing::warn!(
+                                "Failed to publish request accounting for stream {}: {}",
+                                stream_id,
+                                error
+                            );
+                        }
+                    }
+                }
+            },
+            Some(initial_accounting),
             Some(cancel_token.clone()),
         )
         .await

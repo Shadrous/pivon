@@ -9,8 +9,9 @@ pub mod tool_dispatch;
 pub mod windows;
 
 pub use context::{
-    AssembledContext, ContextBudget, ContextManager, ContextStats, HierarchicalSummarizer,
-    InjectedChunk, InjectedMemory, SessionContext, SlidingWindow, SmartTruncator, TokenCounter,
+    AssembledContext, ContextAccounting, ContextBudget, ContextManager, ContextStats,
+    HierarchicalSummarizer, InjectedChunk, InjectedMemory, SessionContext, SlidingWindow,
+    SmartTruncator, TokenCounter,
 };
 pub use engine::{
     ChatMessage, FunctionCall, InferenceEngine, MessageRole, StreamChunkEvent, ToolCall,

@@ -117,6 +117,11 @@ class ContextStats {
   final int totalBranchMessages;
   final int includedHistoryMessages;
   final bool requestAccounted;
+  final int effectiveGenerationReserve;
+  final int requestFramingTokens;
+  final int requestInputTokens;
+  final int requestTotalTokens;
+  final bool requestFitsContext;
   final int systemTokens;
   final int toolSchemaTokens;
   final int skillsTokens;
@@ -136,6 +141,11 @@ class ContextStats {
     required this.totalBranchMessages,
     this.includedHistoryMessages = 0,
     this.requestAccounted = false,
+    this.effectiveGenerationReserve = 0,
+    this.requestFramingTokens = 0,
+    this.requestInputTokens = 0,
+    this.requestTotalTokens = 0,
+    this.requestFitsContext = true,
     this.systemTokens = 0,
     this.toolSchemaTokens = 0,
     this.skillsTokens = 0,
@@ -157,6 +167,12 @@ class ContextStats {
       totalBranchMessages: json['total_branch_messages'] as int? ?? 0,
       includedHistoryMessages: json['included_history_messages'] as int? ?? 0,
       requestAccounted: json['request_accounted'] as bool? ?? false,
+      effectiveGenerationReserve:
+          json['effective_generation_reserve'] as int? ?? 0,
+      requestFramingTokens: json['request_framing_tokens'] as int? ?? 0,
+      requestInputTokens: json['request_input_tokens'] as int? ?? 0,
+      requestTotalTokens: json['request_total_tokens'] as int? ?? 0,
+      requestFitsContext: json['request_fits_context'] as bool? ?? true,
       systemTokens: json['system_tokens'] as int? ?? 0,
       toolSchemaTokens: json['tool_schema_tokens'] as int? ?? 0,
       skillsTokens: json['skills_tokens'] as int? ?? 0,

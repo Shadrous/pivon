@@ -12,6 +12,12 @@ use serde_json::Value;
 /// describe only the request assembled by this call, not the stored branch.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ContextAccounting {
+    /// Configured model context capacity for this request.
+    pub total_context: usize,
+    /// Response reserve actually sent as `max_tokens`.
+    pub generation_reserve: usize,
+    /// Message framing estimate kept separate from semantic partitions.
+    pub framing_tokens: usize,
     pub system_tokens: usize,
     pub tool_schema_tokens: usize,
     pub skills_tokens: usize,
@@ -20,7 +26,79 @@ pub struct ContextAccounting {
     pub injected_tokens: usize,
     pub injected_memory_chunks: usize,
     pub included_history_messages: usize,
+    /// Input tokens estimated for the final request payload, including tools
+    /// and framing but excluding the response reserve.
     pub assembled_tokens: usize,
+    /// Input plus the effective response reserve.
+    pub request_total_tokens: usize,
+    /// Whether the final request fits the configured context capacity.
+    pub fits_context: bool,
+}
+
+impl ContextAccounting {
+    /// Account for the exact messages and tool schema that are about to cross
+    /// the HTTP boundary. `semantic` carries the summary/RAG partitions from
+    /// context assembly; those blocks live inside the final system message.
+    pub fn for_request(
+        messages: &[ChatMessage],
+        tools_schema: Option<&Value>,
+        token_counter: &TokenCounter,
+        semantic: &Self,
+        total_context: usize,
+        generation_reserve: usize,
+    ) -> Self {
+        let system_message_tokens = messages
+            .first()
+            .filter(|message| message.role == MessageRole::System)
+            .map(|message| token_counter.estimate_message(message))
+            .unwrap_or_default();
+        let tool_schema_tokens = token_counter.estimate_tools(tools_schema);
+        let mut skills_tokens = 0;
+        let mut convo_tokens = 0;
+        let mut included_history_messages = 0;
+
+        for message in messages.iter().skip(1) {
+            included_history_messages += 1;
+            let tokens = token_counter.estimate_message(message);
+            if message.role == MessageRole::Tool && message.name.as_deref() == Some("read_skills") {
+                skills_tokens += tokens;
+            } else {
+                convo_tokens += tokens;
+            }
+        }
+
+        // estimate_messages adds the model-independent conversation prefix /
+        // suffix estimate. Keep it visible instead of hiding it in system.
+        let framing_tokens = 2;
+        let system_tokens = system_message_tokens.saturating_sub(
+            semantic
+                .summary_tokens
+                .saturating_add(semantic.injected_tokens),
+        );
+        let assembled_tokens = system_message_tokens
+            + tool_schema_tokens
+            + skills_tokens
+            + convo_tokens
+            + framing_tokens;
+        let request_total_tokens = assembled_tokens.saturating_add(generation_reserve);
+
+        Self {
+            total_context,
+            generation_reserve,
+            framing_tokens,
+            system_tokens,
+            tool_schema_tokens,
+            skills_tokens,
+            convo_tokens,
+            summary_tokens: semantic.summary_tokens,
+            injected_tokens: semantic.injected_tokens,
+            injected_memory_chunks: semantic.injected_memory_chunks,
+            included_history_messages,
+            assembled_tokens,
+            request_total_tokens,
+            fits_context: request_total_tokens <= total_context,
+        }
+    }
 }
 
 /// Result of assembling a conversation context for model inference.
@@ -79,14 +157,12 @@ impl SlidingWindow {
         let injected_tokens = injected_memory.token_count(token_counter);
         // Keep the message framing and separator estimate with the system
         // partition while reporting summary and RAG blocks separately.
-        let system_tokens =
-            combined_system_tokens.saturating_sub(summary_tokens.saturating_add(injected_tokens));
         let tool_schema_tokens = token_counter.estimate_tools(tools_schema);
         final_messages.push(system_msg);
 
         // 3. Compute available token capacity for raw sliding window turns
         let working_budget = budget.working_window_budget(
-            combined_system_tokens,
+            combined_system_tokens + 2,
             tool_schema_tokens,
             0, // Summary tokens are already part of combined system_msg
             0, // Injected tokens are already part of combined system_msg
@@ -115,20 +191,7 @@ impl SlidingWindow {
 
         // Restore chronological order for sliding window turns
         window_messages.reverse();
-        let mut skills_tokens = 0;
-        let mut convo_tokens = 0;
-        for message in &window_messages {
-            let tokens = token_counter.estimate_message(message);
-            if message.role == MessageRole::Tool && message.name.as_deref() == Some("read_skills") {
-                skills_tokens += tokens;
-            } else {
-                convo_tokens += tokens;
-            }
-        }
-        let included_history_messages = window_messages.len();
         final_messages.extend(window_messages);
-
-        let total_tokens = combined_system_tokens + tool_schema_tokens + accumulated_tokens;
 
         // 5. Check if older turns outside the window need background compaction
         let older_messages = if split_index > 0 {
@@ -140,28 +203,33 @@ impl SlidingWindow {
         let needs_compaction = !older_messages.is_empty()
             || budget.needs_compaction(
                 accumulated_tokens,
-                combined_system_tokens,
+                combined_system_tokens + 2,
                 tool_schema_tokens,
                 0,
                 0,
             );
 
+        let semantic_accounting = ContextAccounting {
+            summary_tokens,
+            injected_tokens,
+            injected_memory_chunks: injected_memory.len(),
+            ..ContextAccounting::default()
+        };
+        let accounting = ContextAccounting::for_request(
+            &final_messages,
+            tools_schema,
+            token_counter,
+            &semantic_accounting,
+            budget.total_context,
+            budget.generation_reserve,
+        );
+
         AssembledContext {
             messages: final_messages,
-            total_tokens,
+            total_tokens: accounting.assembled_tokens,
             needs_compaction,
             messages_to_compact: older_messages,
-            accounting: ContextAccounting {
-                system_tokens,
-                tool_schema_tokens,
-                skills_tokens,
-                convo_tokens,
-                summary_tokens,
-                injected_tokens,
-                injected_memory_chunks: injected_memory.len(),
-                included_history_messages,
-                assembled_tokens: total_tokens,
-            },
+            accounting,
         }
     }
 

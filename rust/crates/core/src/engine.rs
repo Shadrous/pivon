@@ -1,4 +1,5 @@
 use crate::config::PiertanovaConfig;
+use crate::context::{ContextAccounting, TokenCounter};
 use crate::tool_dispatch::ToolDispatcher;
 use anyhow::{Context, Result};
 use eventsource_stream::Eventsource;
@@ -759,8 +760,8 @@ impl InferenceEngine {
         messages: &mut Vec<ChatMessage>,
         dispatcher: &ToolDispatcher,
         should_approve: F,
-        mut on_event: E,
-        mut on_chunk: C,
+        on_event: E,
+        on_chunk: C,
         cancel_token: Option<CancellationToken>,
     ) -> Result<String>
     where
@@ -768,6 +769,42 @@ impl InferenceEngine {
         Fut: std::future::Future<Output = bool> + Send,
         E: FnMut(ToolEngineEvent) + Send,
         C: FnMut(StreamChunkEvent) + Send,
+    {
+        self.chat_with_tools_async_approval_streaming_with_accounting(
+            messages,
+            dispatcher,
+            should_approve,
+            on_event,
+            on_chunk,
+            |_| {},
+            None,
+            cancel_token,
+        )
+        .await
+    }
+
+    /// Streaming multi-turn inference with a callback at every actual HTTP
+    /// request boundary. The optional initial accounting carries semantic
+    /// summary/RAG partitions from ContextManager assembly; all other fields
+    /// are derived from the final serialized request payload here.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn chat_with_tools_async_approval_streaming_with_accounting<F, Fut, E, C, A>(
+        &self,
+        messages: &mut Vec<ChatMessage>,
+        dispatcher: &ToolDispatcher,
+        should_approve: F,
+        mut on_event: E,
+        mut on_chunk: C,
+        mut on_request: A,
+        initial_accounting: Option<ContextAccounting>,
+        cancel_token: Option<CancellationToken>,
+    ) -> Result<String>
+    where
+        F: Fn(String, String, Value) -> Fut + Send + Sync,
+        Fut: std::future::Future<Output = bool> + Send,
+        E: FnMut(ToolEngineEvent) + Send,
+        C: FnMut(StreamChunkEvent) + Send,
+        A: FnMut(ContextAccounting) + Send,
     {
         self.config.validate_offline_endpoints()?;
         let _guard = GenerationGuard::new().await?;
@@ -781,6 +818,8 @@ impl InferenceEngine {
         } else {
             None
         };
+        let token_counter = TokenCounter::new(&self.config.server_host, self.config.server_port);
+        let semantic_accounting = initial_accounting.unwrap_or_default();
 
         for turn in 0..self.config.max_tool_turns {
             self.config.validate_offline_endpoints()?;
@@ -793,6 +832,25 @@ impl InferenceEngine {
             info!("Inference turn {}/{}", turn + 1, self.config.max_tool_turns);
 
             let prepared_messages = self.prepare_messages(messages);
+            let accounting = ContextAccounting::for_request(
+                &prepared_messages,
+                tools_schema.as_ref(),
+                &token_counter,
+                &semantic_accounting,
+                self.config.context_length,
+                self.config.effective_max_tokens(),
+            );
+            on_request(accounting.clone());
+            if !accounting.fits_context {
+                anyhow::bail!(
+                    "Context capacity exceeded at inference turn {}: request input {} + response reserve {} = {} > {} tokens",
+                    turn + 1,
+                    accounting.assembled_tokens,
+                    accounting.generation_reserve,
+                    accounting.request_total_tokens,
+                    accounting.total_context,
+                );
+            }
 
             let req_body = ChatCompletionRequest {
                 model: &self.config.model_file,
@@ -1421,6 +1479,9 @@ fn try_extract_embedded_tool_call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
+    use piertanova_memory::{MetadataStore, SummaryRecord};
+    use piertanova_tools::{Tool, ToolCapability};
     use std::net::SocketAddr;
     use std::sync::{Mutex as StdMutex, OnceLock};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1428,6 +1489,91 @@ mod tests {
     use tokio::sync::oneshot;
 
     static INFERENCE_POLICY_TEST_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+
+    struct AccountingFixtureTool;
+
+    #[async_trait]
+    impl Tool for AccountingFixtureTool {
+        fn name(&self) -> &str {
+            "accounting_tool"
+        }
+
+        fn description(&self) -> &str {
+            "A local fixture tool with a large MCP-like parameter schema."
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "payload": {
+                        "type": "string",
+                        "description": "payload ".repeat(300)
+                    }
+                }
+            })
+        }
+
+        fn capability(&self, _args: &Value) -> ToolCapability {
+            ToolCapability::LocalOnly
+        }
+
+        async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+            Ok("fixture tool result".to_string())
+        }
+    }
+
+    async fn read_json_request(socket: &mut tokio::net::TcpStream) -> Value {
+        let mut bytes = Vec::new();
+        let mut buffer = [0_u8; 4096];
+        while !bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "fixture connection closed before headers");
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+        let header_end = bytes
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .unwrap()
+            + 4;
+        let headers = String::from_utf8_lossy(&bytes[..header_end]);
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("Content-Length:")
+                    .or_else(|| line.strip_prefix("content-length:"))
+            })
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .expect("JSON request must include Content-Length");
+        while bytes.len() < header_end + content_length {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0, "fixture connection closed before request body");
+            bytes.extend_from_slice(&buffer[..read]);
+        }
+        serde_json::from_slice(&bytes[header_end..header_end + content_length]).unwrap()
+    }
+
+    async fn accounting_transport() -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (capture_tx, capture_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for response_body in [
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fixture\",\"type\":\"function\",\"function\":{\"name\":\"accounting_tool\",\"arguments\":\"{}\"}}]}}]}\n\ndata: [DONE]\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"final fixture answer\"}}]}\n\ndata: [DONE]\n\n",
+            ] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_json_request(&mut socket).await;
+                capture_tx.send(request).unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(), response_body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (port, capture_rx)
+    }
 
     async fn stalled_inference_fixture() -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1629,6 +1775,211 @@ mod tests {
         assert!(serialized.contains("get_current_time"));
         assert!(serialized.contains("web_search"));
         assert!(serialized.contains("\"tool_choice\":\"auto\""));
+    }
+
+    #[tokio::test]
+    async fn request_boundary_accounting_matches_two_captured_tool_turns() {
+        let _test_lock = INFERENCE_POLICY_TEST_LOCK
+            .get_or_init(|| StdMutex::new(()))
+            .lock()
+            .unwrap();
+        ProcessRegistry::global().mark_ready_for_test().await;
+
+        let (port, mut captured) = accounting_transport().await;
+        let mut config = PiertanovaConfig::default();
+        config.context_length = 8192;
+        config.max_tokens = 256;
+        config.max_tool_turns = 3;
+        config.server_host = "127.0.0.1".to_string();
+        config.server_port = port;
+        config.model_path = std::env::temp_dir().join("piertanova-accounting-model-root");
+        config.model_file = "accounting-fixture.gguf".to_string();
+        config.server_path = std::env::temp_dir().join("piertanova-accounting-server.exe");
+
+        let store = MetadataStore::open_in_memory().unwrap();
+        let manager = crate::context::ContextManager::new(store.clone(), &config);
+        let session = manager
+            .create_session(Some("Accounting fixture"), None)
+            .unwrap();
+        store
+            .save_summary(&SummaryRecord {
+                id: "summary_fixture".to_string(),
+                session_id: session.id.clone(),
+                level: 1,
+                start_message_id: None,
+                end_message_id: None,
+                summary_text: "Earlier decisions and constraints from the conversation.".repeat(20),
+                token_count: 0,
+                created_at: 1,
+            })
+            .unwrap();
+        manager.inject_knowledge(crate::context::InjectedChunk {
+            id: "rag_fixture".to_string(),
+            source_path: "fixture.md".to_string(),
+            content: "RAG grounding content that must remain in the request.".repeat(12),
+            score: 0.99,
+            pinned: true,
+        });
+        for index in 0..28 {
+            manager
+                .record_user_message(&format!("history user {index}: {}", "context ".repeat(18)))
+                .unwrap();
+            manager
+                .record_assistant_message(
+                    Some(&format!(
+                        "history assistant {index}: {}",
+                        "response ".repeat(18)
+                    )),
+                    None,
+                )
+                .unwrap();
+        }
+        manager
+            .record_tool_message(
+                "Loaded skill result: follow the repository implementation contract.",
+                "skill_call",
+                "read_skills",
+            )
+            .unwrap();
+
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(AccountingFixtureTool));
+        let tools_schema = dispatcher.openai_tools_definitions();
+        let assembled = manager.assemble_context(Some(&tools_schema)).unwrap();
+        assert!(assembled.accounting.summary_tokens > 0);
+        assert!(assembled.accounting.injected_tokens > 0);
+        assert!(assembled.accounting.skills_tokens > 0);
+
+        let initial_accounting = assembled.accounting.clone();
+        let mut messages = assembled.messages;
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config: config.clone(),
+        };
+        let snapshots = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let snapshot_sink = snapshots.clone();
+        let result = engine
+            .chat_with_tools_async_approval_streaming_with_accounting(
+                &mut messages,
+                &dispatcher,
+                |_call_id, _tool_name, _args| async { true },
+                |_| {},
+                |_| {},
+                move |accounting| snapshot_sink.lock().unwrap().push(accounting),
+                Some(initial_accounting),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result, "final fixture answer");
+
+        let first_payload = captured.recv().await.unwrap();
+        let second_payload = captured.recv().await.unwrap();
+        let snapshots = snapshots.lock().unwrap().clone();
+        assert_eq!(snapshots.len(), 2, "one snapshot per real HTTP request");
+
+        let counter = TokenCounter::new("127.0.0.1", port);
+        let independently_count = |payload: &Value| {
+            let messages: Vec<ChatMessage> =
+                serde_json::from_value(payload.get("messages").cloned().expect("messages payload"))
+                    .unwrap();
+            counter.estimate_messages(&messages) + counter.estimate_tools(payload.get("tools"))
+        };
+        for (payload, snapshot) in [
+            (&first_payload, &snapshots[0]),
+            (&second_payload, &snapshots[1]),
+        ] {
+            let payload_input_tokens = independently_count(payload);
+            assert_eq!(snapshot.assembled_tokens, payload_input_tokens);
+            assert_eq!(
+                snapshot.generation_reserve,
+                payload["max_tokens"].as_u64().unwrap() as usize
+            );
+            assert_eq!(
+                snapshot.request_total_tokens,
+                payload_input_tokens + payload["max_tokens"].as_u64().unwrap() as usize
+            );
+            assert!(snapshot.fits_context);
+        }
+        assert!(snapshots[1].included_history_messages > snapshots[0].included_history_messages);
+        assert_eq!(first_payload["tools"], second_payload["tools"]);
+        assert!(
+            second_payload["messages"].as_array().unwrap().len()
+                > first_payload["messages"].as_array().unwrap().len()
+        );
+
+        // A separate no-schema run proves that enabled schema inventory, not
+        // a fixed tool constant, controls both the sent payload and budget.
+        let (small_port, mut small_captured) = accounting_transport().await;
+        let mut small_config = config;
+        small_config.server_port = small_port;
+        let small_engine = InferenceEngine {
+            model_name: small_config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config: small_config,
+        };
+        let mut small_messages = vec![ChatMessage::user("small schema fixture")];
+        let small_snapshots = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let small_snapshot_sink = small_snapshots.clone();
+        small_engine
+            .chat_with_tools_async_approval_streaming_with_accounting(
+                &mut small_messages,
+                &ToolDispatcher::new(),
+                |_call_id, _tool_name, _args| async { true },
+                |_| {},
+                |_| {},
+                move |accounting| small_snapshot_sink.lock().unwrap().push(accounting),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let small_payload = small_captured.recv().await.unwrap();
+        let _small_second_payload = small_captured.recv().await.unwrap();
+        let small_snapshots = small_snapshots.lock().unwrap().clone();
+        assert_eq!(small_snapshots[0].tool_schema_tokens, 0);
+        assert!(small_payload.get("tools").is_none());
+        let small_messages: Vec<ChatMessage> =
+            serde_json::from_value(small_payload["messages"].clone()).unwrap();
+        assert_eq!(
+            small_snapshots[0].assembled_tokens,
+            TokenCounter::new("127.0.0.1", small_port).estimate_messages(&small_messages)
+        );
+    }
+
+    #[tokio::test]
+    async fn request_boundary_returns_capacity_error_before_sending_overflow() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let mut config = PiertanovaConfig::default();
+        config.context_length = 128;
+        config.max_tokens = 64;
+        config.server_host = "127.0.0.1".to_string();
+        config.server_port = 9;
+        config.model_path = std::env::temp_dir().join("piertanova-capacity-model-root");
+        config.model_file = "capacity-fixture.gguf".to_string();
+        config.server_path = std::env::temp_dir().join("piertanova-capacity-server.exe");
+
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut messages = vec![ChatMessage::system("mandatory ".repeat(400))];
+        let error = engine
+            .chat_with_tools_async_approval_streaming_with_accounting(
+                &mut messages,
+                &ToolDispatcher::new(),
+                |_call_id, _tool_name, _args| async { true },
+                |_| {},
+                |_| {},
+                |_| {},
+                None,
+                None,
+            )
+            .await
+            .expect_err("mandatory content must not be silently sent over capacity");
+        assert!(error.to_string().contains("Context capacity exceeded"));
     }
 
     #[tokio::test]
