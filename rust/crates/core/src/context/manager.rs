@@ -428,6 +428,15 @@ impl ContextManager {
         *self.active_leaf_id.lock().unwrap() = context.leaf_id.clone();
     }
 
+    /// Advance the foreground continuation only when it still points at the
+    /// stream's admitted session. A session switch or branch creation during
+    /// streaming therefore cannot be redirected back by a late callback.
+    pub fn activate_context_if_foreground(&self, context: &SessionContext) {
+        if self.active_session_id() == Some(context.session_id.clone()) {
+            *self.active_leaf_id.lock().unwrap() = context.leaf_id.clone();
+        }
+    }
+
     /// Fork a conversation from a specific message node into a new session branch.
     pub fn branch_from_message(
         &self,
@@ -758,6 +767,94 @@ mod tests {
         assert!(messages_b
             .iter()
             .any(|message| message.content.as_deref() == Some("belongs to B")));
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c02-tool-group-{}-{}",
+            std::process::id(),
+            fastrand()
+        ));
+        let database = root.join("db").join("sessions.sqlite");
+        let (session_id, final_leaf) = {
+            let store = MetadataStore::open(&database).unwrap();
+            let manager = ContextManager::new(store.clone(), &PiertanovaConfig::default());
+            let session = manager.create_session(Some("Tool group"), None).unwrap();
+            let mut context = manager.bind_session(None).unwrap();
+            manager
+                .record_user_message_in(&mut context, "run two tools")
+                .unwrap();
+            manager.activate_context_if_foreground(&context);
+            let calls = vec![
+                ToolCall {
+                    id: "call_a".into(),
+                    call_type: "function".into(),
+                    function: crate::engine::FunctionCall {
+                        name: "first_tool".into(),
+                        arguments: "{}".into(),
+                    },
+                },
+                ToolCall {
+                    id: "call_b".into(),
+                    call_type: "function".into(),
+                    function: crate::engine::FunctionCall {
+                        name: "second_tool".into(),
+                        arguments: "{\"approved\":false}".into(),
+                    },
+                },
+            ];
+            manager
+                .record_assistant_message_in(&mut context, None, Some(&calls))
+                .unwrap();
+            manager
+                .record_tool_message_in(&mut context, "first result", "call_a", "first_tool")
+                .unwrap();
+            manager
+                .record_tool_message_in(
+                    &mut context,
+                    "Tool execution was rejected by the user.",
+                    "call_b",
+                    "second_tool",
+                )
+                .unwrap();
+            manager
+                .record_assistant_message_in(&mut context, Some("combined answer"), None)
+                .unwrap();
+            manager.activate_context_if_foreground(&context);
+            (session.id, context.leaf_id().unwrap().to_string())
+        };
+
+        let reopened = MetadataStore::open(&database).unwrap();
+        let messages = reopened.get_session_messages(&session_id).unwrap();
+        let assistant_group = messages
+            .iter()
+            .find(|message| message.tool_calls_json.is_some())
+            .expect("grouped assistant envelope persisted");
+        let calls: Vec<ToolCall> =
+            serde_json::from_str(assistant_group.tool_calls_json.as_deref().unwrap()).unwrap();
+        assert_eq!(calls.len(), 2);
+        let tool_messages: Vec<_> = messages
+            .iter()
+            .filter(|message| message.role == "tool")
+            .collect();
+        assert_eq!(tool_messages.len(), 2);
+        assert_eq!(tool_messages[0].tool_call_id.as_deref(), Some("call_a"));
+        assert_eq!(tool_messages[1].tool_call_id.as_deref(), Some("call_b"));
+        assert_eq!(messages.last().unwrap().id, final_leaf);
+
+        let reopened_manager = ContextManager::new(reopened.clone(), &PiertanovaConfig::default());
+        reopened_manager.switch_session(&session_id).unwrap();
+        let follow_up = reopened_manager
+            .record_user_message("continue from the saved tool turn")
+            .unwrap();
+        assert_eq!(
+            follow_up.parent_message_id.as_deref(),
+            Some(final_leaf.as_str())
+        );
 
         drop(reopened);
         let _ = std::fs::remove_dir_all(root);

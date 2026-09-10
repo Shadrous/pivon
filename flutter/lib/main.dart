@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'data/models/config_model.dart';
@@ -41,10 +43,85 @@ class PiertanovaApp extends StatelessWidget {
   }
 }
 
+/// Presentation state owned by one admitted Rust stream. It remains alive
+/// while another session is displayed so callbacks cannot overwrite the
+/// foreground transcript.
+class _SessionStreamState {
+  String prompt;
+  String response = '';
+  String thought = '';
+  final List<Map<String, dynamic>> toolEvents = [];
+  ContextStats? contextStats;
+  bool isGenerating = true;
+  bool isThinking = false;
+  bool terminal = false;
+
+  _SessionStreamState(this.prompt);
+
+  void apply(StreamEvent event) {
+    switch (event.type) {
+      case StreamEventType.token:
+        isThinking = false;
+        response += event.delta ?? '';
+        break;
+      case StreamEventType.thoughtDelta:
+        isThinking = true;
+        thought += event.delta ?? '';
+        break;
+      case StreamEventType.toolStarted:
+        toolEvents.add({
+          'tool_name': event.toolName,
+          'arguments': event.arguments,
+          'output': null,
+        });
+        break;
+      case StreamEventType.toolFinished:
+        final index = toolEvents.lastIndexWhere(
+          (tool) =>
+              tool['tool_name'] == event.toolName && tool['output'] == null,
+        );
+        if (index != -1) toolEvents[index]['output'] = event.output;
+        break;
+      case StreamEventType.contextUpdate:
+        contextStats = event.stats;
+        break;
+      case StreamEventType.completed:
+      case StreamEventType.cancelled:
+        isGenerating = false;
+        isThinking = false;
+        terminal = true;
+        if (response.trim().isEmpty &&
+            (event.fullContent?.trim().isNotEmpty ?? false)) {
+          response = event.fullContent!;
+        }
+        break;
+      case StreamEventType.error:
+        isGenerating = false;
+        isThinking = false;
+        response += '\n\n[Error: ${event.errorMessage}]';
+        break;
+      case StreamEventType.toolApprovalRequired:
+        break;
+    }
+  }
+}
+
 /// Master Three-State Overlay Container managing InputBar, Working, and Docked states.
 class PiertanovaOverlayContainer extends StatefulWidget {
   final bool startMinimized;
-  const PiertanovaOverlayContainer({super.key, this.startMinimized = false});
+  final ChatRepository? chatRepository;
+  final SettingsRepository? settingsRepository;
+  final SkillsRepository? skillsRepository;
+  final OverlayMode? initialMode;
+
+  const PiertanovaOverlayContainer({
+    super.key,
+    this.startMinimized = false,
+    this.chatRepository,
+    this.settingsRepository,
+    this.skillsRepository,
+    this.initialMode,
+  });
 
   @override
   State<PiertanovaOverlayContainer> createState() =>
@@ -54,9 +131,9 @@ class PiertanovaOverlayContainer extends StatefulWidget {
 class _PiertanovaOverlayContainerState
     extends State<PiertanovaOverlayContainer> {
   final WindowService _windowService = WindowService();
-  final ChatRepository _chatRepo = ChatRepository();
-  final SettingsRepository _settingsRepo = SettingsRepository();
-  final SkillsRepository _skillsRepo = SkillsRepository();
+  late final ChatRepository _chatRepo;
+  late final SettingsRepository _settingsRepo;
+  late final SkillsRepository _skillsRepo;
 
   PiertanovaConfig _config = const PiertanovaConfig();
   HardwareProfile _hardwareProfile = const HardwareProfile(
@@ -73,10 +150,14 @@ class _PiertanovaOverlayContainerState
   String _activeSessionId = '';
   final List<Map<String, dynamic>> _messages = [];
 
+  final Map<String, _SessionStreamState> _streamStates = {};
+  final Map<String, StreamSubscription<StreamEvent>> _streamSubscriptions = {};
+  int _selectionGeneration = 0;
+  Future<void> _sessionMutationTail = Future<void>.value();
+
   String _activePrompt = '';
   String _streamingResponse = '';
   String _thoughtStream = '';
-  String? _streamSessionId;
   bool _isGenerating = false;
   bool _isThinking = false;
   final List<Map<String, dynamic>> _toolEvents = [];
@@ -98,12 +179,26 @@ class _PiertanovaOverlayContainerState
   @override
   void initState() {
     super.initState();
+    _chatRepo = widget.chatRepository ?? ChatRepository();
+    _settingsRepo = widget.settingsRepository ?? SettingsRepository();
+    _skillsRepo = widget.skillsRepository ?? SkillsRepository();
+    if (widget.initialMode != null) {
+      _windowService.setMode(widget.initialMode!);
+    }
     _windowService.onQuitRequested = _handleQuitRequest;
     _windowService.onTrayShow = () {
       _windowService.show();
       _handleModeChanged(_windowService.currentMode);
     };
     _loadInitialData();
+  }
+
+  @override
+  void dispose() {
+    for (final subscription in _streamSubscriptions.values) {
+      unawaited(subscription.cancel());
+    }
+    super.dispose();
   }
 
   void _handleCloseToTray() {
@@ -188,15 +283,17 @@ class _PiertanovaOverlayContainerState
   }
 
   Future<void> _loadInitialData() async {
-    try {
-      await RustBridgeService().initialize();
-    } catch (error) {
-      if (mounted) {
-        debugPrint('Rust bridge initialization failed: $error');
+    if (widget.chatRepository == null) {
+      try {
+        await RustBridgeService().initialize();
+      } catch (error) {
+        if (mounted) {
+          debugPrint('Rust bridge initialization failed: $error');
+        }
+        return;
       }
-      return;
+      if (!RustBridgeService().isInitialized) return;
     }
-    if (!RustBridgeService().isInitialized) return;
     _config = _settingsRepo.getConfig();
     _hardwareProfile = await _settingsRepo.getHardwareProfile();
     final runtimeStatus = await _settingsRepo.getSystemStatus();
@@ -220,9 +317,16 @@ class _PiertanovaOverlayContainerState
     setState(() {});
   }
 
-  Future<void> _loadSessionMessages(String sessionId) async {
+  Future<void> _loadSessionMessages(
+    String sessionId, {
+    required int generation,
+  }) async {
     final persisted = await _chatRepo.getSessionMessages(sessionId);
-    if (!mounted || _activeSessionId != sessionId) return;
+    if (!mounted ||
+        _activeSessionId != sessionId ||
+        _selectionGeneration != generation) {
+      return;
+    }
     setState(() {
       _messages
         ..clear()
@@ -235,6 +339,102 @@ class _PiertanovaOverlayContainerState
               if (message.toolCallsJson != null)
                 'tool_calls_json': message.toolCallsJson,
             }));
+    });
+  }
+
+  void _restoreStreamState(String sessionId) {
+    final state = _streamStates[sessionId];
+    if (state == null || state.terminal) {
+      _activePrompt = '';
+      _streamingResponse = '';
+      _thoughtStream = '';
+      _toolEvents.clear();
+      _isGenerating = false;
+      _isThinking = false;
+      if (state?.terminal == true) _streamStates.remove(sessionId);
+      return;
+    }
+
+    _activePrompt = state.prompt;
+    _streamingResponse = state.response;
+    _thoughtStream = state.thought;
+    _toolEvents
+      ..clear()
+      ..addAll(
+          state.toolEvents.map((event) => Map<String, dynamic>.from(event)));
+    _isGenerating = state.isGenerating;
+    _isThinking = state.isThinking;
+    if (state.contextStats != null) _contextStats = state.contextStats!;
+  }
+
+  bool _hasRunningStream() =>
+      _streamStates.values.any((state) => state.isGenerating);
+
+  void _selectSession(String sessionId) {
+    final generation = ++_selectionGeneration;
+    setState(() {
+      _activeSessionId = sessionId;
+      _messages.clear();
+      _restoreStreamState(sessionId);
+    });
+
+    // Session mutations are ordered so delayed switch completions cannot make
+    // Rust's active foreground pointer disagree with the latest UI request.
+    final operation = _sessionMutationTail.then((_) async {
+      await _chatRepo.switchSession(sessionId);
+      if (!mounted || generation != _selectionGeneration) return;
+      await _loadSessionMessages(sessionId, generation: generation);
+      if (!mounted || generation != _selectionGeneration) return;
+      final stats = await _chatRepo.getContextStats();
+      if (mounted &&
+          _activeSessionId == sessionId &&
+          generation == _selectionGeneration) {
+        setState(() => _contextStats = stats);
+      }
+    });
+    _sessionMutationTail = operation.catchError((error) {
+      if (mounted && generation == _selectionGeneration) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not select session: $error'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    });
+  }
+
+  void _createSession() {
+    final generation = ++_selectionGeneration;
+    final operation = _sessionMutationTail.then((_) async {
+      final newSession = await _chatRepo.createSession();
+      if (!mounted) return;
+      setState(() {
+        _sessions = [
+          newSession,
+          ..._sessions.where((session) => session.id != newSession.id),
+        ];
+      });
+      if (generation != _selectionGeneration) return;
+      setState(() {
+        _activeSessionId = newSession.id;
+        _messages.clear();
+        _restoreStreamState(newSession.id);
+      });
+      final stats = await _chatRepo.getContextStats();
+      if (mounted && generation == _selectionGeneration) {
+        setState(() => _contextStats = stats);
+      }
+    });
+    _sessionMutationTail = operation.catchError((error) {
+      if (mounted && generation == _selectionGeneration) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not create session: $error'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
     });
   }
 
@@ -271,7 +471,7 @@ class _PiertanovaOverlayContainerState
   }
 
   bool _handlePromptSubmit(String prompt) {
-    if (_isGenerating) {
+    if (_hasRunningStream()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -283,11 +483,10 @@ class _PiertanovaOverlayContainerState
     }
 
     final streamSessionId = _activeSessionId;
+    final streamState = _SessionStreamState(prompt);
+    _streamStates[streamSessionId] = streamState;
     setState(() {
-      _activePrompt = prompt;
-      _streamingResponse = '';
-      _thoughtStream = '';
-      _streamSessionId = streamSessionId;
+      _restoreStreamState(streamSessionId);
       _isGenerating = true;
       _isThinking = !_config.disableThinking;
       _toolEvents.clear();
@@ -299,7 +498,7 @@ class _PiertanovaOverlayContainerState
       }
     });
 
-    _chatRepo
+    final subscription = _chatRepo
         .streamChat(
       prompt,
       sessionId: _activeSessionId,
@@ -310,103 +509,100 @@ class _PiertanovaOverlayContainerState
         .listen(
       (event) {
         if (!mounted) return;
+        streamState.apply(event);
         final belongsToDisplayedSession = _activeSessionId == streamSessionId;
+        if (event.type == StreamEventType.completed ||
+            event.type == StreamEventType.cancelled) {
+          _streamSubscriptions.remove(streamSessionId);
+        }
         setState(() {
-          if (!belongsToDisplayedSession) {
+          if (belongsToDisplayedSession) {
             if (event.type == StreamEventType.completed ||
-                event.type == StreamEventType.cancelled ||
-                event.type == StreamEventType.error) {
-              _isGenerating = false;
-              _isThinking = false;
-              _streamSessionId = null;
+                event.type == StreamEventType.cancelled) {
+              _commitTerminalStream(streamSessionId, streamState);
+            } else {
+              _restoreStreamState(streamSessionId);
             }
-            return;
-          }
-          switch (event.type) {
-            case StreamEventType.token:
-              _isThinking = false;
-              _streamingResponse += event.delta ?? '';
-              break;
-            case StreamEventType.thoughtDelta:
-              _isThinking = true;
-              _thoughtStream += event.delta ?? '';
-              break;
-            case StreamEventType.toolStarted:
-              _toolEvents.add({
-                'tool_name': event.toolName,
-                'arguments': event.arguments,
-                'output': null,
-              });
-              break;
-            case StreamEventType.toolFinished:
-              final idx = _toolEvents
-                  .lastIndexWhere((e) => e['tool_name'] == event.toolName);
-              if (idx != -1) {
-                _toolEvents[idx]['output'] = event.output;
-              }
-              break;
-            case StreamEventType.contextUpdate:
-              if (event.stats != null) {
-                _contextStats = event.stats!;
-              }
-              break;
-            case StreamEventType.completed:
-            case StreamEventType.cancelled:
-              _isGenerating = false;
-              _isThinking = false;
-              _streamSessionId = null;
-              if (_activePrompt.isNotEmpty) {
-                final completedPrompt = _activePrompt;
-                _messages.add({'role': 'user', 'content': completedPrompt});
-                final responseContent = _streamingResponse.trim().isNotEmpty
-                    ? _streamingResponse.trim()
-                    : (event.fullContent != null &&
-                            event.fullContent!.trim().isNotEmpty
-                        ? event.fullContent!.trim()
-                        : '');
-                final thoughtContent = _thoughtStream.trim();
-                if (responseContent.isNotEmpty) {
-                  _messages.add({
-                    'role': 'assistant',
-                    'content': responseContent,
-                    if (thoughtContent.isNotEmpty &&
-                        thoughtContent != responseContent)
-                      'thought': thoughtContent,
-                    if (_toolEvents.isNotEmpty)
-                      'tools': List<Map<String, dynamic>>.from(_toolEvents),
-                  });
-                }
-                _activePrompt = '';
-                _streamingResponse = '';
-                _thoughtStream = '';
-                _toolEvents.clear();
-                _chatRepo.getContextStats().then((s) {
-                  if (mounted) setState(() => _contextStats = s);
-                });
-              }
-              break;
-            case StreamEventType.error:
-              _isGenerating = false;
-              _isThinking = false;
-              _streamSessionId = null;
-              _streamingResponse += '\n\n[Error: ${event.errorMessage}]';
-              break;
-            default:
-              break;
           }
         });
+        if (event.type == StreamEventType.completed &&
+            belongsToDisplayedSession) {
+          unawaited(_reloadCompletedSession(streamSessionId));
+        }
       },
       onError: (err) {
         if (!mounted) return;
-        setState(() {
-          _isGenerating = false;
-          _isThinking = false;
-          _streamSessionId = null;
-          _streamingResponse += '\n\n[Stream Error: $err]';
-        });
+        streamState.isGenerating = false;
+        streamState.isThinking = false;
+        streamState.response += '\n\n[Stream Error: $err]';
+        if (_activeSessionId == streamSessionId) {
+          setState(() => _restoreStreamState(streamSessionId));
+        }
+      },
+      onDone: () {
+        _streamSubscriptions.remove(streamSessionId);
+        if (!mounted || !streamState.isGenerating) return;
+        streamState.isGenerating = false;
+        streamState.isThinking = false;
+        streamState.response += '\n\n[Stream closed before completion]';
+        if (_activeSessionId == streamSessionId) {
+          setState(() => _restoreStreamState(streamSessionId));
+        }
       },
     );
+    _streamSubscriptions[streamSessionId] = subscription;
     return true;
+  }
+
+  void _commitTerminalStream(
+    String sessionId,
+    _SessionStreamState state,
+  ) {
+    _messages.add({'role': 'user', 'content': state.prompt});
+    final responseContent = state.response.trim();
+    if (responseContent.isNotEmpty) {
+      _messages.add({
+        'role': 'assistant',
+        'content': responseContent,
+        if (state.thought.trim().isNotEmpty &&
+            state.thought.trim() != responseContent)
+          'thought': state.thought.trim(),
+        if (state.toolEvents.isNotEmpty)
+          'tools': List<Map<String, dynamic>>.from(state.toolEvents),
+      });
+    }
+    _streamStates.remove(sessionId);
+    _restoreStreamState(sessionId);
+    if (state.contextStats != null) _contextStats = state.contextStats!;
+  }
+
+  Future<void> _reloadCompletedSession(String sessionId) async {
+    final generation = _selectionGeneration;
+    final persisted = await _chatRepo.getSessionMessages(sessionId);
+    if (!mounted ||
+        _activeSessionId != sessionId ||
+        _selectionGeneration != generation) {
+      return;
+    }
+    setState(() {
+      _messages
+        ..clear()
+        ..addAll(persisted.map((message) => {
+              'role': message.role,
+              'content': message.content ?? '',
+              if (message.name != null) 'name': message.name,
+              if (message.toolCallId != null)
+                'tool_call_id': message.toolCallId,
+              if (message.toolCallsJson != null)
+                'tool_calls_json': message.toolCallsJson,
+            }));
+    });
+    final stats = await _chatRepo.getContextStats();
+    if (mounted &&
+        _activeSessionId == sessionId &&
+        _selectionGeneration == generation) {
+      setState(() => _contextStats = stats);
+    }
   }
 
   OverlayMode _prevModeBeforeSettings = OverlayMode.inputBar;
@@ -610,40 +806,8 @@ class _PiertanovaOverlayContainerState
           child: DockedView(
             sessions: _sessions,
             activeSessionId: _activeSessionId,
-            onSelectSession: (id) async {
-              await _chatRepo.switchSession(id);
-              if (!mounted) return;
-              setState(() {
-                _activeSessionId = id;
-                if (_streamSessionId != id) {
-                  _activePrompt = '';
-                  _streamingResponse = '';
-                  _thoughtStream = '';
-                  _toolEvents.clear();
-                }
-              });
-              await _loadSessionMessages(id);
-              final stats = await _chatRepo.getContextStats();
-              if (mounted && _activeSessionId == id) {
-                setState(() => _contextStats = stats);
-              }
-            },
-            onNewSession: () async {
-              final newSess = await _chatRepo.createSession();
-              setState(() {
-                _sessions.insert(0, newSess);
-                _activeSessionId = newSess.id;
-                _messages.clear();
-                if (_streamSessionId != newSess.id) {
-                  _activePrompt = '';
-                  _streamingResponse = '';
-                  _thoughtStream = '';
-                  _toolEvents.clear();
-                }
-              });
-              final stats = await _chatRepo.getContextStats();
-              if (mounted) setState(() => _contextStats = stats);
-            },
+            onSelectSession: _selectSession,
+            onNewSession: _createSession,
             messages: _messages,
             activePrompt: _activePrompt,
             streamingResponse: _streamingResponse,

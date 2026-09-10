@@ -1,6 +1,8 @@
 use anyhow::{bail, Result};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::{ContextManager, ContextStats};
+#[cfg(test)]
+use piertanova_core::engine::{FunctionCall, ToolCall};
 use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_core::{
@@ -481,6 +483,50 @@ fn emit_event(emitter: &EventEmitter, event: StreamEvent) {
     }
 }
 
+/// Persist protocol records emitted by the engine against the stream-owned
+/// context. Keeping this at the API event boundary ensures tool results can
+/// never be saved without their preceding grouped assistant envelope.
+fn persist_tool_engine_event(
+    manager: &Mutex<ContextManager>,
+    stream_context: &Mutex<piertanova_core::SessionContext>,
+    stream_id: u64,
+    event: &ToolEngineEvent<'_>,
+) -> Result<()> {
+    let mut context = stream_context
+        .lock()
+        .map_err(|_| anyhow::anyhow!("stream context lock poisoned"))?;
+    let guard = manager
+        .lock()
+        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+
+    match event {
+        ToolEngineEvent::AssistantToolCalls { calls } => guard
+            .record_assistant_message_in(&mut context, None, Some(calls))
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to persist assistant tool-call envelope for stream {}: {error:#}",
+                    stream_id
+                )
+            })?,
+        ToolEngineEvent::ToolResult {
+            call_id,
+            name,
+            output,
+            ..
+        } => guard
+            .record_tool_message_in(&mut context, output, call_id, name)
+            .map_err(|error| {
+                anyhow::anyhow!(
+                    "failed to persist tool result for stream {}: {error:#}",
+                    stream_id
+                )
+            })?,
+        ToolEngineEvent::CallingTool { .. } => return Ok(()),
+    };
+    guard.activate_context_if_foreground(&context);
+    Ok(())
+}
+
 /// Send a streaming chat message with live token events, tool approval suspension, and cancellation.
 pub async fn send_message_stream<F>(
     message: String,
@@ -535,6 +581,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         let mut context = stream_context.lock().unwrap();
         let guard = mgr.lock().unwrap();
         guard.record_user_message_in(&mut context, &message)?;
+        guard.activate_context_if_foreground(&context);
     }
 
     let mut config = runtime.config().clone();
@@ -648,46 +695,43 @@ pub(crate) async fn send_message_stream_to_emitter(
             &mut chat_messages,
             &dispatcher,
             should_approve,
-            |evt| match evt {
-                ToolEngineEvent::CallingTool {
-                    name, arguments, ..
-                } => {
-                    emit_event(
-                        &emitter,
-                        StreamEvent::ToolStarted {
-                            tool_name: name.to_string(),
-                            arguments: arguments.clone(),
-                        },
-                    );
-                    record_debug_tool(stream_id, name, arguments, None);
-                }
-                ToolEngineEvent::ToolResult {
-                    call_id,
-                    name,
-                    output,
-                    success,
-                } => {
-                    emit_event(
-                        &emitter,
-                        StreamEvent::ToolFinished {
-                            tool_name: name.to_string(),
-                            output: output.to_string(),
-                            success,
-                        },
-                    );
-                    record_debug_tool(stream_id, name, &Value::Null, Some(output));
-                    if let (Ok(mut context), Ok(guard)) = (stream_context.lock(), mgr.lock()) {
-                        if let Err(error) =
-                            guard.record_tool_message_in(&mut context, output, call_id, name)
-                        {
-                            tracing::warn!(
-                                "Failed to persist tool result for stream {}: {}",
-                                stream_id,
-                                error
-                            );
-                        }
+            |evt| -> anyhow::Result<()> {
+                persist_tool_engine_event(mgr, &stream_context, stream_id, &evt)?;
+                match evt {
+                    ToolEngineEvent::AssistantToolCalls { calls } => {
+                        let _ = calls;
+                    }
+                    ToolEngineEvent::CallingTool {
+                        name, arguments, ..
+                    } => {
+                        emit_event(
+                            &emitter,
+                            StreamEvent::ToolStarted {
+                                tool_name: name.to_string(),
+                                arguments: arguments.clone(),
+                            },
+                        );
+                        record_debug_tool(stream_id, name, arguments, None);
+                    }
+                    ToolEngineEvent::ToolResult {
+                        call_id,
+                        name,
+                        output,
+                        success,
+                    } => {
+                        let _ = (call_id, output);
+                        emit_event(
+                            &emitter,
+                            StreamEvent::ToolFinished {
+                                tool_name: name.to_string(),
+                                output: output.to_string(),
+                                success,
+                            },
+                        );
+                        record_debug_tool(stream_id, name, &Value::Null, Some(output));
                     }
                 }
+                Ok(())
             },
             |chunk| match chunk {
                 piertanova_core::StreamChunkEvent::Thought(delta) => {
@@ -767,6 +811,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         let mut context = stream_context.lock().unwrap();
         let guard = mgr.lock().unwrap();
         guard.record_assistant_message_in(&mut context, Some(&final_content), None)?;
+        guard.activate_context_if_foreground(&context);
     }
 
     // 7. Emit Completed and updated ContextStats
@@ -911,6 +956,85 @@ mod tests {
             .unwrap_or_else(|error| panic!("tool approval failed: {error:#}"));
         let result = rx.blocking_recv().unwrap();
         assert!(result);
+    }
+
+    #[test]
+    fn api_engine_event_boundary_persists_complete_tool_groups() {
+        let config = PiertanovaConfig::default();
+        let store = MetadataStore::open_in_memory().unwrap();
+        let context_manager = Mutex::new(ContextManager::new(store.clone(), &config));
+        let session = context_manager
+            .lock()
+            .unwrap()
+            .create_session(Some("API tool group"), None)
+            .unwrap();
+        let stream_context = {
+            let manager = context_manager.lock().unwrap();
+            let mut context = manager.bind_session(Some(&session.id)).unwrap();
+            manager
+                .record_user_message_in(&mut context, "use both tools")
+                .unwrap();
+            manager.activate_context_if_foreground(&context);
+            Mutex::new(context)
+        };
+        let calls = vec![
+            ToolCall {
+                id: "api_call_a".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "first_tool".into(),
+                    arguments: "{}".into(),
+                },
+            },
+            ToolCall {
+                id: "api_call_b".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "second_tool".into(),
+                    arguments: "{}".into(),
+                },
+            },
+        ];
+        persist_tool_engine_event(
+            &context_manager,
+            &stream_context,
+            42,
+            &ToolEngineEvent::AssistantToolCalls { calls: &calls },
+        )
+        .unwrap();
+        for (call_id, name, output) in [
+            ("api_call_a", "first_tool", "first result"),
+            ("api_call_b", "second_tool", "rejected result"),
+        ] {
+            persist_tool_engine_event(
+                &context_manager,
+                &stream_context,
+                42,
+                &ToolEngineEvent::ToolResult {
+                    call_id,
+                    name,
+                    output,
+                    success: name == "first_tool",
+                },
+            )
+            .unwrap();
+        }
+
+        let messages = store.get_session_messages(&session.id).unwrap();
+        let envelope = messages
+            .iter()
+            .find(|message| message.tool_calls_json.is_some())
+            .expect("assistant envelope must be durable");
+        let saved_calls: Vec<ToolCall> =
+            serde_json::from_str(envelope.tool_calls_json.as_deref().unwrap()).unwrap();
+        assert_eq!(saved_calls, calls);
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| message.role == "tool")
+                .count(),
+            2
+        );
     }
 
     #[test]

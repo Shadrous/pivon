@@ -251,6 +251,11 @@ struct ChatStreamFunctionCall {
 
 /// Events emitted during multi-turn tool calling.
 pub enum ToolEngineEvent<'a> {
+    /// The complete assistant tool-call envelope for one protocol turn.
+    ///
+    /// This is emitted before any tool result so persistence can retain the
+    /// OpenAI-required assistant record and all calls as one group.
+    AssistantToolCalls { calls: &'a [ToolCall] },
     CallingTool {
         call_id: &'a str,
         name: &'a str,
@@ -714,7 +719,7 @@ impl InferenceEngine {
     ) -> Result<String>
     where
         A: Fn(&str, &Value) -> bool + Send + Sync,
-        E: FnMut(ToolEngineEvent) + Send,
+        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
     {
         self.chat_with_tools_async_approval(
             messages,
@@ -741,7 +746,7 @@ impl InferenceEngine {
     where
         F: Fn(String, String, Value) -> Fut + Send + Sync,
         Fut: std::future::Future<Output = bool> + Send,
-        E: FnMut(ToolEngineEvent) + Send,
+        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
     {
         self.chat_with_tools_async_approval_streaming(
             messages,
@@ -767,7 +772,7 @@ impl InferenceEngine {
     where
         F: Fn(String, String, Value) -> Fut + Send + Sync,
         Fut: std::future::Future<Output = bool> + Send,
-        E: FnMut(ToolEngineEvent) + Send,
+        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
         C: FnMut(StreamChunkEvent) + Send,
     {
         self.chat_with_tools_async_approval_streaming_with_accounting(
@@ -802,7 +807,7 @@ impl InferenceEngine {
     where
         F: Fn(String, String, Value) -> Fut + Send + Sync,
         Fut: std::future::Future<Output = bool> + Send,
-        E: FnMut(ToolEngineEvent) + Send,
+        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
         C: FnMut(StreamChunkEvent) + Send,
         A: FnMut(ContextAccounting) + Send,
     {
@@ -1040,6 +1045,12 @@ impl InferenceEngine {
                         tool_calls: Some(tool_calls.clone()),
                     });
 
+                    // Persist/observe the complete protocol envelope before
+                    // any result is produced. A callback failure aborts the
+                    // turn, so callers cannot report a complete transcript
+                    // after the envelope or result write failed.
+                    on_event(ToolEngineEvent::AssistantToolCalls { calls: &tool_calls })?;
+
                     // 1. First pass: Emit CallingTool events and process permissions
                     let mut runnable_calls = Vec::new();
 
@@ -1058,7 +1069,7 @@ impl InferenceEngine {
                             call_id: &call.id,
                             name: &tool_name,
                             arguments: &args_val,
-                        });
+                        })?;
 
                         // Permission & safety check
                         let is_mutating = dispatcher.is_mutating(&tool_name);
@@ -1170,7 +1181,7 @@ impl InferenceEngine {
                             name: &tool_name,
                             output: &output,
                             success,
-                        });
+                        })?;
 
                         messages.push(ChatMessage::tool(output, call_id, tool_name));
                     }
@@ -1859,12 +1870,28 @@ mod tests {
         };
         let snapshots = Arc::new(std::sync::Mutex::new(Vec::new()));
         let snapshot_sink = snapshots.clone();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let event_sink = events.clone();
         let result = engine
             .chat_with_tools_async_approval_streaming_with_accounting(
                 &mut messages,
                 &dispatcher,
                 |_call_id, _tool_name, _args| async { true },
-                |_| {},
+                move |event| {
+                    let label = match event {
+                        ToolEngineEvent::AssistantToolCalls { calls } => {
+                            format!("assistant:{}", calls.len())
+                        }
+                        ToolEngineEvent::CallingTool { name, .. } => {
+                            format!("calling:{name}")
+                        }
+                        ToolEngineEvent::ToolResult { name, .. } => {
+                            format!("result:{name}")
+                        }
+                    };
+                    event_sink.lock().unwrap().push(label);
+                    Ok(())
+                },
                 |_| {},
                 move |accounting| snapshot_sink.lock().unwrap().push(accounting),
                 Some(initial_accounting),
@@ -1873,6 +1900,14 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(result, "final fixture answer");
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "assistant:1".to_string(),
+                "calling:accounting_tool".to_string(),
+                "result:accounting_tool".to_string(),
+            ]
+        );
 
         let first_payload = captured.recv().await.unwrap();
         let second_payload = captured.recv().await.unwrap();
@@ -1927,7 +1962,7 @@ mod tests {
                 &mut small_messages,
                 &ToolDispatcher::new(),
                 |_call_id, _tool_name, _args| async { true },
-                |_| {},
+                |_| Ok(()),
                 |_| {},
                 move |accounting| small_snapshot_sink.lock().unwrap().push(accounting),
                 None,
@@ -1971,7 +2006,7 @@ mod tests {
                 &mut messages,
                 &ToolDispatcher::new(),
                 |_call_id, _tool_name, _args| async { true },
-                |_| {},
+                |_| Ok(()),
                 |_| {},
                 |_| {},
                 None,
@@ -1980,6 +2015,60 @@ mod tests {
             .await
             .expect_err("mandatory content must not be silently sent over capacity");
         assert!(error.to_string().contains("Context capacity exceeded"));
+    }
+
+    #[tokio::test]
+    async fn assistant_tool_event_failure_stops_before_tool_results_or_next_turn() {
+        let _test_lock = INFERENCE_POLICY_TEST_LOCK
+            .get_or_init(|| StdMutex::new(()))
+            .lock()
+            .unwrap();
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let (port, mut captured) = accounting_transport().await;
+        let mut config = PiertanovaConfig::default();
+        config.context_length = 8192;
+        config.max_tokens = 256;
+        config.server_host = "127.0.0.1".to_string();
+        config.server_port = port;
+        config.model_path = std::env::temp_dir().join("piertanova-c02-event-model-root");
+        config.model_file = "c02-event-fixture.gguf".to_string();
+        config.server_path = std::env::temp_dir().join("piertanova-c02-event-server.exe");
+
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut messages = vec![ChatMessage::user("persist this tool turn")];
+        let error = engine
+            .chat_with_tools_async_approval_streaming_with_accounting(
+                &mut messages,
+                &{
+                    let mut dispatcher = ToolDispatcher::new();
+                    dispatcher.register(Arc::new(AccountingFixtureTool));
+                    dispatcher
+                },
+                |_call_id, _tool_name, _args| async { true },
+                |event| match event {
+                    ToolEngineEvent::AssistantToolCalls { .. } => {
+                        Err(anyhow::anyhow!("fixture persistence failed"))
+                    }
+                    _ => Ok(()),
+                },
+                |_| {},
+                |_| {},
+                None,
+                None,
+            )
+            .await
+            .expect_err("a persistence callback failure must abort the turn");
+        assert!(error.to_string().contains("fixture persistence failed"));
+        let _first_request = captured.recv().await.expect("the failing turn was sent");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), captured.recv())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -2006,7 +2095,7 @@ mod tests {
                             &mut messages,
                             &dispatcher,
                             |_call_id, _tool_name, _args| async { true },
-                            |_| {},
+                            |_| Ok(()),
                             |_| {},
                             None,
                         )

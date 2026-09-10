@@ -148,31 +148,40 @@ async fn main() -> Result<()> {
         }
     };
 
-    let event_handler = |event: ToolEngineEvent| match event {
-        ToolEngineEvent::CallingTool {
-            name, arguments, ..
-        } => {
-            println!(
-                "\n\x1b[33m🔧 [Tool Request] \x1b[1m{}\x1b[0m\x1b[33m({})\x1b[0m",
-                name, arguments
-            );
-        }
-        ToolEngineEvent::ToolResult {
-            call_id: _,
-            name,
-            output,
-            success,
-        } => {
-            if success {
+    let event_handler = |event: ToolEngineEvent| -> anyhow::Result<()> {
+        match event {
+            ToolEngineEvent::AssistantToolCalls { calls } => {
                 println!(
-                    "\x1b[32m📋 [Tool Result - {}] ({} chars)\x1b[0m",
-                    name,
-                    output.len()
+                    "\n\x1b[90m🧾 [Assistant Tool Turn] {} call(s)\x1b[0m",
+                    calls.len()
                 );
-            } else {
-                println!("\x1b[31m❌ [Tool Error - {}]\x1b[0m\n{}", name, output);
+            }
+            ToolEngineEvent::CallingTool {
+                name, arguments, ..
+            } => {
+                println!(
+                    "\n\x1b[33m🔧 [Tool Request] \x1b[1m{}\x1b[0m\x1b[33m({})\x1b[0m",
+                    name, arguments
+                );
+            }
+            ToolEngineEvent::ToolResult {
+                call_id: _,
+                name,
+                output,
+                success,
+            } => {
+                if success {
+                    println!(
+                        "\x1b[32m📋 [Tool Result - {}] ({} chars)\x1b[0m",
+                        name,
+                        output.len()
+                    );
+                } else {
+                    println!("\x1b[31m❌ [Tool Error - {}]\x1b[0m\n{}", name, output);
+                }
             }
         }
+        Ok(())
     };
 
     // If single prompt mode is requested

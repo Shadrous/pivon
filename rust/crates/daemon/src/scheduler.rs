@@ -392,7 +392,7 @@ impl TaskScheduler {
             description
         );
         let result = engine
-            .chat_with_tools(&mut messages, &dispatcher, |_t, _a| true, |_e| {})
+            .chat_with_tools(&mut messages, &dispatcher, |_t, _a| true, |_e| Ok(()))
             .await;
 
         // 3. Restore the unloaded lifecycle state after the scheduled turn.
