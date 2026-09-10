@@ -143,10 +143,35 @@ pub struct ManagedEmbeddingServerConfig {
 }
 
 struct ManagedEmbeddingProcess {
+    attempt: u64,
     child: Child,
     executable_path: PathBuf,
     arguments: Vec<String>,
     fingerprint_verified: bool,
+}
+
+struct ManagedEmbeddingLifecycle {
+    process: Option<ManagedEmbeddingProcess>,
+    next_attempt: u64,
+    shutdown_requested: bool,
+}
+
+#[cfg(test)]
+struct StartupGate {
+    validated: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    finished: tokio::sync::Notify,
+}
+
+#[cfg(test)]
+impl StartupGate {
+    fn new() -> Self {
+        Self {
+            validated: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+            finished: tokio::sync::Notify::new(),
+        }
+    }
 }
 
 struct ManagedEmbeddingServer {
@@ -157,9 +182,10 @@ struct ManagedEmbeddingServer {
     expected_fingerprint: String,
     pooling: String,
     client: reqwest::Client,
-    child: std::sync::Mutex<Option<ManagedEmbeddingProcess>>,
+    child: std::sync::Mutex<ManagedEmbeddingLifecycle>,
     status: watch::Sender<EmbeddingBackendStatus>,
-    shutdown_requested: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    startup_gate: std::sync::Mutex<Option<Arc<StartupGate>>>,
 }
 
 impl ManagedEmbeddingServer {
@@ -185,9 +211,14 @@ impl ManagedEmbeddingServer {
             expected_fingerprint,
             pooling,
             client,
-            child: std::sync::Mutex::new(None),
+            child: std::sync::Mutex::new(ManagedEmbeddingLifecycle {
+                process: None,
+                next_attempt: 0,
+                shutdown_requested: false,
+            }),
             status,
-            shutdown_requested: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            startup_gate: std::sync::Mutex::new(None),
         })
     }
 
@@ -202,22 +233,20 @@ impl ManagedEmbeddingServer {
     async fn ensure_ready(self: &Arc<Self>) -> Result<()> {
         validate_loopback_endpoint(&self.health_url)?;
         loop {
-            if self
-                .shutdown_requested
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                anyhow::bail!("managed embedding server is shut down; recreate the runtime owner")
-            }
-
             let mut wait_for_startup = false;
             {
                 let mut child_guard = self
                     .child
                     .lock()
                     .map_err(|_| anyhow::anyhow!("embedding process lock poisoned"))?;
-                if let Some(process) = child_guard.as_mut() {
+                if child_guard.shutdown_requested {
+                    anyhow::bail!(
+                        "managed embedding server is shut down; recreate the runtime owner"
+                    );
+                }
+                if let Some(process) = child_guard.process.as_mut() {
                     if !process.is_owned_by(self) {
-                        *child_guard = None;
+                        child_guard.process = None;
                         self.set_status(EmbeddingBackendStatus::Failed(
                             "managed embedding listener is not owned by this runtime".to_string(),
                         ));
@@ -227,7 +256,7 @@ impl ManagedEmbeddingServer {
                         .context("failed to inspect embedding server process")?
                         .is_some()
                     {
-                        *child_guard = None;
+                        child_guard.process = None;
                         self.set_status(EmbeddingBackendStatus::Failed(
                             "managed embedding server exited before readiness".to_string(),
                         ));
@@ -279,7 +308,10 @@ impl ManagedEmbeddingServer {
                             return Err(error);
                         }
                     };
-                    *child_guard = Some(ManagedEmbeddingProcess {
+                    child_guard.next_attempt = child_guard.next_attempt.wrapping_add(1);
+                    let attempt = child_guard.next_attempt;
+                    child_guard.process = Some(ManagedEmbeddingProcess {
+                        attempt,
                         child,
                         executable_path: self.config.executable_path.clone(),
                         arguments,
@@ -292,7 +324,7 @@ impl ManagedEmbeddingServer {
                     // request future. Cancellation of one caller must not
                     // abandon the child handle or create a second starter.
                     let server = Arc::clone(self);
-                    tokio::spawn(async move { server.complete_startup().await });
+                    tokio::spawn(async move { server.complete_startup(attempt).await });
                 }
             }
 
@@ -316,17 +348,11 @@ impl ManagedEmbeddingServer {
         }
     }
 
-    async fn complete_startup(self: Arc<Self>) {
+    async fn complete_startup(self: Arc<Self>, attempt: u64) {
         let mut last_error = String::new();
         let ready = tokio::time::timeout(self.config.readiness_timeout, async {
             loop {
-                if self
-                    .shutdown_requested
-                    .load(std::sync::atomic::Ordering::Acquire)
-                {
-                    anyhow::bail!("managed embedding server shutdown during startup");
-                }
-                match self.check_ready().await {
+                match self.check_ready(attempt).await {
                     Ok(()) => break Ok(()),
                     Err(error) => {
                         last_error = error.to_string();
@@ -351,42 +377,47 @@ impl ManagedEmbeddingServer {
         };
 
         if let Err(error) = result {
-            self.stop().await;
-            self.set_status(EmbeddingBackendStatus::Failed(error.to_string()));
+            self.fail_attempt(attempt, error.to_string()).await;
             return;
         }
 
-        let fingerprint_result = self
-            .child
-            .lock()
-            .map_err(|_| anyhow::anyhow!("embedding process lock poisoned"))
-            .and_then(|mut child_guard| {
-                let process = child_guard
-                    .as_mut()
-                    .ok_or_else(|| anyhow::anyhow!("embedding process exited during readiness"))?;
-                self.validate_model_fingerprint()?;
-                process.fingerprint_verified = true;
-                Ok(())
-            });
-        if let Err(error) = fingerprint_result {
-            self.stop().await;
-            self.set_status(EmbeddingBackendStatus::Failed(error.to_string()));
-        } else {
-            self.set_status(EmbeddingBackendStatus::Ready);
+        if let Err(error) = self.verify_attempt(attempt) {
+            self.fail_attempt(attempt, error.to_string()).await;
+            return;
         }
+
+        #[cfg(test)]
+        if let Some(gate) = self.take_startup_gate() {
+            gate.validated.notify_one();
+            gate.release.notified().await;
+            let published = self.publish_ready(attempt);
+            gate.finished.notify_one();
+            if !published {
+                return;
+            }
+            return;
+        }
+
+        self.publish_ready(attempt);
     }
 
-    async fn check_ready(&self) -> Result<()> {
+    async fn check_ready(&self, attempt: u64) -> Result<()> {
         {
             let mut child_guard = self
                 .child
                 .lock()
                 .map_err(|_| anyhow::anyhow!("embedding process lock poisoned"))?;
+            if child_guard.shutdown_requested {
+                anyhow::bail!("managed embedding server shutdown during startup");
+            }
             let process = child_guard
+                .process
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("embedding process is not running"))?;
+            if process.attempt != attempt {
+                anyhow::bail!("embedding startup attempt was retired");
+            }
             if !process.is_owned_by(self) {
-                *child_guard = None;
                 anyhow::bail!("managed embedding listener is not owned by this runtime");
             }
             if process
@@ -395,7 +426,6 @@ impl ManagedEmbeddingServer {
                 .context("failed to inspect embedding server process")?
                 .is_some()
             {
-                *child_guard = None;
                 anyhow::bail!("managed embedding server exited during readiness");
             }
         }
@@ -406,6 +436,84 @@ impl ManagedEmbeddingServer {
             &self.expected_model_name,
         )
         .await
+    }
+
+    fn verify_attempt(&self, attempt: u64) -> Result<()> {
+        let mut child_guard = self
+            .child
+            .lock()
+            .map_err(|_| anyhow::anyhow!("embedding process lock poisoned"))?;
+        if child_guard.shutdown_requested {
+            anyhow::bail!("managed embedding server shutdown during startup");
+        }
+        let process = child_guard
+            .process
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("embedding process exited during readiness"))?;
+        if process.attempt != attempt {
+            anyhow::bail!("embedding startup attempt was retired");
+        }
+        if process
+            .child
+            .try_wait()
+            .context("failed to inspect embedding server process")?
+            .is_some()
+        {
+            anyhow::bail!("embedding server exited after readiness");
+        }
+        self.validate_model_fingerprint()?;
+        process.fingerprint_verified = true;
+        Ok(())
+    }
+
+    fn publish_ready(&self, attempt: u64) -> bool {
+        let Ok(mut child_guard) = self.child.lock() else {
+            return false;
+        };
+        if child_guard.shutdown_requested {
+            return false;
+        }
+        let Some(process) = child_guard.process.as_mut() else {
+            return false;
+        };
+        if process.attempt != attempt {
+            return false;
+        }
+        if process.child.try_wait().ok().flatten().is_some() {
+            child_guard.process = None;
+            self.set_status(EmbeddingBackendStatus::Failed(
+                "managed embedding server exited before readiness publication".to_string(),
+            ));
+            return false;
+        }
+        self.set_status(EmbeddingBackendStatus::Ready);
+        true
+    }
+
+    async fn fail_attempt(&self, attempt: u64, error: String) {
+        let process = self.child.lock().ok().and_then(|mut child_guard| {
+            if child_guard.shutdown_requested
+                || !matches!(
+                    child_guard.process.as_ref(),
+                    Some(process) if process.attempt == attempt
+                )
+            {
+                return None;
+            }
+            self.set_status(EmbeddingBackendStatus::Failed(error));
+            child_guard.process.take()
+        });
+        terminate_process(process).await;
+    }
+
+    #[cfg(test)]
+    fn take_startup_gate(&self) -> Option<Arc<StartupGate>> {
+        self.startup_gate.lock().ok()?.take()
+    }
+
+    #[cfg(test)]
+    fn install_startup_gate(&self, gate: Arc<StartupGate>) {
+        *self.startup_gate.lock().expect("startup gate lock") = Some(gate);
     }
 
     fn validate_model_fingerprint(&self) -> Result<()> {
@@ -440,34 +548,35 @@ impl ManagedEmbeddingServer {
         ]
     }
 
-    async fn stop(&self) {
-        let process = self.child.lock().ok().and_then(|mut child| child.take());
-        if let Some(mut process) = process {
-            let _ = process.child.kill().await;
-            let _ = process.child.wait().await;
-        }
-    }
-
     fn shutdown_now(&self) {
-        self.shutdown_requested
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.set_status(EmbeddingBackendStatus::Failed(
-            "managed embedding server shut down".to_string(),
-        ));
-        if let Ok(mut child_guard) = self.child.lock() {
-            if let Some(mut process) = child_guard.take() {
-                let _ = process.child.start_kill();
-            }
+        let process = self.child.lock().ok().and_then(|mut child_guard| {
+            child_guard.shutdown_requested = true;
+            self.set_status(EmbeddingBackendStatus::Failed(
+                "managed embedding server shut down".to_string(),
+            ));
+            child_guard.process.take()
+        });
+        if let Some(mut process) = process {
+            let _ = process.child.start_kill();
         }
     }
 
     async fn shutdown(&self) {
-        self.shutdown_requested
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.set_status(EmbeddingBackendStatus::Failed(
-            "managed embedding server shut down".to_string(),
-        ));
-        self.stop().await;
+        let process = self.child.lock().ok().and_then(|mut child_guard| {
+            child_guard.shutdown_requested = true;
+            self.set_status(EmbeddingBackendStatus::Failed(
+                "managed embedding server shut down".to_string(),
+            ));
+            child_guard.process.take()
+        });
+        terminate_process(process).await;
+    }
+}
+
+async fn terminate_process(process: Option<ManagedEmbeddingProcess>) {
+    if let Some(mut process) = process {
+        let _ = process.child.kill().await;
+        let _ = process.child.wait().await;
     }
 }
 
@@ -590,11 +699,14 @@ impl CpuEmbedder {
 
         let status = server.status();
         let process_state = server.child.lock().ok().map(|mut child_guard| {
-            let Some(process) = child_guard.as_mut() else {
+            let Some(process) = child_guard.process.as_mut() else {
                 return false;
             };
             if process.child.try_wait().ok().flatten().is_some() {
-                *child_guard = None;
+                child_guard.process = None;
+                server.set_status(EmbeddingBackendStatus::Failed(
+                    "managed embedding server exited before status could be confirmed".to_string(),
+                ));
                 return false;
             }
             true
@@ -608,7 +720,6 @@ impl CpuEmbedder {
             let failed = EmbeddingBackendStatus::Failed(
                 "managed embedding server exited before status could be confirmed".to_string(),
             );
-            server.set_status(failed.clone());
             return failed;
         }
         if !process_state.unwrap_or(false) && matches!(status, EmbeddingBackendStatus::Missing(_)) {
@@ -1285,6 +1396,7 @@ mod tests {
                 .child
                 .lock()
                 .expect("embedding process lock")
+                .process
                 .is_none());
             std::fs::remove_file(&model_path).unwrap();
         }
@@ -1348,6 +1460,7 @@ mod tests {
             .child
             .lock()
             .expect("embedding process lock")
+            .process
             .is_none());
         drop(embedder);
         let _ = std::fs::remove_dir_all(root);
@@ -1403,6 +1516,7 @@ mod tests {
             .child
             .lock()
             .expect("embedding process lock")
+            .process
             .is_none());
 
         let task_embedder = embedder.clone();
@@ -1423,7 +1537,283 @@ mod tests {
             .child
             .lock()
             .expect("embedding process lock")
+            .process
             .is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn managed_fixture_config(
+        model_path: PathBuf,
+        port: u16,
+        mut test_env: Vec<(String, String)>,
+    ) -> ManagedEmbeddingServerConfig {
+        test_env.push((
+            "PIERTANOVA_EMBEDDING_FIXTURE_PORT".to_string(),
+            port.to_string(),
+        ));
+        ManagedEmbeddingServerConfig {
+            executable_path: std::env::current_exe().unwrap(),
+            model_path,
+            host: "127.0.0.1".to_string(),
+            port,
+            readiness_timeout: Duration::from_secs(5),
+            test_args: Some(vec![
+                "--exact".to_string(),
+                "embedder::tests::managed_embedding_fixture_process".to_string(),
+                "--nocapture".to_string(),
+            ]),
+            test_env,
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_startup_completion_cannot_stop_replacement_attempt() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-embedding-attempt-retry-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("fixture-model.gguf");
+        std::fs::write(&model_path, b"fixture model").unwrap();
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let server_config = managed_fixture_config(model_path, port, Vec::new());
+        let embedder = CpuEmbedder::with_managed_server(
+            test_config(format!("http://127.0.0.1:{port}/v1/embeddings")),
+            server_config,
+        )
+        .unwrap();
+        let gate = Arc::new(StartupGate::new());
+        embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .install_startup_gate(gate.clone());
+
+        let first_embedder = embedder.clone();
+        let first =
+            tokio::spawn(async move { first_embedder.embed_documents(&["attempt A"]).await });
+        if tokio::time::timeout(Duration::from_secs(2), gate.validated.notified())
+            .await
+            .is_err()
+        {
+            panic!(
+                "attempt A should reach post-validation barrier: {:?}",
+                embedder.backend_status().await
+            );
+        }
+
+        let server = embedder.managed_server.as_ref().expect("managed server");
+        server
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .process
+            .as_mut()
+            .expect("attempt A child")
+            .child
+            .start_kill()
+            .expect("terminate attempt A fixture");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if matches!(
+                    embedder.backend_status().await,
+                    EmbeddingBackendStatus::Failed(_)
+                ) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("backend status should observe attempt A exit");
+        assert!(matches!(server.status(), EmbeddingBackendStatus::Failed(_)));
+        let second = embedder
+            .embed_documents(&["attempt B"])
+            .await
+            .expect("replacement attempt should become ready");
+        assert_eq!(second, vec![vec![0.6, 0.8]]);
+        assert!(matches!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Ready
+        ));
+
+        gate.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), gate.finished.notified())
+            .await
+            .expect("attempt A should finish its stale publication");
+        assert!(matches!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Ready
+        ));
+        first
+            .await
+            .expect("attempt A task should finish")
+            .expect("attempt A may use the live replacement");
+
+        embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .shutdown()
+            .await;
+        assert!(embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .process
+            .is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn shutdown_during_ready_publication_cannot_republish_ready() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-embedding-attempt-shutdown-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("fixture-model.gguf");
+        std::fs::write(&model_path, b"fixture model").unwrap();
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let embedder = CpuEmbedder::with_managed_server(
+            test_config(format!("http://127.0.0.1:{port}/v1/embeddings")),
+            managed_fixture_config(model_path, port, Vec::new()),
+        )
+        .unwrap();
+        let gate = Arc::new(StartupGate::new());
+        embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .install_startup_gate(gate.clone());
+
+        let task_embedder = embedder.clone();
+        let task =
+            tokio::spawn(async move { task_embedder.embed_documents(&["shutdown race"]).await });
+        tokio::time::timeout(Duration::from_secs(2), gate.validated.notified())
+            .await
+            .expect("startup should reach post-validation barrier");
+        embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .shutdown()
+            .await;
+        gate.release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), gate.finished.notified())
+            .await
+            .expect("shutdown completion should finish its publication attempt");
+
+        let error = task
+            .await
+            .expect("caller task should finish")
+            .expect_err("shutdown must reject the waiting request");
+        assert!(error.to_string().contains("shut down"));
+        assert!(matches!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Failed(error) if error.contains("shut down")
+        ));
+        assert!(embedder
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .process
+            .is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn retired_embedding_owner_releases_port_for_replacement_owner() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-embedding-owner-replacement-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let model_path = root.join("fixture-model.gguf");
+        std::fs::write(&model_path, b"fixture model").unwrap();
+        let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        drop(reserved);
+        let endpoint = format!("http://127.0.0.1:{port}/v1/embeddings");
+        let first = CpuEmbedder::with_managed_server(
+            test_config(endpoint.clone()),
+            managed_fixture_config(model_path.clone(), port, Vec::new()),
+        )
+        .unwrap();
+        first
+            .embed_documents(&["first owner"])
+            .await
+            .expect("first owner should become ready");
+        let first_pid = first
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .process
+            .as_ref()
+            .and_then(|process| process.child.id())
+            .expect("first owner child pid");
+
+        first
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .shutdown()
+            .await;
+        assert!(first
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .child
+            .lock()
+            .expect("embedding process lock")
+            .process
+            .is_none());
+
+        let second = CpuEmbedder::with_managed_server(
+            test_config(endpoint),
+            managed_fixture_config(model_path, port, Vec::new()),
+        )
+        .unwrap();
+        second
+            .embed_documents(&["replacement owner"])
+            .await
+            .expect("replacement owner should bind the released port");
+        assert!(matches!(
+            second.backend_status().await,
+            EmbeddingBackendStatus::Ready
+        ));
+        assert_ne!(
+            second
+                .managed_server
+                .as_ref()
+                .expect("managed server")
+                .child
+                .lock()
+                .expect("embedding process lock")
+                .process
+                .as_ref()
+                .and_then(|process| process.child.id()),
+            Some(first_pid)
+        );
+        second
+            .managed_server
+            .as_ref()
+            .expect("managed server")
+            .shutdown()
+            .await;
         let _ = std::fs::remove_dir_all(root);
     }
 
