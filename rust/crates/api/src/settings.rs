@@ -1,5 +1,6 @@
 use anyhow::{bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
+use piertanova_core::context::ContextBudget;
 use piertanova_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -120,51 +121,10 @@ pub fn get_hardware_profile() -> HardwareProfile {
         .as_ref()
         .map(|snapshot| snapshot.total_mb as usize)
         .unwrap_or(0);
-    let model_weight_mb = snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.llama_server_used_mb)
-        .filter(|value| *value > 0)
-        .or_else(|| config.estimated_model_weight_mb())
-        .unwrap_or(0) as usize;
-
-    let available_for_app_mb = snapshot.as_ref().and_then(|snapshot| {
-        snapshot
-            .external_used_mb
-            .map(|external| snapshot.total_mb.saturating_sub(external))
-            .or_else(|| {
-                snapshot.llama_server_used_mb.map(|own| {
-                    snapshot
-                        .total_mb
-                        .saturating_sub(snapshot.used_mb)
-                        .saturating_add(own)
-                })
-            })
-            // Free capacity is directly observed even when per-process
-            // attribution is unavailable; it must not be relabeled external.
-            .or(Some(snapshot.free_mb))
-    });
-    let safe_limit = match (
-        telemetry_available,
-        config.supported_model_vram_profile(),
-        available_for_app_mb,
-    ) {
-        (true, Some(profile), Some(available_mb)) => {
-            let budget_mb = available_mb.min(config.active_vram_budget_mb);
-            let kv_bytes = profile.kv_bytes_per_token;
-            let reserved_mb = model_weight_mb as u64 + profile.overhead_mb;
-            let usable_kv_mb = budget_mb.saturating_sub(reserved_mb);
-            let estimated_tokens = usable_kv_mb
-                .saturating_mul(1024 * 1024)
-                .checked_div(kv_bytes)
-                .unwrap_or(0) as usize;
-            [4096, 8192, 16384, 32768, 65536, 131072]
-                .into_iter()
-                .filter(|step| *step <= estimated_tokens)
-                .max()
-                .unwrap_or(0)
-        }
-        _ => 0,
-    };
+    // A running-process allocation includes model weights, KV cache and
+    // runtime overhead. It is telemetry, never a model-weight estimate.
+    let model_weight_mb = config.estimated_gpu_model_weight_mb().unwrap_or(0) as usize;
+    let safe_limit = calculate_safe_context_limit(&config, snapshot.as_ref());
 
     // Build stepped safe options: powers of 2 up to safe_limit (min 4096)
     let all_steps = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
@@ -198,13 +158,47 @@ pub fn get_hardware_profile() -> HardwareProfile {
     }
 }
 
-/// Estimate static VRAM footprint for a given context length and KV quantization.
-pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
-    let config = get_config();
+fn calculate_safe_context_limit(
+    config: &PiertanovaConfig,
+    snapshot: Option<&piertanova_daemon::resource::VramSnapshot>,
+) -> usize {
+    let Some(snapshot) = snapshot else {
+        return 0;
+    };
     let Some(profile) = config.supported_model_vram_profile() else {
         return 0;
     };
-    let Some(model_weight_mb) = config.estimated_model_weight_mb() else {
+    let Some(model_weight_mb) = config.estimated_gpu_model_weight_mb() else {
+        return 0;
+    };
+    let available_for_app_mb = snapshot
+        .external_used_mb
+        .map(|external| snapshot.total_mb.saturating_sub(external))
+        .or_else(|| {
+            snapshot.llama_server_used_mb.map(|own| {
+                snapshot
+                    .total_mb
+                    .saturating_sub(snapshot.used_mb)
+                    .saturating_add(own)
+            })
+        })
+        // Free capacity is directly observed even when per-process attribution
+        // is unavailable; it must not be relabeled external.
+        .unwrap_or(snapshot.free_mb);
+    let budget_mb = available_for_app_mb.min(config.active_vram_budget_mb);
+    ContextBudget::calculate_safe_vram_context_limit_with_profile(
+        budget_mb.saturating_mul(1024 * 1024),
+        model_weight_mb.saturating_mul(1024 * 1024),
+        profile.overhead_mb.saturating_mul(1024 * 1024),
+        profile.kv_bytes_per_token,
+    )
+}
+
+/// Estimate static VRAM footprint for a given context length and KV quantization.
+pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
+    let config = get_config();
+    let Some(estimated_vram_mb) = config.estimated_inference_vram_mb_for_context(context_length)
+    else {
         return 0;
     };
     if !kv_quant.eq_ignore_ascii_case("fp16") {
@@ -213,12 +207,7 @@ pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
             "using calibrated default cache estimate; server arguments do not select q4/q8"
         );
     }
-    let kv_cache_mb = (context_length as u64)
-        .saturating_mul(profile.kv_bytes_per_token)
-        .div_ceil(1024 * 1024);
-    model_weight_mb
-        .saturating_add(kv_cache_mb)
-        .saturating_add(profile.overhead_mb) as usize
+    estimated_vram_mb as usize
 }
 
 /// Validate that a requested context length is safe, unless experimental override is allowed.
@@ -254,6 +243,7 @@ pub fn save_config(config: PiertanovaConfig) -> Result<()> {
     let _transition = CONFIG_TRANSITION
         .lock()
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
+    config.validate_gpu_layers()?;
     config.validate_offline_endpoints()?;
     let config_path = get_default_config_path();
     let toml_str =
@@ -309,6 +299,55 @@ mod tests {
         assert_eq!(vram_32k_q4, vram_32k_fp16);
         // q4/q8 are not claimed unless the server arguments select those modes.
         assert!(vram_16k_fp16 < 4000);
+    }
+
+    #[test]
+    fn safe_context_does_not_treat_running_allocation_as_model_weights() {
+        let config = PiertanovaConfig::default();
+        let mut snapshot = piertanova_daemon::resource::VramSnapshot {
+            total_mb: 6144,
+            used_mb: 5000,
+            free_mb: 1144,
+            external_used_mb: Some(1500),
+            llama_server_used_mb: Some(2600),
+            gpu_utilization_pct: Some(50),
+            sampled_at_unix_ms: 1,
+        };
+        let first = calculate_safe_context_limit(&config, Some(&snapshot));
+        snapshot.llama_server_used_mb = Some(3300);
+        assert_eq!(
+            first,
+            calculate_safe_context_limit(&config, Some(&snapshot)),
+            "measured process allocation must not be re-used as model weights"
+        );
+    }
+
+    #[test]
+    fn safe_context_is_unavailable_for_unknown_model_or_zero_budget() {
+        let mut config = PiertanovaConfig::default();
+        let snapshot = piertanova_daemon::resource::VramSnapshot {
+            total_mb: 6144,
+            used_mb: 1000,
+            free_mb: 5144,
+            external_used_mb: None,
+            llama_server_used_mb: None,
+            gpu_utilization_pct: None,
+            sampled_at_unix_ms: 1,
+        };
+        config.model_file = "unknown.gguf".to_string();
+        assert_eq!(calculate_safe_context_limit(&config, Some(&snapshot)), 0);
+
+        config.model_file = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf".to_string();
+        config.active_vram_budget_mb = 0;
+        assert_eq!(calculate_safe_context_limit(&config, Some(&snapshot)), 0);
+    }
+
+    #[test]
+    fn save_config_rejects_negative_gpu_layers_before_persistence() {
+        let mut config = get_config();
+        config.gpu_layers = -1;
+        let error = save_config(config).expect_err("negative -ngl must be rejected");
+        assert!(error.to_string().contains("invalid GPU layer count"));
     }
 
     #[test]

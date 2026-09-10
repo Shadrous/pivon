@@ -193,6 +193,7 @@ pub struct ModelVramProfile {
     pub model_weight_mb_fallback: u64,
     pub kv_bytes_per_token: u64,
     pub overhead_mb: u64,
+    pub total_layers: u32,
 }
 
 const GEMMA_4_E2B_PROFILE: ModelVramProfile = ModelVramProfile {
@@ -201,6 +202,7 @@ const GEMMA_4_E2B_PROFILE: ModelVramProfile = ModelVramProfile {
     // assumed because the server arguments do not select one.
     kv_bytes_per_token: 32 * 1024,
     overhead_mb: 250,
+    total_layers: 26,
 };
 
 fn default_server_path() -> PathBuf {
@@ -310,10 +312,34 @@ impl PiertanovaConfig {
         )
     }
 
-    pub fn estimated_inference_vram_mb(&self) -> Option<u64> {
+    /// Estimate only the model-weight portion assigned to the GPU by `-ngl`.
+    /// This is an estimate, not measured runtime allocation; KV cache and
+    /// runtime overhead are accounted for separately below.
+    pub fn estimated_gpu_model_weight_mb(&self) -> Option<u64> {
+        if self.gpu_layers < 0 {
+            return None;
+        }
         let profile = self.supported_model_vram_profile()?;
         let model_mb = self.estimated_model_weight_mb()?;
-        let kv_mb = (self.context_length as u64)
+        if self.gpu_layers == 0 {
+            return Some(0);
+        }
+        let offloaded_layers = (self.gpu_layers as u32).min(profile.total_layers);
+        Some(
+            model_mb
+                .saturating_mul(offloaded_layers as u64)
+                .saturating_add(profile.total_layers as u64 - 1)
+                / profile.total_layers as u64,
+        )
+    }
+
+    pub fn estimated_inference_vram_mb_for_context(&self, context_length: usize) -> Option<u64> {
+        let profile = self.supported_model_vram_profile()?;
+        let model_mb = self.estimated_gpu_model_weight_mb()?;
+        if self.gpu_layers == 0 {
+            return Some(0);
+        }
+        let kv_mb = (context_length as u64)
             .saturating_mul(profile.kv_bytes_per_token)
             .div_ceil(1024 * 1024);
         Some(
@@ -323,11 +349,27 @@ impl PiertanovaConfig {
         )
     }
 
+    pub fn estimated_inference_vram_mb(&self) -> Option<u64> {
+        self.estimated_inference_vram_mb_for_context(self.context_length)
+    }
+
+    /// Validate the `-ngl` value before it reaches llama-server.
+    pub fn validate_gpu_layers(&self) -> anyhow::Result<()> {
+        if self.gpu_layers < 0 {
+            anyhow::bail!(
+                "invalid GPU layer count {}; use 0 for CPU mode or a positive -ngl value",
+                self.gpu_layers
+            );
+        }
+        Ok(())
+    }
+
     /// Admit only known model/runtime combinations with enough observed GPU
     /// capacity. CPU mode (`gpu_layers == 0`) remains available when GPU
     /// telemetry or model calibration is unavailable.
     pub fn validate_gpu_admission(&self) -> anyhow::Result<()> {
-        if self.gpu_layers <= 0 {
+        self.validate_gpu_layers()?;
+        if self.gpu_layers == 0 {
             return Ok(());
         }
         let required_mb = self.estimated_inference_vram_mb().ok_or_else(|| {
@@ -620,6 +662,30 @@ mod tests {
 
         config.gpu_layers = 0;
         assert!(config.validate_gpu_admission().is_ok());
+    }
+
+    #[test]
+    fn gpu_layer_validation_distinguishes_cpu_partial_and_invalid_modes() {
+        let mut config = PiertanovaConfig::default();
+        let full = config
+            .estimated_inference_vram_mb()
+            .expect("supported model has an estimate");
+
+        config.gpu_layers = 1;
+        let partial = config
+            .estimated_inference_vram_mb()
+            .expect("partial GPU offload remains estimable");
+        assert!(partial < full);
+
+        config.gpu_layers = 0;
+        assert_eq!(config.estimated_inference_vram_mb(), Some(0));
+        assert!(config.validate_gpu_admission().is_ok());
+
+        config.gpu_layers = -1;
+        let error = config
+            .validate_gpu_admission()
+            .expect_err("negative -ngl must not be treated as CPU mode");
+        assert!(error.to_string().contains("invalid GPU layer count"));
     }
 
     #[test]
