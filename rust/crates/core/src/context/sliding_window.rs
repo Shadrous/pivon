@@ -86,7 +86,7 @@ impl SlidingWindow {
 
         // 3. Compute available token capacity for raw sliding window turns
         let working_budget = budget.working_window_budget(
-            system_tokens,
+            combined_system_tokens,
             tool_schema_tokens,
             0, // Summary tokens are already part of combined system_msg
             0, // Injected tokens are already part of combined system_msg
@@ -138,7 +138,13 @@ impl SlidingWindow {
         };
 
         let needs_compaction = !older_messages.is_empty()
-            || budget.needs_compaction(accumulated_tokens, system_tokens, tool_schema_tokens, 0, 0);
+            || budget.needs_compaction(
+                accumulated_tokens,
+                combined_system_tokens,
+                tool_schema_tokens,
+                0,
+                0,
+            );
 
         AssembledContext {
             messages: final_messages,
@@ -220,6 +226,45 @@ impl SlidingWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grounding_is_reserved_before_filling_history() {
+        let budget = ContextBudget::new(2048, 512);
+        let counter = TokenCounter::new("127.0.0.1", 1);
+        let mut injected = InjectedMemory::new();
+        injected.add(crate::context::injected_memory::InjectedChunk {
+            id: "fixture".into(),
+            source_path: "fixture.md".into(),
+            content: "grounding reference ".repeat(120),
+            score: 1.0,
+            pinned: false,
+        });
+        let history: Vec<_> = (0..40)
+            .map(|i| MessageRecord {
+                id: format!("m{i}"),
+                session_id: "fixture".into(),
+                parent_message_id: None,
+                role: "user".into(),
+                content: Some("history word ".repeat(20)),
+                tool_calls_json: None,
+                tool_call_id: None,
+                name: None,
+                token_count: 0,
+                created_at: i,
+            })
+            .collect();
+        let assembled =
+            SlidingWindow::assemble("system", &injected, &[], &history, &budget, &counter, None);
+        assert!(assembled.accounting.injected_tokens > 0);
+        assert!(assembled.accounting.included_history_messages > 0);
+        assert!(
+            assembled.total_tokens + budget.generation_reserve <= budget.total_context,
+            "request {} + reserve {} exceeds {}",
+            assembled.total_tokens,
+            budget.generation_reserve,
+            budget.total_context
+        );
+    }
 
     #[test]
     fn test_sliding_window_assembly_and_budget_respect() {

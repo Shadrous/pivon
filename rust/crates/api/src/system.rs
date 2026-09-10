@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 
 static GLOBAL_DAEMON: OnceLock<Mutex<PiertanovaDaemon>> = OnceLock::new();
+static DAEMON_INITIALIZATION: Mutex<()> = Mutex::new(());
+#[cfg(test)]
+static DAEMON_INIT_BARRIER: OnceLock<std::sync::Barrier> = OnceLock::new();
+#[cfg(test)]
+static DAEMON_CONSTRUCTIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Access the global daemon instance.
 pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PiertanovaDaemon>> {
@@ -15,8 +21,22 @@ pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PiertanovaDaemon>> {
         return Ok(daemon);
     }
 
-    let config = get_config();
+    // Resolve the coordinator before taking this lock: first publication may
+    // acquire CONFIG_TRANSITION, whose save path can also apply daemon settings.
     let runtime_services = crate::chat::get_runtime_coordinator()?;
+    #[cfg(test)]
+    if let Some(barrier) = DAEMON_INIT_BARRIER.get() {
+        barrier.wait();
+    }
+    let _initialization = DAEMON_INITIALIZATION
+        .lock()
+        .map_err(|_| anyhow::anyhow!("daemon initialization lock poisoned"))?;
+    if let Some(daemon) = GLOBAL_DAEMON.get() {
+        return Ok(daemon);
+    }
+    let config = get_config();
+    #[cfg(test)]
+    DAEMON_CONSTRUCTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let daemon = PiertanovaDaemon::new_with_config_and_store_and_runtime(
         2000,
         300,
@@ -302,6 +322,29 @@ pub fn cancel_scheduled_task(task_id: &str) -> Result<bool> {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn simultaneous_first_daemon_access_constructs_one_owner() {
+        if !crate::test_support::in_isolated_process_without_inherited_data_root(
+            "system::tests::simultaneous_first_daemon_access_constructs_one_owner",
+        ) {
+            return;
+        }
+        crate::chat::get_runtime_coordinator().unwrap();
+        DAEMON_INIT_BARRIER.set(std::sync::Barrier::new(4)).unwrap();
+        let callers: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(|| get_global_daemon().unwrap() as *const _ as usize))
+            .collect();
+        let owners: Vec<_> = callers
+            .into_iter()
+            .map(|call| call.join().unwrap())
+            .collect();
+        assert!(owners.iter().all(|owner| *owner == owners[0]));
+        assert_eq!(
+            DAEMON_CONSTRUCTIONS.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+    }
 
     fn isolated_storage_root(test_name: &str) -> Option<PathBuf> {
         if !crate::test_support::in_isolated_process(test_name) {

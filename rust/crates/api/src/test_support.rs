@@ -1,6 +1,14 @@
 //! Process isolation for tests that exercise production global initialization.
 
 pub(crate) fn in_isolated_process(test: &str) -> bool {
+    run_isolated_process(test, false)
+}
+
+pub(crate) fn in_isolated_process_without_inherited_data_root(test: &str) -> bool {
+    run_isolated_process(test, true)
+}
+
+fn run_isolated_process(test: &str, clear_data_override: bool) -> bool {
     if std::env::var("PIERTANOVA_ISOLATED_TEST").as_deref() == Ok(test) {
         return true;
     }
@@ -8,6 +16,9 @@ pub(crate) fn in_isolated_process(test: &str) -> bool {
     command
         .args(["--exact", test, "--nocapture"])
         .env("PIERTANOVA_ISOLATED_TEST", test);
+    if clear_data_override {
+        command.env_remove("PIERTANOVA_TEST_DATA_DIR");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
