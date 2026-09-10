@@ -23,6 +23,7 @@ static RUNTIME_COORDINATOR: OnceLock<Arc<RuntimeCoordinator>> = OnceLock::new();
 static INITIALIZATION_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
 static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLock::new();
+static FOREGROUND_CHAT: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
 static ACTIVE_DEBUG: OnceLock<Mutex<HashMap<u64, ActiveDebugSnapshot>>> = OnceLock::new();
 static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 type McpToolList = Vec<Arc<dyn piertanova_tools::Tool>>;
@@ -203,6 +204,36 @@ fn get_active_streams() -> &'static Mutex<HashMap<u64, CancellationToken>> {
     ACTIVE_STREAMS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn get_foreground_chat() -> &'static Mutex<Option<u64>> {
+    FOREGROUND_CHAT.get_or_init(|| Mutex::new(None))
+}
+
+struct ForegroundChatGuard(u64);
+
+impl Drop for ForegroundChatGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = get_foreground_chat().lock() {
+            if *active == Some(self.0) {
+                *active = None;
+            }
+        }
+    }
+}
+
+fn try_admit_foreground_chat(stream_id: u64) -> Result<ForegroundChatGuard> {
+    let mut active = get_foreground_chat()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("foreground chat admission lock poisoned"))?;
+    if let Some(active_id) = *active {
+        bail!(
+            "A foreground chat is already running (stream {}). Your draft was not submitted; wait for it to finish or cancel it.",
+            active_id
+        );
+    }
+    *active = Some(stream_id);
+    Ok(ForegroundChatGuard(stream_id))
+}
+
 fn get_active_debug() -> &'static Mutex<HashMap<u64, ActiveDebugSnapshot>> {
     ACTIVE_DEBUG.get_or_init(|| Mutex::new(HashMap::new()))
 }
@@ -340,8 +371,12 @@ pub enum StreamEvent {
 /// Single Source of Truth: Return full list of OpenAI-compatible tool definitions from the Rust ToolDispatcher.
 pub fn get_all_tool_definitions() -> Result<Value> {
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    let services = get_runtime_services()?;
-    dispatcher.register_all(services.native_tools());
+    // Schema inspection is deliberately pure: native schemas do not require
+    // a MetadataStore, RAG pipeline, embedding process, or model startup.
+    let config = crate::settings::get_config();
+    dispatcher.register_all(piertanova_tools::default_native_tools_with_trust_weight(
+        config.trust_weight,
+    ));
     if let Some(mcp_tools) = cached_mcp_tools() {
         dispatcher.register_all(mcp_tools);
     }
@@ -410,8 +445,8 @@ pub fn approve_tool(request_id: String, approved: bool) -> Result<()> {
 
 /// Cancel an ongoing inference stream by ID.
 pub fn cancel_stream(stream_id: u64) -> Result<()> {
-    let mut map = get_active_streams().lock().unwrap();
-    if let Some(token) = map.remove(&stream_id) {
+    let map = get_active_streams().lock().unwrap();
+    if let Some(token) = map.get(&stream_id) {
         token.cancel();
         info!("Cancelled active stream ID {}", stream_id);
         Ok(())
@@ -485,18 +520,21 @@ pub(crate) async fn send_message_stream_to_emitter(
         }
     }
     let _guard = StreamGuard(stream_id);
+    let _foreground_guard = try_admit_foreground_chat(stream_id)?;
     let runtime = get_runtime_services()?;
 
     let mgr = get_context_manager()?;
-    if let Some(ref sid) = session_id {
+    let stream_context = {
         let guard = mgr.lock().unwrap();
-        guard.switch_session(sid)?;
-    }
+        guard.bind_session(session_id.as_deref())?
+    };
+    let stream_context = Arc::new(Mutex::new(stream_context));
 
     // 1. Record user message
     {
+        let mut context = stream_context.lock().unwrap();
         let guard = mgr.lock().unwrap();
-        guard.record_user_message(&message)?;
+        guard.record_user_message_in(&mut context, &message)?;
     }
 
     let mut config = runtime.config().clone();
@@ -538,9 +576,11 @@ pub(crate) async fn send_message_stream_to_emitter(
     dispatcher.register_all(mcp_tools.clone());
 
     // 3. Assemble sliding window context
+    let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
     let assembled = {
+        let context = stream_context.lock().unwrap().clone();
         let guard = mgr.lock().unwrap();
-        guard.assemble_context(300)?
+        guard.assemble_context_in(&context, tools_schema.as_ref())?
     };
 
     let mut chat_messages = assembled.messages;
@@ -621,6 +661,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                     record_debug_tool(stream_id, name, arguments, None);
                 }
                 ToolEngineEvent::ToolResult {
+                    call_id,
                     name,
                     output,
                     success,
@@ -634,6 +675,17 @@ pub(crate) async fn send_message_stream_to_emitter(
                         },
                     );
                     record_debug_tool(stream_id, name, &Value::Null, Some(output));
+                    if let (Ok(mut context), Ok(guard)) = (stream_context.lock(), mgr.lock()) {
+                        if let Err(error) =
+                            guard.record_tool_message_in(&mut context, output, call_id, name)
+                        {
+                            tracing::warn!(
+                                "Failed to persist tool result for stream {}: {}",
+                                stream_id,
+                                error
+                            );
+                        }
+                    }
                 }
             },
             |chunk| match chunk {
@@ -694,8 +746,9 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     // 6. Record assistant response in ContextManager
     {
+        let mut context = stream_context.lock().unwrap();
         let guard = mgr.lock().unwrap();
-        guard.record_assistant_message(Some(&final_content), None)?;
+        guard.record_assistant_message_in(&mut context, Some(&final_content), None)?;
     }
 
     // 7. Emit Completed and updated ContextStats
@@ -706,7 +759,13 @@ pub(crate) async fn send_message_stream_to_emitter(
         },
     );
 
-    if let Ok(stats) = get_context_stats() {
+    let stream_stats = {
+        let context = stream_context.lock().unwrap().clone();
+        mgr.lock()
+            .ok()
+            .and_then(|guard| guard.get_context_stats_in(&context).ok())
+    };
+    if let Some(stats) = stream_stats {
         emit_event(&emitter, StreamEvent::ContextUpdate { stats });
     }
 
@@ -797,6 +856,10 @@ mod tests {
 
         drop(admitted);
         let _tool_schema_after_idle = get_all_tool_definitions().unwrap();
+        // Schema inspection is pure and must not be the operation that
+        // activates a pending runtime replacement.
+        assert!(runtime_config_status().replacement_pending);
+        let _active_after_idle = get_runtime_services().unwrap();
         let status_after_work = runtime_config_status();
         assert!(!status_after_work.replacement_pending);
         assert_eq!(
@@ -845,6 +908,52 @@ mod tests {
         cancel_stream(stream_id)
             .unwrap_or_else(|error| panic!("stream cancellation failed: {error:#}"));
         assert!(token.is_cancelled());
+        get_active_streams().lock().unwrap().remove(&stream_id);
+    }
+
+    #[test]
+    fn foreground_chat_admission_is_single_and_releases_on_drop() {
+        if !crate::test_support::in_isolated_process(
+            "chat::tests::foreground_chat_admission_is_single_and_releases_on_drop",
+        ) {
+            return;
+        }
+        let first = try_admit_foreground_chat(7001).expect("first chat is admitted");
+        let second = try_admit_foreground_chat(7002)
+            .err()
+            .expect("second chat must be busy");
+        assert!(second.to_string().contains("already running"));
+        drop(first);
+        assert!(try_admit_foreground_chat(7002).is_ok());
+        *get_foreground_chat().lock().unwrap() = None;
+    }
+
+    #[tokio::test]
+    async fn overlapping_send_returns_busy_before_runtime_or_storage_work() {
+        if !crate::test_support::in_isolated_process(
+            "chat::tests::overlapping_send_returns_busy_before_runtime_or_storage_work",
+        ) {
+            return;
+        }
+        let first = try_admit_foreground_chat(7101).expect("first chat is admitted");
+        let stream_id = allocate_stream_id();
+        let result = send_message_stream_to_emitter(
+            stream_id,
+            "draft must remain with caller".to_string(),
+            None,
+            None,
+            Arc::new(Mutex::new(
+                Box::new(|_| {}) as Box<dyn FnMut(StreamEvent) + Send>
+            )),
+        )
+        .await;
+        let error = result.expect_err("overlapping send must be rejected");
+        assert!(error.to_string().contains("already running"));
+        assert!(!get_active_streams()
+            .lock()
+            .unwrap()
+            .contains_key(&stream_id));
+        drop(first);
     }
 
     #[test]

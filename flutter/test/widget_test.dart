@@ -5,6 +5,7 @@ import 'package:piertanova/data/models/hardware_model.dart';
 import 'package:piertanova/data/models/session_model.dart';
 import 'package:piertanova/main.dart';
 import 'package:piertanova/ui/features/overlay/views/docked_view.dart';
+import 'package:piertanova/ui/features/overlay/views/input_bar_view.dart';
 import 'package:piertanova/ui/features/overlay/views/working_view.dart';
 
 void main() {
@@ -12,6 +13,30 @@ void main() {
       (WidgetTester tester) async {
     await tester.pumpWidget(const PiertanovaApp());
     expect(find.byType(PiertanovaApp), findsOneWidget);
+  });
+
+  testWidgets('InputBarView keeps a draft when foreground admission is busy',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: InputBarView(
+            onSubmit: (_) => false,
+            config: const PiertanovaConfig(),
+            onConfigChanged: (_) {},
+            onExpandToDocked: () {},
+          ),
+        ),
+      ),
+    );
+
+    final textField = find.byType(TextField);
+    await tester.enterText(textField, 'keep this draft');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+
+    expect(tester.widget<TextField>(textField).controller!.text,
+        'keep this draft');
   });
 
   testWidgets(
@@ -98,7 +123,7 @@ void main() {
               defaultContext: 16384,
               canOverride: true,
             ),
-            onSubmitPrompt: (_) {},
+            onSubmitPrompt: (_) => true,
             onStop: () {},
             onOpenSettings: () {},
             onInstallSkill: (_) {},
@@ -129,7 +154,10 @@ void main() {
             config: const PiertanovaConfig(),
             onStop: () {},
             onExpandToDocked: () {},
-            onFollowUpSubmit: (t) => submittedText = t,
+            onFollowUpSubmit: (t) {
+              submittedText = t;
+              return true;
+            },
           ),
         ),
       ),
@@ -197,7 +225,10 @@ void main() {
               defaultContext: 16384,
               canOverride: true,
             ),
-            onSubmitPrompt: (t) => submittedText = t,
+            onSubmitPrompt: (t) {
+              submittedText = t;
+              return true;
+            },
             onStop: () {},
             onOpenSettings: () {},
             onInstallSkill: (_) {},

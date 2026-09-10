@@ -19,7 +19,7 @@ class WorkingView extends StatefulWidget {
   final VoidCallback onStop;
   final VoidCallback onExpandToDocked;
   final VoidCallback? onMinimizeToInput;
-  final ValueChanged<String>? onFollowUpSubmit;
+  final bool Function(String)? onFollowUpSubmit;
 
   final ValueChanged<PiertanovaConfig>? onConfigChanged;
 
@@ -83,13 +83,15 @@ class _WorkingViewState extends State<WorkingView> {
   void _submitFollowUp() {
     final text = _followUpController.text.trim();
     if (text.isNotEmpty) {
-      widget.onFollowUpSubmit?.call(text);
-      _followUpController.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _followUpFocusNode.requestFocus();
-        }
-      });
+      final accepted = widget.onFollowUpSubmit?.call(text) ?? false;
+      if (accepted) {
+        _followUpController.clear();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _followUpFocusNode.requestFocus();
+          }
+        });
+      }
     }
   }
 

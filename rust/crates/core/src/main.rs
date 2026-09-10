@@ -1,6 +1,6 @@
 use anyhow::Result;
 use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::{ContextManager, InjectedChunk, TokenCounter};
+use piertanova_core::context::{ContextManager, InjectedChunk};
 use piertanova_core::engine::{InferenceEngine, MessageRole, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
 use piertanova_memory::{MetadataStore, SessionTreeNode};
@@ -158,6 +158,7 @@ async fn main() -> Result<()> {
             );
         }
         ToolEngineEvent::ToolResult {
+            call_id: _,
             name,
             output,
             success,
@@ -177,10 +178,8 @@ async fn main() -> Result<()> {
     // If single prompt mode is requested
     if let Some(prompt) = single_prompt {
         context_manager.record_user_message(&prompt)?;
-        let token_counter = TokenCounter::new(&config.server_host, config.server_port);
-        let tools_overhead =
-            token_counter.estimate_tools(Some(&dispatcher.openai_tools_definitions()));
-        let mut assembled = context_manager.assemble_context(tools_overhead)?;
+        let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
+        let mut assembled = context_manager.assemble_context(tools_schema.as_ref())?;
 
         print!("\x1b[32m🤖\x1b[0m ");
         io::stdout().flush()?;
@@ -990,10 +989,8 @@ async fn main() -> Result<()> {
         // ==========================================
         context_manager.record_user_message(input)?;
 
-        let token_counter = TokenCounter::new(&config.server_host, config.server_port);
-        let tools_overhead =
-            token_counter.estimate_tools(Some(&dispatcher.openai_tools_definitions()));
-        let mut assembled = context_manager.assemble_context(tools_overhead)?;
+        let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
+        let mut assembled = context_manager.assemble_context(tools_schema.as_ref())?;
 
         print!("\x1b[32m🤖 Thinking...\x1b[0m ");
         io::stdout().flush()?;

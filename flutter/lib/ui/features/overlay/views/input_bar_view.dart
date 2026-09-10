@@ -7,7 +7,7 @@ import 'package:piertanova/ui/core/widgets/piertanova_logo.dart';
 
 /// State 1 — Minimal floating command pill overlay with quick toggles.
 class InputBarView extends StatefulWidget {
-  final ValueChanged<String> onSubmit;
+  final bool Function(String) onSubmit;
   final PiertanovaConfig config;
   final ValueChanged<PiertanovaConfig> onConfigChanged;
   final VoidCallback onExpandToDocked;
@@ -50,13 +50,15 @@ class _InputBarViewState extends State<InputBarView> {
   void _handleSubmit() {
     final text = _controller.text.trim();
     if (text.isNotEmpty) {
-      widget.onSubmit(text);
-      _controller.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _focusNode.requestFocus();
-        }
-      });
+      final accepted = widget.onSubmit(text);
+      if (accepted) {
+        _controller.clear();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _focusNode.requestFocus();
+          }
+        });
+      }
     }
   }
 

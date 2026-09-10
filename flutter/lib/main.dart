@@ -76,6 +76,7 @@ class _PiertanovaOverlayContainerState
   String _activePrompt = '';
   String _streamingResponse = '';
   String _thoughtStream = '';
+  String? _streamSessionId;
   bool _isGenerating = false;
   bool _isThinking = false;
   final List<Map<String, dynamic>> _toolEvents = [];
@@ -269,11 +270,24 @@ class _PiertanovaOverlayContainerState
     }
   }
 
-  void _handlePromptSubmit(String prompt) {
+  bool _handlePromptSubmit(String prompt) {
+    if (_isGenerating) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+              'A foreground response is still running. Your draft was not sent.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return false;
+    }
+
+    final streamSessionId = _activeSessionId;
     setState(() {
       _activePrompt = prompt;
       _streamingResponse = '';
       _thoughtStream = '';
+      _streamSessionId = streamSessionId;
       _isGenerating = true;
       _isThinking = !_config.disableThinking;
       _toolEvents.clear();
@@ -296,7 +310,18 @@ class _PiertanovaOverlayContainerState
         .listen(
       (event) {
         if (!mounted) return;
+        final belongsToDisplayedSession = _activeSessionId == streamSessionId;
         setState(() {
+          if (!belongsToDisplayedSession) {
+            if (event.type == StreamEventType.completed ||
+                event.type == StreamEventType.cancelled ||
+                event.type == StreamEventType.error) {
+              _isGenerating = false;
+              _isThinking = false;
+              _streamSessionId = null;
+            }
+            return;
+          }
           switch (event.type) {
             case StreamEventType.token:
               _isThinking = false;
@@ -329,6 +354,7 @@ class _PiertanovaOverlayContainerState
             case StreamEventType.cancelled:
               _isGenerating = false;
               _isThinking = false;
+              _streamSessionId = null;
               if (_activePrompt.isNotEmpty) {
                 final completedPrompt = _activePrompt;
                 _messages.add({'role': 'user', 'content': completedPrompt});
@@ -362,6 +388,7 @@ class _PiertanovaOverlayContainerState
             case StreamEventType.error:
               _isGenerating = false;
               _isThinking = false;
+              _streamSessionId = null;
               _streamingResponse += '\n\n[Error: ${event.errorMessage}]';
               break;
             default:
@@ -374,10 +401,12 @@ class _PiertanovaOverlayContainerState
         setState(() {
           _isGenerating = false;
           _isThinking = false;
+          _streamSessionId = null;
           _streamingResponse += '\n\n[Stream Error: $err]';
         });
       },
     );
+    return true;
   }
 
   OverlayMode _prevModeBeforeSettings = OverlayMode.inputBar;
@@ -584,7 +613,15 @@ class _PiertanovaOverlayContainerState
             onSelectSession: (id) async {
               await _chatRepo.switchSession(id);
               if (!mounted) return;
-              setState(() => _activeSessionId = id);
+              setState(() {
+                _activeSessionId = id;
+                if (_streamSessionId != id) {
+                  _activePrompt = '';
+                  _streamingResponse = '';
+                  _thoughtStream = '';
+                  _toolEvents.clear();
+                }
+              });
               await _loadSessionMessages(id);
               final stats = await _chatRepo.getContextStats();
               if (mounted) setState(() => _contextStats = stats);
@@ -595,6 +632,12 @@ class _PiertanovaOverlayContainerState
                 _sessions.insert(0, newSess);
                 _activeSessionId = newSess.id;
                 _messages.clear();
+                if (_streamSessionId != newSess.id) {
+                  _activePrompt = '';
+                  _streamingResponse = '';
+                  _thoughtStream = '';
+                  _toolEvents.clear();
+                }
               });
               final stats = await _chatRepo.getContextStats();
               if (mounted) setState(() => _contextStats = stats);

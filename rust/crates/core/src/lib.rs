@@ -10,7 +10,7 @@ pub mod windows;
 
 pub use context::{
     AssembledContext, ContextBudget, ContextManager, ContextStats, HierarchicalSummarizer,
-    InjectedChunk, InjectedMemory, SlidingWindow, SmartTruncator, TokenCounter,
+    InjectedChunk, InjectedMemory, SessionContext, SlidingWindow, SmartTruncator, TokenCounter,
 };
 pub use engine::{
     ChatMessage, FunctionCall, InferenceEngine, MessageRole, StreamChunkEvent, ToolCall,

@@ -256,6 +256,7 @@ pub enum ToolEngineEvent<'a> {
         arguments: &'a Value,
     },
     ToolResult {
+        call_id: &'a str,
         name: &'a str,
         output: &'a str,
         success: bool,
@@ -1107,6 +1108,7 @@ impl InferenceEngine {
 
                     for (_idx, call_id, tool_name, output, success) in results {
                         on_event(ToolEngineEvent::ToolResult {
+                            call_id: &call_id,
                             name: &tool_name,
                             output: &output,
                             success,

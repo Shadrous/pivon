@@ -4,6 +4,24 @@ use crate::context::smart_truncator::SmartTruncator;
 use crate::context::token_counter::TokenCounter;
 use crate::engine::{ChatMessage, MessageRole, ToolCall};
 use piertanova_memory::{MessageRecord, SummaryRecord};
+use serde_json::Value;
+
+/// Token accounting captured from one concrete outgoing request.
+///
+/// Estimates include message/schema framing from the local estimator and
+/// describe only the request assembled by this call, not the stored branch.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContextAccounting {
+    pub system_tokens: usize,
+    pub tool_schema_tokens: usize,
+    pub skills_tokens: usize,
+    pub convo_tokens: usize,
+    pub summary_tokens: usize,
+    pub injected_tokens: usize,
+    pub injected_memory_chunks: usize,
+    pub included_history_messages: usize,
+    pub assembled_tokens: usize,
+}
 
 /// Result of assembling a conversation context for model inference.
 #[derive(Debug, Clone)]
@@ -16,6 +34,8 @@ pub struct AssembledContext {
     pub needs_compaction: bool,
     /// Older messages that fell outside the sliding window and should be compacted.
     pub messages_to_compact: Vec<MessageRecord>,
+    /// Partitioned estimate for exactly this assembled request.
+    pub accounting: ContextAccounting,
 }
 
 /// Dynamic sliding window context assembler.
@@ -23,7 +43,6 @@ pub struct SlidingWindow;
 
 impl SlidingWindow {
     /// Assemble the full context prompt respecting the model's budget ceiling.
-    #[allow(clippy::too_many_arguments)]
     pub fn assemble(
         system_prompt: &str,
         injected_memory: &InjectedMemory,
@@ -31,7 +50,7 @@ impl SlidingWindow {
         branch_messages: &[MessageRecord],
         budget: &ContextBudget,
         token_counter: &TokenCounter,
-        tools_token_overhead: usize,
+        tools_schema: Option<&Value>,
     ) -> AssembledContext {
         let mut final_messages = Vec::new();
 
@@ -52,13 +71,23 @@ impl SlidingWindow {
         }
 
         let system_msg = ChatMessage::system(&combined_system_text);
-        let system_tokens = token_counter.estimate_message(&system_msg);
+        let combined_system_tokens = token_counter.estimate_message(&system_msg);
+        let summary_tokens = summary_text
+            .as_ref()
+            .map(|text| token_counter.estimate_text(text))
+            .unwrap_or_default();
+        let injected_tokens = injected_memory.token_count(token_counter);
+        // Keep the message framing and separator estimate with the system
+        // partition while reporting summary and RAG blocks separately.
+        let system_tokens =
+            combined_system_tokens.saturating_sub(summary_tokens.saturating_add(injected_tokens));
+        let tool_schema_tokens = token_counter.estimate_tools(tools_schema);
         final_messages.push(system_msg);
 
         // 3. Compute available token capacity for raw sliding window turns
         let working_budget = budget.working_window_budget(
             system_tokens,
-            tools_token_overhead,
+            tool_schema_tokens,
             0, // Summary tokens are already part of combined system_msg
             0, // Injected tokens are already part of combined system_msg
         );
@@ -86,9 +115,20 @@ impl SlidingWindow {
 
         // Restore chronological order for sliding window turns
         window_messages.reverse();
+        let mut skills_tokens = 0;
+        let mut convo_tokens = 0;
+        for message in &window_messages {
+            let tokens = token_counter.estimate_message(message);
+            if message.role == MessageRole::Tool && message.name.as_deref() == Some("read_skills") {
+                skills_tokens += tokens;
+            } else {
+                convo_tokens += tokens;
+            }
+        }
+        let included_history_messages = window_messages.len();
         final_messages.extend(window_messages);
 
-        let total_tokens = system_tokens + accumulated_tokens;
+        let total_tokens = combined_system_tokens + tool_schema_tokens + accumulated_tokens;
 
         // 5. Check if older turns outside the window need background compaction
         let older_messages = if split_index > 0 {
@@ -98,19 +138,24 @@ impl SlidingWindow {
         };
 
         let needs_compaction = !older_messages.is_empty()
-            || budget.needs_compaction(
-                accumulated_tokens,
-                system_tokens,
-                tools_token_overhead,
-                0,
-                0,
-            );
+            || budget.needs_compaction(accumulated_tokens, system_tokens, tool_schema_tokens, 0, 0);
 
         AssembledContext {
             messages: final_messages,
             total_tokens,
             needs_compaction,
             messages_to_compact: older_messages,
+            accounting: ContextAccounting {
+                system_tokens,
+                tool_schema_tokens,
+                skills_tokens,
+                convo_tokens,
+                summary_tokens,
+                injected_tokens,
+                injected_memory_chunks: injected_memory.len(),
+                included_history_messages,
+                assembled_tokens: total_tokens,
+            },
         }
     }
 
@@ -218,7 +263,7 @@ mod tests {
             &messages,
             &budget,
             &token_counter,
-            0,
+            None,
         );
 
         assert!(!assembled.messages.is_empty());

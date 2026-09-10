@@ -29,7 +29,7 @@ class DockedView extends StatefulWidget {
   final List<SkillManifest> skills;
   final PiertanovaConfig config;
   final HardwareProfile hardwareProfile;
-  final ValueChanged<String> onSubmitPrompt;
+  final bool Function(String) onSubmitPrompt;
   final VoidCallback onStop;
   final VoidCallback onOpenSettings;
   final ValueChanged<SkillManifest> onInstallSkill;
@@ -102,13 +102,15 @@ class _DockedViewState extends State<DockedView> {
   void _handleSend() {
     final text = _promptController.text.trim();
     if (text.isNotEmpty) {
-      widget.onSubmitPrompt(text);
-      _promptController.clear();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _promptFocusNode.requestFocus();
-        }
-      });
+      final accepted = widget.onSubmitPrompt(text);
+      if (accepted) {
+        _promptController.clear();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) {
+            _promptFocusNode.requestFocus();
+          }
+        });
+      }
     }
   }
 

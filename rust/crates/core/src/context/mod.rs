@@ -8,8 +8,8 @@ pub mod token_counter;
 
 pub use budget::ContextBudget;
 pub use injected_memory::{InjectedChunk, InjectedMemory};
-pub use manager::{ContextManager, ContextStats};
-pub use sliding_window::{AssembledContext, SlidingWindow};
+pub use manager::{ContextManager, ContextStats, SessionContext};
+pub use sliding_window::{AssembledContext, ContextAccounting, SlidingWindow};
 pub use smart_truncator::SmartTruncator;
 pub use summarizer::HierarchicalSummarizer;
 pub use token_counter::TokenCounter;

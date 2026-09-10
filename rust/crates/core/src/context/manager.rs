@@ -1,7 +1,7 @@
 use crate::config::PiertanovaConfig;
 use crate::context::budget::ContextBudget;
 use crate::context::injected_memory::{InjectedChunk, InjectedMemory};
-use crate::context::sliding_window::{AssembledContext, SlidingWindow};
+use crate::context::sliding_window::{AssembledContext, ContextAccounting, SlidingWindow};
 use crate::context::summarizer::HierarchicalSummarizer;
 use crate::context::token_counter::TokenCounter;
 use crate::engine::ToolCall;
@@ -10,6 +10,8 @@ use piertanova_memory::{
     MessageRecord, MetadataStore, SessionRecord, SessionTreeNode, SummaryRecord,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,7 +27,10 @@ pub struct ContextStats {
     pub total_context: usize,
     pub generation_reserve: usize,
     pub total_branch_messages: usize,
+    pub included_history_messages: usize,
+    pub request_accounted: bool,
     pub system_tokens: usize,
+    pub tool_schema_tokens: usize,
     pub skills_tokens: usize,
     pub convo_tokens: usize,
     pub summary_tokens: usize,
@@ -33,6 +38,25 @@ pub struct ContextStats {
     pub assembled_tokens: usize,
     pub injected_memory_chunks: usize,
     pub summary_count: usize,
+}
+
+/// Immutable session identity plus the stream-local cursor into its message
+/// branch. The session ID never changes after admission; only the cursor
+/// advances as a stream persists its user, tool, and assistant messages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionContext {
+    session_id: String,
+    leaf_id: Option<String>,
+}
+
+impl SessionContext {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn leaf_id(&self) -> Option<&str> {
+        self.leaf_id.as_deref()
+    }
 }
 
 /// Central Context Manager coordinating SQLite persistence, branching trees,
@@ -45,6 +69,7 @@ pub struct ContextManager {
     injected_memory: Mutex<InjectedMemory>,
     active_session_id: Mutex<Option<String>>,
     active_leaf_id: Mutex<Option<String>>,
+    last_request_accounting: Mutex<HashMap<String, ContextAccounting>>,
     system_prompt: String,
 }
 
@@ -76,6 +101,7 @@ impl ContextManager {
             injected_memory: Mutex::new(InjectedMemory::new()),
             active_session_id: Mutex::new(None),
             active_leaf_id: Mutex::new(None),
+            last_request_accounting: Mutex::new(HashMap::new()),
             system_prompt: config.build_grounded_system_prompt(),
         }
     }
@@ -101,6 +127,10 @@ impl ContextManager {
 
         *self.active_session_id.lock().unwrap() = Some(session_id);
         *self.active_leaf_id.lock().unwrap() = None;
+        self.last_request_accounting
+            .lock()
+            .unwrap()
+            .remove(&record.id);
 
         Ok(record)
     }
@@ -119,6 +149,10 @@ impl ContextManager {
 
         *self.active_session_id.lock().unwrap() = Some(session_id.to_string());
         *self.active_leaf_id.lock().unwrap() = latest_leaf;
+        self.last_request_accounting
+            .lock()
+            .unwrap()
+            .remove(session_id);
 
         Ok(session)
     }
@@ -153,6 +187,32 @@ impl ContextManager {
         } else {
             self.create_session(Some("Default Session"), None)
         }
+    }
+
+    /// Bind a request to a session and its current branch leaf without
+    /// changing the foreground selection. This is the only context a long-
+    /// lived stream should use for reads or persistence.
+    pub fn bind_session(&self, session_id: Option<&str>) -> Result<SessionContext> {
+        let session = match session_id {
+            Some(id) => self
+                .metadata_store
+                .get_session(id)?
+                .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", id))?,
+            None => self.ensure_active_session()?,
+        };
+        let leaf_id = match session_id {
+            Some(_) => self
+                .metadata_store
+                .get_branch_messages(&session.id, None)?
+                .last()
+                .map(|message| message.id.clone()),
+            None => self.active_leaf_id.lock().unwrap().clone(),
+        };
+
+        Ok(SessionContext {
+            session_id: session.id,
+            leaf_id,
+        })
     }
 
     /// Replace the user-editable system prompt without rebuilding persistence.
@@ -194,8 +254,20 @@ impl ContextManager {
 
     /// Record a user message to the active session tree.
     pub fn record_user_message(&self, content: &str) -> Result<MessageRecord> {
-        let session = self.ensure_active_session()?;
-        let parent_id = self.active_leaf_id.lock().unwrap().clone();
+        let mut context = self.bind_session(None)?;
+        let record = self.record_user_message_in(&mut context, content)?;
+        self.activate_context(&context);
+        Ok(record)
+    }
+
+    /// Record a user message through an already admitted session context.
+    pub fn record_user_message_in(
+        &self,
+        context: &mut SessionContext,
+        content: &str,
+    ) -> Result<MessageRecord> {
+        self.require_session(context)?;
+        let parent_id = context.leaf_id.clone();
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -207,7 +279,7 @@ impl ContextManager {
 
         let record = MessageRecord {
             id: msg_id.clone(),
-            session_id: session.id,
+            session_id: context.session_id.clone(),
             parent_message_id: parent_id,
             role: "user".to_string(),
             content: Some(content.to_string()),
@@ -219,7 +291,11 @@ impl ContextManager {
         };
 
         self.metadata_store.add_session_message(&record)?;
-        *self.active_leaf_id.lock().unwrap() = Some(msg_id);
+        context.leaf_id = Some(msg_id);
+        self.last_request_accounting
+            .lock()
+            .unwrap()
+            .remove(context.session_id());
 
         Ok(record)
     }
@@ -230,8 +306,22 @@ impl ContextManager {
         content: Option<&str>,
         tool_calls: Option<&[ToolCall]>,
     ) -> Result<MessageRecord> {
-        let session = self.ensure_active_session()?;
-        let parent_id = self.active_leaf_id.lock().unwrap().clone();
+        let mut context = self.bind_session(None)?;
+        let record = self.record_assistant_message_in(&mut context, content, tool_calls)?;
+        self.activate_context(&context);
+        Ok(record)
+    }
+
+    /// Record an assistant response through an already admitted session
+    /// context, independent of the mutable foreground selection.
+    pub fn record_assistant_message_in(
+        &self,
+        context: &mut SessionContext,
+        content: Option<&str>,
+        tool_calls: Option<&[ToolCall]>,
+    ) -> Result<MessageRecord> {
+        self.require_session(context)?;
+        let parent_id = context.leaf_id.clone();
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -254,7 +344,7 @@ impl ContextManager {
 
         let record = MessageRecord {
             id: msg_id.clone(),
-            session_id: session.id,
+            session_id: context.session_id.clone(),
             parent_message_id: parent_id,
             role: "assistant".to_string(),
             content: content.map(|s| s.to_string()),
@@ -266,7 +356,7 @@ impl ContextManager {
         };
 
         self.metadata_store.add_session_message(&record)?;
-        *self.active_leaf_id.lock().unwrap() = Some(msg_id);
+        context.leaf_id = Some(msg_id);
 
         Ok(record)
     }
@@ -278,8 +368,22 @@ impl ContextManager {
         tool_call_id: &str,
         name: &str,
     ) -> Result<MessageRecord> {
-        let session = self.ensure_active_session()?;
-        let parent_id = self.active_leaf_id.lock().unwrap().clone();
+        let mut context = self.bind_session(None)?;
+        let record = self.record_tool_message_in(&mut context, content, tool_call_id, name)?;
+        self.activate_context(&context);
+        Ok(record)
+    }
+
+    /// Record a tool result through an already admitted session context.
+    pub fn record_tool_message_in(
+        &self,
+        context: &mut SessionContext,
+        content: &str,
+        tool_call_id: &str,
+        name: &str,
+    ) -> Result<MessageRecord> {
+        self.require_session(context)?;
+        let parent_id = context.leaf_id.clone();
 
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -291,7 +395,7 @@ impl ContextManager {
 
         let record = MessageRecord {
             id: msg_id.clone(),
-            session_id: session.id,
+            session_id: context.session_id.clone(),
             parent_message_id: parent_id,
             role: "tool".to_string(),
             content: Some(content.to_string()),
@@ -303,9 +407,20 @@ impl ContextManager {
         };
 
         self.metadata_store.add_session_message(&record)?;
-        *self.active_leaf_id.lock().unwrap() = Some(msg_id);
+        context.leaf_id = Some(msg_id);
 
         Ok(record)
+    }
+
+    fn require_session(&self, context: &SessionContext) -> Result<SessionRecord> {
+        self.metadata_store
+            .get_session(&context.session_id)?
+            .ok_or_else(|| anyhow::anyhow!("Session '{}' no longer exists", context.session_id))
+    }
+
+    fn activate_context(&self, context: &SessionContext) {
+        *self.active_session_id.lock().unwrap() = Some(context.session_id.clone());
+        *self.active_leaf_id.lock().unwrap() = context.leaf_id.clone();
     }
 
     /// Fork a conversation from a specific message node into a new session branch.
@@ -355,21 +470,36 @@ impl ContextManager {
             prev_new_id = Some(new_msg_id);
         }
 
-        *self.active_session_id.lock().unwrap() = Some(new_session_id);
+        *self.active_session_id.lock().unwrap() = Some(new_session_id.clone());
         *self.active_leaf_id.lock().unwrap() = prev_new_id;
+        self.last_request_accounting
+            .lock()
+            .unwrap()
+            .remove(&new_session_id);
 
         Ok(forked_session)
     }
 
     /// Assemble the active conversation context for model inference,
     /// triggering non-blocking background summarization if compaction threshold is reached.
-    pub fn assemble_context(&self, tools_token_overhead: usize) -> Result<AssembledContext> {
-        let session = self.ensure_active_session()?;
-        let leaf_id = self.active_leaf_id.lock().unwrap().clone();
+    pub fn assemble_context(&self, tools_schema: Option<&Value>) -> Result<AssembledContext> {
+        let context = self.bind_session(None)?;
+        self.assemble_context_in(&context, tools_schema)
+    }
+
+    /// Assemble a request from a stream-owned session context. This method
+    /// never consults or changes the foreground selection.
+    pub fn assemble_context_in(
+        &self,
+        context: &SessionContext,
+        tools_schema: Option<&Value>,
+    ) -> Result<AssembledContext> {
+        let session = self.require_session(context)?;
+        let leaf_id = context.leaf_id.as_deref();
 
         let branch_messages = self
             .metadata_store
-            .get_branch_messages(&session.id, leaf_id.as_deref())?;
+            .get_branch_messages(&session.id, leaf_id)?;
 
         let summaries = self.metadata_store.get_summaries(&session.id, None)?;
         let injected_mem = self.injected_memory.lock().unwrap().clone();
@@ -381,8 +511,13 @@ impl ContextManager {
             &branch_messages,
             &self.budget,
             &self.token_counter,
-            tools_token_overhead,
+            tools_schema,
         );
+
+        self.last_request_accounting
+            .lock()
+            .unwrap()
+            .insert(context.session_id.clone(), assembled.accounting.clone());
 
         // If compaction is needed and messages are outside the window, spawn background consolidation
         if assembled.needs_compaction
@@ -411,50 +546,30 @@ impl ContextManager {
 
     /// Get real-time stats and budget breakdown for the active session.
     pub fn get_context_stats(&self) -> Result<ContextStats> {
-        let session = self.ensure_active_session()?;
-        let leaf_id = self.active_leaf_id.lock().unwrap().clone();
+        let context = self.bind_session(None)?;
+        self.get_context_stats_in(&context)
+    }
+
+    /// Return stats for a stream-owned session context rather than whichever
+    /// session the user selected most recently.
+    pub fn get_context_stats_in(&self, context: &SessionContext) -> Result<ContextStats> {
+        let session = self.require_session(context)?;
+        let leaf_id = context.leaf_id.as_deref();
         let branch = self
             .metadata_store
-            .get_branch_messages(&session.id, leaf_id.as_deref())?;
+            .get_branch_messages(&session.id, leaf_id)?;
         let summaries = self.metadata_store.get_summaries(&session.id, None)?;
-
-        /// Heuristic overhead for chat template framing tokens (<start_of_turn>system\n...<end_of_turn>\n).
-        /// This is an estimate that may vary slightly across model prompt templates.
-        const SYSTEM_PROMPT_WRAPPER_ESTIMATE: usize = 12;
-
-        let system_prompt_tokens = self.token_counter.estimate_text(&self.system_prompt);
-        let tools_schema = piertanova_tools::default_native_tools_schemas();
-        let tools_schema_json = serde_json::to_string(&tools_schema).unwrap_or_default();
-        let tools_schema_tokens = self.token_counter.estimate_text(&tools_schema_json);
-
-        let system_tokens =
-            system_prompt_tokens + tools_schema_tokens + SYSTEM_PROMPT_WRAPPER_ESTIMATE;
-        let skills_tokens: usize = branch
-            .iter()
-            .filter(|message| {
-                message.role == "tool" && message.name.as_deref() == Some("read_skills")
-            })
-            .map(|message| message.token_count)
-            .sum();
-        let summary_tokens: usize = summaries.iter().map(|s| s.token_count).sum();
-        let convo_tokens: usize = branch
-            .iter()
-            .filter(|message| {
-                !(message.role == "tool" && message.name.as_deref() == Some("read_skills"))
-            })
-            .map(|message| message.token_count)
-            .sum();
 
         let injected_guard = self.injected_memory.lock().unwrap();
         let injected_count = injected_guard.len();
-        let injected_tokens: usize = injected_guard
-            .chunks()
-            .iter()
-            .map(|c| self.token_counter.estimate_text(&c.content) + 8)
-            .sum();
 
-        let assembled_tokens =
-            system_tokens + skills_tokens + convo_tokens + summary_tokens + injected_tokens;
+        let accounting = self
+            .last_request_accounting
+            .lock()
+            .unwrap()
+            .get(&session.id)
+            .cloned()
+            .unwrap_or_default();
 
         Ok(ContextStats {
             session_id: session.id,
@@ -463,13 +578,20 @@ impl ContextManager {
             total_context: self.budget.total_context,
             generation_reserve: self.budget.generation_reserve,
             total_branch_messages: branch.len(),
-            system_tokens,
-            skills_tokens,
-            convo_tokens,
-            summary_tokens,
-            injected_tokens,
-            assembled_tokens,
-            injected_memory_chunks: injected_count,
+            included_history_messages: accounting.included_history_messages,
+            request_accounted: accounting.assembled_tokens > 0,
+            system_tokens: accounting.system_tokens,
+            tool_schema_tokens: accounting.tool_schema_tokens,
+            skills_tokens: accounting.skills_tokens,
+            convo_tokens: accounting.convo_tokens,
+            summary_tokens: accounting.summary_tokens,
+            injected_tokens: accounting.injected_tokens,
+            assembled_tokens: accounting.assembled_tokens,
+            injected_memory_chunks: if accounting.assembled_tokens > 0 {
+                accounting.injected_memory_chunks
+            } else {
+                injected_count
+            },
             summary_count: summaries.len(),
         })
     }
@@ -508,7 +630,7 @@ mod tests {
             .unwrap();
 
         // 3. Assemble context
-        let ctx = manager.assemble_context(0).unwrap();
+        let ctx = manager.assemble_context(None).unwrap();
         assert_eq!(ctx.messages.len(), 3); // System (including Skills) + User + Assistant
 
         // 4. Check stats
@@ -544,7 +666,7 @@ mod tests {
         let follow_up = manager.record_user_message("What is my name?").unwrap();
 
         assert_eq!(follow_up.parent_message_id, Some(assistant.id));
-        let assembled = manager.assemble_context(0).unwrap();
+        let assembled = manager.assemble_context(None).unwrap();
         let contents: Vec<&str> = assembled
             .messages
             .iter()
@@ -554,6 +676,62 @@ mod tests {
         assert!(contents
             .iter()
             .any(|content| content.contains("What is my name?")));
+    }
+
+    #[test]
+    fn stream_context_survives_switch_and_branch_then_reloads_from_sqlite() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c02-context-{}-{}",
+            std::process::id(),
+            fastrand()
+        ));
+        let database = root.join("db").join("sessions.sqlite");
+        let (session_a, session_b, assistant_a) = {
+            let store = MetadataStore::open(&database).unwrap();
+            let manager = ContextManager::new(store.clone(), &PiertanovaConfig::default());
+            let session_a = manager.create_session(Some("Stream A"), None).unwrap();
+            let mut stream_a = manager.bind_session(Some(&session_a.id)).unwrap();
+            let user_a = manager
+                .record_user_message_in(&mut stream_a, "belongs to A")
+                .unwrap();
+            manager.assemble_context_in(&stream_a, None).unwrap();
+
+            let session_b = manager.create_session(Some("Stream B"), None).unwrap();
+            let user_b = manager.record_user_message("belongs to B").unwrap();
+            let _branch_b = manager
+                .branch_from_message(&user_b.id, Some("B branch"))
+                .unwrap();
+            assert!(
+                manager
+                    .get_context_stats_in(&stream_a)
+                    .unwrap()
+                    .request_accounted
+            );
+
+            let assistant_a = manager
+                .record_assistant_message_in(&mut stream_a, Some("A response"), None)
+                .unwrap();
+            assert_eq!(user_a.session_id, session_a.id);
+            assert_eq!(assistant_a.session_id, session_a.id);
+            assert_eq!(assistant_a.parent_message_id, Some(user_a.id));
+            (session_a, session_b, assistant_a)
+        };
+
+        let reopened = MetadataStore::open(&database).unwrap();
+        let messages_a = reopened.get_session_messages(&session_a.id).unwrap();
+        let messages_b = reopened.get_session_messages(&session_b.id).unwrap();
+        assert!(messages_a.iter().any(|message| {
+            message.id == assistant_a.id && message.content.as_deref() == Some("A response")
+        }));
+        assert!(messages_a
+            .iter()
+            .all(|message| message.content.as_deref() != Some("belongs to B")));
+        assert!(messages_b
+            .iter()
+            .any(|message| message.content.as_deref() == Some("belongs to B")));
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -597,7 +775,7 @@ mod tests {
             .unwrap();
 
         manager.switch_session(&session.id).unwrap();
-        let assembled = manager.assemble_context(0).unwrap();
+        let assembled = manager.assemble_context(None).unwrap();
         let contents: Vec<&str> = assembled
             .messages
             .iter()
@@ -620,7 +798,7 @@ mod tests {
         manager.create_session(Some("Grounded Test"), None).unwrap();
         manager.record_user_message("Check schedule").unwrap();
 
-        let ctx = manager.assemble_context(0).unwrap();
+        let ctx = manager.assemble_context(None).unwrap();
         let sys_msg = ctx.messages.first().expect("system message exists");
         let content = sys_msg.content.as_deref().unwrap_or_default();
 
@@ -645,12 +823,14 @@ mod tests {
             .record_assistant_message(Some("I am doing great! Let's write some code."), None)
             .unwrap();
 
+        manager.assemble_context(None).unwrap();
         let stats = manager.get_context_stats().unwrap();
         assert!(stats.system_tokens > 0, "system_tokens must be positive");
         assert!(stats.convo_tokens > 0, "convo_tokens must be positive");
         assert_eq!(
             stats.assembled_tokens,
             stats.system_tokens
+                + stats.tool_schema_tokens
                 + stats.skills_tokens
                 + stats.convo_tokens
                 + stats.summary_tokens
@@ -671,6 +851,7 @@ mod tests {
         manager
             .record_tool_message("Loaded skill instructions", "call_1", "read_skills")
             .unwrap();
+        manager.assemble_context(None).unwrap();
         let stats = manager.get_context_stats().unwrap();
 
         // System overhead includes only the base prompt and tool schemas.
@@ -686,7 +867,67 @@ mod tests {
         assert_eq!(stats.convo_tokens, 0);
         assert_eq!(
             stats.assembled_tokens,
-            stats.system_tokens + stats.skills_tokens
+            stats.system_tokens + stats.tool_schema_tokens + stats.skills_tokens
+        );
+    }
+
+    #[tokio::test]
+    async fn request_accounting_uses_exact_schema_and_sent_history_window() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let mut config = PiertanovaConfig::default();
+        config.context_length = 4096;
+        config.max_tokens = 512;
+        let manager = ContextManager::new(store, &config);
+
+        manager
+            .create_session(Some("Request Accounting"), None)
+            .unwrap();
+        for index in 0..24 {
+            manager
+                .record_user_message(&format!("user turn {index}: {}", "context ".repeat(24)))
+                .unwrap();
+            manager
+                .record_assistant_message(
+                    Some(&format!(
+                        "assistant turn {index}: {}",
+                        "response ".repeat(24)
+                    )),
+                    None,
+                )
+                .unwrap();
+        }
+
+        let small_schema = serde_json::json!([
+            { "type": "function", "function": {
+                "name": "small_tool", "description": "small", "parameters": {}
+            }}
+        ]);
+        let large_schema = serde_json::json!([
+            { "type": "function", "function": {
+                "name": "small_tool", "description": "small", "parameters": {}
+            }},
+            { "type": "function", "function": {
+                "name": "large_mcp_tool", "description": "large", "parameters": {
+                    "type": "object", "properties": {
+                        "payload": { "type": "string", "description": "{}".repeat(80) }
+                    }
+                }
+            }}
+        ]);
+
+        let small = manager.assemble_context(Some(&small_schema)).unwrap();
+        assert!(small.accounting.tool_schema_tokens > 0);
+        assert!(small.accounting.included_history_messages < 48);
+        assert_eq!(
+            small.accounting.assembled_tokens, small.total_tokens,
+            "accounting must describe the actual assembled request"
+        );
+
+        let large = manager.assemble_context(Some(&large_schema)).unwrap();
+        assert!(large.accounting.tool_schema_tokens > small.accounting.tool_schema_tokens);
+        assert!(
+            large.accounting.included_history_messages
+                <= small.accounting.included_history_messages
         );
     }
 }

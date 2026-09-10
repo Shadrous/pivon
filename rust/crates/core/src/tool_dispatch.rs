@@ -87,9 +87,14 @@ impl ToolDispatcher {
 
     /// Produce OpenAI-compatible tool definitions JSON schema array.
     pub fn openai_tools_definitions(&self) -> Value {
-        let mut defs = Vec::new();
+        let mut tools: Vec<_> = self.tools.values().collect();
+        // The request body and its telemetry must use the same stable schema
+        // order even though the registry is backed by a HashMap.
+        tools.sort_by(|left, right| left.name().cmp(right.name()));
 
-        for tool in self.tools.values() {
+        let mut defs = Vec::with_capacity(tools.len());
+
+        for tool in tools {
             if !self.policy.allows(tool.capability(&Value::Null)) && !tool.supports_offline() {
                 continue;
             }
@@ -197,6 +202,30 @@ mod tests {
         let res = dispatcher.dispatch("non_existent_tool", json!({})).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().to_string().contains("Unknown tool"));
+    }
+
+    #[test]
+    fn tool_schema_order_is_stable_for_request_accounting() {
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(DummyTool {
+            name: "zeta_tool".to_string(),
+            mutating: false,
+        }));
+        dispatcher.register(Arc::new(DummyTool {
+            name: "alpha_tool".to_string(),
+            mutating: false,
+        }));
+
+        let definitions = dispatcher
+            .openai_tools_definitions()
+            .as_array()
+            .cloned()
+            .expect("tool definitions should be an array");
+        let names: Vec<_> = definitions
+            .iter()
+            .filter_map(|definition| definition["function"]["name"].as_str())
+            .collect();
+        assert_eq!(names, ["alpha_tool", "zeta_tool"]);
     }
 
     #[tokio::test]

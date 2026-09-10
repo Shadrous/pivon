@@ -115,7 +115,10 @@ class ContextStats {
   final int totalContext;
   final int generationReserve;
   final int totalBranchMessages;
+  final int includedHistoryMessages;
+  final bool requestAccounted;
   final int systemTokens;
+  final int toolSchemaTokens;
   final int skillsTokens;
   final int convoTokens;
   final int summaryTokens;
@@ -131,7 +134,10 @@ class ContextStats {
     required this.totalContext,
     required this.generationReserve,
     required this.totalBranchMessages,
+    this.includedHistoryMessages = 0,
+    this.requestAccounted = false,
     this.systemTokens = 0,
+    this.toolSchemaTokens = 0,
     this.skillsTokens = 0,
     this.convoTokens = 0,
     this.summaryTokens = 0,
@@ -149,7 +155,10 @@ class ContextStats {
       totalContext: json['total_context'] as int? ?? 0,
       generationReserve: json['generation_reserve'] as int? ?? 0,
       totalBranchMessages: json['total_branch_messages'] as int? ?? 0,
+      includedHistoryMessages: json['included_history_messages'] as int? ?? 0,
+      requestAccounted: json['request_accounted'] as bool? ?? false,
       systemTokens: json['system_tokens'] as int? ?? 0,
+      toolSchemaTokens: json['tool_schema_tokens'] as int? ?? 0,
       skillsTokens: json['skills_tokens'] as int? ?? 0,
       convoTokens: json['convo_tokens'] as int? ?? 0,
       summaryTokens: json['summary_tokens'] as int? ?? 0,
