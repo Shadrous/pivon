@@ -192,6 +192,7 @@ class RustBridgeService {
       lifecycleState: status.lifecycleState,
       lifecycleError: status.lifecycleError,
       activeInferenceLeases: status.activeInferenceLeases,
+      storageError: status.storageError,
     );
   }
 

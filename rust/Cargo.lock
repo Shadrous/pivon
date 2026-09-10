@@ -1425,6 +1425,7 @@ dependencies = [
  "piertanova-memory",
  "piertanova-tools",
  "reqwest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tokio",

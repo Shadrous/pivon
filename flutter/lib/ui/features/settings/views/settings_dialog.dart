@@ -44,6 +44,7 @@ class _SettingsDialogState extends State<SettingsDialog>
   bool _isSleeping = false;
   bool _isModelLoaded = false;
   String _lifecycleState = 'unloaded';
+  String? _storageError;
   String? _lastTransitionStatus;
   Timer? _vramRefreshTimer;
   late final TextEditingController _systemPromptController;
@@ -111,6 +112,7 @@ class _SettingsDialogState extends State<SettingsDialog>
         _isSleeping = status.isSleeping;
         _isModelLoaded = status.isModelLoaded;
         _lifecycleState = status.lifecycleState;
+        _storageError = status.storageError;
       });
     }
   }
@@ -705,6 +707,16 @@ class _SettingsDialogState extends State<SettingsDialog>
                 ),
               ),
               const SizedBox(height: 8),
+
+              if (_storageError != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    'Storage unavailable. Correct the data location and retry: $_storageError',
+                    style: AppTypography.caption
+                        .copyWith(color: AppColors.danger),
+                  ),
+                ),
 
               if (!telemetryAvailable)
                 Padding(

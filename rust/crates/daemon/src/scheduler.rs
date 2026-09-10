@@ -37,7 +37,7 @@ impl TaskScheduler {
         sleep_controller: Option<Arc<SleepWakeController>>,
         resource_monitor: Option<Arc<ResourceMonitor>>,
         journal: Option<Arc<AppJournal>>,
-    ) -> Self {
+    ) -> Result<Self> {
         let config = PiertanovaConfig::default();
         Self::new_with_config(store, sleep_controller, resource_monitor, journal, &config)
     }
@@ -49,19 +49,26 @@ impl TaskScheduler {
         resource_monitor: Option<Arc<ResourceMonitor>>,
         journal: Option<Arc<AppJournal>>,
         config: &PiertanovaConfig,
-    ) -> Self {
+    ) -> Result<Self> {
         ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
-        let store = store.unwrap_or_else(|| {
-            let path = config.resolve_data_dir().join("db").join("piertanova.db");
-            MetadataStore::open(&path)
-                .expect("configured scheduler SQLite storage must be available")
-        });
+        let store = match store {
+            Some(store) => store,
+            None => {
+                let path = config.resolve_data_dir().join("db").join("piertanova.db");
+                MetadataStore::open(&path).map_err(|error| {
+                    anyhow::anyhow!(
+                        "failed to open configured scheduler storage at {}: {error:#}",
+                        path.display()
+                    )
+                })?
+            }
+        };
         let vram_retry_delay_secs = config
             .scheduled_task_vram_retry_minutes
             .max(1)
             .saturating_mul(60);
 
-        Self {
+        Ok(Self {
             store,
             sleep_controller,
             resource_monitor,
@@ -71,7 +78,7 @@ impl TaskScheduler {
             config: Arc::new(RwLock::new(config.clone())),
             cancel_token: CancellationToken::new(),
             runtime_services: None,
-        }
+        })
     }
 
     /// Attach the application-owned runtime services used by scheduled agent prompts.
@@ -408,12 +415,10 @@ mod tests {
     async fn test_task_scheduler_system_command_and_recurrence() {
         let store = MetadataStore::open_in_memory().unwrap();
         let journal = Arc::new(AppJournal::default_log());
-        let scheduler = Arc::new(TaskScheduler::new(
-            Some(store.clone()),
-            None,
-            None,
-            Some(journal),
-        ));
+        let scheduler = Arc::new(
+            TaskScheduler::new(Some(store.clone()), None, None, Some(journal))
+                .expect("construct isolated scheduler"),
+        );
 
         let now_ts = Local::now().timestamp() as u64;
 
@@ -477,6 +482,7 @@ mod tests {
                 Some(resource_monitor.clone()),
                 Some(journal),
             )
+            .expect("construct isolated scheduler")
             .with_vram_retry_delay_secs(900), // 15 minutes
         );
 

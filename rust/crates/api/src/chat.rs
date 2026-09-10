@@ -7,7 +7,7 @@ use piertanova_core::{
     RuntimeConfigStatus, RuntimeCoordinator, RuntimeLease, RuntimePolicy, RuntimeServices,
 };
 use piertanova_memory::{MetadataStore, SessionRecord, SessionTreeNode};
-use piertanova_tools::{default_native_tools_with_trust_weight, ToolExecutionPolicy};
+use piertanova_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -108,9 +108,6 @@ pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
     if let Some(hook) = INITIALIZATION_HOOK.lock().unwrap().take() {
         hook();
     }
-    #[cfg(test)]
-    let store = MetadataStore::open_in_memory()?;
-    #[cfg(not(test))]
     let store = MetadataStore::open(&config.resolve_data_dir().join("db").join("piertanova.db"))?;
     let services = RuntimeServices::new(
         &config,
@@ -121,10 +118,10 @@ pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
     )?;
     let coordinator = Arc::new(RuntimeCoordinator::new(config, services));
     let _ = RUNTIME_COORDINATOR.set(coordinator);
-    Ok(RUNTIME_COORDINATOR
+    RUNTIME_COORDINATOR
         .get()
-        .expect("runtime coordinator was initialized")
-        .clone())
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("runtime coordinator initialization did not publish"))
 }
 
 fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
@@ -323,18 +320,14 @@ pub enum StreamEvent {
 }
 
 /// Single Source of Truth: Return full list of OpenAI-compatible tool definitions from the Rust ToolDispatcher.
-pub fn get_all_tool_definitions() -> Value {
-    let config = crate::settings::get_config();
+pub fn get_all_tool_definitions() -> Result<Value> {
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    if let Ok(services) = get_runtime_services() {
-        dispatcher.register_all(services.native_tools());
-    } else {
-        dispatcher.register_all(default_native_tools_with_trust_weight(config.trust_weight));
-    }
+    let services = get_runtime_services()?;
+    dispatcher.register_all(services.native_tools());
     if let Some(mcp_tools) = cached_mcp_tools() {
         dispatcher.register_all(mcp_tools);
     }
-    dispatcher.openai_tools_definitions()
+    Ok(dispatcher.openai_tools_definitions())
 }
 
 /// Create a new session via API.

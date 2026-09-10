@@ -33,6 +33,7 @@ pub struct BridgeSystemStatus {
     pub lifecycle_state: String,
     pub lifecycle_error: Option<String>,
     pub active_inference_leases: u64,
+    pub storage_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -142,9 +143,13 @@ pub async fn get_bridge_system_status() -> BridgeSystemStatus {
     let _ = crate::system::ensure_server_registered().await;
     let is_sleeping = crate::system::is_daemon_sleeping();
     let status = crate::system::get_system_status();
-    let context_tokens_used = crate::chat::get_context_stats()
-        .map(|stats| stats.assembled_tokens)
-        .unwrap_or(status.context_tokens_used);
+    let context_tokens_used = if status.storage_error.is_none() {
+        crate::chat::get_context_stats()
+            .map(|stats| stats.assembled_tokens)
+            .unwrap_or(status.context_tokens_used)
+    } else {
+        status.context_tokens_used
+    };
 
     BridgeSystemStatus {
         is_model_loaded: status.is_model_loaded,
@@ -157,6 +162,7 @@ pub async fn get_bridge_system_status() -> BridgeSystemStatus {
         lifecycle_state: status.lifecycle_state,
         lifecycle_error: status.lifecycle_error,
         active_inference_leases: status.active_inference_leases as u64,
+        storage_error: status.storage_error,
     }
 }
 
@@ -409,7 +415,7 @@ pub fn save_bridge_config(config: BridgeConfig) -> Result<()> {
     let config = config.into_config();
     let result = crate::settings::save_config(config.clone());
     if result.is_ok() {
-        crate::system::apply_daemon_config(&config);
+        crate::system::apply_daemon_config(&config)?;
     }
     result
 }
@@ -426,7 +432,7 @@ pub fn save_bridge_config_json(config_json: String) -> Result<()> {
     let config: PiertanovaConfig = serde_json::from_str(&config_json)?;
     let result = crate::settings::save_config(config.clone());
     if result.is_ok() {
-        crate::system::apply_daemon_config(&config);
+        crate::system::apply_daemon_config(&config)?;
     }
     result
 }
@@ -544,7 +550,7 @@ pub fn get_bridge_context_stats_json() -> Result<String> {
 /// Return Rust-generated OpenAI tool definitions.
 #[frb(sync)]
 pub fn get_bridge_tool_definitions_json() -> Result<String> {
-    to_json(&chat::get_all_tool_definitions())
+    to_json(&chat::get_all_tool_definitions()?)
 }
 
 /// Return Rust-owned hardware telemetry and safe context bounds.

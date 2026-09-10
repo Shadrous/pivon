@@ -65,6 +65,7 @@ class SystemStatus {
   final String lifecycleState;
   final String? lifecycleError;
   final int activeInferenceLeases;
+  final String? storageError;
 
   const SystemStatus({
     required this.isModelLoaded,
@@ -77,6 +78,7 @@ class SystemStatus {
     this.lifecycleState = 'unloaded',
     this.lifecycleError,
     this.activeInferenceLeases = 0,
+    this.storageError,
   });
 
   factory SystemStatus.fromJson(Map<String, dynamic> json) {
@@ -91,6 +93,7 @@ class SystemStatus {
       lifecycleState: json['lifecycle_state'] as String? ?? 'unloaded',
       lifecycleError: json['lifecycle_error'] as String?,
       activeInferenceLeases: json['active_inference_leases'] as int? ?? 0,
+      storageError: json['storage_error'] as String?,
     );
   }
 }

@@ -10,6 +10,7 @@ pub use scheduler::TaskScheduler;
 pub use sleep_wake::SleepWakeController;
 pub use windows::{is_autostart_enabled, is_start_minimized_enabled, set_autostart_registry};
 
+use anyhow::{Context, Result};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::RuntimeCoordinator;
 use piertanova_memory::MetadataStore;
@@ -30,7 +31,7 @@ pub struct PiertanovaDaemon {
 
 impl PiertanovaDaemon {
     /// Construct a new PiertanovaDaemon coordinator instance.
-    pub fn new(poll_interval_ms: u64, inactivity_timeout_secs: u64) -> Self {
+    pub fn new(poll_interval_ms: u64, inactivity_timeout_secs: u64) -> Result<Self> {
         let config = PiertanovaConfig::default();
         Self::new_with_config(poll_interval_ms, inactivity_timeout_secs, &config)
     }
@@ -40,7 +41,7 @@ impl PiertanovaDaemon {
         poll_interval_ms: u64,
         inactivity_timeout_secs: u64,
         config: &PiertanovaConfig,
-    ) -> Self {
+    ) -> Result<Self> {
         Self::new_with_config_and_store(poll_interval_ms, inactivity_timeout_secs, config, None)
     }
 
@@ -54,7 +55,7 @@ impl PiertanovaDaemon {
         inactivity_timeout_secs: u64,
         config: &PiertanovaConfig,
         scheduler_store: Option<MetadataStore>,
-    ) -> Self {
+    ) -> Result<Self> {
         Self::new_with_config_and_store_and_runtime(
             poll_interval_ms,
             inactivity_timeout_secs,
@@ -71,7 +72,7 @@ impl PiertanovaDaemon {
         config: &PiertanovaConfig,
         scheduler_store: Option<MetadataStore>,
         runtime_services: Option<Arc<RuntimeCoordinator>>,
-    ) -> Self {
+    ) -> Result<Self> {
         let journal = Arc::new(AppJournal::default_log());
         let resource_monitor = Arc::new(ResourceMonitor::new(
             poll_interval_ms,
@@ -82,32 +83,32 @@ impl PiertanovaDaemon {
             journal.clone(),
         ));
         let scheduler_db_path = config.resolve_data_dir().join("db").join("piertanova.db");
-        let scheduler_store = scheduler_store
-            .or_else(|| {
-                runtime_services
-                    .as_ref()
-                    .map(|runtime| runtime.services().metadata_store())
-            })
-            .or_else(|| {
-                Some(
-                    MetadataStore::open(&scheduler_db_path)
-                        .expect("configured scheduler SQLite storage must be available"),
-                )
-            });
+        let scheduler_store = match scheduler_store {
+            Some(store) => store,
+            None => match runtime_services.as_ref() {
+                Some(runtime) => runtime.services().metadata_store(),
+                None => MetadataStore::open(&scheduler_db_path).with_context(|| {
+                    format!(
+                        "failed to open configured scheduler storage at {}",
+                        scheduler_db_path.display()
+                    )
+                })?,
+            },
+        };
         let mut task_scheduler = TaskScheduler::new_with_config(
-            scheduler_store,
+            Some(scheduler_store),
             Some(sleep_wake_controller.clone()),
             Some(resource_monitor.clone()),
             Some(journal.clone()),
             config,
-        );
+        )?;
         if let Some(runtime_services) = runtime_services {
             task_scheduler = task_scheduler.with_runtime_services(runtime_services);
         }
         let task_scheduler = Arc::new(task_scheduler);
         let shutdown_token = CancellationToken::new();
 
-        Self {
+        Ok(Self {
             resource_monitor,
             sleep_wake_controller,
             task_scheduler,
@@ -115,7 +116,7 @@ impl PiertanovaDaemon {
             shutdown_token,
             watchdog_handle: None,
             scheduler_handle: None,
-        }
+        })
     }
 
     /// Access the hardware resource monitor.
@@ -199,7 +200,8 @@ mod tests {
     async fn test_daemon_lifecycle() {
         let config = PiertanovaConfig::default();
         let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
-        let mut daemon = PiertanovaDaemon::new_with_config_and_store(100, 10, &config, Some(store));
+        let mut daemon = PiertanovaDaemon::new_with_config_and_store(100, 10, &config, Some(store))
+            .expect("construct isolated daemon");
 
         daemon.start(&config);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;

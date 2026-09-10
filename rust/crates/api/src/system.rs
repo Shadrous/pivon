@@ -4,66 +4,63 @@ use piertanova_daemon::{
     is_autostart_enabled as daemon_is_autostart, is_start_minimized_enabled as daemon_is_minimized,
     set_autostart_registry as daemon_set_autostart, JournalEntry, PiertanovaDaemon, VramSnapshot,
 };
-#[cfg(test)]
-use piertanova_memory::MetadataStore;
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 
 static GLOBAL_DAEMON: OnceLock<Mutex<PiertanovaDaemon>> = OnceLock::new();
 
 /// Access the global daemon instance.
-pub fn get_global_daemon() -> &'static Mutex<PiertanovaDaemon> {
-    GLOBAL_DAEMON.get_or_init(|| {
-        let config = get_config();
-        #[cfg(test)]
-        let scheduler_store = Some(
-            MetadataStore::open_in_memory()
-                .expect("API read-only tests should use an isolated scheduler store"),
-        );
-        #[cfg(not(test))]
-        let scheduler_store = None;
-        let runtime_services = Some(
-            crate::chat::get_runtime_coordinator()
-                .expect("configured runtime storage must be available"),
-        );
-        let daemon = PiertanovaDaemon::new_with_config_and_store_and_runtime(
-            2000,
-            300,
-            &config,
-            scheduler_store,
-            runtime_services,
-        );
-        #[cfg(not(test))]
-        let mut daemon = daemon;
-        #[cfg(not(test))]
-        daemon.start(&config);
-        let controller = daemon.sleep_wake_controller();
-        controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
-        controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
-        daemon
-            .resource_monitor()
-            .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
-        controller.set_inactivity_timeout(std::time::Duration::from_secs(
-            config.sleep_inactivity_minutes.saturating_mul(60),
-        ));
-        Mutex::new(daemon)
-    })
+pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PiertanovaDaemon>> {
+    if let Some(daemon) = GLOBAL_DAEMON.get() {
+        return Ok(daemon);
+    }
+
+    let config = get_config();
+    let runtime_services = crate::chat::get_runtime_coordinator()?;
+    let daemon = PiertanovaDaemon::new_with_config_and_store_and_runtime(
+        2000,
+        300,
+        &config,
+        None,
+        Some(runtime_services),
+    )?;
+    #[cfg(not(test))]
+    let mut daemon = daemon;
+    #[cfg(not(test))]
+    daemon.start(&config);
+    let controller = daemon.sleep_wake_controller();
+    controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
+    controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
+    daemon
+        .resource_monitor()
+        .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
+    controller.set_inactivity_timeout(std::time::Duration::from_secs(
+        config.sleep_inactivity_minutes.saturating_mul(60),
+    ));
+    let _ = GLOBAL_DAEMON.set(Mutex::new(daemon));
+    GLOBAL_DAEMON
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("global daemon initialization did not publish"))
 }
 
 /// Apply persisted daemon preferences to the live Rust daemon.
-pub fn apply_daemon_config(config: &piertanova_core::config::PiertanovaConfig) {
-    if let Ok(daemon) = get_global_daemon().lock() {
-        let controller = daemon.sleep_wake_controller();
-        controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
-        controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
-        daemon
-            .resource_monitor()
-            .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
-        daemon.task_scheduler().set_config(config);
-        controller.set_inactivity_timeout(std::time::Duration::from_secs(
-            config.sleep_inactivity_minutes.saturating_mul(60),
-        ));
-    }
+pub fn apply_daemon_config(
+    config: &piertanova_core::config::PiertanovaConfig,
+) -> anyhow::Result<()> {
+    let daemon = get_global_daemon()?
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+    let controller = daemon.sleep_wake_controller();
+    controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
+    controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
+    daemon
+        .resource_monitor()
+        .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
+    daemon.task_scheduler().set_config(config);
+    controller.set_inactivity_timeout(std::time::Duration::from_secs(
+        config.sleep_inactivity_minutes.saturating_mul(60),
+    ));
+    Ok(())
 }
 
 /// System runtime status telemetry for Flutter GUI.
@@ -79,10 +76,16 @@ pub struct SystemStatus {
     pub lifecycle_state: String,
     pub lifecycle_error: Option<String>,
     pub active_inference_leases: usize,
+    pub storage_error: Option<String>,
 }
 
 /// Retrieve the active system status snapshot.
 pub fn get_system_status() -> SystemStatus {
+    // This initializes only the shared metadata/runtime owner; it does not
+    // start the daemon scheduler or an inference/embedding process.
+    let storage_error = crate::chat::get_runtime_coordinator()
+        .err()
+        .map(|error| format!("configured storage is unavailable: {error:#}"));
     let registry = piertanova_core::process::ProcessRegistry::global();
     let lifecycle_state = registry.lifecycle_state();
     let is_sleeping = lifecycle_state == piertanova_core::process::LifecycleState::Unloaded;
@@ -91,7 +94,10 @@ pub fn get_system_status() -> SystemStatus {
         .ok()
         .and_then(|snapshot| snapshot.llama_server_used_mb.map(|value| value as usize));
     let safe_limit_tokens = crate::settings::get_hardware_profile().safe_limit;
-    let context_stats = crate::chat::get_context_stats().ok();
+    let context_stats = storage_error
+        .is_none()
+        .then(|| crate::chat::get_context_stats().ok())
+        .flatten();
 
     SystemStatus {
         is_model_loaded,
@@ -110,15 +116,21 @@ pub fn get_system_status() -> SystemStatus {
         lifecycle_state: lifecycle_state.as_str().to_string(),
         lifecycle_error: registry.lifecycle_error(),
         active_inference_leases: registry.active_lease_count(),
+        storage_error,
     }
 }
 
 /// Query real-time GPU VRAM snapshot and compute load.
 pub fn get_vram_snapshot() -> Result<VramSnapshot> {
-    let daemon_lock = get_global_daemon()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-    daemon_lock.resource_monitor().poll_gpu_vram()
+    if let Some(daemon) = GLOBAL_DAEMON.get() {
+        let daemon_lock = daemon
+            .lock()
+            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+        return daemon_lock.resource_monitor().poll_gpu_vram();
+    }
+
+    let config = get_config();
+    piertanova_daemon::ResourceMonitor::new(0, config.heavy_load_vram_threshold_mb).poll_gpu_vram()
 }
 
 /// Ensure a healthy configured llama-server is represented by the process
@@ -140,7 +152,7 @@ pub async fn trigger_sleep() -> Result<u64> {
         );
     }
     let controller = {
-        let daemon_lock = get_global_daemon()
+        let daemon_lock = get_global_daemon()?
             .lock()
             .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
         daemon_lock.sleep_wake_controller()
@@ -153,7 +165,7 @@ pub async fn trigger_sleep() -> Result<u64> {
 pub async fn trigger_wake() -> Result<u64> {
     let config = get_config();
     let controller = {
-        let daemon_lock = get_global_daemon()
+        let daemon_lock = get_global_daemon()?
             .lock()
             .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
         daemon_lock.sleep_wake_controller()
@@ -163,8 +175,11 @@ pub async fn trigger_wake() -> Result<u64> {
 
 /// Check if the assistant's managed inference server is unloaded.
 pub fn is_daemon_sleeping() -> bool {
-    let daemon_lock = get_global_daemon().lock().unwrap();
-    daemon_lock.sleep_wake_controller().is_sleeping()
+    GLOBAL_DAEMON
+        .get()
+        .and_then(|daemon| daemon.lock().ok())
+        .map(|daemon| daemon.sleep_wake_controller().is_sleeping())
+        .unwrap_or(true)
 }
 
 /// Configure Windows autostart registry entry.
@@ -184,7 +199,12 @@ pub fn is_start_minimized_enabled() -> bool {
 
 /// Retrieve recent daemon and system lifecycle journal entries.
 pub fn get_daemon_journal_entries(limit: usize) -> Vec<JournalEntry> {
-    let daemon_lock = get_global_daemon().lock().unwrap();
+    let Ok(daemon) = get_global_daemon() else {
+        return Vec::new();
+    };
+    let Ok(daemon_lock) = daemon.lock() else {
+        return Vec::new();
+    };
     daemon_lock.journal().recent_entries(limit)
 }
 
@@ -192,7 +212,9 @@ pub fn get_daemon_journal_entries(limit: usize) -> Vec<JournalEntry> {
 pub fn list_scheduled_tasks(
     enabled_only: bool,
 ) -> Result<Vec<piertanova_memory::ScheduledTaskRecord>> {
-    let daemon_lock = get_global_daemon().lock().unwrap();
+    let daemon_lock = get_global_daemon()?
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
     daemon_lock
         .task_scheduler()
         .store()
@@ -244,7 +266,9 @@ pub fn schedule_task(
         max_runs,
     };
 
-    let daemon_lock = get_global_daemon().lock().unwrap();
+    let daemon_lock = get_global_daemon()?
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
     daemon_lock
         .task_scheduler()
         .store()
@@ -254,7 +278,9 @@ pub fn schedule_task(
 
 /// Cancel and delete a scheduled task.
 pub fn cancel_scheduled_task(task_id: &str) -> Result<bool> {
-    let daemon_lock = get_global_daemon().lock().unwrap();
+    let daemon_lock = get_global_daemon()?
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
     daemon_lock
         .task_scheduler()
         .store()
@@ -264,6 +290,33 @@ pub fn cancel_scheduled_task(task_id: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+
+    fn isolated_storage_root(test_name: &str) -> Option<PathBuf> {
+        if !crate::test_support::in_isolated_process(test_name) {
+            return None;
+        }
+        Some(PathBuf::from(
+            std::env::var("PIERTANOVA_TEST_DATA_DIR").expect("isolated storage test data root"),
+        ))
+    }
+
+    fn prepare_isolated_storage_root(test_name: &str) -> Option<PathBuf> {
+        if std::env::var("PIERTANOVA_ISOLATED_TEST").as_deref() == Ok(test_name) {
+            return isolated_storage_root(test_name);
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-r10-{}-{}",
+            test_name.replace("::", "-"),
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create isolated storage fixture");
+        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &root);
+        let _ = crate::test_support::in_isolated_process(test_name);
+        let _ = std::fs::remove_dir_all(&root);
+        None
+    }
 
     #[test]
     fn test_system_status_defaults() {
@@ -318,5 +371,104 @@ mod tests {
             .any(|t| t.id == agent_task_id && t.task_type == "agent_prompt"));
 
         let _ = cancel_scheduled_task(&agent_task_id);
+    }
+
+    #[test]
+    fn invalid_storage_is_reported_without_starting_the_daemon() {
+        let Some(root) = prepare_isolated_storage_root(
+            "system::tests::invalid_storage_is_reported_without_starting_the_daemon",
+        ) else {
+            return;
+        };
+        let blocked_root = root.join("data-file");
+        std::fs::write(&blocked_root, b"not a directory").expect("create blocked root fixture");
+        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &blocked_root);
+
+        let status = get_system_status();
+
+        assert!(status
+            .storage_error
+            .as_deref()
+            .is_some_and(|error| error.contains("storage is unavailable")));
+        assert!(GLOBAL_DAEMON.get().is_none());
+    }
+
+    #[test]
+    fn bridge_storage_error_can_retry_after_correcting_the_data_root() {
+        let Some(root) = prepare_isolated_storage_root(
+            "system::tests::bridge_storage_error_can_retry_after_correcting_the_data_root",
+        ) else {
+            return;
+        };
+        let blocked_root = root.join("data-file");
+        std::fs::write(&blocked_root, b"not a directory").expect("create blocked root fixture");
+        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &blocked_root);
+
+        let mut invalid = crate::settings::get_config();
+        invalid.data_dir = blocked_root;
+        let error = crate::bridge::save_bridge_config_json(
+            serde_json::to_string(&invalid).expect("serialize invalid config"),
+        )
+        .expect_err("invalid storage must reach the bridge caller");
+        assert!(error.to_string().contains("storage"));
+
+        let valid_root = root.join("valid-data");
+        let mut valid = invalid;
+        valid.data_dir = valid_root;
+        crate::bridge::save_bridge_config_json(
+            serde_json::to_string(&valid).expect("serialize corrected config"),
+        )
+        .expect("corrected storage root should initialize the shared owner");
+        assert!(get_global_daemon().is_ok());
+    }
+
+    #[tokio::test]
+    async fn locked_storage_is_reported_by_the_public_status_route() {
+        let Some(root) = prepare_isolated_storage_root(
+            "system::tests::locked_storage_is_reported_by_the_public_status_route",
+        ) else {
+            return;
+        };
+        let db_path = root.join("db").join("piertanova.db");
+        std::fs::create_dir_all(db_path.parent().expect("database parent"))
+            .expect("create db root");
+        let lock = rusqlite::Connection::open(&db_path).expect("open lock fixture");
+        lock.execute_batch("BEGIN EXCLUSIVE")
+            .expect("lock fixture database");
+
+        let status = crate::bridge::get_bridge_system_status().await;
+
+        assert!(status
+            .storage_error
+            .as_deref()
+            .is_some_and(|error| error.contains("storage is unavailable")));
+        drop(lock);
+        assert!(crate::chat::get_runtime_coordinator().is_ok());
+    }
+
+    #[test]
+    fn unwritable_storage_is_reported_by_the_schedule_route() {
+        let Some(root) = prepare_isolated_storage_root(
+            "system::tests::unwritable_storage_is_reported_by_the_schedule_route",
+        ) else {
+            return;
+        };
+        let blocked_root = root.join("read-only-target");
+        std::fs::write(
+            &blocked_root,
+            b"a file cannot contain the database directory",
+        )
+        .expect("create unwritable root fixture");
+        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &blocked_root);
+
+        let error = schedule_task(
+            "reminder",
+            "daily",
+            "14:00",
+            "retry storage",
+            "storage failure fixture",
+        )
+        .expect_err("durable scheduling must not use hidden fallback storage");
+        assert!(error.to_string().contains("storage"));
     }
 }
