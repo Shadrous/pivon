@@ -222,7 +222,7 @@ class _PiertanovaOverlayContainerState
 
   Future<void> _loadSessionMessages(String sessionId) async {
     final persisted = await _chatRepo.getSessionMessages(sessionId);
-    if (!mounted) return;
+    if (!mounted || _activeSessionId != sessionId) return;
     setState(() {
       _messages
         ..clear()
@@ -624,7 +624,9 @@ class _PiertanovaOverlayContainerState
               });
               await _loadSessionMessages(id);
               final stats = await _chatRepo.getContextStats();
-              if (mounted) setState(() => _contextStats = stats);
+              if (mounted && _activeSessionId == id) {
+                setState(() => _contextStats = stats);
+              }
             },
             onNewSession: () async {
               final newSess = await _chatRepo.createSession();
