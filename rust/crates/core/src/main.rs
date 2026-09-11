@@ -601,7 +601,7 @@ async fn main() -> Result<()> {
                     }
                 }
                 println!(
-                    "✅ Debug capture {}. Use /debuglog to export the latest Rust-owned diagnostics.\n",
+                    "✅ Debug capture {}. Use /debuglog to export the current session transcript.\n",
                     if config.debug_mode { "enabled" } else { "disabled" }
                 );
             } else {
