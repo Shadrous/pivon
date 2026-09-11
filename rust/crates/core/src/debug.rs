@@ -6,12 +6,13 @@
 //! the bounded snapshot and eviction rules.
 
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 const MAX_SNAPSHOTS: usize = 8;
 const MAX_RECORDS_PER_SNAPSHOT: usize = 256;
 const MAX_BYTES_PER_SNAPSHOT: usize = 256 * 1024;
 const MAX_TOTAL_BYTES: usize = 1024 * 1024;
+const MAX_EVICTION_NOTICES: usize = MAX_SNAPSHOTS * 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugSnapshot {
@@ -99,7 +100,7 @@ pub enum DebugSnapshotLookup {
 #[derive(Debug, Default)]
 pub struct DebugRecorder {
     snapshots: HashMap<u64, DebugSnapshot>,
-    evicted_sessions: HashMap<String, String>,
+    evicted_sessions: VecDeque<(String, String)>,
     next_generation: u64,
     total_bytes: usize,
     enabled: bool,
@@ -119,11 +120,12 @@ impl DebugRecorder {
             return;
         }
         let session_id = session_id.into();
-        self.evicted_sessions.remove(&session_id);
+        self.evicted_sessions.retain(|(id, _)| id != &session_id);
         self.remove_stream(stream_id);
 
         self.next_generation = self.next_generation.saturating_add(1);
         let snapshot = DebugSnapshot::new(session_id, stream_id, self.next_generation);
+        self.total_bytes = self.total_bytes.saturating_add(snapshot.estimated_bytes());
         self.snapshots.insert(stream_id, snapshot);
         self.enforce_capacity(None);
     }
@@ -198,7 +200,11 @@ impl DebugRecorder {
             return DebugSnapshotLookup::Available(snapshot.clone());
         }
 
-        if let Some(reason) = self.evicted_sessions.get(session_id) {
+        if let Some((_, reason)) = self
+            .evicted_sessions
+            .iter()
+            .find(|(id, _)| id == session_id)
+        {
             return DebugSnapshotLookup::Evicted {
                 session_id: session_id.to_string(),
                 reason: reason.clone(),
@@ -246,14 +252,14 @@ impl DebugRecorder {
         let old_bytes = snapshot.estimated_bytes();
         update(snapshot);
         let new_bytes = snapshot.estimated_bytes();
-        if new_bytes > MAX_BYTES_PER_SNAPSHOT {
-            self.evict_stream(stream_id, "snapshot byte limit exceeded".to_string());
-            return;
-        }
         self.total_bytes = self
             .total_bytes
             .saturating_sub(old_bytes)
             .saturating_add(new_bytes);
+        if new_bytes > MAX_BYTES_PER_SNAPSHOT {
+            self.evict_stream(stream_id, "snapshot byte limit exceeded".to_string());
+            return;
+        }
         self.enforce_capacity(Some(stream_id));
     }
 
@@ -288,7 +294,15 @@ impl DebugRecorder {
     fn evict_stream(&mut self, stream_id: u64, reason: String) {
         if let Some(snapshot) = self.snapshots.remove(&stream_id) {
             self.total_bytes = self.total_bytes.saturating_sub(snapshot.estimated_bytes());
-            self.evicted_sessions.insert(snapshot.session_id, reason);
+            self.evicted_sessions
+                .retain(|(id, _)| id != &snapshot.session_id);
+            self.evicted_sessions
+                .push_back((snapshot.session_id, reason));
+            // Eviction metadata must be bounded too. Older sessions degrade
+            // to Unavailable once their notice leaves this recent-history ring.
+            while self.evicted_sessions.len() > MAX_EVICTION_NOTICES {
+                self.evicted_sessions.pop_front();
+            }
         }
     }
 
@@ -302,6 +316,43 @@ impl DebugRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviction_notices_are_bounded_across_distinct_sessions() {
+        let mut recorder = DebugRecorder::new();
+        recorder.set_enabled(true);
+        for stream in 0..100 {
+            recorder.begin(format!("session-{stream}"), stream);
+            recorder.record_content(stream, "fixture");
+        }
+        assert!(
+            recorder.evicted_sessions.len() <= MAX_SNAPSHOTS * 4,
+            "unbounded eviction notices: {}",
+            recorder.evicted_sessions.len()
+        );
+        assert!(matches!(
+            recorder.snapshot_for_session("session-91"),
+            DebugSnapshotLookup::Evicted { .. }
+        ));
+    }
+
+    #[test]
+    fn oversized_update_preserves_other_snapshots_byte_accounting() {
+        let mut recorder = DebugRecorder::new();
+        recorder.set_enabled(true);
+        recorder.begin("a", 1);
+        recorder.record_content(1, &"a".repeat(100_000));
+        recorder.begin("b", 2);
+        recorder.record_content(2, &"b".repeat(100_000));
+        recorder.record_content(1, &"a".repeat(MAX_BYTES_PER_SNAPSHOT));
+        let retained: usize = recorder
+            .snapshots
+            .values()
+            .map(DebugSnapshot::estimated_bytes)
+            .sum();
+        assert!(retained > 100_000);
+        assert_eq!(recorder.total_bytes, retained);
+    }
 
     #[test]
     fn interleaved_sessions_are_selected_by_session_not_latest_stream() {
