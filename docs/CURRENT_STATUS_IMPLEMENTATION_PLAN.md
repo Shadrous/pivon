@@ -1,6 +1,6 @@
 # Current-status implementation plan
 
-Status: **C02 complete; next task C03; C04 waits.** Updated 2026-09-10 after stream/session ownership correction `9aa32fe`.
+Status: **C03 complete; next task C04; C05 waits.** Updated 2026-09-11 after session-correct diagnostics `b05ea49`.
 
 This index replaces the old A-L execution sequence. Packet A's test-isolation work is retained. Packets B-E have useful implementation but are reopened by [confirmation findings](implementation/FINDINGS.md). Do not start old Packet F or redo A from scratch. Historical worker reports remain available in Git at `5d5a27a:docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md`.
 
@@ -65,7 +65,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R12](implementation/REPAIRS.md#r12) | Embedding cleanup and status | Done | `7cce5d1`; attempt-owned readiness publication and cleanup now survive shutdown, child exit and retry. Focused embedder acceptance: 16 passed; ordinary parallel workspace: 205 passed (37 API, 72 core, 7 daemon, 10 MCP, 57 memory, 22 tools; doc-tests 0); workspace clippy, formatting, bridge boundary and diff checks passed. Real model/GPU and user acceptance remain pending. |
 | [C01](implementation/CONTEXT.md#c01) | Actual request accounting | Done | `95306dc`; final prepared messages, enabled schemas, framing estimate and effective `max_tokens` are captured at every engine HTTP boundary, published to stream-owned Rust/GUI/CLI telemetry, and capacity-checked on later tool turns. Loopback acceptance captures two tool-turn payloads, varies schema inventory, includes summary/RAG/skill/history inputs, and rejects mandatory overflow before sending. 207 ordinary parallel Rust tests; workspace clippy, formatting, bridge boundary, Flutter (38), Dart analysis and `git diff --check` passed. No live model/GPU/user acceptance run. |
 | [C02](implementation/CONTEXT.md#c02) | Stream and session ownership | Done | `9aa32fe`; engine emits a complete assistant tool-call envelope before results, API persistence fails fast and advances only the still-selected continuation, and Flutter retains independent per-session stream state with ordered selection generations. Acceptance: API event-boundary SQLite fixture and core loopback transport cover grouped/multiple calls, rejection, result ordering, failure before the next turn, reopen-and-follow-up; Flutter container tests cover A→B→A token/thought/tool/terminal/error/close callbacks and delayed selection history. Full workspace: 210 Rust tests (38/76/7/10/57/22), workspace clippy, formatting, bridge boundary, Flutter script (40 passed; existing FRB dependency warning), Dart analysis, and `git diff --check` passed. No live model/GPU/user acceptance run. |
-| [C03](implementation/CONTEXT.md#c03) | Session-correct diagnostics | Todo | |
+| [C03](implementation/CONTEXT.md#c03) | Session-correct diagnostics | Done | `b05ea49`; Rust bounded in-memory, session/generation-keyed diagnostics with explicit eviction/unavailable states; bridge/export acceptance covers A/B isolation and failed-write retry. 214 ordinary parallel Rust tests, workspace clippy, formatting, bridge boundary, Flutter (40), Dart analysis, and `git diff --check` passed. No live model/GPU or user acceptance run. |
 | [C04](implementation/CONTEXT.md#c04) | Owned summarization | Todo | |
 | [C05](implementation/CONTEXT.md#c05) | Owned cancellation | Todo | |
 | [S01](implementation/SCHEDULING.md#s01) | Real schedule parsing | Todo | |
@@ -115,10 +115,10 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: C02 / C2-4 and C2-5 complete in `9aa32fe`; C03 next; C04 waits.
-Behavior: Rust persists one grouped assistant tool-call envelope before ordered results, aborts the engine on persistence failure, and preserves the selected stream continuation. Flutter stores token/thought/tool/terminal/error/close state per session and guards delayed switch/history/stats work with selection generations.
-Checks: focused API/core C02 regressions passed; ordinary parallel `cargo test --manifest-path rust/Cargo.toml --workspace --quiet` passed 210 tests (38/76/7/10/57/22); workspace clippy, formatting, bridge boundary, `scripts/test_flutter.ps1` passed 40 Flutter tests with the existing FRB dependency warning, `dart analyze`, and `git diff --check` passed.
-Acceptance: isolated SQLite/API event-boundary and private loopback engine tests cover complete multi-call groups, rejected results, persistence failure, reopen-and-follow-up; the Flutter container test covers A→B→A and delayed selection/history callbacks. No live model/GPU or user acceptance run. Next files: C03 in `docs/implementation/CONTEXT.md`.
+Task: C03 complete in `b05ea49`; C04 next; C05 waits.
+Behavior: Rust diagnostics are bounded in memory, keyed by immutable session/stream generations, explicitly report eviction/unavailability, stop capturing on live debug disable, and never write automatic prompt dumps. Bridge export selects only the requested session and clears only the successfully exported generation; Flutter resolves settings exports to the selected Rust session.
+Checks: ordinary parallel `cargo test --manifest-path rust/Cargo.toml --workspace --quiet` passed 214 tests (39/79/7/10/57/22); workspace clippy, formatting, bridge boundary, `scripts/test_flutter.ps1` passed 40 Flutter tests with the existing FRB dependency warning, `dart analyze`, and `git diff --check` passed.
+Acceptance: core tests cover A/B isolation, bounded eviction, exact-generation clearing, and live disable; bridge/export tests cover interleaved A/B contents, failed write then retry, and successful per-session retirement. No live model/GPU or user acceptance run. Next files: C04 in `docs/implementation/CONTEXT.md`.
 ```
 
 Replace this block after each task (aim under 150 words): task/IDs, behavior, commit, exact checks, unresolved failure, next task/files. Use a small follow-up documentation commit if recording the implementation hash would otherwise require a self-referential commit.
