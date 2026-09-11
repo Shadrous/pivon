@@ -1,64 +1,50 @@
 # Context and stream completion
 
-Paths are under `rust/crates/` unless qualified. Read only the assigned card and applicable inventory rows. Depends on the repairs. Keep all context and execution ownership in Rust.
+Paths below are under `rust/crates/` unless qualified. The index ledger owns status. Read only the assigned card and cited findings. Preserve existing fixes; do not repeat historical C2 repair work. Current review: FINDINGS.md C5-1 through C5-6.
 
 ## C01
 
-**Reopened after review of `3214986`; complete before C02/C03.** See findings C2-1 and C2-3. The local summary/RAG capacity correction is already implemented; preserve its regression.
+**Valid bounded requests.** IDs: CTX-1/2/4, C5-1. Owners: sliding_window.rs, manager assembly, engine preparation, API/CLI consumers.
 
-**Actual request accounting.** IDs: CTX-1/2/4. Start: `api/src/chat.rs`, `core/src/context/manager.rs`, sliding window/budget, dispatcher schema enumeration, CLI assembly, Flutter context meter.
+Retain `95306dc`: every outgoing payload has session-owned accounting from final messages, schemas and response reserve. Preserve summary/RAG reservations and honest estimates. The remaining defect precedes accounting: history selection can drop the latest prompt or an assistant tool-call envelope.
 
-Derive tool overhead from exactly the enabled native+MCP schemas captured for that request, sorted deterministically. Remove fixed `assemble_context(300)` assumptions. Return partition counts with the assembled request: system, tool schemas, included history, summaries, loaded skills, injected RAG and generation reserve; M02 later adds durable memory. Distinguish stored history from the sent window. Include framing estimates and label token estimates honestly. Telemetry must not instantiate storage-backed tools or start optional services merely to enumerate schemas. Use one calculation for CLI/GUI.
+Select complete protocol groups. Never send an orphan tool result, split a multi-call group, or discard the current prompt to make a request fit. Mandatory-content overflow must return an explicit capacity error through API/CLI before HTTP. Old history may be omitted while remaining eligible for compaction; SQLite records survive. Do not silently truncate user input, increase limits or invent responses.
 
-Acceptance: capture outgoing requests with small/large MCP schema sets and truncated history; displayed totals describe those requests, not the full branch. No schema/status call starts models or DB fallback owners. Run context/API tests plus affected Flutter meter tests. Keep design constants; remove fabricated telemetry only.
-
-Correction scope: follow the assembled messages into `core/src/engine.rs` and the actual HTTP request loop. The API currently captures accounting once, while the engine independently enumerates schemas and appends tool turns. Capture each request's final messages, schemas and effective response reserve together at the Rust request boundary; attach the snapshot to its owning session/stream. Use that snapshot for GUI and CLI telemetry. Apply capacity checks to subsequent tool turns too, preserving complete tool-call groups. If mandatory content alone cannot fit, return an explicit capacity error rather than silently overflowing or dropping required protocol records.
-
-Required evidence: a private loopback transport records at least two real engine HTTP payloads (tool call, then response); include a large schema, nonzero summary/RAG, a loaded skill result and history near the limit. Compare the exposed accounting with the independently captured payload, including effective `max_tokens`; do not compare two fields computed by the same helper. Vary enabled schemas and verify the budgeted snapshot is the sent snapshot. No real model or hardware is needed, so this capture is an automated gate, not deferred user acceptance. Preserve protocol validity while enforcing capacity; C02 owns durable transcript persistence.
+Acceptance: permanent regressions for a large assistant envelope followed by a small result/new prompt, multi-call boundaries, and an oversized latest prompt. The review reproduced orphan Tool history and a system-only request. Capture real prepared payloads through a private transport: valid groups and correct accounting when fitting, zero sends and an error otherwise. Reopen SQLite to verify preservation. Run core/API, ordinary parallel workspace and affected UI/CLI checks; no real model required.
 
 ## C02
 
-**Reopened after review of `3214986`; C03 waits for this correction.** See C2-4/C2-5. Retain single-active admission and stream-local ownership; repair their consumers rather than restoring mutable foreground writes.
+**Immutable stream/session ownership.** ID: DATA-6. Retain `9aa32fe`; this review does not reopen the core session/admission correction. Preserve grouped assistant calls before ordered results, failure propagation, admitted-branch continuation and single-active foreground chat with rejected-draft retention. Scheduled work and summaries cannot move foreground selection.
 
-**Immutable stream/session ownership.** IDs: DATA-6. Start: `api/src/chat.rs` stream admission, `core/src/context/manager.rs` record/switch/branch methods, engine callbacks and Flutter session selection.
-
-Implement explicit single-active-foreground-chat admission as the initial supported contract. Bind each admitted stream to immutable session and branch identifiers for its entire lifetime, including tool results and final persistence. Changing the displayed session must not redirect writes. A second send returns a useful busy result without losing its draft. Scheduled work and summaries own independent session context and must not mutate the foreground active-session pointer. Do not solve this by globally serializing unrelated storage reads.
-
-Acceptance: two overlapping sends, a session switch and branch creation during streaming cannot cross-write. Cancellation releases admission; failure releases admission; delayed callbacks retain original identity. Reload sessions from SQLite to validate persistence. Run core/API and affected Flutter tests; preserve fresh-on-boot session behavior.
-
-Work in this order, recording a compact checkpoint between stages:
-
-1. **Persist a complete protocol transaction.** Engine callbacks must expose the assistant tool-call envelope, including all calls in one turn, before their results. Persist it and results to the admitted branch in the actual API route. Cover multiple parallel calls, approval rejection, multiple tool turns and persistence errors; do not report an intact saved transcript after a write failure. Reload SQLite and issue the next request: each result must reference a preceding assistant call, with no missing or duplicated groups. A per-tool `CallingTool` record is not a substitute for the grouped envelope. Verify two consecutive optional-session API sends after an existing leaf, plus an explicitly selected branch; bound writes must advance the intended continuation without moving a different foreground selection.
-2. **Retain stream state independently of the displayed session.** A → B → A while A streams must restore accumulated text/thoughts/tools and eventually the full persisted answer. Cover token, thought, tool, terminal, stream error and stream close callbacks; errors from A cannot appear in B. Guard asynchronous selection, history and stats loads with an operation generation, not just equality of the session ID: delayed A₁ must not overwrite newer A₂ after A → B → A. Preserve the latest requested selection even if switch/create operations complete out of order. Preserve per-session accounting on selection, or explicitly mark it unavailable; the current switch removes the supposedly retained snapshot.
-
-Required evidence: exercise the production API/engine event path with isolated SQLite and a scripted transport for stage 1; test the actual Flutter container/controller with a controllable repository/stream and delayed futures for stage 2. Busy-draft tests and direct `ContextManager` record-helper tests remain useful but do not close these cases. Assert both displayed content and reopened durable content. If these stages exceed one bounded handoff, use the index's split rule before broad edits, keeping this parent as final integration acceptance.
+Keep A → B → A buffers and operation generations across normal events, error/close, and delayed history/stats. C03 extends invocation identity without undoing this behavior. Existing production-route, reopened-SQLite and Flutter container tests remain required when these paths change.
 
 ## C03
 
-**Session-correct diagnostics.** IDs: DATA-6, DOC-2 protected boundary. Start: `core/src/debug.rs`, `api/src/bridge.rs::export_bridge_debug_log`, export API and Flutter debug repository.
+**Accurate bounded diagnostics and tool presentation.** IDs: DATA-6, DOC-2, C5-2/C5-3. Owners: debug.rs, API chat/bridge events, export, Flutter tool state.
 
-Key retained diagnostics by stream and session. Export of A includes only A's selected conversation/diagnostics, never the latest global stream B. Bound memory by records/bytes with explicit eviction/unavailable state. Keep debug disabled by default and respect live setting changes. Clear only the intended snapshot after successful export; failed export preserves retry data. Separate generic operational errors from captured prompt/reasoning content. Do not add automatic production prompt dumps.
+Retain `b05ea49`: session/stream isolation, live disable, no automatic prompt dumps, unavailable/evicted states and successful-export-only retirement. Preserve the reviewer fix bounding eviction notices and correcting byte totals after oversized updates.
 
-Carry forward the C02 operation-generation rule: an export started for A must retain that snapshot through its final write even after selection changes; completion may retire only the exported snapshot, never a newer A snapshot. Test through the bridge/export route, not only the snapshot map.
+Carry tool-call IDs through diagnostics, bridge events and Flutter. Two calls to the same tool must retain distinct arguments and match their own results, including reverse completion. Approval/start observations of one call must not duplicate it. Tool name is not invocation identity. Generate bridge glue normally.
 
-Acceptance: interleaved A/B snapshots and export contents, eviction, debug-off, failed write then retry. Use synthetic private fixtures; never inspect the tracked `rust/crates/api/data/logs/last_inference_dump.json`. Run API/core export tests. No export format redesign beyond truthful selection and necessary metadata.
+Acceptance: two same-name calls, distinct IDs/arguments, reverse completion, denied approval and duplicate observations; inspect both exported and displayed mappings. Test real persisted export data, not the `cfg(test)` in-memory replacement of get_metadata_store. Preserve A/B isolation, failed-write retry and generation-safe export clearing. Bounds include metadata and accounting. Run core/API/Flutter with fresh bridge/DLL. Never inspect the protected dump.
 
 ## C04
 
-**Owned summarization.** IDs: CTX-3/4. Start: `core/src/context/summarizer.rs`, manager spawn site, lifecycle leases and summary metadata.
+**Summary ownership and shared inference contracts.** IDs: CTX-3/4, C5-4/C5-5. Owners: summarizer.rs, manager construction, metadata claims/recovery, authoritative inference transport.
 
-Use character-boundary-safe truncation. Claim summarization ownership before spawning; release on success, failure, cancellation and panic/task termination through an appropriate guard/owned cleanup. Recover stale persisted summarizing flags on restart. Route inference through the current configured lifecycle lease. Ignore stale completion for changed/deleted sessions. Keep extractive fallback only with explicit method/degraded provenance; do not report it as successful model summarization or discard original messages on failure.
+Retain the working-tree UTF-8 safety, pre-spawn claim, RAII release, attempt-conditional publication, runtime/inference leases, degraded provenance and original messages. Do not reset existing work. Correct in two checkpoints:
 
-Acceptance: multibyte text crossing the old 600-byte boundary, simultaneous summary triggers, cancelled/failed HTTP, restart with stale flag, deleted session and configuration change. Later summarization can proceed; foreground remains responsive. Run core/API suites. Do not add an always-running summary model.
+1. A new manager must not clear live claims. Recovery must distinguish a dead owner from an active one, including independent CLI/GUI processes. Persisted attempt identity must distinguish processes; a local counter is insufficient. Test a paused A plus second manager/process, actual owner exit/recovery, and old A completing after B. A cannot publish over or release B. Moving unconditional reset to each process startup is not a fix.
+2. Replace raw summary HTTP with the shared policy-aware inference path. Cover offline remote rejection, revocation during headers/body waits, loopback-to-public redirects, current configuration and request capacity. Preserve bounded I/O and truthful degraded fallback. Use private transports and nonexistent model artifacts; no public requests/live models.
 
-Include old attempt A completing after replacement attempt B: A must neither publish over B nor release B's claim. Pause at the publication boundary with barriers. A session ID alone does not identify a specific attempt.
+Acceptance must reach manager construction and summary HTTP, not only claim helpers. Preserve changed/deleted-session rejection, non-blocking foreground work and later retry after failure/cancellation. Run memory/core/API and ordinary parallel gates. If both checkpoints exceed one bounded handoff, split before broad edits using the index rule, not repeated compaction.
 
 ## C05
 
-**Cancellation completes owned work.** IDs: DATA-6, GPU-3/4; completion polish. Start: `core/src/engine.rs` tool JoinSet/approval/stream waits, tool process/HTTP owners, API cancellation and Flutter subscriptions.
+**Cancellation observes effect termination.** IDs: DATA-6, GPU-3/4, C5-6. Owners: dispatcher, engine tool drain, shell.rs, API terminal/error mapping, Flutter.
 
-Propagate cancellation while tools execute, not only while waiting for the model. Cancel and await owned tasks/processes with bounded cleanup. Emit exactly one terminal stream event and persist the truthful partial outcome. Approval cancellation removes pending requests; late approval cannot execute work. A completed irreversible effect must remain reported as completed despite later cancellation. Flutter must release subscriptions, restore input/focus appropriately and preserve partial text without fabricating an answer or success.
+Retain working-tree tokens, approval removal, single terminal guard, partial text and complete tool groups. Dropping a future or joining its task does not prove that its OS children or external effects stopped.
 
-Acceptance: cancel during approval, HTTP stream, concurrent tools and spawned command; no owned work continues after reported cleanup completion. Test late callback/late approval and repeated cancel. Do not require rolling back an already committed tool effect. Run core/API/tools plus relevant Flutter tests and boundary check.
+Process work needs ownership of the shell and children through observed exit, with bounded cleanup. Surface drain timeout as cleanup incomplete/uncertain and retain cleanup ownership; do not merely log and emit ordinary Cancelled. Preserve completed effects and do not guess non-execution when outcome is unknown. Audit registered tools, especially external MCP cancellation; do not promise rollback.
 
-Reuse C02's complete persisted tool groups and independent stream buffers; assert the next request can consume the cancelled transcript, not only that a cancellation flag or terminal event was emitted.
+Acceptance: a private shell spawns a child that signals/writes only in its temporary root. Cancel/timeout must observe both exits and no post-terminal effects. Include completed-plus-running tools, cleanup timeout/failure, late approval and repeated cancel. Assert persisted outcomes, one truthful API terminal event and valid next-request history. DropProbe alone is insufficient. Use OS-owned containment as needed; touch no unrelated processes or user data. Run tools/core/API/Flutter and ordinary parallel gates.

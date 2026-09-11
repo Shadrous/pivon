@@ -19,3 +19,21 @@ For future plan design, prefer one invariant with a short transaction trace over
 Do not turn this into an exhaustive checklist pasted into every card. Select the applicable failure transitions, keep one authoritative handoff, and split oversized work before implementation. A passing retry or serialized suite must never replace a reproducible ordinary parallel result.
 
 Evidence baseline: prior R06–R09 confirmation in FINDINGS.md and through-C02 review of `3214986` on 2026-09-10. Update these observations only when a later review supplies concrete new evidence; do not automatically attribute every defect to worker capability.
+
+## Through-C05 observations (2026-09-11)
+
+Review base: committed `5bbc227` plus the pre-existing C04/C05 working tree. Existing attempt ownership, payload accounting and session buffers improved; the new defects are mostly contracts lost when composing those features. Baseline 229 tests passed; four separate probes still failed. See C5 findings for evidence levels and exact inputs.
+
+| New observation | Evidence | Smaller, stronger planning instruction |
+|---|---|---|
+| A necessary check is treated as sufficient. | C01 payload fits only because the latest user prompt disappeared; a tool-result suffix fits without its call envelope. | Assert semantic validity AND capacity. Name content that must survive and what happens when it cannot fit. |
+| Recovery is implemented as reset. | Constructing another manager clears a live summary claim. | Show two simultaneous owners before testing a dead-owner restart. Define the evidence that authorizes recovery. |
+| New entrypoints reuse ownership but omit adjacent contracts. | Summary HTTP acquires leases but bypasses foreground policy/redirect handling. | List shared contracts for each new I/O entrypoint; reuse the existing path and test one adversarial transition through it. |
+| Awaitable lifetime is confused with effect lifetime. | C05's DropProbe proves future destruction, not shell-child exit; timeout is logged before ordinary cancellation reporting. | Define the observable effect boundary. Test child exit, durable outcome and timeout uncertainty. |
+| Entity labels are reused as occurrence keys. | Two read_file calls become one diagnostic item. | Use two identical names with different IDs/arguments and reverse completion order. |
+| Bounds omit auxiliary state and mutation transitions. | Eviction notices grow; oversized mutation reports zero bytes while 100,036 bytes remain. | Bound metadata too; assert retained-state accounting after growth, eviction and clearing. |
+| Plan state is updated in the index but not the cards. | C01/C02 cards still said reopened at 3214986 after ledger completion. | Keep status in the ledger; cards describe current contracts, not stale narrative. |
+
+Planning change now: compress completed ledger evidence to commit references, replace accumulated safeguard sections with one small evidence checklist, and give each reopened card owner → retained behavior → exact remaining failure → observable acceptance. Carry only applicable lessons into S02/S03. Archive evidence in FINDINGS/Git rather than making every worker reread it.
+
+We do not yet have a controlled comparison demonstrating a model-specific error rate or optimal card size. The proposed future skill should teach these evidence-backed planning constraints, not claim that more prose or a larger test count guarantees completion. No skill has been created.

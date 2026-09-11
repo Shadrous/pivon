@@ -12,6 +12,8 @@ Acceptance: `*/5`, weekday/month restrictions, invalid fields, DST spring/fall, 
 
 ## S02
 
+Carry-forward acceptance from C04/C05: initializing a second scheduler must not reclaim a live run; persisted owner/attempt identity must distinguish processes. Reclaim only with evidence of owner death. Record uncertain external effects as needs-review, and test actual child/effect termination rather than executor-future drop. Use repeated task types with distinct run IDs in status/result mapping.
+
 **Durable run claims and results.** IDs: JOB-3, DATA-2. Start: `daemon/src/scheduler.rs::evaluate_due_tasks`, `memory/src/metadata.rs` task schema.
 
 Add durable run identity, scheduled occurrence, claimed/started/finished times, status, result/transcript reference and error independently of recurrence fields. Claim each occurrence atomically so two scheduler owners cannot execute it twice. Migrate existing tasks without dropping them. An interrupted non-idempotent command becomes needs-review on restart, never automatically replayed as though nothing happened. Define run_count as started attempts and apply max_runs consistently; distinguish claim failure from a started failed attempt. Bound large results and retention explicitly without silently losing the latest outcome.
@@ -19,6 +21,8 @@ Add durable run identity, scheduled occurrence, claimed/started/finished times, 
 Acceptance: independent schedulers competing for one occurrence, restart before/after claim, uncertain command, recurrence/max_runs and result reopen. Use a counting executor and temporary DB. Run memory/daemon/tools suites. Schema changes require migration and failure/rollback coverage.
 
 ## S03
+
+Carry-forward acceptance: scheduled inference and summary requests must use the same policy-aware transport as foreground chat, including redirects and revocation during headers/body waits. A new call site must not rebuild only part of that contract. Request validity includes retained current instructions and complete tool groups, not just a token total below the limit.
 
 **Bounded scheduled permissions and runtime ownership.** IDs: JOB-2/3, NET-1/2. Start: `daemon/src/scheduler.rs::execute_agent_prompt`, system-command route, common factory, task creation API/UI.
 
