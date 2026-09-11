@@ -1008,21 +1008,6 @@ impl InferenceEngine {
                 })
                 .collect();
 
-            // Diagnostics are isolated and gated by the persisted debug setting.
-            let debug_dump = json!({
-                "turn": turn + 1,
-                "timestamp": chrono::Utc::now().to_rfc3339(),
-                "request": {
-                    "messages": &prepared_messages,
-                    "tools": &tools_schema,
-                },
-                "response": {
-                    "content": &full_response,
-                    "tool_calls": &streamed_tool_calls,
-                },
-            });
-            crate::debug::record_inference_turn(&self.config, &debug_dump);
-
             // If the model called tools natively or via embedded JSON tool syntax
             let mut detected_tool_calls = if streamed_tool_calls.is_empty() {
                 None

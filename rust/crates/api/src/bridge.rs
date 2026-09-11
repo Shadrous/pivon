@@ -642,18 +642,38 @@ pub fn get_bridge_storage_stats_json() -> Result<String> {
 /// Export the Rust-owned persisted debug transcript to the Desktop.
 #[frb(sync)]
 pub fn export_bridge_debug_log(session_id: Option<String>) -> Result<String> {
-    let active = chat::active_debug_snapshot();
-    let (messages, active_thought) = match active {
-        Some((messages, thought)) => (Some(messages), Some(thought)),
-        None => (None, None),
+    let session_id = session_id
+        .filter(|session_id| !session_id.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("A session ID is required for a session debug export."))?;
+    export_bridge_debug_log_to_target(&session_id, None)
+}
+
+fn export_bridge_debug_log_to_target(
+    session_id: &str,
+    target_path: Option<&std::path::Path>,
+) -> Result<String> {
+    let diagnostics = match chat::active_debug_snapshot(session_id) {
+        piertanova_core::debug::DebugSnapshotLookup::Available(snapshot) => Some(snapshot),
+        piertanova_core::debug::DebugSnapshotLookup::Evicted { reason, .. } => {
+            anyhow::bail!(
+                "Diagnostics for session '{}' are unavailable: {}",
+                session_id,
+                reason
+            )
+        }
+        piertanova_core::debug::DebugSnapshotLookup::Unavailable { .. } => None,
     };
-    let result = crate::export::export_debug_log_to_desktop(
-        session_id.as_deref(),
-        messages.as_deref(),
-        active_thought.as_deref(),
-    );
+
+    let result = match target_path {
+        Some(path) => {
+            crate::export::export_debug_log_to_path(session_id, diagnostics.as_ref(), path)
+        }
+        None => crate::export::export_debug_log_to_desktop(Some(session_id), diagnostics.as_ref()),
+    };
     if result.is_ok() {
-        chat::clear_active_debug_snapshot();
+        if let Some(snapshot) = diagnostics.as_ref() {
+            chat::clear_active_debug_snapshot(snapshot);
+        }
     }
     result
 }
@@ -890,5 +910,44 @@ mod tests {
         assert_eq!(second["active_trust_weight"], 0.77);
         assert_eq!(second["saved_trust_weight"], 0.77);
         assert_eq!(second["saved_revision"], second["active_revision"]);
+    }
+
+    #[test]
+    fn debug_export_is_session_bound_and_failed_writes_preserve_retry_data() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c03-debug-{}-{}",
+            std::process::id(),
+            crate::chat::allocate_stream_id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let bad_path = root.join("missing").join("debug.md");
+        let retry_path = root.join("retry.md");
+        let b_path = root.join("b.md");
+
+        let a_stream = crate::chat::allocate_stream_id();
+        crate::chat::begin_debug_snapshot(a_stream, "session-a");
+        crate::chat::record_debug_content(a_stream, "A diagnostic");
+        let b_stream = crate::chat::allocate_stream_id();
+        crate::chat::begin_debug_snapshot(b_stream, "session-b");
+        crate::chat::record_debug_content(b_stream, "B diagnostic");
+
+        assert!(export_bridge_debug_log_to_target("session-a", Some(&bad_path)).is_err());
+        let a_export = export_bridge_debug_log_to_target("session-a", Some(&retry_path)).unwrap();
+        let a_content = std::fs::read_to_string(a_export).unwrap();
+        assert!(a_content.contains("A diagnostic"));
+        assert!(!a_content.contains("B diagnostic"));
+
+        // A successful export clears only A; B remains available for its own
+        // later export, proving the route does not retain a latest-global slot.
+        let b_export = export_bridge_debug_log_to_target("session-b", Some(&b_path)).unwrap();
+        assert!(std::fs::read_to_string(b_export)
+            .unwrap()
+            .contains("B diagnostic"));
+        assert!(matches!(
+            crate::chat::active_debug_snapshot("session-a"),
+            piertanova_core::debug::DebugSnapshotLookup::Unavailable { .. }
+        ));
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

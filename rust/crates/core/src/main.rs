@@ -931,17 +931,6 @@ async fn main() -> Result<()> {
             let active_id = context_manager.active_session_id().unwrap_or_default();
             match metadata_store.export_session_markdown(&active_id) {
                 Ok(md_content) => {
-                    let mut md_content = md_content;
-                    let diagnostics_path = config
-                        .resolve_data_dir()
-                        .join("logs/last_inference_dump.json");
-                    if config.debug_mode {
-                        if let Ok(diagnostics) = std::fs::read_to_string(&diagnostics_path) {
-                            md_content.push_str("\n\n## Rust-Owned Live Diagnostics\n\n<details open>\n<summary>Latest inference request and response</summary>\n\n```json\n");
-                            md_content.push_str(&diagnostics);
-                            md_content.push_str("\n```\n</details>\n");
-                        }
-                    }
                     let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
                     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
                     let out_path =

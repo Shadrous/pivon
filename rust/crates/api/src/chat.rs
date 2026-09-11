@@ -1,6 +1,7 @@
 use anyhow::{bail, Result};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::{ContextManager, ContextStats};
+use piertanova_core::debug::{DebugRecorder, DebugSnapshot, DebugSnapshotLookup};
 #[cfg(test)]
 use piertanova_core::engine::{FunctionCall, ToolCall};
 use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
@@ -26,7 +27,7 @@ static INITIALIZATION_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new
 static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
 static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLock::new();
 static FOREGROUND_CHAT: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
-static ACTIVE_DEBUG: OnceLock<Mutex<HashMap<u64, ActiveDebugSnapshot>>> = OnceLock::new();
+static ACTIVE_DEBUG: OnceLock<Mutex<DebugRecorder>> = OnceLock::new();
 static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 type McpToolList = Vec<Arc<dyn piertanova_tools::Tool>>;
 static MCP_TOOLS: OnceLock<Mutex<Option<McpToolList>>> = OnceLock::new();
@@ -84,12 +85,6 @@ fn cached_mcp_tools() -> Option<McpToolList> {
     MCP_TOOLS
         .get()
         .and_then(|cache| cache.lock().ok().and_then(|cached| cached.clone()))
-}
-
-#[derive(Debug, Clone, Default)]
-struct ActiveDebugSnapshot {
-    messages: Vec<Value>,
-    active_thought: String,
 }
 
 pub(crate) fn get_runtime_services() -> Result<RuntimeLease> {
@@ -160,6 +155,9 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
 /// Apply prompt changes to the live context manager after settings persist.
 pub fn update_runtime_config(config: &PiertanovaConfig) -> Result<()> {
     ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
+    if let Ok(mut recorder) = get_active_debug().lock() {
+        recorder.set_enabled(config.debug_mode);
+    }
     if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
         coordinator.apply_config(config.clone())?;
     }
@@ -236,101 +234,55 @@ fn try_admit_foreground_chat(stream_id: u64) -> Result<ForegroundChatGuard> {
     Ok(ForegroundChatGuard(stream_id))
 }
 
-fn get_active_debug() -> &'static Mutex<HashMap<u64, ActiveDebugSnapshot>> {
-    ACTIVE_DEBUG.get_or_init(|| Mutex::new(HashMap::new()))
+fn get_active_debug() -> &'static Mutex<DebugRecorder> {
+    ACTIVE_DEBUG.get_or_init(|| Mutex::new(DebugRecorder::new()))
 }
 
-fn with_active_debug<F>(stream_id: u64, update: F)
-where
-    F: FnOnce(&mut ActiveDebugSnapshot),
-{
-    if let Ok(mut snapshots) = get_active_debug().lock() {
-        if let Some(snapshot) = snapshots.get_mut(&stream_id) {
-            update(snapshot);
-        }
+pub(crate) fn begin_debug_snapshot(stream_id: u64, session_id: &str) {
+    if let Ok(mut recorder) = get_active_debug().lock() {
+        recorder.set_enabled(true);
+        recorder.begin(session_id, stream_id);
     }
 }
 
-fn ensure_debug_assistant(snapshot: &mut ActiveDebugSnapshot) -> &mut Value {
-    let assistant_exists = snapshot
-        .messages
-        .last()
-        .and_then(Value::as_object)
-        .and_then(|message| message.get("role"))
-        .and_then(Value::as_str)
-        == Some("assistant");
-    if !assistant_exists {
-        snapshot
-            .messages
-            .push(serde_json::json!({"role": "assistant", "content": ""}));
+pub(crate) fn record_debug_thought(stream_id: u64, delta: &str) {
+    if let Ok(mut recorder) = get_active_debug().lock() {
+        recorder.record_thought(stream_id, delta);
     }
-    snapshot
-        .messages
-        .last_mut()
-        .expect("assistant message was inserted")
 }
 
-fn record_debug_thought(stream_id: u64, delta: &str) {
-    with_active_debug(stream_id, |snapshot| {
-        snapshot.active_thought.push_str(delta);
-        let thought = snapshot.active_thought.clone();
-        let assistant = ensure_debug_assistant(snapshot);
-        assistant["thought"] = Value::String(thought);
-    });
+pub(crate) fn record_debug_content(stream_id: u64, delta: &str) {
+    if let Ok(mut recorder) = get_active_debug().lock() {
+        recorder.record_content(stream_id, delta);
+    }
 }
 
-fn record_debug_content(stream_id: u64, delta: &str) {
-    with_active_debug(stream_id, |snapshot| {
-        let assistant = ensure_debug_assistant(snapshot);
-        let content = assistant
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        assistant["content"] = Value::String(format!("{content}{delta}"));
-    });
+pub(crate) fn record_debug_tool(
+    stream_id: u64,
+    tool_name: &str,
+    arguments: &Value,
+    output: Option<&str>,
+) {
+    if let Ok(mut recorder) = get_active_debug().lock() {
+        recorder.record_tool(stream_id, tool_name, arguments, output);
+    }
 }
 
-fn record_debug_tool(stream_id: u64, tool_name: &str, arguments: &Value, output: Option<&str>) {
-    with_active_debug(stream_id, |snapshot| {
-        let assistant = ensure_debug_assistant(snapshot);
-        if assistant.get("tools").and_then(Value::as_array).is_none() {
-            assistant["tools"] = Value::Array(Vec::new());
-        }
-        let tools = assistant["tools"]
-            .as_array_mut()
-            .expect("tools array was inserted");
-        if let Some(existing) = tools.iter_mut().rev().find(|tool| {
-            tool.get("tool_name").and_then(Value::as_str) == Some(tool_name)
-                && tool.get("output").map(Value::is_null).unwrap_or(true)
-        }) {
-            if let Some(output) = output {
-                existing["output"] = Value::String(output.to_string());
-            }
-        } else {
-            tools.push(serde_json::json!({
-                "tool_name": tool_name,
-                "arguments": arguments,
-                "output": output,
-            }));
-        }
-    });
+/// Return the retained Rust-owned diagnostics for one session only.
+pub(crate) fn active_debug_snapshot(session_id: &str) -> DebugSnapshotLookup {
+    get_active_debug()
+        .lock()
+        .map(|recorder| recorder.snapshot_for_session(session_id))
+        .unwrap_or_else(|_| DebugSnapshotLookup::Unavailable {
+            session_id: session_id.to_string(),
+            reason: "diagnostic recorder lock is unavailable".to_string(),
+        })
 }
 
-/// Return the latest Rust-owned active diagnostics snapshot for debug export.
-pub(crate) fn active_debug_snapshot() -> Option<(Vec<Value>, String)> {
-    get_active_debug().lock().ok().and_then(|snapshots| {
-        snapshots
-            .iter()
-            .max_by_key(|(id, _)| *id)
-            .map(|(_, snapshot)| (snapshot.messages.clone(), snapshot.active_thought.clone()))
-    })
-}
-
-/// Remove the retained diagnostic snapshot after a successful export.
-pub(crate) fn clear_active_debug_snapshot() {
-    if let Ok(mut snapshots) = get_active_debug().lock() {
-        snapshots.clear();
+/// Remove exactly the diagnostic generation that was exported successfully.
+pub(crate) fn clear_active_debug_snapshot(snapshot: &DebugSnapshot) {
+    if let Ok(mut recorder) = get_active_debug().lock() {
+        recorder.clear_if_current(snapshot);
     }
 }
 
@@ -561,8 +513,8 @@ pub(crate) async fn send_message_stream_to_emitter(
         fn drop(&mut self) {
             let mut streams = get_active_streams().lock().unwrap();
             streams.remove(&self.0);
-            // Keep the last completed diagnostic snapshot available for the
-            // Desktop exporter. A subsequent debug-enabled stream replaces it.
+            // Completed diagnostic snapshots remain available until their own
+            // session-specific export succeeds or the bounded recorder evicts them.
         }
     }
     let _guard = StreamGuard(stream_id);
@@ -597,12 +549,8 @@ pub(crate) async fn send_message_stream_to_emitter(
         // The user turn is already persisted by ContextManager above. Keep
         // only unpersisted assistant/thought/tool data here so export can
         // combine it with the complete durable session without duplication.
-        let snapshot = ActiveDebugSnapshot::default();
-        let mut snapshots = get_active_debug().lock().unwrap();
-        snapshots.clear();
-        snapshots.insert(stream_id, snapshot);
-    } else if let Ok(mut snapshots) = get_active_debug().lock() {
-        snapshots.clear();
+        let session_id = stream_context.lock().unwrap().session_id().to_string();
+        begin_debug_snapshot(stream_id, &session_id);
     }
 
     // 2. Setup Dispatcher with native and configured MCP tools. The MCP
@@ -1101,10 +1049,7 @@ mod tests {
     #[test]
     fn test_debug_snapshot_tracks_unpersisted_turn_data() {
         let stream_id = allocate_stream_id();
-        get_active_debug()
-            .lock()
-            .unwrap()
-            .insert(stream_id, ActiveDebugSnapshot::default());
+        begin_debug_snapshot(stream_id, "debug-test-session");
 
         record_debug_thought(stream_id, "considering");
         record_debug_content(stream_id, "answer");
@@ -1112,13 +1057,19 @@ mod tests {
         record_debug_tool(stream_id, "web_search", &args, None);
         record_debug_tool(stream_id, "web_search", &Value::Null, Some("result"));
 
-        let (messages, thought) = active_debug_snapshot().expect("debug snapshot");
-        assert_eq!(thought, "considering");
-        assert_eq!(messages[0]["content"], "answer");
-        assert_eq!(messages[0]["tools"][0]["tool_name"], "web_search");
-        assert_eq!(messages[0]["tools"][0]["output"], "result");
+        let DebugSnapshotLookup::Available(snapshot) = active_debug_snapshot("debug-test-session")
+        else {
+            panic!("debug snapshot")
+        };
+        assert_eq!(snapshot.active_thought(), "considering");
+        assert_eq!(snapshot.messages()[0]["content"], "answer");
+        assert_eq!(
+            snapshot.messages()[0]["tools"][0]["tool_name"],
+            "web_search"
+        );
+        assert_eq!(snapshot.messages()[0]["tools"][0]["output"], "result");
 
-        get_active_debug().lock().unwrap().remove(&stream_id);
+        clear_active_debug_snapshot(&snapshot);
         get_active_streams().lock().unwrap().remove(&stream_id);
     }
 

@@ -11,5 +11,8 @@ class DebugRepository {
 
   Future<void> setEnabled(bool enabled) => _bridge.setDebugMode(enabled);
 
-  Future<String> exportSessionLog() => _bridge.exportDebugLogToDesktop();
+  Future<String> exportSessionLog({String? sessionId}) async {
+    final selectedSession = sessionId ?? (await _bridge.getContextStats()).sessionId;
+    return _bridge.exportDebugLogToDesktop(sessionId: selectedSession);
+  }
 }
