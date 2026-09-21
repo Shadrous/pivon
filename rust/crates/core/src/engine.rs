@@ -1571,6 +1571,46 @@ mod tests {
         (port, capture_rx)
     }
 
+    async fn single_response_transport() -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (capture_tx, capture_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_json_request(&mut socket).await;
+            capture_tx.send(request).unwrap();
+            let response_body =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"fixture answer\"}}]}\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        (port, capture_rx)
+    }
+
+    async fn two_tool_cancellation_transport() -> (u16, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let response_body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fast\",\"type\":\"function\",\"function\":{\"name\":\"fast_tool\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_slow\",\"type\":\"function\",\"function\":{\"name\":\"slow_tool\",\"arguments\":\"{}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _request = read_json_request(&mut socket).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(), response_body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        (port, task)
+    }
+
     async fn stalled_inference_fixture() -> (u16, oneshot::Receiver<()>, oneshot::Sender<()>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1830,6 +1870,17 @@ mod tests {
                 )
                 .unwrap();
         }
+        let skill_call = [ToolCall {
+            id: "skill_call".to_string(),
+            call_type: "function".to_string(),
+            function: FunctionCall {
+                name: "read_skills".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }];
+        manager
+            .record_assistant_message(None, Some(&skill_call))
+            .unwrap();
         manager
             .record_tool_message(
                 "Loaded skill result: follow the repository implementation contract.",
@@ -2000,6 +2051,216 @@ mod tests {
             .await
             .expect_err("mandatory content must not be silently sent over capacity");
         assert!(error.to_string().contains("Context capacity exceeded"));
+    }
+
+    #[tokio::test]
+    async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history() {
+        let _test_lock = INFERENCE_POLICY_TEST_LOCK
+            .get_or_init(|| StdMutex::new(()))
+            .lock()
+            .unwrap();
+        ProcessRegistry::global().mark_ready_for_test().await;
+
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c01-boundary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let database = root.join("db").join("sessions.sqlite");
+        let (port, mut captured) = single_response_transport().await;
+        let mut config = PiertanovaConfig::default();
+        config.context_length = 2048;
+        config.max_tokens = 256;
+        config.max_tool_turns = 1;
+        config.server_host = "127.0.0.1".to_string();
+        config.server_port = port;
+        config.model_path = root.join("models");
+        config.model_file = "c01-fixture.gguf".to_string();
+        config.server_path = root.join("llama-server.exe");
+
+        let (session_id, all_message_ids, snapshot) =
+            {
+                let store = MetadataStore::open(&database).unwrap();
+                let manager = crate::context::ContextManager::new(store.clone(), &config);
+                let session = manager.create_session(Some("C01 boundary"), None).unwrap();
+                manager.record_user_message("old request").unwrap();
+                let calls = vec![
+                    ToolCall {
+                        id: "old_call_a".to_string(),
+                        call_type: "function".to_string(),
+                        function: FunctionCall {
+                            name: "old_tool_a".to_string(),
+                            arguments: "{}".to_string(),
+                        },
+                    },
+                    ToolCall {
+                        id: "old_call_b".to_string(),
+                        call_type: "function".to_string(),
+                        function: FunctionCall {
+                            name: "old_tool_b".to_string(),
+                            arguments: "{}".to_string(),
+                        },
+                    },
+                ];
+                manager
+                    .record_assistant_message(Some("old assistant envelope"), Some(&calls))
+                    .unwrap();
+                manager
+                    .record_tool_message("small old result a", "old_call_a", "old_tool_a")
+                    .unwrap();
+                manager
+                    .record_tool_message("small old result b", "old_call_b", "old_tool_b")
+                    .unwrap();
+                manager.record_user_message("latest prompt").unwrap();
+
+                let assembled = manager.assemble_context(None).unwrap();
+                assert!(assembled
+                    .messages
+                    .iter()
+                    .any(|message| message.content.as_deref() == Some("latest prompt")));
+                assert_eq!(
+                    assembled
+                        .messages
+                        .iter()
+                        .filter(|message| message.role == MessageRole::Tool)
+                        .count(),
+                    2
+                );
+                assert!(assembled.messages.iter().any(|message| {
+                    message.role == MessageRole::Assistant && message.tool_calls.is_some()
+                }));
+                assert!(!assembled
+                    .messages
+                    .iter()
+                    .any(|message| message.role == MessageRole::Tool
+                        && message.tool_call_id.is_none()));
+
+                let initial_accounting = assembled.accounting.clone();
+                let mut messages = assembled.messages;
+                let engine = InferenceEngine {
+                    model_name: config.model_file.clone(),
+                    client: reqwest::Client::new(),
+                    config: config.clone(),
+                };
+                let request_snapshot = Arc::new(StdMutex::new(Vec::new()));
+                let snapshot_sink = request_snapshot.clone();
+                engine
+                    .chat_with_tools_async_approval_streaming_with_accounting(
+                        &mut messages,
+                        &ToolDispatcher::new(),
+                        |_call_id, _tool_name, _args| async { true },
+                        |_| Ok(()),
+                        |_| {},
+                        move |accounting| snapshot_sink.lock().unwrap().push(accounting),
+                        Some(initial_accounting),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+
+                let payload = captured.recv().await.unwrap();
+                let payload_messages: Vec<ChatMessage> =
+                    serde_json::from_value(payload["messages"].clone()).unwrap();
+                let payload_assistant = payload_messages
+                    .iter()
+                    .find(|message| message.tool_calls.is_some())
+                    .expect("fitting payload must retain the assistant envelope");
+                assert_eq!(payload_assistant.tool_calls.as_ref().unwrap().len(), 2);
+                let payload_tool_ids: Vec<&str> = payload_messages
+                    .iter()
+                    .filter(|message| message.role == MessageRole::Tool)
+                    .filter_map(|message| message.tool_call_id.as_deref())
+                    .collect();
+                assert_eq!(payload_tool_ids, ["old_call_a", "old_call_b"]);
+                let counter = TokenCounter::new("127.0.0.1", port);
+                let payload_input_tokens = counter.estimate_messages(&payload_messages);
+                let snapshots = request_snapshot.lock().unwrap().clone();
+                assert_eq!(snapshots.len(), 1);
+                assert_eq!(snapshots[0].assembled_tokens, payload_input_tokens);
+                assert_eq!(
+                    snapshots[0].request_total_tokens,
+                    payload_input_tokens + payload["max_tokens"].as_u64().unwrap() as usize
+                );
+                assert!(snapshots[0].fits_context);
+
+                let messages = store.get_session_messages(&session.id).unwrap();
+                let all_message_ids: Vec<String> =
+                    messages.iter().map(|message| message.id.clone()).collect();
+                (session.id, all_message_ids, snapshots[0].clone())
+            };
+
+        let reopened = MetadataStore::open(&database).unwrap();
+        let persisted = reopened.get_session_messages(&session_id).unwrap();
+        assert_eq!(
+            persisted
+                .iter()
+                .map(|message| message.id.clone())
+                .collect::<Vec<_>>(),
+            all_message_ids,
+            "context window selection must not delete durable history"
+        );
+        let persisted_assistant = persisted
+            .iter()
+            .find(|message| message.tool_calls_json.is_some())
+            .expect("reopened history must retain the assistant envelope");
+        let persisted_tools: Vec<&str> = persisted
+            .iter()
+            .filter(|message| message.role == "tool")
+            .filter_map(|message| message.tool_call_id.as_deref())
+            .collect();
+        assert!(persisted_assistant
+            .tool_calls_json
+            .as_deref()
+            .unwrap()
+            .contains("old_call_a"));
+        assert_eq!(persisted_tools, ["old_call_a", "old_call_b"]);
+        assert!(snapshot.fits_context);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c01-overflow-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let database = root.join("db").join("sessions.sqlite");
+        let mut config = PiertanovaConfig::default();
+        config.context_length = 2048;
+        config.max_tokens = 512;
+        config.server_host = "127.0.0.1".to_string();
+        config.server_port = port;
+        config.model_path = root.join("models");
+        config.model_file = "c01-overflow.gguf".to_string();
+        config.server_path = root.join("llama-server.exe");
+
+        let store = MetadataStore::open(&database).unwrap();
+        let manager = crate::context::ContextManager::new(store, &config);
+        manager.create_session(Some("C01 overflow"), None).unwrap();
+        manager
+            .record_user_message(&"latest prompt ".repeat(10_000))
+            .unwrap();
+        let error = manager
+            .assemble_context(None)
+            .expect_err("mandatory prompt overflow must be returned before HTTP");
+        assert!(error.to_string().contains("current user prompt"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        drop(listener);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

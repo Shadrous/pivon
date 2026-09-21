@@ -3,8 +3,10 @@ use crate::context::injected_memory::InjectedMemory;
 use crate::context::smart_truncator::SmartTruncator;
 use crate::context::token_counter::TokenCounter;
 use crate::engine::{ChatMessage, MessageRole, ToolCall};
+use anyhow::Result;
 use piertanova_memory::{MessageRecord, SummaryRecord};
 use serde_json::Value;
+use std::collections::HashSet;
 
 /// Token accounting captured from one concrete outgoing request.
 ///
@@ -119,6 +121,13 @@ pub struct AssembledContext {
 /// Dynamic sliding window context assembler.
 pub struct SlidingWindow;
 
+#[derive(Debug, Clone, Copy)]
+struct HistoryUnit {
+    start: usize,
+    end: usize,
+    complete: bool,
+}
+
 impl SlidingWindow {
     /// Assemble the full context prompt respecting the model's budget ceiling.
     pub fn assemble(
@@ -129,7 +138,7 @@ impl SlidingWindow {
         budget: &ContextBudget,
         token_counter: &TokenCounter,
         tools_schema: Option<&Value>,
-    ) -> AssembledContext {
+    ) -> Result<AssembledContext> {
         let mut final_messages = Vec::new();
 
         // 1. System Prompt + Injected Knowledge
@@ -168,34 +177,85 @@ impl SlidingWindow {
             0, // Injected tokens are already part of combined system_msg
         );
 
-        // 4. Iterate backward from latest turns to oldest turns
-        let mut window_messages: Vec<ChatMessage> = Vec::new();
+        // 4. Select protocol-complete history units backward from the latest
+        // records. An assistant tool-call envelope and all of its results are
+        // one indivisible unit; orphan or incomplete tool records are never
+        // eligible for a request.
+        let history_units = Self::history_units(branch_messages);
+        let latest_user_index = branch_messages
+            .iter()
+            .rposition(|message| message.role == "user");
+        let mandatory_unit = latest_user_index.and_then(|message_index| {
+            history_units
+                .iter()
+                .position(|unit| unit.start <= message_index && message_index < unit.end)
+        });
+        let mut selected_units = vec![false; history_units.len()];
         let mut accumulated_tokens = 0;
-        let mut split_index = branch_messages.len();
 
-        for (i, msg_rec) in branch_messages.iter().enumerate().rev() {
-            let is_recent = (branch_messages.len().saturating_sub(1) - i) < 4;
+        // Reserve the latest user prompt before considering optional history.
+        // This prevents a later response group from consuming the space needed
+        // by the current prompt when reopening a session mid-turn.
+        if let Some(unit_index) = mandatory_unit {
+            let unit = history_units[unit_index];
+            let unit_tokens = Self::unit_tokens(unit, branch_messages, token_counter);
+            if !unit.complete || unit_tokens > working_budget {
+                anyhow::bail!(
+                    "Context capacity exceeded: the current user prompt cannot fit in the configured request budget"
+                );
+            }
+            selected_units[unit_index] = true;
+            accumulated_tokens = unit_tokens;
+        }
 
-            let chat_msg = Self::convert_record_to_chat_message(msg_rec, is_recent);
-            let msg_tokens = token_counter.estimate_message(&chat_msg);
+        for unit_index in (0..history_units.len()).rev() {
+            if Some(unit_index) == mandatory_unit {
+                continue;
+            }
 
-            if accumulated_tokens + msg_tokens <= working_budget {
-                accumulated_tokens += msg_tokens;
-                window_messages.push(chat_msg);
-                split_index = i;
+            let unit = history_units[unit_index];
+            if !unit.complete {
+                continue;
+            }
+
+            let unit_tokens = Self::unit_tokens(unit, branch_messages, token_counter);
+            let is_after_mandatory = mandatory_unit.is_some_and(|mandatory| unit_index > mandatory);
+            if accumulated_tokens + unit_tokens <= working_budget {
+                selected_units[unit_index] = true;
+                accumulated_tokens += unit_tokens;
+            } else if is_after_mandatory {
+                // A post-prompt response is optional when reopening a branch;
+                // skip it while continuing to protect the mandatory prompt.
+                continue;
             } else {
-                // Window capacity reached
+                // Older history is a suffix selection: once the next complete
+                // unit cannot fit, still older units are not useful without it.
                 break;
             }
         }
 
-        // Restore chronological order for sliding window turns
-        window_messages.reverse();
-        final_messages.extend(window_messages);
+        for (unit_index, unit) in history_units.iter().enumerate() {
+            if !selected_units[unit_index] {
+                continue;
+            }
+            for (message_index, message) in branch_messages[unit.start..unit.end].iter().enumerate()
+            {
+                let absolute_index = unit.start + message_index;
+                let is_recent = branch_messages.len().saturating_sub(1) - absolute_index < 4;
+                final_messages.push(Self::convert_record_to_chat_message(message, is_recent));
+            }
+        }
 
         // 5. Check if older turns outside the window need background compaction
-        let older_messages = if split_index > 0 {
-            branch_messages[..split_index].to_vec()
+        let first_selected_index = history_units
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| selected_units[*index])
+            .map(|(_, unit)| unit.start)
+            .min()
+            .unwrap_or(branch_messages.len());
+        let older_messages = if first_selected_index > 0 {
+            branch_messages[..first_selected_index].to_vec()
         } else {
             Vec::new()
         };
@@ -224,13 +284,114 @@ impl SlidingWindow {
             budget.generation_reserve,
         );
 
-        AssembledContext {
+        if latest_user_index.is_some() && mandatory_unit.is_none() {
+            anyhow::bail!(
+                "Context capacity exceeded: the current user prompt has no complete request unit"
+            );
+        }
+        if !accounting.fits_context {
+            anyhow::bail!(
+                "Context capacity exceeded: request input {} + response reserve {} = {} > {} tokens",
+                accounting.assembled_tokens,
+                accounting.generation_reserve,
+                accounting.request_total_tokens,
+                accounting.total_context,
+            );
+        }
+
+        Ok(AssembledContext {
             messages: final_messages,
             total_tokens: accounting.assembled_tokens,
             needs_compaction,
             messages_to_compact: older_messages,
             accounting,
+        })
+    }
+
+    fn history_units(branch_messages: &[MessageRecord]) -> Vec<HistoryUnit> {
+        let mut units = Vec::new();
+        let mut index = 0;
+
+        while index < branch_messages.len() {
+            let message = &branch_messages[index];
+            if message.role == "assistant" && message.tool_calls_json.is_some() {
+                let parsed_calls = message
+                    .tool_calls_json
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str::<Vec<ToolCall>>(json).ok());
+
+                if let Some(calls) = parsed_calls.filter(|calls| !calls.is_empty()) {
+                    let expected_ids: HashSet<&str> =
+                        calls.iter().map(|call| call.id.as_str()).collect();
+                    let mut seen_ids = HashSet::new();
+                    let mut cursor = index + 1;
+                    let mut invalid = false;
+
+                    while cursor < branch_messages.len() && branch_messages[cursor].role == "tool" {
+                        if !invalid && seen_ids.len() < expected_ids.len() {
+                            let call_id = branch_messages[cursor].tool_call_id.as_deref();
+                            if call_id
+                                .is_none_or(|id| !expected_ids.contains(id) || !seen_ids.insert(id))
+                            {
+                                invalid = true;
+                            }
+                            cursor += 1;
+                            if !invalid && seen_ids.len() == expected_ids.len() {
+                                break;
+                            }
+                        } else {
+                            cursor += 1;
+                        }
+                    }
+
+                    units.push(HistoryUnit {
+                        start: index,
+                        end: cursor,
+                        complete: !invalid && seen_ids == expected_ids,
+                    });
+                    index = cursor;
+                    continue;
+                }
+
+                if message.tool_calls_json.as_deref() != Some("[]") {
+                    let mut cursor = index + 1;
+                    while cursor < branch_messages.len() && branch_messages[cursor].role == "tool" {
+                        cursor += 1;
+                    }
+                    units.push(HistoryUnit {
+                        start: index,
+                        end: cursor,
+                        complete: false,
+                    });
+                    index = cursor;
+                    continue;
+                }
+            }
+
+            units.push(HistoryUnit {
+                start: index,
+                end: index + 1,
+                complete: message.role != "tool",
+            });
+            index += 1;
         }
+
+        units
+    }
+
+    fn unit_tokens(
+        unit: HistoryUnit,
+        branch_messages: &[MessageRecord],
+        token_counter: &TokenCounter,
+    ) -> usize {
+        (unit.start..unit.end)
+            .map(|index| {
+                let is_recent = branch_messages.len().saturating_sub(1) - index < 4;
+                let message =
+                    Self::convert_record_to_chat_message(&branch_messages[index], is_recent);
+                token_counter.estimate_message(&message)
+            })
+            .sum()
     }
 
     /// Format summary records into a concise prompt injection block.
@@ -295,6 +456,50 @@ impl SlidingWindow {
 mod tests {
     use super::*;
 
+    fn record(
+        id: &str,
+        role: &str,
+        content: &str,
+        tool_call_id: Option<&str>,
+        tool_calls_json: Option<String>,
+        name: Option<&str>,
+    ) -> MessageRecord {
+        MessageRecord {
+            id: id.to_string(),
+            session_id: "c01-session".to_string(),
+            parent_message_id: None,
+            role: role.to_string(),
+            content: Some(content.to_string()),
+            name: name.map(str::to_string),
+            tool_call_id: tool_call_id.map(str::to_string),
+            tool_calls_json,
+            token_count: 0,
+            created_at: 0,
+        }
+    }
+
+    fn two_calls() -> String {
+        serde_json::to_string(&vec![
+            ToolCall {
+                id: "call_a".to_string(),
+                call_type: "function".to_string(),
+                function: crate::engine::FunctionCall {
+                    name: "first_tool".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            },
+            ToolCall {
+                id: "call_b".to_string(),
+                call_type: "function".to_string(),
+                function: crate::engine::FunctionCall {
+                    name: "second_tool".to_string(),
+                    arguments: "{}".to_string(),
+                },
+            },
+        ])
+        .unwrap()
+    }
+
     #[test]
     fn grounding_is_reserved_before_filling_history() {
         let budget = ContextBudget::new(2048, 512);
@@ -322,7 +527,8 @@ mod tests {
             })
             .collect();
         let assembled =
-            SlidingWindow::assemble("system", &injected, &[], &history, &budget, &counter, None);
+            SlidingWindow::assemble("system", &injected, &[], &history, &budget, &counter, None)
+                .unwrap();
         assert!(assembled.accounting.injected_tokens > 0);
         assert!(assembled.accounting.included_history_messages > 0);
         assert!(
@@ -377,7 +583,8 @@ mod tests {
             &budget,
             &token_counter,
             None,
-        );
+        )
+        .unwrap();
 
         assert!(!assembled.messages.is_empty());
         assert_eq!(assembled.messages[0].role, MessageRole::System);
@@ -391,5 +598,139 @@ mod tests {
             "Gemma chat templates require one leading system message"
         );
         assert!(assembled.total_tokens < budget.total_context);
+    }
+
+    #[test]
+    fn large_tool_group_is_omitted_as_a_whole_and_latest_prompt_is_retained() {
+        let budget = ContextBudget::new(2048, 512);
+        let counter = TokenCounter::new("127.0.0.1", 9);
+        let calls = serde_json::to_string(&vec![ToolCall {
+            id: "old_call".to_string(),
+            call_type: "function".to_string(),
+            function: crate::engine::FunctionCall {
+                name: "old_tool".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }])
+        .unwrap();
+        let history = vec![
+            record(
+                "old-assistant",
+                "assistant",
+                &"large old context ".repeat(2_000),
+                None,
+                Some(calls),
+                None,
+            ),
+            record(
+                "old-tool",
+                "tool",
+                "small result",
+                Some("old_call"),
+                None,
+                Some("old_tool"),
+            ),
+            record("latest", "user", "next prompt", None, None, None),
+        ];
+
+        let assembled = SlidingWindow::assemble(
+            "system",
+            &InjectedMemory::new(),
+            &[],
+            &history,
+            &budget,
+            &counter,
+            None,
+        )
+        .unwrap();
+
+        assert!(assembled
+            .messages
+            .iter()
+            .any(|message| message.content.as_deref() == Some("next prompt")));
+        assert!(!assembled
+            .messages
+            .iter()
+            .any(|message| message.role == MessageRole::Tool));
+        assert!(!assembled.messages.iter().any(|message| {
+            message.role == MessageRole::Assistant && message.tool_calls.is_some()
+        }));
+    }
+
+    #[test]
+    fn fitting_multi_call_group_keeps_envelope_and_all_results() {
+        let budget = ContextBudget::new(4096, 512);
+        let counter = TokenCounter::new("127.0.0.1", 9);
+        let history = vec![
+            record("user", "user", "run both", None, None, None),
+            record("assistant", "assistant", "", None, Some(two_calls()), None),
+            record(
+                "tool-a",
+                "tool",
+                "first result",
+                Some("call_a"),
+                None,
+                Some("first_tool"),
+            ),
+            record(
+                "tool-b",
+                "tool",
+                "second result",
+                Some("call_b"),
+                None,
+                Some("second_tool"),
+            ),
+            record("latest", "user", "continue", None, None, None),
+        ];
+
+        let assembled = SlidingWindow::assemble(
+            "system",
+            &InjectedMemory::new(),
+            &[],
+            &history,
+            &budget,
+            &counter,
+            None,
+        )
+        .unwrap();
+        let messages = &assembled.messages;
+        let assistant_index = messages
+            .iter()
+            .position(|message| message.tool_calls.is_some())
+            .expect("assistant envelope must be selected");
+        let selected_tools = &messages[assistant_index + 1..assistant_index + 3];
+        assert_eq!(selected_tools.len(), 2);
+        assert!(selected_tools
+            .iter()
+            .all(|message| message.role == MessageRole::Tool));
+        assert!(messages
+            .iter()
+            .any(|message| message.content.as_deref() == Some("continue")));
+    }
+
+    #[test]
+    fn oversized_latest_prompt_returns_capacity_error_instead_of_system_only_request() {
+        let budget = ContextBudget::new(2048, 512);
+        let counter = TokenCounter::new("127.0.0.1", 9);
+        let history = vec![record(
+            "latest",
+            "user",
+            &"latest prompt ".repeat(10_000),
+            None,
+            None,
+            None,
+        )];
+
+        let error = SlidingWindow::assemble(
+            "system",
+            &InjectedMemory::new(),
+            &[],
+            &history,
+            &budget,
+            &counter,
+            None,
+        )
+        .expect_err("latest prompt overflow must be explicit");
+        assert!(error.to_string().contains("current user prompt"));
     }
 }

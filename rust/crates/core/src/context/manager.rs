@@ -526,7 +526,7 @@ impl ContextManager {
             &self.budget,
             &self.token_counter,
             tools_schema,
-        );
+        )?;
 
         self.last_request_accounting
             .lock()
@@ -975,6 +975,17 @@ mod tests {
         manager
             .create_session(Some("Harness Overhead Test"), None)
             .unwrap();
+        let skill_call = [ToolCall {
+            id: "call_1".to_string(),
+            call_type: "function".to_string(),
+            function: crate::engine::FunctionCall {
+                name: "read_skills".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }];
+        manager
+            .record_assistant_message(None, Some(&skill_call))
+            .unwrap();
         manager
             .record_tool_message("Loaded skill instructions", "call_1", "read_skills")
             .unwrap();
@@ -991,12 +1002,16 @@ mod tests {
             stats.skills_tokens > 0,
             "loaded Skills must be separately reported"
         );
-        assert_eq!(stats.convo_tokens, 0);
+        assert!(
+            stats.convo_tokens > 0,
+            "the complete skill-call envelope is conversation history"
+        );
         assert_eq!(
             stats.assembled_tokens,
             stats.system_tokens
                 + stats.tool_schema_tokens
                 + stats.skills_tokens
+                + stats.convo_tokens
                 + stats.request_framing_tokens
         );
     }
