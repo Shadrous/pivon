@@ -1,6 +1,6 @@
 # Release completion and handoff
 
-Complete these after the feature cards. These tasks prepare a release candidate; the independent confirmation and user's acceptance pass follow. Do not publish, sign with real credentials, install autostart or run real model benchmarks just to finish this plan.
+Follow the index groups: P03/P04 belong to G5 desktop completion; P01/P02/P05/P06/P07 belong to G6 after G5. These tasks prepare a release candidate; independent confirmation and user acceptance follow. Do not publish, sign with real credentials, install autostart or run real model benchmarks just to finish this plan.
 
 ## P01
 

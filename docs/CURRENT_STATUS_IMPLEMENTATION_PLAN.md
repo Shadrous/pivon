@@ -1,19 +1,19 @@
 # Current-status implementation plan
 
-Status: **C01 complete; C03, C04 and C05 remain reopened; C03 next. S01 waits.** C01 correction completed 2026-09-21 while preserving the existing C04/C05 working tree.
+Status: **G1 next: C03 → C04 → C05. C01 remains complete.** The 28 remaining cards are packaged into six coordinator-run groups (2026-09-22); use one user handoff per group.
 
 This index supersedes the old A-L order. Retain completed implementations and regression coverage. Historical command evidence remains in Git, AGENTS historical reports and [FINDINGS.md](implementation/FINDINGS.md); do not load it unless the assigned card references it.
 
 ## Worker rules
 
 1. Read repository instructions, this index, your card and only its referenced inventory/finding rows. Use applicable language skills. Inspect `git status` and current source before editing; preserve other work. Avoid loading the whole inventory, all task cards, generated bindings, runtime logs or historical milestone narration.
-2. One task per handoff; keep one worker editing the branch at a time. Mark Doing before changes. Find existing owners before introducing abstractions. Follow necessary callers across crates, but do not rewrite an unrelated subsystem. Cards list starting files, not an arbitrary hard file-count limit. Do not launch another agent or session unless explicitly requested.
-3. If a card proves too large, split it **before broad edits** into explicit ordered subtask rows with source owners, dependencies and acceptance. Insert children immediately before the parent row, return the parent to Todo, and use it only for final integration acceptance after the children pass. This preserves automatic next-task selection. If approaching context exhaustion, write exact changed files, failing command and next action to the handoff. Do not compact repeatedly to push through an old packet-sized scope.
+2. One group per user handoff; one delegated subagent per unfinished card, dispatched when its dependencies are ready. The coordinator owns integration, shared contracts, documentation and commits. Use the group execution rules below instead of the former single-worker prohibition. Workers do not delegate further.
+3. Keep each child scoped to its card. If a card proves too large, record ordered checkpoints and resume that child with a compact handoff; split a genuinely distinct invariant in the existing ledger only when needed. Do not create a separate user task or repeatedly reload the full repository. Preserve changed files, failing command and next action before compaction.
 4. **Rust owns configuration, persistence, policy, inference, lifecycle, tools, retrieval, trust, scheduling and memory.** The API/FRB facade forwards typed operations/DTOs; it is not a second domain engine. Flutter owns presentation. Windows runner owns narrow OS events. No hand-written SSE/tool/search/database fallback in Dart. Generate bridge glue; never hand-edit or commit ignored generated files.
 5. **Final production behavior must be real.** No canned answers/vectors, dummy catalogs, fabricated measurements/progress, forced-success errors, dormant duplicate engines, inert promised controls or release-accessible test bypasses. Retain regression tests/doubles only in isolated test/dev builds, absent from the ordinary shipped dependency/configuration path. Real fallback providers, labeled estimates, design constants and historical evidence have legitimate uses.
 6. Preserve all protected `data/**` and the tracked API runtime dump; do not read/delete them. Tests use private temporary roots, injected clocks/transports/OS actions. Resolve and validate Windows paths before recursive cleanup. No default tests contact public services, download models, benchmark GPUs, show notifications, change startup or mutate user data.
-7. Use targeted tests while iterating, affected suites when finishing and full gates for shared contracts/final release. Fix the cause of failures; do not weaken assertions, add sleeps/retries to hide races, or call an unrun gate passed. Tests must assert behavior, especially each card's failure case.
-8. On Done, record exact commands/outcomes and implementation commit in the row, reconcile related inventory dispositions, update AGENTS current contracts when changed, and replace the short handoff below. Update the next-task label at the top of this index and in AGENTS to match the ledger. Stage explicit paths and commit verified changes conventionally. Do not append full logs to AGENTS or reread every subsystem for a status update.
+7. Workers run failing-before regressions and affected checks; the coordinator runs shared-contract/full gates on the integrated group tree. Consolidate redundant gate runs, not acceptance coverage. Keep ordinary parallel test mode. A failure, later relevant edit or changed binding requires the affected checks again; never hide races with sleeps/retries or weaker assertions.
+8. Workers return concise evidence, not ledger edits. Only the coordinator updates card states, inventory, AGENTS and the current handoff, and stages explicit verified task paths. Record exact commands and commits once. Preserve baseline dirty edits; do not include unrelated work in a commit. Mark Done only after integration acceptance; no blanket completion by worker report.
 9. Manual acceptance is deferred until **after the user's requested final independent confirmation**. Finish all automated implementation work; pending hardware observations are recorded in [USER_ACCEPTANCE.md](USER_ACCEPTANCE.md), not repeatedly sent to the user per task. Do not claim a timing/quality promise is proven by an injected test.
 10. Architecture changes, new unrelated features and competitive positioning are outside these cards. A substantive unresolved design problem gets a concrete handoff for review; a routine implementation choice does not require another permission round.
 
@@ -31,9 +31,39 @@ For the assigned card, write three short lines before editing: **invariant; owne
 
 A handoff needs changed files, exact failing/passing command, remaining acceptance and next action. Keep status only in the ledger; remove stale imperative wording from completed cards. Split oversized work before broad edits rather than repeated context compaction.
 
+## Group execution
+
+The user has authorized this grouped delegation workflow. Run only the selected group, normally the first with unfinished cards. A fresh coordinator per group limits accumulated context; the user need not prompt each card. This groups existing acceptance, not new features or merged giant implementation tasks.
+
+| Group | Outcome / cards | Dependency waves and collision rules |
+|---|---|---|
+| G1 | Runtime/context closure: C03, C04, C05 | C03 → C04 → C05. Diagnostic DTOs, shared inference and cancellation touch common API/engine/UI files: serialize edits. Later children may inspect their narrow boundaries while the active child implements. Preserve baseline C04/C05 changes. |
+| G2 | Scheduling: S01, S02, S03, S04 | S01 → S02 → S03 → S04; parser → durable runs → permissions → delivery/UI. Avoid simultaneous schema/scheduler edits. |
+| G3 | Skills and search: K01, K02, K03, T01, T02 | Two independent chains: K01 → K02 → K03 and T01 → T02. Parallelize across chains only after assigning shared factory/bridge/config files to one writer. |
+| G4 | Durable memory and restore: M01, M02, M03, M04, M05 | M01 → M02 → M03 → M04 → M05. Schema/scope → injection → controls/export → reviewed candidates → complete restore. Same metadata/API/UI owners make concurrent writes unsafe by default. |
+| G5 | Desktop completion: U01, U02, U03, U04, P03, P04 | U01 → P03 (summon then single-instance/startup); U02 → P04 (settings then setup); U03 and U04 have no intra-group feature prerequisite. Parallelize disjoint views/runner work, serialize main.dart, config, bridge and migrations. |
+| G6 | Release candidate: P01, P02, P05, P06, P07 | P01 → P02 → P05 → P06 → P07. Bridge provenance → bundle → residue/inventory → current docs → final integrated release gates. |
+
+All earlier groups are prerequisites for the next; within a group the arrows above replace implicit ledger-row ordering. The card ledger remains the single completion record. Completed cards stay closed unless concrete new evidence reopens them. G5 intentionally pulls P03/P04 forward from the old final-release sequence. G6 still depends on them.
+
+### Coordinator procedure
+
+1. Inspect Git status and record the baseline in the current handoff. Identify uncommitted work before delegation. Default to the current workspace with explicit file ownership; a checkout from HEAD alone would omit the existing C04/C05 edits. Never reset/stash/discard that work or copy protected data to seed a worker.
+2. Keep at most two implementation children active, within actual tool capacity. Spawn each card's child just in time with only its card, finding IDs, prerequisites, allowed files and acceptance. Do not fork the whole review history. Assign one writer per shared file; workers request ownership expansion before editing another card's files. Sequential cards still get separate child contexts automatically, without another user prompt. No nested delegation.
+3. Track active child/card, file ownership, fixed interface decisions and next wave in the existing handoff. The coordinator makes cross-card signature/schema decisions before dependent edits. Independent read-only investigation may overlap implementation; it must not mutate shared test/build artifacts.
+4. A worker returns: changed files; failing-before/passing-after evidence; affected checks; unresolved acceptance. Target under 250 words, link to relevant code, no full logs or new report files. It does not commit, regenerate global bridge artifacts, update shared plan files or run whole-repository gates concurrently with another worker. The coordinator schedules those operations when writers are quiescent.
+5. Review each result at its production boundary. Use Review for implemented cards awaiting integration; a dependent child may start only after the coordinator accepts the prerequisite interface and focused evidence. Reuse existing children for corrections. Run shared gates once on the quiescent integrated group, regenerate/build the bridge once after the final interface change, and retest after material corrections. Card-specific acceptance and P07's additional checks remain mandatory.
+6. Mark group cards Done only after integration succeeds, update current contracts and commit only verified scoped changes. Report the group's result, exact checks, unresolved risks and next group; stop before starting another group. If context is exhausted, preserve one resumable handoff instead of asking the user to dispatch individual cards. If subagent tools are unavailable, state that limitation and process the group sequentially without claiming delegation occurred.
+
+### Scope and growth control
+
+Finish the existing promises. No new agent framework, second orchestration engine, generic plugin system, duplicate database owner, model/reranker, or wholesale UI redesign. Prefer existing implementations and focused helpers; remove superseded production paths in the same change. Reuse fixture setup when it avoids duplication, without replacing real acceptance with mocked ownership. Do not delete useful tests to achieve a line-count target. Grouping reduces handoffs and repeated setup; it does not itself reduce feature scope or guarantee lower token use.
+
+At group completion report net handwritten production, test and documentation growth separately, plus any new dependency and why it is necessary. Exclude generated output, vendors, models and runtime data. Do not add a tracking subsystem for these counts. Defer optional additions outside the cards; removing an existing promised feature requires an explicit user scope decision.
+
 ## Execution ledger
 
-Resume any Doing row first; otherwise choose the **first row whose state is not Done**. Keep at most one Doing row. The repository handoff is authoritative; do not depend on conversation memory. Run sequentially in table order; preceding rows are the default dependencies. A user-assigned later task may run only after its actual prerequisites are Done. States: Ready/Todo, Doing, Done, Blocked (with concrete missing prerequisite). No task may be marked Done with a failing required automated check. Add bounded discovered-defect rows before P07 rather than hiding unfinished code behind a TODO.
+Resume the active group/Doing cards from the handoff; otherwise select the earliest unfinished group. Start only dependency-ready children. Several Doing rows are allowed only for disjoint authorized file ownership. States: Todo, Doing, Review (implementation awaiting integration), Done, Blocked (concrete prerequisite). The coordinator owns state transitions. Do not mark Done with failed/unrun required checks. Add discovered acceptance gaps to the existing owning card where possible; do not silently expand scope.
 
 | Task | Outcome | State | Commit / exact checks / remaining issue |
 |---|---|---|---|
@@ -51,7 +81,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R11b](implementation/REPAIRS.md#r11b) | Hardware/context budget closure | Done | 88d123b |
 | [R11](implementation/REPAIRS.md#r11) | Lifecycle and admission integration acceptance | Done | 7652945 |
 | [R12](implementation/REPAIRS.md#r12) | Embedding cleanup and status | Done | 7cce5d1 |
-| [C01](implementation/CONTEXT.md#c01) | Valid bounded requests | Done | `305221d`; 236 workspace tests, focused C01 acceptance, clippy, formatting, diff and CLI checks pass; C03 next. |
+| [C01](implementation/CONTEXT.md#c01) | Valid bounded requests | Done | `305221d`; 236 workspace tests reported by worker; 2026-09-22 scoped review reran five window and two C01 acceptance tests successfully; retained closed. |
 | [C02](implementation/CONTEXT.md#c02) | Stream and session ownership | Done | 9aa32fe |
 | [C03](implementation/CONTEXT.md#c03) | Invocation-correct diagnostics | Todo | C5-3: tool-call identity through export/UI; C5-2 bounds fixed in `fa2f7a0`. |
 | [C04](implementation/CONTEXT.md#c04) | Summary claims and policy | Todo | C5-4/5: preserve working-tree implementation; correct live-owner recovery and shared inference contracts. |
@@ -103,15 +133,16 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ## Current handoff
 
 ```text
-Task: C01 complete; C03 next, then C04/C05 before S01.
-Baseline: 5bbc227 plus pre-existing C04/C05 working-tree edits; preserve those edits.
-Implemented in `305221d`: SlidingWindow now selects assistant tool-call envelopes with all matching results as atomic units, skips orphan/incomplete tool records, reserves the latest user prompt, and returns an explicit capacity error when mandatory content cannot fit. ContextManager propagates the error before engine/API/CLI HTTP entry. Added private-transport accounting, zero-send overflow, and SQLite-reopen acceptance regressions.
-Next invariant: every diagnostic tool record carries invocation identity end-to-end, including same-name calls that complete out of order.
-Owner/entrypoints: C03 diagnostic recorder → bridge/export DTOs → Flutter display. Preserve the working-tree C04/C05 implementation and use their active cards after C03.
-Checks: 236 ordinary parallel Rust tests (41/99/7/10/57/22), focused C01 tests, workspace clippy, formatting, diff checks, and `piertanova-cli` check pass. No bridge/UI files changed; Flutter/bridge checks were not rerun. Hardware, live model and user acceptance remain pending.
+Group: G1 next; children C03 → C04 → C05; no child launched by this planning pass.
+Baseline: c5fd1f7 plus the existing uncommitted C04/C05 source/UI/tests; preserve them.
+Retained: C01 correction 305221d passes this scoped review (five window + two acceptance tests). No new C01 blocker established; no full release certification.
+Next child: C03, invocation identity through diagnostic recorder → bridge/export → Flutter. Read CONTEXT.md C03 and FINDINGS.md C5-3 only beyond ordinary repository instructions.
+Coordinator: assign file ownership, serialize shared API/engine/main.dart edits, review each child result, integrate and run group gates, then mark cards Done together and stop before G2.
+Current active children/file leases: none. Source code was not changed by the grouping pass.
+Remaining: C03/C04/C05 acceptance remains open; hardware/live-model/user acceptance deferred. Model selection advice and copyable user prompt are outside this plan.
 ```
 
-Replace this block after each task, keeping only current evidence, unresolved acceptance and the next action. Completed command history belongs in Git/FINDINGS rather than every ledger row.
+Replace this block at each checkpoint; retain only active children/file ownership, contract decisions, exact evidence and the next action. Card details and historical evidence remain in their existing files.
 
 ## Completion contract
 
