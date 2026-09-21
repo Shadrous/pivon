@@ -51,7 +51,7 @@ Resume any Doing row first; otherwise choose the **first row whose state is not 
 | [R11b](implementation/REPAIRS.md#r11b) | Hardware/context budget closure | Done | 88d123b |
 | [R11](implementation/REPAIRS.md#r11) | Lifecycle and admission integration acceptance | Done | 7652945 |
 | [R12](implementation/REPAIRS.md#r12) | Embedding cleanup and status | Done | 7cce5d1 |
-| [C01](implementation/CONTEXT.md#c01) | Valid bounded requests | Done | `0808b90`; 236 workspace tests, focused C01 acceptance, clippy, formatting, diff and CLI checks pass; C03 next. |
+| [C01](implementation/CONTEXT.md#c01) | Valid bounded requests | Done | `305221d`; 236 workspace tests, focused C01 acceptance, clippy, formatting, diff and CLI checks pass; C03 next. |
 | [C02](implementation/CONTEXT.md#c02) | Stream and session ownership | Done | 9aa32fe |
 | [C03](implementation/CONTEXT.md#c03) | Invocation-correct diagnostics | Todo | C5-3: tool-call identity through export/UI; C5-2 bounds fixed in `fa2f7a0`. |
 | [C04](implementation/CONTEXT.md#c04) | Summary claims and policy | Todo | C5-4/5: preserve working-tree implementation; correct live-owner recovery and shared inference contracts. |
@@ -105,7 +105,7 @@ Baseline details and six failing recipes are in FINDINGS.md. They are previous r
 ```text
 Task: C01 complete; C03 next, then C04/C05 before S01.
 Baseline: 5bbc227 plus pre-existing C04/C05 working-tree edits; preserve those edits.
-Implemented in `0808b90`: SlidingWindow now selects assistant tool-call envelopes with all matching results as atomic units, skips orphan/incomplete tool records, reserves the latest user prompt, and returns an explicit capacity error when mandatory content cannot fit. ContextManager propagates the error before engine/API/CLI HTTP entry. Added private-transport accounting, zero-send overflow, and SQLite-reopen acceptance regressions.
+Implemented in `305221d`: SlidingWindow now selects assistant tool-call envelopes with all matching results as atomic units, skips orphan/incomplete tool records, reserves the latest user prompt, and returns an explicit capacity error when mandatory content cannot fit. ContextManager propagates the error before engine/API/CLI HTTP entry. Added private-transport accounting, zero-send overflow, and SQLite-reopen acceptance regressions.
 Next invariant: every diagnostic tool record carries invocation identity end-to-end, including same-name calls that complete out of order.
 Owner/entrypoints: C03 diagnostic recorder → bridge/export DTOs → Flutter display. Preserve the working-tree C04/C05 implementation and use their active cards after C03.
 Checks: 236 ordinary parallel Rust tests (41/99/7/10/57/22), focused C01 tests, workspace clippy, formatting, diff checks, and `piertanova-cli` check pass. No bridge/UI files changed; Flutter/bridge checks were not rerun. Hardware, live model and user acceptance remain pending.
