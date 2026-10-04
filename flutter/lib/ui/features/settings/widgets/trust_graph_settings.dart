@@ -1,13 +1,23 @@
 import 'package:flutter/material.dart';
 import '../../../../data/models/config_model.dart';
 import '../../../../data/models/trust_domain_model.dart';
-import '../../overlay/widgets/trust_badge.dart';
-
 import '../../../../data/services/rust_bridge_service.dart';
+import '../../overlay/widgets/trust_badge.dart';
+import '../../overlay/widgets/source_evidence_panel.dart';
+import 'domain_preference_settings.dart';
 
 /// Settings subpanel for managing the Search & Trust Graph engine.
 class TrustGraphSettingsView extends StatefulWidget {
-  const TrustGraphSettingsView({super.key});
+  final DomainPreferenceLoader? preferenceLoader;
+  final DomainPreferenceWriter? preferenceWriter;
+  final DomainPreferenceState? preferenceState;
+
+  const TrustGraphSettingsView({
+    super.key,
+    this.preferenceLoader,
+    this.preferenceWriter,
+    this.preferenceState,
+  });
 
   @override
   State<TrustGraphSettingsView> createState() => _TrustGraphSettingsViewState();
@@ -16,12 +26,12 @@ class TrustGraphSettingsView extends StatefulWidget {
 class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
   final RustBridgeService _bridge = RustBridgeService();
   final TextEditingController _searchController = TextEditingController();
-  final TextEditingController _addDomainController = TextEditingController();
   double _trustWeight = 0.35;
   PiertanovaConfig? _config;
   String _searchFilter = '';
   List<TrustDomainModel> _domains = [];
   bool _isLoading = true;
+  String? _domainLoadError;
 
   @override
   void initState() {
@@ -54,11 +64,19 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
 
   Future<void> _loadDomains() async {
     setState(() => _isLoading = true);
-    final list = await _bridge.listTrustedDomains(search: _searchFilter);
-    if (mounted) {
+    try {
+      final list = await _bridge.listTrustedDomains(search: _searchFilter);
+      if (!mounted) return;
       setState(() {
         _domains = list;
         _isLoading = false;
+        _domainLoadError = null;
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isLoading = false;
+        _domainLoadError = 'Could not load aggregate ranking records: $error';
       });
     }
   }
@@ -66,81 +84,7 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
   @override
   void dispose() {
     _searchController.dispose();
-    _addDomainController.dispose();
     super.dispose();
-  }
-
-  void _showAddDomainDialog() {
-    double newScore = 8.0;
-    showDialog(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDlgState) => AlertDialog(
-          backgroundColor: const Color(0xFF1E1E1E),
-          title: const Text('Add Trusted Domain',
-              style: TextStyle(color: Colors.white)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: _addDomainController,
-                style: const TextStyle(color: Colors.white),
-                decoration: const InputDecoration(
-                  labelText: 'Domain name (e.g. docs.flutter.dev)',
-                  labelStyle: TextStyle(color: Colors.grey),
-                  enabledBorder: UnderlineInputBorder(
-                      borderSide: BorderSide(color: Colors.grey)),
-                  focusedBorder: UnderlineInputBorder(
-                      borderSide: BorderSide(color: Color(0xFF4A9EFF))),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Initial Trust Score:',
-                      style: TextStyle(color: Colors.white70)),
-                  Text(newScore.toStringAsFixed(1),
-                      style: const TextStyle(
-                          color: Color(0xFF4A9EFF),
-                          fontWeight: FontWeight.bold)),
-                ],
-              ),
-              Slider(
-                value: newScore,
-                min: 1.0,
-                max: 10.0,
-                divisions: 90,
-                activeColor: const Color(0xFF4A9EFF),
-                onChanged: (v) => setDlgState(() => newScore = v),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel', style: TextStyle(color: Colors.grey)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF4A9EFF)),
-              onPressed: () async {
-                final domain = _addDomainController.text.trim();
-                if (domain.isNotEmpty) {
-                  await _bridge.rateSourceTrust(domain, newScore);
-                  _addDomainController.clear();
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  _loadDomains();
-                }
-              },
-              child: const Text('Add Domain',
-                  style: TextStyle(
-                      color: Colors.black, fontWeight: FontWeight.bold)),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 
   @override
@@ -164,7 +108,7 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                 SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    'Search & Trust Graph ranks multi-provider web findings using Bayesian authority scoring (1–10). Authoritative sources are prioritized during parallel search synthesis.',
+                    'Search ranking uses curated priors and historical aggregate scores. These scores do not verify a citation. Your explicit domain preferences are managed separately below.',
                     style: TextStyle(
                         color: Colors.white70, fontSize: 12, height: 1.4),
                   ),
@@ -173,6 +117,24 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
             ),
           ),
           const SizedBox(height: 20),
+
+          DomainPreferenceSettings(
+            loadPreferences: widget.preferenceLoader,
+            setPreference: widget.preferenceWriter,
+            preferenceState: widget.preferenceState,
+          ),
+          const SizedBox(height: 20),
+          const Text('Curated and historical aggregate scores',
+              style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 13)),
+          const SizedBox(height: 4),
+          const Text(
+            'These ranking records may include curated priors and legacy ratings whose origin was not recorded. They are not your current up/down preferences.',
+            style: TextStyle(color: Colors.white70, fontSize: 11),
+          ),
+          const SizedBox(height: 12),
 
           // Ranking Bias Slider
           Row(
@@ -229,15 +191,6 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
-              IconButton.filled(
-                icon: const Icon(Icons.add, size: 18),
-                style: IconButton.styleFrom(
-                    backgroundColor: const Color(0xFF4A9EFF),
-                    foregroundColor: Colors.black),
-                tooltip: 'Add Custom Domain',
-                onPressed: _showAddDomainDialog,
-              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -255,12 +208,18 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                 ),
               ),
             )
+          else if (_domainLoadError != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Text(_domainLoadError!,
+                  style: const TextStyle(color: Colors.orange, fontSize: 11)),
+            )
           else if (_domains.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 24),
               child: Center(
                 child: Text(
-                  'No domain reputations found.',
+                  'No curated or historical aggregate records found.',
                   style: TextStyle(color: Colors.grey, fontSize: 12),
                 ),
               ),
@@ -289,7 +248,8 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                                     fontWeight: FontWeight.w600,
                                     fontSize: 13)),
                             const SizedBox(height: 2),
-                            Text('${d.totalRatings} verified citations',
+                            Text(
+                                'Historical rating entries: ${d.totalRatings} · origin unknown',
                                 style: const TextStyle(
                                     color: Colors.grey, fontSize: 10)),
                           ],
@@ -302,7 +262,7 @@ class _TrustGraphSettingsViewState extends State<TrustGraphSettingsView> {
                       IconButton(
                         icon: const Icon(Icons.delete_outline,
                             size: 16, color: Colors.grey),
-                        tooltip: 'Remove',
+                        tooltip: 'Remove aggregate ranking record',
                         onPressed: () async {
                           await _bridge.deleteTrustedDomain(d.domain);
                           _loadDomains();

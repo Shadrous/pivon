@@ -7,6 +7,7 @@ class StorageStatsModel {
   final int summaryCount;
   final int trustDomainCount;
   final int scheduledTaskCount;
+  final int memoryCount;
   final int databaseSizeBytes;
 
   const StorageStatsModel({
@@ -17,6 +18,7 @@ class StorageStatsModel {
     this.summaryCount = 0,
     this.trustDomainCount = 0,
     this.scheduledTaskCount = 0,
+    this.memoryCount = 0,
     this.databaseSizeBytes = 0,
   });
 
@@ -29,6 +31,9 @@ class StorageStatsModel {
       summaryCount: json['summary_count'] as int? ?? 0,
       trustDomainCount: json['trust_domain_count'] as int? ?? 0,
       scheduledTaskCount: json['scheduled_task_count'] as int? ?? 0,
+      // This field distinguishes a current storage DTO from an older or
+      // malformed response; the caller should surface that as unavailable.
+      memoryCount: json['memory_count'] as int,
       databaseSizeBytes: json['database_size_bytes'] as int? ?? 0,
     );
   }
@@ -42,6 +47,7 @@ class StorageStatsModel {
       'summary_count': summaryCount,
       'trust_domain_count': trustDomainCount,
       'scheduled_task_count': scheduledTaskCount,
+      'memory_count': memoryCount,
       'database_size_bytes': databaseSizeBytes,
     };
   }

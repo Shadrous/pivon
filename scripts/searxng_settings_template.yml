@@ -1,0 +1,49 @@
+# Safe per-user template. Piertanova writes a fresh server.secret_key before startup.
+use_default_settings:
+  engines:
+    remove:
+      - ahmia
+      - torch
+      - wikidata
+
+general:
+  debug: false
+  instance_name: "Piertanova-SearXNG"
+  donation_url: false
+  contact_url: false
+  privacypolicy_url: false
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: "duckduckgo"
+  autocomplete_min: 4
+  favicon_resolver: ""
+  default_lang: "auto"
+  ban_time_on_fail: 5
+  max_ban_time_on_fail: 120
+  formats:
+    - html
+    - json
+
+server:
+  port: 8888
+  bind_address: "127.0.0.1"
+  base_url: "http://127.0.0.1:8888/"
+  limiter: false
+  public_instance: false
+  secret_key: ""
+  image_proxy: false
+  http_protocol_version: "1.0"
+  method: "GET"
+
+valkey:
+  url: false
+
+ui:
+  default_theme: simple
+  center_alignment: false
+  query_in_title: false
+  search_on_category_select: true
+  hotkeys: default
+  url_formatting: pretty

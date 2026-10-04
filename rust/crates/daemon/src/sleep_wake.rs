@@ -213,6 +213,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_sleep_wake_controller_state_and_sub_10ms_timing() {
+        let _lifecycle = crate::test_fixtures::global_lifecycle_guard().await;
+        ProcessRegistry::global()
+            .unload_server()
+            .await
+            .expect("clear any prior test lifecycle state");
+
         let root = std::env::temp_dir().join(format!(
             "piertanova-sleep-wake-test-{}-{}",
             std::process::id(),

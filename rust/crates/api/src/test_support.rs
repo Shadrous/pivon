@@ -1,14 +1,22 @@
 //! Process isolation for tests that exercise production global initialization.
 
 pub(crate) fn in_isolated_process(test: &str) -> bool {
-    run_isolated_process(test, false)
+    run_isolated_process(test, false, None)
 }
 
 pub(crate) fn in_isolated_process_without_inherited_data_root(test: &str) -> bool {
-    run_isolated_process(test, true)
+    run_isolated_process(test, true, None)
 }
 
-fn run_isolated_process(test: &str, clear_data_override: bool) -> bool {
+pub(crate) fn in_isolated_process_with_data_root(test: &str, data_root: &std::path::Path) -> bool {
+    run_isolated_process(test, false, Some(data_root))
+}
+
+fn run_isolated_process(
+    test: &str,
+    clear_data_override: bool,
+    data_root: Option<&std::path::Path>,
+) -> bool {
     if std::env::var("PIERTANOVA_ISOLATED_TEST").as_deref() == Ok(test) {
         return true;
     }
@@ -18,6 +26,9 @@ fn run_isolated_process(test: &str, clear_data_override: bool) -> bool {
         .env("PIERTANOVA_ISOLATED_TEST", test);
     if clear_data_override {
         command.env_remove("PIERTANOVA_TEST_DATA_DIR");
+    }
+    if let Some(data_root) = data_root {
+        command.env("PIERTANOVA_TEST_DATA_DIR", data_root);
     }
     #[cfg(windows)]
     {

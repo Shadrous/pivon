@@ -1,9 +1,338 @@
-use crate::{Tool, ToolCapability};
+use crate::{Tool, ToolCapability, ToolExecutionResult};
 use async_trait::async_trait;
 use serde_json::json;
+use std::collections::HashMap;
+use std::fmt;
+use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::process::{ExitStatus, Stdio};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+pub const INTERNAL_CANCELLATION_ID: &str = "__piertanova_cancellation_id";
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellCleanupStatus {
+    Observed,
+    Incomplete,
+    Uncertain,
+}
+
+#[derive(Debug)]
+pub struct ShellCleanupError {
+    pub status: ShellCleanupStatus,
+    pub reason: &'static str,
+    pub detail: String,
+}
+
+impl fmt::Display for ShellCleanupError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "shell {} cleanup {:?}: {}",
+            self.reason, self.status, self.detail
+        )
+    }
+}
+
+impl std::error::Error for ShellCleanupError {}
+
+static CANCELLATIONS: OnceLock<Mutex<HashMap<u64, watch::Receiver<bool>>>> = OnceLock::new();
+
+pub fn register_cancellation(id: u64, receiver: watch::Receiver<bool>) {
+    if let Ok(mut cancellations) = CANCELLATIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        cancellations.insert(id, receiver);
+    }
+}
+
+pub fn unregister_cancellation(id: u64) {
+    if let Ok(mut cancellations) = CANCELLATIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        cancellations.remove(&id);
+    }
+}
+
+fn take_cancellation(id: u64) -> Option<watch::Receiver<bool>> {
+    CANCELLATIONS
+        .get()
+        .and_then(|cancellations| cancellations.lock().ok())
+        .and_then(|mut cancellations| cancellations.remove(&id))
+}
+
+#[derive(Debug)]
+enum WaitOutcome {
+    Exited(ExitStatus),
+    Cancelled,
+    TimedOut,
+}
+
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct ProcessContainment {
+    handle: usize,
+    pid: u32,
+    assigned: bool,
+}
+
+#[cfg(not(windows))]
+#[derive(Debug)]
+pub struct ProcessContainment {
+    process_group: u32,
+}
+
+impl ProcessContainment {
+    #[cfg(windows)]
+    /// Create a kill-on-close Windows Job Object for one managed child tree.
+    pub fn prepare() -> anyhow::Result<Self> {
+        let handle = unsafe { create_job_object() };
+        if handle == 0 {
+            return Err(last_windows_error("CreateJobObjectW"));
+        }
+        if let Err(error) = unsafe { configure_job(handle) } {
+            unsafe { close_handle(handle) };
+            return Err(error);
+        }
+        Ok(Self {
+            handle,
+            pid: 0,
+            assigned: false,
+        })
+    }
+
+    #[cfg(windows)]
+    /// Assign a suspended child to this Job Object, then resume its main thread.
+    pub fn assign_and_resume(&mut self, child: &tokio::process::Child) -> anyhow::Result<()> {
+        let pid = child
+            .id()
+            .ok_or_else(|| anyhow::anyhow!("shell child exited before containment assignment"))?;
+        let process = child
+            .raw_handle()
+            .ok_or_else(|| anyhow::anyhow!("shell child handle unavailable for containment"))?
+            as usize;
+        if !unsafe { assign_process(self.handle, process) } {
+            return Err(last_windows_error("AssignProcessToJobObject"));
+        }
+        self.pid = pid;
+        self.assigned = true;
+        resume_process_threads(pid)
+    }
+
+    #[cfg(not(windows))]
+    fn attach(child: &tokio::process::Child) -> anyhow::Result<Self> {
+        Ok(Self {
+            process_group: child
+                .id()
+                .ok_or_else(|| anyhow::anyhow!("shell child exited before containment"))?,
+        })
+    }
+
+    #[cfg(windows)]
+    async fn all_processes_exited(&self, timeout: Duration) -> anyhow::Result<bool> {
+        if !self.assigned {
+            anyhow::bail!("shell process was not assigned to its containment job");
+        }
+        let deadline = Instant::now() + timeout;
+        loop {
+            let active_processes = unsafe { query_job_process_ids(self.handle) }?;
+            // `child.wait()` proves the command process exited; the Job Object
+            // process-id list proves no contained descendant remains.
+            if active_processes.is_empty() {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[cfg(not(windows))]
+    async fn all_processes_exited(&self, _timeout: Duration) -> anyhow::Result<bool> {
+        let status = Command::new("kill")
+            .args(["-0", &format!("-{}", self.process_group)])
+            .status()
+            .await?;
+        Ok(!status.success())
+    }
+
+    #[cfg(windows)]
+    async fn terminate(&self) -> anyhow::Result<()> {
+        if !self.assigned {
+            anyhow::bail!("shell process was not assigned to its containment job");
+        }
+        if unsafe { terminate_job(self.handle) } == 0 {
+            anyhow::bail!("TerminateJobObject failed for shell cleanup job");
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    async fn terminate(&self) -> anyhow::Result<()> {
+        let status = Command::new("kill")
+            .args(["-KILL", &format!("-{}", self.process_group)])
+            .status()
+            .await?;
+        if !status.success() {
+            anyhow::bail!("kill could not terminate shell process group");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ProcessContainment {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe { close_handle(self.handle) };
+        }
+    }
+}
+
+async fn wait_for_process(
+    child: &mut tokio::process::Child,
+    mut cancellation: Option<watch::Receiver<bool>>,
+    timeout_duration: Duration,
+) -> anyhow::Result<WaitOutcome> {
+    let wait = async {
+        if let Some(ref mut receiver) = cancellation {
+            if *receiver.borrow() {
+                return Ok::<WaitOutcome, anyhow::Error>(WaitOutcome::Cancelled);
+            }
+            tokio::select! {
+                status = child.wait() => Ok::<WaitOutcome, anyhow::Error>(WaitOutcome::Exited(status?)),
+                changed = wait_for_cancellation(receiver) => {
+                    changed?;
+                    Ok::<WaitOutcome, anyhow::Error>(WaitOutcome::Cancelled)
+                }
+            }
+        } else {
+            Ok::<WaitOutcome, anyhow::Error>(WaitOutcome::Exited(child.wait().await?))
+        }
+    };
+
+    Ok(match tokio::time::timeout(timeout_duration, wait).await {
+        Ok(outcome) => outcome?,
+        Err(_) => WaitOutcome::TimedOut,
+    })
+}
+
+async fn wait_for_cancellation(receiver: &mut watch::Receiver<bool>) -> anyhow::Result<()> {
+    while !*receiver.borrow() {
+        receiver
+            .changed()
+            .await
+            .map_err(|_| anyhow::anyhow!("shell cancellation owner was dropped"))?;
+    }
+    Ok(())
+}
+
+async fn cleanup_process(
+    child: &mut tokio::process::Child,
+    containment: &ProcessContainment,
+    reason: &'static str,
+) -> ShellCleanupError {
+    let terminate_error = containment.terminate().await.err();
+    let (tree_exited, tree_error) = if terminate_error.is_none() {
+        match containment.all_processes_exited(CLEANUP_TIMEOUT).await {
+            Ok(exited) => (exited, None),
+            Err(error) => (false, Some(error)),
+        }
+    } else {
+        (false, None)
+    };
+    let child_exited = tokio::time::timeout(CLEANUP_TIMEOUT, child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some();
+
+    if terminate_error.is_none() && tree_exited && child_exited {
+        ShellCleanupError {
+            status: ShellCleanupStatus::Observed,
+            reason,
+            detail: "the contained shell and process tree exited".to_string(),
+        }
+    } else {
+        let mut detail = format!(
+            "process termination was not fully observed (tree_exited={}, child_exited={})",
+            tree_exited, child_exited
+        );
+        if let Some(error) = terminate_error {
+            detail.push_str(&format!("; termination failed: {}", error));
+        }
+        if let Some(error) = tree_error {
+            detail.push_str(&format!("; exit observation failed: {}", error));
+        }
+        ShellCleanupError {
+            status: ShellCleanupStatus::Uncertain,
+            reason,
+            detail,
+        }
+    }
+}
+
+type ReaderTask = JoinHandle<io::Result<Vec<u8>>>;
+
+async fn collect_reader(task: ReaderTask) -> Vec<u8> {
+    let mut task = task;
+    match tokio::time::timeout(CLEANUP_TIMEOUT, &mut task).await {
+        Ok(Ok(Ok(bytes))) => bytes,
+        Ok(Ok(Err(_))) | Ok(Err(_)) | Err(_) => {
+            task.abort();
+            let _ = task.await;
+            Vec::new()
+        }
+    }
+}
+
+async fn collect_readers(
+    stdout: Option<ReaderTask>,
+    stderr: Option<ReaderTask>,
+) -> (Vec<u8>, Vec<u8>) {
+    let stdout = match stdout {
+        Some(task) => collect_reader(task).await,
+        None => Vec::new(),
+    };
+    let stderr = match stderr {
+        Some(task) => collect_reader(task).await,
+        None => Vec::new(),
+    };
+    (stdout, stderr)
+}
+
+#[cfg(windows)]
+async fn cleanup_uncontained_child(
+    child: &mut tokio::process::Child,
+    reason: &'static str,
+) -> ShellCleanupError {
+    let termination = child
+        .raw_handle()
+        .map(|handle| unsafe { terminate_process(handle as usize) != 0 })
+        .unwrap_or(false);
+    let exited = tokio::time::timeout(CLEANUP_TIMEOUT, child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some();
+    ShellCleanupError {
+        status: ShellCleanupStatus::Uncertain,
+        reason,
+        detail: format!(
+            "containment was not established; direct suspended-process cleanup termination={}, exit_observed={}",
+            termination, exited
+        ),
+    }
+}
 
 /// Tool to execute shell commands with guardrails (blocklist and timeout).
 #[derive(Debug, Clone)]
@@ -71,6 +400,10 @@ impl Tool for ShellExecTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        self.execute_result(args).await.map(|result| result.output)
+    }
+
+    async fn execute_result(&self, args: serde_json::Value) -> anyhow::Result<ToolExecutionResult> {
         let policy = crate::ToolExecutionPolicy::current();
         if !policy.allows(ToolCapability::UnrestrictedExternal) {
             return Err(policy.blocked_error(self.name(), ToolCapability::UnrestrictedExternal));
@@ -106,6 +439,19 @@ impl Tool for ShellExecTool {
             c.args(["-c", cmd_str]);
             c
         };
+        cmd.kill_on_drop(true);
+
+        #[cfg(windows)]
+        let mut containment = ProcessContainment::prepare()?;
+
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_SUSPENDED);
+
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         if let Some(cwd_str) = args["cwd"].as_str() {
             let cwd = Path::new(cwd_str);
@@ -115,18 +461,97 @@ impl Tool for ShellExecTool {
             cmd.current_dir(cwd);
         }
 
-        let output_future = cmd.output();
-        let output = match tokio::time::timeout(timeout_duration, output_future).await {
-            Ok(res) => res.map_err(|e| anyhow::anyhow!("Failed to execute command: {}", e))?,
-            Err(_) => anyhow::bail!(
-                "Command execution timed out after {} seconds",
-                timeout_duration.as_secs()
-            ),
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let cancellation = args
+            .get(INTERNAL_CANCELLATION_ID)
+            .and_then(ValueExt::as_u64)
+            .and_then(take_cancellation);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| anyhow::anyhow!("Failed to execute command: {}", e))?;
+
+        let stdout = child.stdout.take().map(|mut pipe| {
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                pipe.read_to_end(&mut bytes).await.map(|_| bytes)
+            })
+        });
+        let stderr = child.stderr.take().map(|mut pipe| {
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                pipe.read_to_end(&mut bytes).await.map(|_| bytes)
+            })
+        });
+
+        #[cfg(windows)]
+        if let Err(error) = containment.assign_and_resume(&child) {
+            let cleanup = if containment.assigned {
+                cleanup_process(&mut child, &containment, "containment setup").await
+            } else {
+                cleanup_uncontained_child(&mut child, "containment setup").await
+            };
+            let _ = collect_readers(stdout, stderr).await;
+            return Err(anyhow::Error::new(ShellCleanupError {
+                status: ShellCleanupStatus::Uncertain,
+                reason: "containment setup",
+                detail: format!("{}; {}", error, cleanup.detail),
+            }));
+        }
+
+        #[cfg(not(windows))]
+        let containment = ProcessContainment::attach(&child)?;
+
+        let wait_outcome = match wait_for_process(&mut child, cancellation, timeout_duration).await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let cleanup = cleanup_process(&mut child, &containment, "wait failure").await;
+                let _ = collect_readers(stdout, stderr).await;
+                return Err(anyhow::Error::new(ShellCleanupError {
+                    status: cleanup.status,
+                    reason: "wait failure",
+                    detail: format!("{}; {}", error, cleanup.detail),
+                }));
+            }
+        };
+        let output_status = match wait_outcome {
+            WaitOutcome::Exited(status) => {
+                match containment.all_processes_exited(CLEANUP_TIMEOUT).await {
+                    Ok(true) => status,
+                    Ok(false) => {
+                        let cleanup = cleanup_process(&mut child, &containment, "timed out").await;
+                        let _ = collect_readers(stdout, stderr).await;
+                        return Err(anyhow::Error::new(cleanup));
+                    }
+                    Err(error) => {
+                        let cleanup =
+                            cleanup_process(&mut child, &containment, "exit observation").await;
+                        let _ = collect_readers(stdout, stderr).await;
+                        return Err(anyhow::Error::new(ShellCleanupError {
+                            status: cleanup.status,
+                            reason: "exit observation",
+                            detail: format!("{}; {}", error, cleanup.detail),
+                        }));
+                    }
+                }
+            }
+            WaitOutcome::Cancelled => {
+                let cleanup = cleanup_process(&mut child, &containment, "cancelled").await;
+                let _ = collect_readers(stdout, stderr).await;
+                return Err(anyhow::Error::new(cleanup));
+            }
+            WaitOutcome::TimedOut => {
+                let cleanup = cleanup_process(&mut child, &containment, "timed out").await;
+                let _ = collect_readers(stdout, stderr).await;
+                return Err(anyhow::Error::new(cleanup));
+            }
         };
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let exit_code = output.status.code().unwrap_or(-1);
+        let (stdout, stderr) = collect_readers(stdout, stderr).await;
+
+        let stdout = String::from_utf8_lossy(&stdout);
+        let stderr = String::from_utf8_lossy(&stderr);
+        let exit_code = output_status.code().unwrap_or(-1);
 
         let mut result = format!("EXIT CODE: {}\n", exit_code);
         if !stdout.is_empty() {
@@ -136,13 +561,416 @@ impl Tool for ShellExecTool {
             result.push_str(&format!("STDERR:\n{}\n", stderr.trim_end()));
         }
 
-        Ok(result.trim_end().to_string())
+        Ok(ToolExecutionResult {
+            output: result.trim_end().to_string(),
+            exit_code: Some(exit_code),
+            sources: Vec::new(),
+        })
     }
+}
+
+trait ValueExt {
+    fn as_u64(&self) -> Option<u64>;
+}
+
+impl ValueExt for serde_json::Value {
+    fn as_u64(&self) -> Option<u64> {
+        self.as_u64()
+    }
+}
+
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+#[cfg(windows)]
+const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+#[cfg(windows)]
+const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+#[cfg(windows)]
+const INVALID_HANDLE_VALUE: usize = usize::MAX;
+
+#[cfg(windows)]
+#[repr(C)]
+struct JobObjectBasicLimitInformation {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct IoCounters {
+    read_operations: u64,
+    write_operations: u64,
+    other_operations: u64,
+    read_bytes: u64,
+    write_bytes: u64,
+    other_bytes: u64,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct JobObjectExtendedLimitInformation {
+    basic: JobObjectBasicLimitInformation,
+    io: IoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+#[cfg(windows)]
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+#[cfg(windows)]
+const JOB_OBJECT_BASIC_PROCESS_ID_LIST: u32 = 3;
+#[cfg(windows)]
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+#[cfg(windows)]
+#[repr(C)]
+struct ThreadEntry32 {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_thread_id: u32,
+    th32_owner_process_id: u32,
+    tp_base_pri: i32,
+    tp_delta_pri: i32,
+    dw_flags: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateJobObjectW(attributes: usize, name: usize) -> usize;
+    fn SetInformationJobObject(
+        job: usize,
+        info_class: u32,
+        info: *const JobObjectExtendedLimitInformation,
+        info_len: u32,
+    ) -> i32;
+    fn AssignProcessToJobObject(job: usize, process: usize) -> i32;
+    fn TerminateJobObject(job: usize, exit_code: u32) -> i32;
+    fn TerminateProcess(process: usize, exit_code: u32) -> i32;
+    fn QueryInformationJobObject(
+        job: usize,
+        info_class: u32,
+        info: *mut std::ffi::c_void,
+        info_len: u32,
+        return_len: *mut u32,
+    ) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> usize;
+    fn Thread32First(snapshot: usize, entry: *mut ThreadEntry32) -> i32;
+    fn Thread32Next(snapshot: usize, entry: *mut ThreadEntry32) -> i32;
+    fn OpenThread(access: u32, inherit_handle: i32, thread_id: u32) -> usize;
+    fn ResumeThread(thread: usize) -> u32;
+    fn CloseHandle(handle: usize) -> i32;
+    fn GetLastError() -> u32;
+}
+
+#[cfg(windows)]
+unsafe fn create_job_object() -> usize {
+    CreateJobObjectW(0, 0)
+}
+
+#[cfg(windows)]
+unsafe fn configure_job(job: usize) -> anyhow::Result<()> {
+    let info = JobObjectExtendedLimitInformation {
+        basic: JobObjectBasicLimitInformation {
+            per_process_user_time_limit: 0,
+            per_job_user_time_limit: 0,
+            limit_flags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            minimum_working_set_size: 0,
+            maximum_working_set_size: 0,
+            active_process_limit: 0,
+            affinity: 0,
+            priority_class: 0,
+            scheduling_class: 0,
+        },
+        io: IoCounters {
+            read_operations: 0,
+            write_operations: 0,
+            other_operations: 0,
+            read_bytes: 0,
+            write_bytes: 0,
+            other_bytes: 0,
+        },
+        process_memory_limit: 0,
+        job_memory_limit: 0,
+        peak_process_memory_used: 0,
+        peak_job_memory_used: 0,
+    };
+    if SetInformationJobObject(
+        job,
+        JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+        &info,
+        std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+    ) == 0
+    {
+        return Err(last_windows_error("SetInformationJobObject"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+unsafe fn assign_process(job: usize, process: usize) -> bool {
+    AssignProcessToJobObject(job, process) != 0
+}
+
+#[cfg(windows)]
+unsafe fn query_job_process_ids(job: usize) -> anyhow::Result<Vec<u32>> {
+    let mut buffer = [0u8; 4096];
+    let mut returned = 0;
+    if QueryInformationJobObject(
+        job,
+        JOB_OBJECT_BASIC_PROCESS_ID_LIST,
+        buffer.as_mut_ptr().cast(),
+        buffer.len() as u32,
+        &mut returned,
+    ) == 0
+    {
+        return Err(last_windows_error("QueryInformationJobObject"));
+    }
+    let count = u32::from_ne_bytes(buffer[4..8].try_into().unwrap()) as usize;
+    let width = std::mem::size_of::<usize>();
+    let mut process_ids = Vec::with_capacity(count);
+    for index in 0..count {
+        let offset = 8 + index * width;
+        if offset + width > buffer.len() {
+            return Err(anyhow::anyhow!(
+                "Job Object process list exceeded the bounded query buffer"
+            ));
+        }
+        let process_id = std::ptr::read_unaligned(buffer.as_ptr().add(offset) as *const usize);
+        process_ids.push(process_id as u32);
+    }
+    Ok(process_ids)
+}
+
+#[cfg(windows)]
+fn resume_process_threads(pid: u32) -> anyhow::Result<()> {
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(last_windows_error("CreateToolhelp32Snapshot"));
+    }
+
+    let mut entry = ThreadEntry32 {
+        dw_size: std::mem::size_of::<ThreadEntry32>() as u32,
+        cnt_usage: 0,
+        th32_thread_id: 0,
+        th32_owner_process_id: 0,
+        tp_base_pri: 0,
+        tp_delta_pri: 0,
+        dw_flags: 0,
+    };
+    let mut found = false;
+    let mut first_error = None;
+    let mut has_entry = unsafe { Thread32First(snapshot, &mut entry) != 0 };
+    while has_entry {
+        if entry.th32_owner_process_id == pid {
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32_thread_id) };
+            if thread != 0 {
+                found = true;
+                let resumed = unsafe { ResumeThread(thread) };
+                unsafe { close_handle(thread) };
+                if resumed == u32::MAX {
+                    first_error = Some(last_windows_error("ResumeThread"));
+                }
+                break;
+            }
+            first_error = Some(last_windows_error("OpenThread"));
+        }
+        has_entry = unsafe { Thread32Next(snapshot, &mut entry) != 0 };
+    }
+    unsafe { close_handle(snapshot) };
+
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    if !found {
+        return Err(last_windows_error("Thread32First/Thread32Next"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+unsafe fn terminate_job(job: usize) -> i32 {
+    TerminateJobObject(job, 1)
+}
+
+#[cfg(windows)]
+unsafe fn terminate_process(process: usize) -> i32 {
+    TerminateProcess(process, 1)
+}
+
+#[cfg(windows)]
+unsafe fn close_handle(handle: usize) {
+    let _ = CloseHandle(handle);
+}
+
+#[cfg(windows)]
+fn last_windows_error(operation: &str) -> anyhow::Error {
+    anyhow::anyhow!("{} failed with Windows error {}", operation, unsafe {
+        GetLastError()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_containment_assigns_before_resume_and_observes_exit() {
+        let mut containment = ProcessContainment::prepare().expect("job configuration succeeds");
+        let mut command = Command::new("cmd");
+        command
+            .args(["/C", "exit 0"])
+            .creation_flags(CREATE_SUSPENDED);
+        let mut child = command.spawn().expect("suspended child spawns");
+        containment
+            .assign_and_resume(&child)
+            .expect("suspended child is assigned before resume");
+        let status = child.wait().await.expect("child exit is observable");
+        assert!(status.success());
+        assert!(containment
+            .all_processes_exited(CLEANUP_TIMEOUT)
+            .await
+            .expect("job process accounting query succeeds"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn cancellation_observes_shell_child_tree_and_prevents_late_write() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c05-shell-tree-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create private shell fixture root");
+        std::fs::write(
+            root.join("child.ps1"),
+            r#"Start-Sleep -Seconds 30
+Set-Content -LiteralPath (Join-Path $PSScriptRoot 'late.txt') -Value late
+"#,
+        )
+        .expect("write child fixture");
+        std::fs::write(
+            root.join("spawn.ps1"),
+            r#"Set-Content -LiteralPath (Join-Path $PSScriptRoot 'started.txt') -Value started
+$child = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'child.ps1') -PassThru
+Wait-Process -Id $child.Id
+"#,
+        )
+        .expect("write parent fixture");
+
+        let (sender, receiver) = watch::channel(false);
+        let cancellation_id = 50_005;
+        register_cancellation(cancellation_id, receiver);
+        let tool = ShellExecTool::default();
+        let args = json!({
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File spawn.ps1",
+            "cwd": root,
+            INTERNAL_CANCELLATION_ID: cancellation_id,
+        });
+        let task = tokio::spawn(async move { tool.execute(args).await });
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if root.join("started.txt").exists() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("parent process must signal before cancellation");
+
+        sender
+            .send(true)
+            .expect("cancellation owner is still listening");
+        let error = tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("contained cleanup must finish within the test bound")
+            .expect("shell task must not panic")
+            .expect_err("cancellation must return a cleanup result");
+        unregister_cancellation(cancellation_id);
+
+        let cleanup = error
+            .downcast_ref::<ShellCleanupError>()
+            .expect("shell cancellation must retain typed cleanup evidence");
+        assert_eq!(cleanup.status, ShellCleanupStatus::Observed);
+        assert!(
+            !root.join("late.txt").exists(),
+            "a killed child must not produce an effect after terminal cleanup"
+        );
+        std::fs::remove_dir_all(root).expect("remove private shell fixture root");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn parent_exit_before_descendant_is_reported_as_observed_cleanup() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c05-parent-exit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create private shell fixture root");
+        std::fs::write(
+            root.join("child.ps1"),
+            r#"Start-Sleep -Seconds 30
+Set-Content -LiteralPath (Join-Path $PSScriptRoot 'late.txt') -Value late
+"#,
+        )
+        .expect("write child fixture");
+        std::fs::write(
+            root.join("spawn.ps1"),
+            r#"Set-Content -LiteralPath (Join-Path $PSScriptRoot 'started.txt') -Value started
+Start-Process -FilePath powershell.exe -WorkingDirectory $env:TEMP -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'child.ps1') | Out-Null
+"#,
+        )
+        .expect("write parent fixture");
+
+        let error = ShellExecTool::default()
+            .execute(json!({
+                "command": "powershell -NoProfile -ExecutionPolicy Bypass -File spawn.ps1",
+                "cwd": root,
+            }))
+            .await
+            .expect_err("a live descendant after parent exit needs cleanup");
+        let cleanup = error
+            .downcast_ref::<ShellCleanupError>()
+            .expect("parent exit cleanup retains typed evidence");
+        assert_eq!(cleanup.status, ShellCleanupStatus::Observed);
+        assert!(!root.join("late.txt").exists());
+        std::fs::remove_dir_all(root).expect("remove private shell fixture root");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn timeout_observes_contained_process_cleanup() {
+        let error = ShellExecTool::default()
+            .execute(json!({
+                "command": "powershell -NoProfile -Command Start-Sleep -Seconds 30",
+                "timeout_secs": 1,
+            }))
+            .await
+            .expect_err("timed out command needs cleanup");
+        let cleanup = error
+            .downcast_ref::<ShellCleanupError>()
+            .expect("timeout retains typed cleanup evidence");
+        assert_eq!(cleanup.status, ShellCleanupStatus::Observed);
+    }
 
     #[tokio::test]
     async fn test_shell_exec_echo() {

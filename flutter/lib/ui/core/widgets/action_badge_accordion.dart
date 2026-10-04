@@ -10,6 +10,7 @@ class ActionBadgeAccordion extends StatefulWidget {
   final Map<String, dynamic>? toolArguments;
   final String? toolOutput;
   final bool isRunning;
+  final bool outputFailed;
   final Color badgeColor;
   final IconData? icon;
 
@@ -20,6 +21,7 @@ class ActionBadgeAccordion extends StatefulWidget {
     this.toolArguments,
     this.toolOutput,
     this.isRunning = false,
+    this.outputFailed = false,
     this.badgeColor = AppColors.warning,
     this.icon,
   });
@@ -166,8 +168,10 @@ class _ActionBadgeAccordionState extends State<ActionBadgeAccordion>
                     const SizedBox(height: 4),
                     Text(
                       widget.toolOutput!,
-                      style: AppTypography.monoSmall
-                          .copyWith(color: AppColors.success),
+                      style: AppTypography.monoSmall.copyWith(
+                          color: widget.outputFailed
+                              ? AppColors.danger
+                              : AppColors.success),
                     ),
                   ],
                 ],

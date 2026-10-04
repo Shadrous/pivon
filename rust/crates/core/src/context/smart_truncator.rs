@@ -12,10 +12,10 @@ impl SmartTruncator {
         }
 
         match tool_name {
-            "ripgrep_search" | "search" | "grep" => Self::truncate_ripgrep(output, max_chars),
+            "ripgrep_search" | "grep" => Self::truncate_ripgrep(output, max_chars),
             "read_file" | "file_read" => Self::truncate_read_file(output, max_chars),
             "shell_exec" | "terminal" | "bash" => Self::truncate_shell_exec(output, max_chars),
-            "rag_search" => Self::truncate_rag(output, max_chars),
+            "knowledge_search" | "rag_search" => Self::truncate_rag(output, max_chars),
             _ => Self::truncate_generic(output, max_chars),
         }
     }

@@ -267,11 +267,11 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Mutex as StdMutex, OnceLock};
-    use tokio::sync::Notify;
+    use std::sync::OnceLock;
+    use tokio::sync::{Mutex as AsyncMutex, Notify};
     use transport::MockMcpTransport;
 
-    static POLICY_TEST_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+    static POLICY_TEST_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 
     struct StartupRaceTransport {
         started: Notify,
@@ -307,9 +307,9 @@ mod tests {
     #[tokio::test]
     async fn test_mcp_client_handshake_and_tool_wrapper() {
         let _policy_lock = POLICY_TEST_LOCK
-            .get_or_init(|| StdMutex::new(()))
+            .get_or_init(|| AsyncMutex::new(()))
             .lock()
-            .unwrap();
+            .await;
         let policy = piertanova_tools::ToolExecutionPolicy::current();
         let previous_policy = policy.internet_enabled();
         policy.set_internet_enabled(true);
@@ -404,9 +404,9 @@ mod tests {
     #[tokio::test]
     async fn policy_revocation_stops_startup_and_allows_online_reconnection() {
         let _policy_lock = POLICY_TEST_LOCK
-            .get_or_init(|| StdMutex::new(()))
+            .get_or_init(|| AsyncMutex::new(()))
             .lock()
-            .unwrap();
+            .await;
         let policy = piertanova_tools::ToolExecutionPolicy::current();
         let previous_policy = policy.internet_enabled();
         policy.set_internet_enabled(true);

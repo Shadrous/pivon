@@ -30,6 +30,8 @@ Acceptance: two same-name calls, distinct IDs/arguments, reverse completion, den
 
 ## C04
 
+**G1-3 accepted.** Preserve the integrated transport and live/dead-process tests. Persisted owner inspection distinguishes Alive/Dead/Unknown; unavailable identity evidence never authorizes recovery. Manager-level query-failure and actual-owner-exit regressions pass. Do not redo completed C04 work.
+
 **Summary ownership and shared inference contracts.** IDs: CTX-3/4, C5-4/C5-5. Owners: summarizer.rs, manager construction, metadata claims/recovery, authoritative inference transport.
 
 Retain the working-tree UTF-8 safety, pre-spawn claim, RAII release, attempt-conditional publication, runtime/inference leases, degraded provenance and original messages. Do not reset existing work. Correct in two checkpoints:
@@ -40,6 +42,8 @@ Retain the working-tree UTF-8 safety, pre-spawn claim, RAII release, attempt-con
 Acceptance must reach manager construction and summary HTTP, not only claim helpers. Preserve changed/deleted-session rejection, non-blocking foreground work and later retry after failure/cancellation. Run memory/core/API and ordinary parallel gates. If both checkpoints exceed one bounded handoff, split before broad edits using the index rule, not repeated compaction.
 
 ## C05
+
+**G1-1/G1-2 accepted.** Preserve typed uncertainty, persisted results and terminal/UI mapping. Windows containment is configured before a suspended command is resumed, setup failure has no taskkill fallback, and active Job Object process IDs provide exit observation. Focused regressions cover direct containment/normal success and descendant cancellation; handles and pipe-reader tasks remain owned through cleanup. No new execution framework.
 
 **Cancellation observes effect termination.** IDs: DATA-6, GPU-3/4, C5-6. Owners: dispatcher, engine tool drain, shell.rs, API terminal/error mapping, Flutter.
 

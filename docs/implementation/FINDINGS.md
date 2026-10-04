@@ -1,5 +1,121 @@
 # Confirmation findings and reproduction recipes
 
+## Final oversight handoff review (2026-09-23)
+
+Model provenance: the user identifies the latest implementation wave as GPT 6 Luna. One GPT 6 Luna high subagent performed a bounded read-only scheduler review in this confirmation; the primary reviewer inspected notifier/search paths, ran checks and made the small notifier correction below. This is not a controlled comparison with GPT 5.6 Luna, nor evidence of deliberate corner cutting. HEAD remains `a1c9865` plus the preserved supplied dirty tree.
+
+Disposition: B1C-1/2 are addressed by actual dispatcher policy and typed shell outcomes; B1C-3 works for the same scheduler instance but has the independent-owner gap below. B1C-4 delayed failure propagation and B1C-5 field/group validation are addressed; notifier cleanup reporting received the additional reviewer fix below. Preserve all this work; do not reopen the original five defects wholesale.
+
+Fresh evidence: ordinary parallel workspace run passed 328 Rust tests before the reviewer correction. After adding the notifier regression, the ordinary daemon suite passed 23 of 24 tests but failed at sleep_wake.rs:229, the initial `controller.is_sleeping()` assertion. The new notifier regression passes after the fix; it failed before with the exact false claim "notifier was stopped". `scripts/test_flutter.ps1` then rebuilt matched bindings/DLL and passed 49 Flutter tests. Rust formatting and daemon clippy with `-D warnings` pass. This is NOT an all-green final Rust tree. Do not hide the daemon race by rerunning until green. No protected data, live models or desktop notifications were used.
+
+### B1D-1 — independent scheduler cancellation misses the active owner (P1, source-confirmed; S03)
+
+`scheduler.rs::cancel_scheduled_task` updates SQLite then signals only `self.active_runs`. A different TaskScheduler instance sharing the database has no token for the running owner's child. `metadata.rs::request_cancel_scheduled_task` leaves running rows finishable and there is no owner-observed durable cancellation path. Independent schedulers are already supported by S02, so same-owner API coverage does not close this boundary. First add a private two-owner regression: owner A starts a child and signals readiness; B cancels through the supported route; observe A's child exit and reopen the terminal run. Carry cancellation by durable run/owner identity, preserving generation fences and no replay; do not silently eliminate supported independent ownership. Cover a late cancellation that must not stop a replacement. This is the incoming coordinator's first bounded worker correction, not another user escalation.
+
+### B1D-2 — new scheduler tests race the global sleep/wake registry (P2, reproduced gate failure; S03 test integration)
+
+`cargo test --manifest-path rust/Cargo.toml -p piertanova-daemon --quiet` failed initial `controller.is_sleeping()` at sleep_wake.rs:229. Scheduler tests `real_engine_dispatch_blocks_public_and_mcp_but_allows_local_reads` and `production_agent_entrypoint_preserves_overlapping_foreground_lease` set the same process-global registry Ready. Give each global-mutating fixture a consistent isolation boundary (private subprocesses or a narrowly shared fixture owner), preserve real production orchestration, and inspect all competing lifecycle fixtures. Do not serialize the whole suite or remove lifecycle assertions. Prove the competing fixtures are isolated, then run the ordinary parallel daemon and integrated workspace gates once on the final correction. Historical passing counts do not supersede this failure.
+
+### B1D-3 — kill acknowledgement was mistaken for observed notifier exit (P2, reproduced and fixed here; S04 retained)
+
+The timeout branch matched `Ok(Ok(_))` from the worker and successful kill, swallowing a worker error about failed exit observation. It reported the notifier stopped despite uncertainty. The reviewer now requires the worker's observed-completion flag before reporting stopped; otherwise uncertainty reaches the existing scheduler classification. Permanent external-child-boundary regression `successful_kill_without_observed_exit_remains_uncertain` fails before/passes after. Only windows.rs production/test code changed (tiny branch fix plus regression, under 100 changed lines); no new API or architecture. Retain it and run the final gates after B1D-1/2.
+
+
+## B1 correction confirmation (2026-09-23)
+
+Preserved HEAD `a1c9865` plus the supplied dirty tree. Fresh reviewer runs: `cargo test --manifest-path rust/Cargo.toml --workspace --quiet` passes 311 tests; `scripts/test_flutter.ps1` regenerates/builds the matching native bridge and passes 47 tests (existing FRB dependency-version warning). Prior clippy/analyzer results remain worker evidence. Two additional temporary daemon probes failed and were removed after recording the recipes below. No protected data or live model/GPU/notification was used. S02 claim fences/history and K02/K03 installation/provenance corrections are accepted within this scope; S01/K01/T01 remain closed. Reopen only S03/S04/T02. This is not a release or G1 recertification.
+
+### B1C-1 — scheduled read-only external calls bypass task policy (P1, source-confirmed; S03)
+
+`scheduler.rs::scheduled_tool_allowed` permits only local nonmutating tools, but the real `engine.rs` invokes its approval callback only for mutating tools. With internet enabled, read-only network tools therefore bypass the scheduled bounded-local-read decision. The new `run_test_agent_transport` checks every tool itself instead of running the real engine, so scheduler-entrypoint tests certify a different orchestration. Enforce task policy at every actual dispatch, including configured MCP; do not change foreground approval semantics indiscriminately. Replace the alternate test loop with injection at the inference HTTP/process boundary. Acceptance must drive the real loop and observe zero external-tool invocations, durable attention and preserved allowed local reads.
+
+### B1C-2 — nonzero scheduled command reported successful (P1, reproduced; S03)
+
+The common shell tool returns an Ok text result containing the exit code, useful to the conversational engine. `execute_system_command` forwards that Ok and `execute_task` reports success even for exit code 7. Temporary regression `reviewer_b1_nonzero_command_is_not_success` used an in-memory scheduler with `scheduled_config(true)`, `scheduled_test_task("exit-seven", Some(1))`, and payload `exit /b 7` on Windows. `assert_ne!(scheduler.execute_task(&task).await.status, "success")` failed: actual success. Command: `cargo test --manifest-path rust/Cargo.toml -p piertanova-daemon reviewer_b1_ -- --nocapture`. Preserve containment/exact payload; carry a typed process exit outcome rather than parse display text. Assert persisted failed outcome after reopening, plus successful exit and cleanup uncertainty.
+
+### B1C-3 — Cancel preserves history but does not stop active work (P1, source-confirmed; S03 with S04 integration)
+
+`api/src/system.rs::cancel_scheduled_task` only calls metadata cancellation. The store disables/revises the task and cancels claimed rows, while running work remains finishable; execution only receives the scheduler-global cancellation token. No individual run cancellation reaches the active child/agent. Add owned active-run cancellation consistent with the supported owner/process model; retain run history and report cancellation requested until cleanup is observed, including uncertainty on failure. Through the real API/scheduler route, start a private child, cancel, observe child exit and reopen the terminal run. Pausing future occurrences remains a separate operation. Preserve S02 occurrence fences and do not silently change Cancel into pause.
+
+### B1C-4 — delayed notifier submission failure is logging-only (P2, reproduced; S04)
+
+`windows.rs::submit_notification` checks try_wait once and returns Ok while a thread later waits. A failure after that first check only logs, so the scheduler persists success. Temporary `reviewer_b1_late_submission_failure_reaches_caller` built the existing FakeNotificationChild with `startup: None`, `completion: false`, `waited: None`; asserting submit_notification returns Err failed. Same daemon command as B1C-2. Keep child ownership, but propagate a bounded submission completion/failure through the scheduler (asynchronously, without blocking the runtime). Ensure PowerShell submission errors produce a failure acknowledgement/exit; process startup alone is insufficient. Test delayed failure, successful submission, timeout/cleanup and durable result. Do not claim notification visibility from a process exit.
+
+### B1C-5 — malformed DuckDuckGo topic contents accepted as no matches (P2, source-confirmed; T02)
+
+Both `tools/src/web_search.rs::parse_duckduckgo_results` and `memory/src/search_graph/providers.rs::DuckDuckGoApiProvider::search` accept `{"AbstractText":"","RelatedTopics":[42]}` as successful empty results. The memory provider also silently ignores wrong field types. Validate actual supported entry shapes, including legitimate grouped Topics, instead of merely checking the outer array or skipping every malformed element. Preserve real findings and distinguish invalid payloads from a valid empty response in both consumers; use private HTTP fixtures for malformed-only, grouped valid, valid empty and partial-provider outage cases. A complete two-consumer correction with these regressions is left in T02 rather than applying a one-line rejection that also rejects legitimate groups.
+
+
+## B1 independent confirmation (2026-09-22)
+
+Baseline: HEAD `a1c9865` plus the supplied G1/B1 working tree; preserve it all. The reviewer reran all 282 ordinary parallel Rust tests successfully. Three additional isolated probes failed as described below. Only the small S01 daily-DST fix was implemented here; its permanent regression fails before/passes after. The two temporary metadata probes were removed after recording recipes. No model, public network, notification, startup mutation or protected-data access was used. Flutter's 44-test result remains coordinator evidence, not a fresh reviewer run. G1 correction is not independently recertified by this scoped B1 pass.
+
+### B1-1 — S01 daily DST mismatch (P2, reproduced and fixed)
+
+At 2024-03-10 05:00 UTC, `daily` / `TZ=America/New_York;02:30` returned 1710054000 (that day's 03:00), while equivalent cron returned 1710138600 (next day's 02:30). Daily bypassed the cron gap-skipping logic. Daily now delegates to the same named-timezone cron evaluator. Permanent regression: `daily_skips_nonexistent_occurrence_like_equivalent_cron`. Preserve S01; no rewrite of working parsing is requested.
+
+### B1-2 — S02 claims and controls are not one transaction boundary (P1, reproduced)
+
+In a private in-memory store, create a task with next_run_at=100; `claim_scheduled_task_run(id, 99)` still succeeds. Separately claim occurrence 100, call `set_task_enabled(id, false)`, then `mark_scheduled_task_run_started(run_id)` still returns true. Production claim checks enabled/count but not the current occurrence; start checks only run status. Recipe names used: `reviewer_b1_stale_occurrence_cannot_claim` and `reviewer_b1_pause_fences_claimed_run_start`; both failed under `cargo test --manifest-path rust/Cargo.toml -p piertanova-memory reviewer_b1_ -- --nocapture`.
+
+Fence claim/start/finish to the current occurrence, owner/attempt and relevant task revision; revalidate paused/deleted/changed work before starting an effect. Through actual scheduler barriers, test stale due snapshots after postponement, pause/cancel between claim and start, and completion after task changes. Cancel currently deletes the task and cascades run history without stopping running work (`api/src/system.rs::cancel_scheduled_task`, metadata FK); preserve outcomes and distinguish cancel from explicit deletion. Scheduled history has bounded text but no bounded row retention. Legacy task migration assigns bounded_local_reads to every old task type, so existing command/reminder tasks fail their new policy checks; migrate to a truthful runnable or needs-attention state, never silently broaden authorization.
+
+### B1-3 — S03 execution bypasses the completed runtime contracts (P1, source-confirmed)
+
+`daemon/src/scheduler.rs::execute_system_command` still executes raw `Command::output()` with no bounded shell containment/cancellation route. `evaluate_due_tasks` maps every error to failed, not typed cleanup/permission uncertainty. Stop cancels polling, not the in-flight operation. `execute_agent_prompt` uses a local messages vector, no task-owned persisted session, no configured MCP connection, and unconditionally attempts sleep afterward while swallowing its error. `finish_scheduled_task_run` always receives None for transcript_ref from this caller; a test manually supplying a reference does not establish production persistence. A small hardcoded read-tool list is not the complete configured-tool/needs-attention contract. `ScheduleTaskTool` also rewrites arbitrary payloads containing shutdown instead of preserving the approved exact command.
+
+Use the existing owned execution/session/policy paths; do not add another scheduler engine. Verify denial becomes durable needs-attention, configured permitted tools are available, the exact approved command is preserved, cancellation retains uncertain effects, real task transcripts reopen, and a previously awake/foreground-owned model is not unloaded by scheduled completion. Retain current runtime leases and real parser/claim improvements. Tests must enter scheduled execution with only the transport/process boundary injected; CountingExecutor bypasses the behavior that S03 needs to prove.
+
+### B1-4 — S04 submission and presentation overstate outcomes (P2, source-confirmed)
+
+`daemon/src/windows.rs::show_tray_notification` returns success after spawning PowerShell and discards its eventual status. The test's global success/failure switch returns before the production submission path, so it proves neither script failure propagation nor owned notifier completion. Observe an actual submission outcome via a replaceable boundary; do not claim display acknowledgment. No real notification is needed for automated tests.
+
+`settings_dialog.dart::_formatNextRun` converts the instant to the computer's local time, then labels it with the saved schedule timezone. For a Tokyo schedule on an Istanbul machine the label and displayed clock disagree. Render Rust-supplied zoned time or correctly label actual local time plus separate schedule timezone. Task action handlers have no pending guard or visible error path; pause/resume/cancel and permitted policy changes need real operation state and failure/retry coverage. Coordinate cancellation semantics with S02/S03; do not defer these already-promised B1 controls to U04.
+
+### B1-5 — K02 remote packages are still single-file downloads (P1, source-confirmed)
+
+`tools/src/skills.rs::install_request` fetches only repository-root SKILL.md. Typed repository identity has no selected skill-directory field; repository resources are never fetched. Only Local-file sources set `single_file_source`; URL/repository Markdown links therefore bypass the missing-resource validation exercised by the local-file test. A remote SKILL.md linking references/foo.md can report installed with no such file. `download_skill_body` buffers the whole response before checking its 2 MiB length, so it does not enforce a streaming download bound. Updates silently replace any provenance-bearing target without establishing source identity compatibility; failed backup restoration is ignored.
+
+Test private transport fixtures for a selected nested repository package, remote single-file missing resources, oversized streaming response and existing-install failure/collision. Preserve the old install on failure and surface rollback failure; keep staging/cleanup owned. Reuse the one installer; extend its identity only as needed for the promised package selection. Do not certify remote installation using Local fixtures alone.
+
+### B1-6 — K03 UI/provenance integration remains incomplete (P2, source-confirmed)
+
+`SkillCatalog::scan_skills` forces verified=false but retains manifest-authored risk_level rather than deriving and labeling heuristic risk. A shell-executing manifest may supply low risk; absent permissions are hidden instead of shown as unknown. The dialog shows a status/hash but not the available source/ref. Flutter's `main.dart` install callback reports success without refreshing `_skills`, unlike remove; neither path has complete failure/pending state. Update installation uses the default global root, so updating a workspace skill can create a global copy rather than replace the selected install.
+
+Keep declared metadata distinct from assessed risk and provenance. Carry selected destination identity through updates, refresh the correct root after success, and show errors with repeat-click protection. Exercise real repository callbacks in widgets for successful install/update, failure, legacy inspect-only, absent permissions and source/ref display. Do not use DTO serialization alone as UI acceptance.
+
+### B1-7 — T02 partial/malformed provider failures disappear (P2, source-confirmed)
+
+`SearchGraphRanker::synthesize_graph_with_status` considers provider failures only when ranked_nodes is empty. Real partial success loses its outage information. The existing partial test passes an empty node list while claiming result_count=1, avoiding that branch. In `web_search`, responsive is incremented on HTTP 200 before body/schema parsing; malformed JSON/body failure is swallowed, so total protocol failure can become no matches.
+
+Retain successful sources and URLs while exposing partial failures. Count a provider as successfully searched only after valid protocol parsing. Tests need at least one real node plus one failed provider, valid-empty responses, malformed/truncated responses and total outage through private transports. Preserve T01's sufficient-statistics changes; no new search architecture is requested.
+
+## G1 confirmation (2026-09-22)
+
+Baseline: HEAD `a1c9865` plus the entire supplied G1 working tree, including C04/C05 edits predating grouping. Fresh ordinary parallel workspace tests pass 252. Two additional temporary Windows probes failed; both were removed after recording their recipes below. Production code is unchanged by this review. C01–C03 remain closed. Reopen only C04/C05 within G1; do not restart the group or start G2 yet.
+
+### G1-1 — C05: containment failure is silently accepted (P1, reproduced)
+
+`tools/src/shell.rs` defines `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` as `0x2000_0000`; the Windows SDK value is `0x00002000`. A private empty Job Object passed to production `set_job_kill_on_close` returns false. `attach` silently returns `handle: 0`; `all_processes_exited` then returns true without observing descendants. The existing suite passed using `taskkill`, not the promised containment. Its marker is written before the child is spawned, and absence of a 30-second delayed write is checked immediately: neither proves the child existed or exited.
+
+Recipe: create a job with the production wrapper, call its configuration helper, close the handle, assert configuration succeeded. `cargo test --manifest-path rust/Cargo.toml -p piertanova-tools reviewer_g1_ -- --nocapture` failed `reviewer_g1_job_configuration_is_accepted`. No process or user data is needed. Use SDK definitions where available; assert effective containment, inject setup failure and preserve uncertainty rather than claiming observed cleanup. Establish containment before the command can spawn children: current spawn-then-attach also has a source-confirmed escape window. Fixing only the constant is insufficient.
+
+### G1-2 — C05: job signal is not process-count evidence (P1, reproduced)
+
+Production `all_processes_exited` uses `WaitForSingleObject` on a job handle. An empty, valid job returns false from this helper after a 1 ms timeout. `reviewer_g1_empty_job_has_no_live_processes` reproduced this with no child process. This is not a reliable normal-exit predicate; once containment configuration works, ordinary successful commands can be misreported as cleanup timeouts. Use observed active-process accounting or appropriate completion notifications, with a bounded wait and owned handle lifetime. Cover ordinary echo success, cancellation and timeout with a confirmed live descendant, setup failure, and parent exit before its descendant. Keep stdout/stderr reader tasks owned and bounded through every exit path.
+
+Windows reference: [limit flags](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information) and [Job Object signaling/accounting](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects). Retain typed external-effect uncertainty and its persisted/API/UI mapping; this is a contained lifecycle correction, not a replacement dispatcher.
+
+### G1-3 — C04: unknown owner state becomes dead (P2, source-confirmed)
+
+`memory/src/metadata.rs::process_start_marker` returns None for both a dead process and failed OpenProcess/GetProcessTimes/GetExitCodeProcess queries. `process_instance_alive` converts None into false; manager recovery then clears the claim. Access denial/query failure therefore authorizes takeover without evidence of owner death, contrary to the documented contract. No access-denial runtime reproduction is claimed.
+
+Use Alive/Dead/Unknown (or an equivalent fallible result). Recover only positively established exit/absence or a successfully observed different process-start identity. Preserve claims on query failure, malformed identity and unavailable start markers; do not issue ambiguous new owner identities. Test injected query errors through manager recovery against a private durable database, then separately prove actual owner exit remains recoverable. Keep the existing cross-process, attempt-conditional publication, policy/redirect/capacity and degraded-summary regressions. Do not rewrite the working summary transport.
+
+### G1 correction disposition (2026-09-22)
+
+G1-3 is closed: production recovery now preserves claims for Unknown owner state, and the manager-level injected-query-failure regression plus actual child-exit recovery pass. G1-1/G1-2 are closed: Windows creates and configures the Job Object before spawning, starts the command suspended, assigns it before resume, rejects containment setup failure without a taskkill fallback, and observes active Job Object process IDs rather than job-handle signaling. Direct containment/normal-exit, timeout and descendant-cancellation regressions pass; typed cleanup uncertainty remains wired through dispatcher, persistence, API and Flutter. Full workspace Rust tests (256), clippy, formatting, bridge boundary, Dart analysis and fresh bridge/DLL Flutter tests (43) pass. Hardware/live-model and user acceptance remain pending; stop before G2.
+
 Review baseline: `5d5a27a`, 2026-09-05. These findings reopen old packets B-E. Existing passing tests did not cover them. No implementation is performed by this plan rewrite.
 
 The confirmation pass ran 136 Rust tests (22 API, 45 core, 7 daemon, 9 MCP, 33 memory, 20 tools), 37 Flutter tests through `scripts/test_flutter.ps1`, formatting, workspace clippy, Dart analysis and the bridge boundary check successfully. FRB generation still warned about dependency versions. Six additional isolated regression probes failed: REV-2 through REV-7. REV-1, REV-8 and REV-9 are source findings, not claimed runtime reproductions. Earlier packet completion statements describe worker reports, not acceptance of these invariants.

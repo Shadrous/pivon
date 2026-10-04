@@ -37,6 +37,27 @@ pub struct BridgeSystemStatus {
 }
 
 #[derive(Debug, Clone)]
+pub struct BridgeSearxngStatus {
+    pub state: String,
+    pub endpoint: String,
+    pub installed: bool,
+    pub running: Option<bool>,
+    pub ready: Option<bool>,
+    pub detail: Option<String>,
+}
+
+fn bridge_searxng_status(status: piertanova_core::searxng::SearxngStatus) -> BridgeSearxngStatus {
+    BridgeSearxngStatus {
+        state: status.state.as_str().to_string(),
+        endpoint: status.endpoint,
+        installed: status.installed,
+        running: status.running,
+        ready: status.ready,
+        detail: status.detail,
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct BridgeVramSnapshot {
     pub available: bool,
     pub error_message: Option<String>,
@@ -59,6 +80,7 @@ pub struct BridgeStreamEvent {
     pub arguments_json: Option<String>,
     pub output: Option<String>,
     pub success: Option<bool>,
+    pub sources_json: Option<String>,
     pub context_stats_json: Option<String>,
     pub error_message: Option<String>,
 }
@@ -77,6 +99,7 @@ fn bridge_event(event: StreamEvent) -> BridgeStreamEvent {
         arguments_json: None,
         output: None,
         success: None,
+        sources_json: None,
         context_stats_json: None,
         error_message: None,
     };
@@ -101,22 +124,31 @@ fn bridge_event(event: StreamEvent) -> BridgeStreamEvent {
             result.arguments_json = json_string(&arguments);
         }
         StreamEvent::ToolStarted {
+            tool_call_id,
             tool_name,
             arguments,
         } => {
             result.kind = "toolStarted".into();
+            // `request_id` is an existing generated bridge slot. For tool
+            // lifecycle events it carries the stable model invocation ID;
+            // approval events continue to use it for the approval handle.
+            result.request_id = Some(tool_call_id);
             result.tool_name = Some(tool_name);
             result.arguments_json = json_string(&arguments);
         }
         StreamEvent::ToolFinished {
+            tool_call_id,
             tool_name,
             output,
             success,
+            sources,
         } => {
             result.kind = "toolFinished".into();
+            result.request_id = Some(tool_call_id);
             result.tool_name = Some(tool_name);
             result.output = Some(output);
             result.success = Some(success);
+            result.sources_json = serde_json::to_string(&sources).ok();
         }
         StreamEvent::ContextUpdate { stats } => {
             result.kind = "contextUpdate".into();
@@ -299,6 +331,8 @@ pub struct BridgeConfig {
     pub system_prompt: String,
     pub data_dir: String,
     pub max_tokens: u64,
+    pub explicit_memory_token_cap: u64,
+    pub conversation_memory_learning_enabled: bool,
     pub max_tool_turns: u64,
     pub require_tool_confirmation: bool,
     pub safe_mode: bool,
@@ -340,8 +374,10 @@ impl From<PiertanovaConfig> for BridgeConfig {
             system_prompt: config.system_prompt,
             data_dir: config.data_dir.display().to_string(),
             max_tokens: config.max_tokens as u64,
+            explicit_memory_token_cap: config.explicit_memory_token_cap as u64,
+            conversation_memory_learning_enabled: config.conversation_memory_learning_enabled,
             max_tool_turns: config.max_tool_turns as u64,
-            require_tool_confirmation: config.require_tool_confirmation,
+            require_tool_confirmation: true,
             safe_mode: config.safe_mode,
             rag_enabled: config.rag_enabled,
             internet_enabled: config.internet_enabled,
@@ -383,8 +419,12 @@ impl BridgeConfig {
         config.system_prompt = self.system_prompt;
         config.data_dir = self.data_dir.into();
         config.max_tokens = self.max_tokens as usize;
+        config.explicit_memory_token_cap = usize::try_from(self.explicit_memory_token_cap)
+            .unwrap_or(usize::MAX)
+            .min(piertanova_core::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP);
+        config.conversation_memory_learning_enabled = self.conversation_memory_learning_enabled;
         config.max_tool_turns = self.max_tool_turns as usize;
-        config.require_tool_confirmation = self.require_tool_confirmation;
+        config.require_tool_confirmation = true;
         config.safe_mode = self.safe_mode;
         config.rag_enabled = self.rag_enabled;
         config.internet_enabled = self.internet_enabled;
@@ -443,6 +483,40 @@ pub fn get_bridge_runtime_config_status_json() -> Result<String> {
     to_json(&crate::chat::runtime_config_status())
 }
 
+/// Read non-starting first-run dependency and runtime status.
+pub async fn get_bridge_setup_status_json() -> Result<String> {
+    to_json(&crate::setup::get_setup_status().await?)
+}
+
+/// Validate and save full first-run dependency paths, then return refreshed status.
+pub async fn save_bridge_setup_paths_json(selection_json: String) -> Result<String> {
+    let selection: crate::setup::SetupPathSelectionDto = serde_json::from_str(&selection_json)?;
+    to_json(&crate::setup::save_setup_paths(selection).await?)
+}
+
+/// List fixed, checksummed model presets available through Setup.
+#[frb(sync)]
+pub fn list_bridge_model_presets_json() -> Result<String> {
+    to_json(&crate::setup::list_model_presets()?)
+}
+
+/// Start a Rust-owned background download for one curated model preset.
+pub async fn start_bridge_model_download_json(preset_id: String) -> Result<String> {
+    to_json(&crate::setup::start_model_download(&preset_id)?)
+}
+
+/// Read progress or the terminal result for a Rust-owned model download.
+#[frb(sync)]
+pub fn get_bridge_model_download_status_json(operation_id: u64) -> Result<String> {
+    to_json(&crate::setup::get_model_download_status(operation_id)?)
+}
+
+/// Request cancellation and return the operation's current state.
+#[frb(sync)]
+pub fn cancel_bridge_model_download_json(operation_id: u64) -> Result<String> {
+    to_json(&crate::setup::cancel_model_download(operation_id)?)
+}
+
 fn to_json<T: Serialize>(value: &T) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }
@@ -463,6 +537,18 @@ pub fn create_bridge_session_json(title: Option<String>) -> Result<String> {
 #[frb(sync)]
 pub fn switch_bridge_session_json(session_id: String) -> Result<String> {
     to_json(&chat::switch_session(session_id)?)
+}
+
+/// Rename a persisted session after Rust validates its title.
+#[frb(sync)]
+pub fn rename_bridge_session_json(session_id: String, title: String) -> Result<String> {
+    to_json(&chat::rename_session(session_id, title)?)
+}
+
+/// Permanently delete a session after exact confirmation in Rust.
+#[frb(sync)]
+pub fn delete_bridge_session_json(session_id: String, confirmation: String) -> Result<String> {
+    to_json(&chat::delete_session(session_id, confirmation)?)
 }
 
 /// Return the persisted message history for a session.
@@ -568,7 +654,64 @@ pub fn estimate_bridge_vram_usage(context_length: u64, kv_quant: String) -> u64 
 /// Return Rust-owned scheduled task records.
 #[frb(sync)]
 pub fn list_bridge_scheduled_tasks_json(enabled_only: bool) -> Result<String> {
-    to_json(&crate::system::list_scheduled_tasks(enabled_only)?)
+    let tasks = crate::system::list_scheduled_tasks(enabled_only)?;
+    let daemon = crate::system::get_global_daemon()?;
+    let daemon = daemon
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+    let scheduler = daemon.task_scheduler();
+    let store = scheduler.store();
+    let mut values = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        let mut value = serde_json::to_value(task.clone())?;
+        if let Some(run) = store.get_latest_scheduled_task_run(&task.id)? {
+            let needs_attention = run.status == "needs-review" || run.error.is_some();
+            if let Value::Object(ref mut object) = value {
+                object.insert(
+                    "last_run_status".to_string(),
+                    Value::String(run.status.clone()),
+                );
+                object.insert(
+                    "last_result".to_string(),
+                    run.result.map(Value::String).unwrap_or(Value::Null),
+                );
+                object.insert(
+                    "last_error".to_string(),
+                    run.error.map(Value::String).unwrap_or(Value::Null),
+                );
+                object.insert(
+                    "last_transcript_ref".to_string(),
+                    run.transcript_ref.map(Value::String).unwrap_or(Value::Null),
+                );
+                object.insert("needs_attention".to_string(), Value::Bool(needs_attention));
+            }
+        }
+        values.push(value);
+    }
+    to_json(&values)
+}
+
+/// Return the newest retained run records for one scheduled task.
+#[frb(sync)]
+pub fn list_bridge_scheduled_task_runs_json(task_id: String) -> Result<String> {
+    if task_id.trim().is_empty() {
+        anyhow::bail!("task ID must not be empty");
+    }
+    let daemon = crate::system::get_global_daemon()?;
+    let daemon = daemon
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+    scheduled_task_run_history_json(daemon.task_scheduler().store(), &task_id)
+}
+
+fn scheduled_task_run_history_json(
+    store: &piertanova_memory::MetadataStore,
+    task_id: &str,
+) -> Result<String> {
+    // MetadataStore returns only the newest MAX_SCHEDULED_RUN_HISTORY records
+    // in ascending display order; this keeps even imported legacy histories
+    // bounded at the Rust persistence boundary.
+    to_json(&store.list_scheduled_task_runs(task_id)?)
 }
 
 /// Return active Rust agent tasks for shutdown warnings.
@@ -601,10 +744,22 @@ pub fn cancel_bridge_scheduled_task(task_id: String) -> Result<bool> {
     crate::system::cancel_scheduled_task(&task_id)
 }
 
+/// Pause or resume a scheduled task while retaining its durable run history.
+#[frb(sync)]
+pub fn set_bridge_scheduled_task_enabled(task_id: String, enabled: bool) -> Result<bool> {
+    crate::system::set_scheduled_task_enabled(&task_id, enabled)
+}
+
 /// Return Rust-owned skill manifests.
 #[frb(sync)]
 pub fn scan_bridge_skills_json() -> Result<String> {
     to_json(&crate::skills::SkillCatalog::scan_skills())
+}
+
+/// Return readable skills and path-free health for each authoritative source.
+#[frb(sync)]
+pub fn scan_bridge_skill_catalog_snapshot_json() -> Result<String> {
+    to_json(&crate::skills::SkillCatalog::scan_snapshot())
 }
 
 /// Return Rust-owned source trust records.
@@ -627,6 +782,67 @@ pub fn rate_bridge_domain_json(domain: String, rating: f64) -> Result<String> {
     to_json(&crate::search::record_domain_rating(domain, rating)?)
 }
 
+/// Read the user's current explicit domain preferences, separately from priors.
+#[frb(sync)]
+pub fn get_bridge_domain_preferences_json() -> Result<String> {
+    to_json(&crate::search::get_domain_preferences()?)
+}
+
+/// Replace or clear a user preference; repeated requests are idempotent.
+#[frb(sync)]
+pub fn set_bridge_domain_preference_json(domain: String, preference: Option<i8>) -> Result<String> {
+    to_json(&crate::search::set_domain_preference(domain, preference)?)
+}
+
+fn validated_source_url(input: &str) -> Result<reqwest::Url> {
+    if input.chars().any(char::is_control) {
+        anyhow::bail!("Source links cannot contain control characters");
+    }
+    let url = reqwest::Url::parse(input)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        anyhow::bail!("Source links must be HTTP(S) URLs without credentials");
+    }
+    Ok(url)
+}
+
+/// Open a source selected by the user in their default browser.
+#[frb(sync)]
+pub fn open_bridge_source_url(url: String) -> Result<()> {
+    let url = validated_source_url(&url)?;
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("rundll32.exe");
+        command
+            .arg("url.dll,FileProtocolHandler")
+            .arg(url.as_str())
+            .creation_flags(0x08000000);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url.as_str());
+        command
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url.as_str());
+        command
+    };
+    let status = command.status()?;
+    anyhow::ensure!(
+        status.success(),
+        "The operating system could not open the source link"
+    );
+    Ok(())
+}
+
 /// Delete a persisted trust-domain record.
 #[frb(sync)]
 pub fn delete_bridge_domain(domain: String) -> Result<bool> {
@@ -637,6 +853,75 @@ pub fn delete_bridge_domain(domain: String) -> Result<bool> {
 #[frb(sync)]
 pub fn get_bridge_storage_stats_json() -> Result<String> {
     to_json(&crate::export::get_storage_stats()?)
+}
+
+/// List explicit memories from the shared Rust store using a JSON filter DTO.
+#[frb(sync)]
+pub fn list_bridge_memories_json(filter_json: String) -> Result<String> {
+    let filter: piertanova_memory::MemoryFilter = serde_json::from_str(&filter_json)?;
+    to_json(&crate::memory::list_memories(filter)?)
+}
+
+/// Store a user-requested explicit memory from its JSON DTO.
+#[frb(sync)]
+pub fn remember_bridge_memory_json(memory_json: String) -> Result<String> {
+    let memory: piertanova_memory::NewMemory = serde_json::from_str(&memory_json)?;
+    to_json(&crate::memory::remember_memory(memory)?)
+}
+
+/// Update explicit memory key/text while retaining its stable ID and lineage.
+#[frb(sync)]
+pub fn update_bridge_memory_json(memory_id: String, update_json: String) -> Result<String> {
+    let update: piertanova_memory::MemoryUpdate = serde_json::from_str(&update_json)?;
+    to_json(&crate::memory::update_memory(memory_id, update)?)
+}
+
+/// Forget explicit memory content after validating its exact scope.
+#[frb(sync)]
+pub fn forget_bridge_memory(memory_id: String, scope_json: String) -> Result<bool> {
+    let scope: piertanova_memory::MemoryScope = serde_json::from_str(&scope_json)?;
+    crate::memory::forget_memory(memory_id, scope)
+}
+
+/// List only conversation-derived candidates that still require review.
+#[frb(sync)]
+pub fn list_bridge_memory_candidates_json() -> Result<String> {
+    to_json(&crate::memory::list_memory_candidates()?)
+}
+
+/// Confirm a reviewed candidate, optionally applying correction and replacement.
+#[frb(sync)]
+pub fn accept_bridge_memory_candidate_json(
+    memory_id: String,
+    scope_json: String,
+    correction_json: Option<String>,
+    supersedes_memory_id: Option<String>,
+) -> Result<String> {
+    let scope: piertanova_memory::MemoryScope = serde_json::from_str(&scope_json)?;
+    let correction: Option<
+        piertanova_memory::metadata::explicit_memory::MemoryCandidateCorrection,
+    > = correction_json
+        .map(|json| serde_json::from_str(&json))
+        .transpose()?;
+    to_json(&crate::memory::accept_memory_candidate(
+        memory_id,
+        scope,
+        correction,
+        supersedes_memory_id,
+    )?)
+}
+
+/// Reject a candidate and scrub its proposed fact text.
+#[frb(sync)]
+pub fn reject_bridge_memory_candidate(memory_id: String) -> Result<bool> {
+    crate::memory::reject_memory_candidate(memory_id)?;
+    Ok(true)
+}
+
+/// Read recent bounded, content-free conversation extraction outcomes.
+#[frb(sync)]
+pub fn list_bridge_memory_candidate_attempts_json() -> Result<String> {
+    crate::memory::list_recent_memory_candidate_attempts_json()
 }
 
 /// Export the Rust-owned persisted debug transcript to the Desktop.
@@ -687,6 +972,39 @@ pub fn export_bridge_full_backup(destination: Option<String>) -> Result<String> 
         .to_string())
 }
 
+/// Start bounded backup validation on a blocking worker and return its operation ID.
+pub async fn validate_bridge_full_backup_file(path: String) -> Result<String> {
+    let operation =
+        crate::export::begin_backup_operation(crate::export::BackupOperationKind::Validate)?;
+    let operation_id = operation.operation_id();
+    let _worker = tokio::task::spawn_blocking(move || {
+        crate::export::run_full_backup_validation(path.into(), operation)
+    });
+    to_json(&operation_id)
+}
+
+/// Start destructive restore on a blocking worker after requiring the exact DELETE confirmation.
+pub async fn restore_bridge_full_backup_file(
+    path: String,
+    destructive_confirmation: String,
+) -> Result<String> {
+    let operation =
+        crate::export::begin_backup_operation(crate::export::BackupOperationKind::Restore)?;
+    let operation_id = operation.operation_id();
+    let _worker = tokio::task::spawn_blocking(move || {
+        crate::export::run_full_backup_restore(path.into(), destructive_confirmation, operation)
+    });
+    to_json(&operation_id)
+}
+
+/// Read the phase and result for one previously started backup operation.
+#[frb(sync)]
+pub fn get_bridge_full_backup_operation_status_json(operation_id: u64) -> Result<String> {
+    to_json(&crate::export::get_full_backup_operation_status(
+        operation_id,
+    )?)
+}
+
 /// Wipe the configured Rust vector cache.
 #[frb(sync)]
 pub fn wipe_bridge_vector_cache() -> Result<u64> {
@@ -731,8 +1049,30 @@ pub async fn get_bridge_embedding_status_json() -> Result<String> {
 
 /// Stop all Rust-owned background processes before the desktop closes.
 pub async fn shutdown_bridge_runtime() -> Result<()> {
+    crate::setup::cancel_active_model_downloads().await;
+    let searxng_shutdown = crate::searxng::shutdown().await;
     crate::system::stop_daemon()?;
-    crate::chat::shutdown_runtime().await
+    crate::chat::shutdown_runtime().await?;
+    searxng_shutdown?;
+    Ok(())
+}
+
+/// Start the managed search service during app startup. Failure is reported as
+/// status and does not prevent local inference from starting.
+pub async fn start_bridge_searxng() -> BridgeSearxngStatus {
+    let config = crate::settings::get_config();
+    bridge_searxng_status(crate::searxng::start(&config).await)
+}
+
+/// Reconcile the managed search service after an internet-policy change.
+pub async fn reconcile_bridge_searxng() -> BridgeSearxngStatus {
+    let config = crate::settings::get_config();
+    bridge_searxng_status(crate::searxng::reconcile(&config).await)
+}
+
+/// Read search-service ownership and readiness without starting a process.
+pub async fn get_bridge_searxng_status() -> BridgeSearxngStatus {
+    bridge_searxng_status(crate::searxng::status().await)
 }
 
 /// Index a folder through the Rust RAG pipeline.
@@ -757,51 +1097,116 @@ pub async fn deep_search_bridge(
 }
 
 /// Install a skill using the Rust-native skill downloader.
-pub async fn install_bridge_skill(source: String, skill_name: Option<String>) -> Result<String> {
+pub async fn install_bridge_skill(
+    source: String,
+    skill_name: Option<String>,
+    installation_root: Option<String>,
+) -> Result<String> {
     use piertanova_tools::Tool;
-    let source_path = std::path::PathBuf::from(&source);
-    if source_path.exists() {
-        let skill_file = if source_path.is_dir() {
-            source_path.join("SKILL.md")
-        } else {
-            source_path
+    let (source_identity, default_name) = if let Ok(identity) =
+        serde_json::from_str::<piertanova_tools::skills::SkillSource>(&source)
+    {
+        let name = match &identity {
+            piertanova_tools::skills::SkillSource::Local { path } => path
+                .file_stem()
+                .or_else(|| path.file_name())
+                .map(|value| value.to_string_lossy().to_string()),
+            piertanova_tools::skills::SkillSource::Repository { repository, .. } => {
+                repository.rsplit('/').next().map(str::to_string)
+            }
+            piertanova_tools::skills::SkillSource::Url { url } => url
+                .rsplit('/')
+                .next()
+                .map(|value| value.trim_end_matches(".md").to_string()),
         };
-        if !skill_file.is_file() {
-            anyhow::bail!(
-                "skill source does not contain SKILL.md: {}",
-                skill_file.display()
-            );
+        (
+            identity,
+            name.unwrap_or_else(|| "installed-skill".to_string()),
+        )
+    } else {
+        let source_path = std::path::PathBuf::from(&source);
+        if source_path.exists() {
+            let name = source_path
+                .file_stem()
+                .or_else(|| source_path.file_name())
+                .map(|value| value.to_string_lossy().to_string())
+                .unwrap_or_else(|| "installed-skill".to_string());
+            (
+                piertanova_tools::skills::SkillSource::Local { path: source_path },
+                name,
+            )
+        } else if source.starts_with("http://") || source.starts_with("https://") {
+            (
+                piertanova_tools::skills::SkillSource::Url {
+                    url: source.clone(),
+                },
+                source
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("installed-skill")
+                    .trim_end_matches(".md")
+                    .to_string(),
+            )
+        } else {
+            (
+                piertanova_tools::skills::SkillSource::Repository {
+                    repository: source.clone(),
+                    reference: None,
+                },
+                source
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or("installed-skill")
+                    .trim_end_matches(".git")
+                    .to_string(),
+            )
         }
-        let name = skill_name.unwrap_or_else(|| {
-            skill_file
-                .parent()
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "installed-skill".to_string())
-        });
-        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains("..") {
-            anyhow::bail!("invalid skill name");
-        }
-        let home =
-            dirs::home_dir().ok_or_else(|| anyhow::anyhow!("cannot determine home directory"))?;
-        let target_dir = home.join(".agents").join("skills").join(name);
-        std::fs::create_dir_all(&target_dir)?;
-        std::fs::copy(&skill_file, target_dir.join("SKILL.md"))?;
-        return Ok(format!("skill installed into {}", target_dir.display()));
-    }
-    let policy = ToolExecutionPolicy::current();
-    if !policy.allows(piertanova_tools::ToolCapability::PublicNetwork) {
-        return Err(policy.blocked_error(
-            "online skill installation",
-            piertanova_tools::ToolCapability::PublicNetwork,
-        ));
-    }
-    let tool = piertanova_tools::SkillInstallTool::default();
+    };
+    let target_dir = installation_root
+        .map(std::path::PathBuf::from)
+        .map(|root| validate_skill_installation_root(&root))
+        .transpose()?;
+    let tool = piertanova_tools::SkillInstallTool {
+        target_dir,
+        client: None,
+    };
     tool.execute(serde_json::json!({
-        "repo_or_url": source,
-        "skill_name": skill_name,
+        "source": serde_json::to_value(source_identity)?,
+        "display_name": skill_name.unwrap_or(default_name),
     }))
     .await
+}
+
+fn validate_skill_installation_root(root: &std::path::Path) -> Result<std::path::PathBuf> {
+    let candidate = root
+        .canonicalize()
+        .map_err(|error| anyhow::anyhow!("skill installation root is unavailable: {error}"))?;
+    if !candidate.is_dir() {
+        anyhow::bail!("skill installation root is not a directory");
+    }
+
+    let mut allowed = vec![std::path::PathBuf::from(".agents").join("skills")];
+    if let Some(global) = crate::skills::SkillCatalog::global_skills_dir() {
+        allowed.push(global);
+    }
+    allowed.push(std::path::PathBuf::from(".skills"));
+    let allowed = allowed
+        .into_iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|path| path == candidate);
+    if !allowed {
+        anyhow::bail!(
+            "skill installation root is outside app-managed skill roots: {}",
+            candidate.display()
+        );
+    }
+    Ok(candidate)
+}
+
+/// Remove one Rust-discovered skill from an app-managed skill root.
+#[frb(sync)]
+pub fn remove_bridge_skill(install_path: String) -> Result<bool> {
+    piertanova_tools::skills::remove_installed_skill(std::path::Path::new(&install_path))
 }
 
 /// Return actual models found under the configured Rust model directory.
@@ -884,6 +1289,8 @@ mod tests {
         config.server_path = std::path::PathBuf::from("nonexistent-r09-server.exe");
         config.embedding_model_file = "nonexistent-r09-embedding.gguf".to_string();
         config.trust_weight = 0.41;
+        config.explicit_memory_token_cap = 777;
+        config.conversation_memory_learning_enabled = true;
 
         // Exercise an initialized owner as well as both production save routes.
         crate::settings::save_config(config.clone()).unwrap();
@@ -893,6 +1300,12 @@ mod tests {
             serde_json::to_string(&config).expect("serialize isolated R09 config"),
         )
         .expect("JSON configuration route should save");
+        let saved_json: serde_json::Value = serde_json::from_str(
+            &get_bridge_config_json().expect("read persisted JSON configuration"),
+        )
+        .expect("decode persisted JSON configuration");
+        assert_eq!(saved_json["explicit_memory_token_cap"], 777);
+        assert_eq!(saved_json["conversation_memory_learning_enabled"], true);
         let first: serde_json::Value = serde_json::from_str(
             &get_bridge_runtime_config_status_json().expect("read first runtime status"),
         )
@@ -902,7 +1315,15 @@ mod tests {
 
         let mut typed = get_bridge_config();
         typed.trust_weight = 0.77;
+        assert_eq!(typed.explicit_memory_token_cap, 777);
+        assert!(typed.conversation_memory_learning_enabled);
+        typed.explicit_memory_token_cap = 999;
         save_bridge_config(typed).expect("typed configuration route should save");
+        let saved_json: serde_json::Value =
+            serde_json::from_str(&get_bridge_config_json().expect("read typed configuration save"))
+                .expect("decode typed configuration JSON");
+        assert_eq!(saved_json["explicit_memory_token_cap"], 999);
+        assert_eq!(saved_json["conversation_memory_learning_enabled"], true);
         let second: serde_json::Value = serde_json::from_str(
             &get_bridge_runtime_config_status_json().expect("read second runtime status"),
         )
@@ -949,5 +1370,356 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn bridge_tool_events_preserve_distinct_ids_and_reverse_completion() {
+        let evidence: piertanova_memory::SourceEvidence = serde_json::from_value(serde_json::json!({
+            "source_id":"https://fixture.example/evidence", "url":"https://fixture.example/evidence",
+            "title":"Direct evidence", "snippet":"A supported claim", "domain":"fixture.example", "provider":"private",
+            "relevance_score":1.0, "rank_score":1.0, "domain_prior_score":5.0, "legacy_rating_count":0,
+            "domain_preference":null, "preference_available":true
+        })).unwrap();
+        let started_a = bridge_event(StreamEvent::ToolStarted {
+            tool_call_id: "call-a".to_string(),
+            tool_name: "read_file".to_string(),
+            arguments: serde_json::json!({"path": "a.txt"}),
+        });
+        let started_b = bridge_event(StreamEvent::ToolStarted {
+            tool_call_id: "call-b".to_string(),
+            tool_name: "read_file".to_string(),
+            arguments: serde_json::json!({"path": "b.txt"}),
+        });
+        let finished_b = bridge_event(StreamEvent::ToolFinished {
+            tool_call_id: "call-b".to_string(),
+            tool_name: "read_file".to_string(),
+            output: "b output".to_string(),
+            success: true,
+            sources: vec![evidence.clone()],
+        });
+        let finished_a = bridge_event(StreamEvent::ToolFinished {
+            tool_call_id: "call-a".to_string(),
+            tool_name: "read_file".to_string(),
+            output: "a output".to_string(),
+            success: true,
+            sources: Vec::new(),
+        });
+
+        assert_eq!(started_a.request_id.as_deref(), Some("call-a"));
+        assert_eq!(started_b.request_id.as_deref(), Some("call-b"));
+        assert_eq!(finished_b.request_id.as_deref(), Some("call-b"));
+        assert_eq!(finished_b.output.as_deref(), Some("b output"));
+        let received: Vec<piertanova_memory::SourceEvidence> =
+            serde_json::from_str(finished_b.sources_json.as_deref().unwrap()).unwrap();
+        assert_eq!(received, vec![evidence]);
+        assert_eq!(finished_a.request_id.as_deref(), Some("call-a"));
+        assert_eq!(finished_a.output.as_deref(), Some("a output"));
+        assert_eq!(finished_a.sources_json.as_deref(), Some("[]"));
+    }
+
+    #[test]
+    fn source_links_validate_before_an_os_handoff() {
+        assert!(validated_source_url("https://docs.example/path?q=evidence").is_ok());
+        for input in [
+            "file:///C:/secret.txt",
+            "javascript:alert(1)",
+            "https://user:secret@example.com",
+            "https://example.com\n--argument",
+            "https://",
+        ] {
+            assert!(
+                validated_source_url(input).is_err(),
+                "accepted unsafe source URL {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn persisted_debug_export_contains_identity_bound_session_and_live_records() {
+        let session_id = format!("c03-persisted-{}", crate::chat::allocate_stream_id());
+        let store = crate::chat::get_runtime_services()
+            .expect("private test runtime should initialize")
+            .metadata_store();
+        store
+            .create_session(&session_id, None, "C03 persisted identity")
+            .expect("create private persisted session");
+        store
+            .add_session_message(&piertanova_memory::MessageRecord {
+                id: format!("{session_id}-assistant"),
+                session_id: session_id.clone(),
+                parent_message_id: None,
+                role: "assistant".to_string(),
+                content: Some(String::new()),
+                name: None,
+                tool_call_id: None,
+                tool_calls_json: Some(
+                    serde_json::json!([
+                        {"id": "call-a", "type": "function", "function": {"name": "read_file", "arguments": r#"{"path":"a.txt"}"#}},
+                        {"id": "call-b", "type": "function", "function": {"name": "read_file", "arguments": r#"{"path":"b.txt"}"#}}
+                    ])
+                    .to_string(),
+                ),
+                sources_json: None,
+                token_count: 1,
+                created_at: 1,
+            })
+            .expect("persist tool-call envelope");
+
+        let stream_id = crate::chat::allocate_stream_id();
+        crate::chat::begin_debug_snapshot(stream_id, &session_id);
+        crate::chat::record_debug_tool(
+            stream_id,
+            "call-a",
+            "read_file",
+            &serde_json::json!({"path": "a.txt"}),
+            None,
+        );
+        crate::chat::record_debug_tool(
+            stream_id,
+            "call-b",
+            "read_file",
+            &serde_json::json!({"path": "b.txt"}),
+            None,
+        );
+        crate::chat::record_debug_tool(
+            stream_id,
+            "call-b",
+            "read_file",
+            &serde_json::Value::Null,
+            Some("b output"),
+        );
+        crate::chat::record_debug_tool(
+            stream_id,
+            "call-a",
+            "read_file",
+            &serde_json::Value::Null,
+            Some("a output"),
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c03-persisted-export-{}",
+            crate::chat::allocate_stream_id()
+        ));
+        std::fs::create_dir_all(&root).expect("create private export root");
+        let path = root.join("debug.md");
+        let exported = export_bridge_debug_log_to_target(&session_id, Some(&path))
+            .expect("persisted debug export should succeed");
+        let content = std::fs::read_to_string(exported).expect("read private export");
+        assert!(content.contains("call-a"));
+        assert!(content.contains("call-b"));
+        assert!(content.contains("a.txt"));
+        assert!(content.contains("b.txt"));
+        assert!(content.contains("a output"));
+        assert!(content.contains("b output"));
+        assert!(matches!(
+            crate::chat::active_debug_snapshot(&session_id),
+            piertanova_core::debug::DebugSnapshotLookup::Unavailable { .. }
+        ));
+
+        store
+            .delete_session(&session_id)
+            .expect("remove private session");
+        std::fs::remove_dir_all(root).expect("remove private export root");
+    }
+
+    #[test]
+    fn scheduled_task_history_bridge_returns_latest_bounded_records_in_order() {
+        use piertanova_memory::metadata::{
+            ScheduledTaskRecord, ScheduledTaskRunRecord, MAX_SCHEDULED_RUN_HISTORY,
+        };
+
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-u04-run-history-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("create private history database root");
+        let database = root.join("piertanova.db");
+        let store = piertanova_memory::MetadataStore::open(&database)
+            .expect("open private history database");
+        store
+            .add_scheduled_task(&ScheduledTaskRecord {
+                id: "private-history-task".to_string(),
+                task_type: "agent_prompt".to_string(),
+                schedule_type: "interval".to_string(),
+                schedule_expr: "60".to_string(),
+                next_run_at: 1,
+                payload: "private fixture".to_string(),
+                description: "Private fixture".to_string(),
+                enabled: true,
+                created_at: 1,
+                last_run_at: None,
+                last_status: None,
+                run_count: 0,
+                max_runs: None,
+                permission_policy: "bounded_local_reads".to_string(),
+            })
+            .expect("create private scheduled task");
+        drop(store);
+
+        // Imported histories can exceed normal runtime retention. Seed more
+        // rows than the public history limit to exercise the bridge response.
+        let mut connection = rusqlite::Connection::open(&database)
+            .expect("open private database for oversized imported fixture");
+        let transaction = connection.transaction().expect("start fixture transaction");
+        let total = MAX_SCHEDULED_RUN_HISTORY + 5;
+        for occurrence in 0..total {
+            transaction
+                .execute(
+                    "INSERT INTO scheduled_task_runs
+                        (run_id, task_id, occurrence_at, task_revision, owner_id, attempt,
+                         claimed_at, started_at, finished_at, status, result, transcript_ref,
+                         error, result_truncated)
+                     VALUES (?1, ?2, ?3, 1, 'private-owner', 1, ?3, ?3, ?3,
+                             'success', ?4, NULL, NULL, 0)",
+                    rusqlite::params![
+                        format!("imported-{occurrence:03}"),
+                        "private-history-task",
+                        occurrence as i64,
+                        format!("result-{occurrence:03}")
+                    ],
+                )
+                .expect("seed imported history row");
+        }
+        transaction.commit().expect("commit private fixture rows");
+        drop(connection);
+
+        let store = piertanova_memory::MetadataStore::open(&database)
+            .expect("reopen private history database");
+        let json = scheduled_task_run_history_json(&store, "private-history-task")
+            .expect("serialize bounded history route result");
+        let runs: Vec<ScheduledTaskRunRecord> =
+            serde_json::from_str(&json).expect("decode bridge history result");
+
+        assert_eq!(runs.len(), MAX_SCHEDULED_RUN_HISTORY);
+        assert_eq!(runs.first().unwrap().occurrence_at, 5);
+        assert_eq!(
+            runs.last().unwrap().occurrence_at,
+            MAX_SCHEDULED_RUN_HISTORY as u64 + 4
+        );
+        assert!(runs.windows(2).all(|pair| {
+            (pair[0].occurrence_at, &pair[0].run_id) < (pair[1].occurrence_at, &pair[1].run_id)
+        }));
+
+        drop(store);
+        std::fs::remove_dir_all(root).expect("remove private history fixture");
+    }
+
+    async fn wait_for_backup_operation(operation_id: u64) -> crate::export::BackupOperationStatus {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let status = crate::export::get_full_backup_operation_status(operation_id)
+                .expect("operation status should remain queryable");
+            if matches!(
+                status.phase,
+                crate::export::BackupOperationPhase::Completed
+                    | crate::export::BackupOperationPhase::Failed
+                    | crate::export::BackupOperationPhase::CommittedNeedsRefresh
+            ) {
+                return status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "backup operation timed out"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn backup_file_bridge_validates_and_restores_only_the_private_test_profile() {
+        const TEST_NAME: &str = "bridge::tests::backup_file_bridge_validates_and_restores_only_the_private_test_profile";
+        if !crate::test_support::in_isolated_process_without_inherited_data_root(TEST_NAME) {
+            return;
+        }
+
+        let private_root =
+            std::env::temp_dir().join(format!("piertanova-api-tests-{}", std::process::id()));
+        std::fs::create_dir_all(&private_root).expect("create private test root");
+        let backup_path = private_root.join("m05-restore.json");
+        let original = crate::chat::create_session(Some("portable backup source".into()))
+            .expect("create private source session");
+        crate::export::export_full_backup_to_file(Some(&backup_path))
+            .expect("export private source database");
+        crate::chat::create_session(Some("temporary session".into()))
+            .expect("create private row that restore will remove");
+
+        let validation_id = serde_json::from_str::<u64>(
+            &validate_bridge_full_backup_file(backup_path.to_string_lossy().into_owned())
+                .await
+                .expect("start private backup validation"),
+        )
+        .expect("decode validation operation ID");
+        let validation = wait_for_backup_operation(validation_id).await;
+        assert_eq!(
+            validation.kind,
+            crate::export::BackupOperationKind::Validate
+        );
+        assert_eq!(
+            validation.phase,
+            crate::export::BackupOperationPhase::Completed
+        );
+        let validation_result: serde_json::Value = serde_json::from_str(
+            validation
+                .result_json
+                .as_deref()
+                .expect("validation result"),
+        )
+        .expect("decode validation report");
+        assert_eq!(validation_result["session_count"], 1);
+
+        let declined_id = serde_json::from_str::<u64>(
+            &restore_bridge_full_backup_file(
+                backup_path.to_string_lossy().into_owned(),
+                "delete".into(),
+            )
+            .await
+            .expect("start restore confirmation regression"),
+        )
+        .expect("decode declined restore operation ID");
+        let declined = wait_for_backup_operation(declined_id).await;
+        assert_eq!(declined.phase, crate::export::BackupOperationPhase::Failed);
+        assert!(declined
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("exactly match DELETE"));
+        assert_eq!(crate::chat::list_sessions().unwrap().len(), 2);
+        assert_eq!(
+            crate::export::get_full_backup_operation_status(validation_id)
+                .unwrap()
+                .phase,
+            crate::export::BackupOperationPhase::Completed
+        );
+
+        let restore_id = serde_json::from_str::<u64>(
+            &restore_bridge_full_backup_file(
+                backup_path.to_string_lossy().into_owned(),
+                "DELETE".into(),
+            )
+            .await
+            .expect("start confirmed private restore"),
+        )
+        .expect("decode restore operation ID");
+        let restored = wait_for_backup_operation(restore_id).await;
+        assert_eq!(restored.kind, crate::export::BackupOperationKind::Restore);
+        assert_eq!(
+            restored.phase,
+            crate::export::BackupOperationPhase::Completed
+        );
+        let report: serde_json::Value =
+            serde_json::from_str(restored.result_json.as_deref().expect("restore report"))
+                .expect("decode restore report");
+        assert_eq!(report["session_count"], 1);
+        assert_eq!(report["disabled_task_count"], 0);
+        let sessions = crate::chat::list_sessions().expect("read restored live context owner");
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, original.id);
+        assert_eq!(
+            crate::export::get_full_backup_operation_status(declined_id)
+                .unwrap()
+                .phase,
+            crate::export::BackupOperationPhase::Failed
+        );
     }
 }

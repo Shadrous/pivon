@@ -6,7 +6,7 @@ import 'package:piertanova/ui/core/widgets/context_meter.dart';
 void main() {
   group('ContextMeter Widget Tests', () {
     testWidgets(
-        'renders exact backend systemTokens value without hardcoded clamp',
+        'renders the backend usage estimate without a hardcoded clamp',
         (tester) async {
       const stats = ContextStats(
         sessionId: 'sess_test',
@@ -32,13 +32,13 @@ void main() {
         ),
       );
 
-      // Verify exact system token match
+      // Verify backend component estimates are retained.
       expect(find.text('System (~412)'), findsOneWidget);
       expect(find.text('Chat (~850)'), findsOneWidget);
       expect(find.text('CONTEXT BUDGET'), findsOneWidget);
 
-      // Verify header ratio calculation: 1262 / 16K (7.7%)
-      expect(find.textContaining('1262 / 16K tokens (7.7%)'), findsOneWidget);
+      // Usage and ratio are estimates against the configured context limit.
+      expect(find.textContaining('~1262 / 16K tokens (~7.7%)'), findsOneWidget);
     });
 
     testWidgets(
@@ -72,7 +72,7 @@ void main() {
       expect(find.text('System (~812)'), findsOneWidget);
       expect(find.text('Skills (~508)'), findsOneWidget);
       expect(find.text('Chat (~380)'), findsOneWidget);
-      expect(find.textContaining('1700 / 16K tokens (10.4%)'), findsOneWidget);
+      expect(find.textContaining('~1700 / 16K tokens (~10.4%)'), findsOneWidget);
     });
 
     testWidgets('renders summarizing indicator when isSummarizing is true',

@@ -158,6 +158,7 @@ impl DebugRecorder {
     pub fn record_tool(
         &mut self,
         stream_id: u64,
+        tool_call_id: &str,
         tool_name: &str,
         arguments: &Value,
         output: Option<&str>,
@@ -172,15 +173,15 @@ impl DebugRecorder {
                     .get_mut("tools")
                     .and_then(Value::as_array_mut)
                     .expect("tools array was inserted");
-                if let Some(existing) = tools.iter_mut().rev().find(|tool| {
-                    tool.get("tool_name").and_then(Value::as_str) == Some(tool_name)
-                        && tool.get("output").map(Value::is_null).unwrap_or(true)
+                if let Some(existing) = tools.iter_mut().find(|tool| {
+                    tool.get("tool_call_id").and_then(Value::as_str) == Some(tool_call_id)
                 }) {
                     if let Some(output) = output {
                         existing["output"] = Value::String(output.to_string());
                     }
                 } else {
                     tools.push(serde_json::json!({
+                        "tool_call_id": tool_call_id,
                         "tool_name": tool_name,
                         "arguments": arguments,
                         "output": output,
@@ -431,5 +432,45 @@ mod tests {
             panic!("enabled snapshot missing")
         };
         assert_eq!(snapshot.messages()[0]["content"], "captured");
+    }
+
+    #[test]
+    fn same_name_tool_calls_keep_distinct_reverse_completion_records() {
+        let mut recorder = DebugRecorder::new();
+        recorder.set_enabled(true);
+        recorder.begin("same-name-session", 1);
+        let first = serde_json::json!({"path": "a.txt"});
+        let second = serde_json::json!({"path": "b.txt"});
+
+        recorder.record_tool(1, "call-a", "read_file", &first, None);
+        recorder.record_tool(1, "call-b", "read_file", &second, None);
+        recorder.record_tool(
+            1,
+            "call-b",
+            "read_file",
+            &serde_json::Value::Null,
+            Some("b output"),
+        );
+        recorder.record_tool(
+            1,
+            "call-a",
+            "read_file",
+            &serde_json::Value::Null,
+            Some("a output"),
+        );
+
+        let DebugSnapshotLookup::Available(snapshot) =
+            recorder.snapshot_for_session("same-name-session")
+        else {
+            panic!("debug snapshot missing")
+        };
+        let tools = snapshot.messages()[0]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["tool_call_id"], "call-a");
+        assert_eq!(tools[0]["arguments"]["path"], "a.txt");
+        assert_eq!(tools[0]["output"], "a output");
+        assert_eq!(tools[1]["tool_call_id"], "call-b");
+        assert_eq!(tools[1]["arguments"]["path"], "b.txt");
+        assert_eq!(tools[1]["output"], "b output");
     }
 }

@@ -1,15 +1,20 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'data/models/config_model.dart';
 import 'data/models/hardware_model.dart';
 import 'data/models/session_model.dart';
+import 'data/models/source_evidence_model.dart';
+import 'data/models/setup_status_model.dart';
 import 'data/models/skill_model.dart';
 import 'data/models/stream_event.dart';
 import 'data/repositories/chat_repository.dart';
 import 'data/repositories/settings_repository.dart';
 import 'data/repositories/skills_repository.dart';
+import 'data/services/hotkey_service.dart';
 import 'data/services/window_service.dart';
 import 'data/services/rust_bridge_service.dart';
 import 'ui/core/theme/app_colors.dart';
@@ -20,6 +25,7 @@ import 'ui/features/overlay/views/input_bar_view.dart';
 import 'ui/features/overlay/views/working_view.dart';
 import 'ui/features/overlay/widgets/quit_task_warning_dialog.dart';
 import 'ui/features/settings/views/settings_dialog.dart';
+import 'ui/features/setup/views/setup_screen.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
@@ -55,10 +61,32 @@ class _SessionStreamState {
   bool isGenerating = true;
   bool isThinking = false;
   bool terminal = false;
+  StreamEvent? pendingToolApproval;
+  bool isResolvingApproval = false;
+  bool? approvalDecision;
+  String? approvalError;
+  String? terminalStatus;
 
   _SessionStreamState(this.prompt);
 
+  bool _pendingApprovalMatches(String? toolCallId) {
+    final requestId = pendingToolApproval?.requestId;
+    if (requestId == null || toolCallId == null) return false;
+    final separator = requestId.indexOf(':');
+    final approvedCallId =
+        separator < 0 ? requestId : requestId.substring(separator + 1);
+    return approvedCallId == toolCallId;
+  }
+
+  void _clearPendingApproval() {
+    pendingToolApproval = null;
+    isResolvingApproval = false;
+    approvalDecision = null;
+    approvalError = null;
+  }
+
   void apply(StreamEvent event) {
+    if (terminal) return;
     switch (event.type) {
       case StreamEventType.token:
         isThinking = false;
@@ -69,38 +97,69 @@ class _SessionStreamState {
         thought += event.delta ?? '';
         break;
       case StreamEventType.toolStarted:
+        if (_pendingApprovalMatches(event.toolCallId)) {
+          _clearPendingApproval();
+        }
         toolEvents.add({
+          'tool_call_id': event.toolCallId,
           'tool_name': event.toolName,
           'arguments': event.arguments,
           'output': null,
+          'success': null,
+          'sources': const <SourceEvidence>[],
         });
         break;
       case StreamEventType.toolFinished:
-        final index = toolEvents.lastIndexWhere(
-          (tool) =>
-              tool['tool_name'] == event.toolName && tool['output'] == null,
-        );
-        if (index != -1) toolEvents[index]['output'] = event.output;
+        final index = event.toolCallId == null
+            ? -1
+            : toolEvents.lastIndexWhere((tool) =>
+                tool['tool_call_id'] == event.toolCallId &&
+                tool['output'] == null);
+        if (index != -1) {
+          toolEvents[index]['output'] = event.output;
+          toolEvents[index]['success'] = event.success;
+          toolEvents[index]['sources'] = event.sources;
+        }
+        if (_pendingApprovalMatches(event.toolCallId)) {
+          _clearPendingApproval();
+        }
         break;
       case StreamEventType.contextUpdate:
         contextStats = event.stats;
         break;
       case StreamEventType.completed:
-      case StreamEventType.cancelled:
         isGenerating = false;
         isThinking = false;
         terminal = true;
+        terminalStatus = null;
+        _clearPendingApproval();
         if (response.trim().isEmpty &&
             (event.fullContent?.trim().isNotEmpty ?? false)) {
           response = event.fullContent!;
         }
         break;
+      case StreamEventType.cancelled:
+        isGenerating = false;
+        isThinking = false;
+        terminal = true;
+        _clearPendingApproval();
+        terminalStatus = response.trim().isEmpty
+            ? 'Generation stopped before a response was produced.'
+            : 'Generation stopped. The partial response was kept.';
+        break;
       case StreamEventType.error:
         isGenerating = false;
         isThinking = false;
+        _clearPendingApproval();
         response += '\n\n[Error: ${event.errorMessage}]';
+        terminalStatus = 'The stream failed. Any partial response was kept.';
+        terminal = true;
         break;
       case StreamEventType.toolApprovalRequired:
+        pendingToolApproval = event;
+        isResolvingApproval = false;
+        approvalDecision = null;
+        approvalError = null;
         break;
     }
   }
@@ -112,6 +171,12 @@ class PiertanovaOverlayContainer extends StatefulWidget {
   final ChatRepository? chatRepository;
   final SettingsRepository? settingsRepository;
   final SkillsRepository? skillsRepository;
+  final Future<SetupStatusModel> Function()? setupStatusLoader;
+  final Future<SetupStatusModel> Function(SetupPathSelectionModel paths)?
+      setupPathsSaver;
+  final Future<void> Function()? managedSearxngStarter;
+  final Future<void> Function(bool internetEnabled)? managedSearxngReconciler;
+  final Future<void> Function()? runtimeShutdown;
   final OverlayMode? initialMode;
 
   const PiertanovaOverlayContainer({
@@ -120,6 +185,11 @@ class PiertanovaOverlayContainer extends StatefulWidget {
     this.chatRepository,
     this.settingsRepository,
     this.skillsRepository,
+    this.setupStatusLoader,
+    this.setupPathsSaver,
+    this.managedSearxngStarter,
+    this.managedSearxngReconciler,
+    this.runtimeShutdown,
     this.initialMode,
   });
 
@@ -131,6 +201,17 @@ class PiertanovaOverlayContainer extends StatefulWidget {
 class _PiertanovaOverlayContainerState
     extends State<PiertanovaOverlayContainer> {
   final WindowService _windowService = WindowService();
+  final ValueNotifier<int> _setupStatusRefreshSignal = ValueNotifier(0);
+  late final HotkeyService _hotkeyService =
+      HotkeyService(windowService: _windowService);
+  late final VoidCallback _onGlobalSummon = _handleGlobalSummon;
+
+  void _handleGlobalSummon() {
+    if (mounted && !_isQuitting) {
+      _handleModeChanged(_windowService.currentMode);
+    }
+  }
+
   late final ChatRepository _chatRepo;
   late final SettingsRepository _settingsRepo;
   late final SkillsRepository _skillsRepo;
@@ -154,10 +235,18 @@ class _PiertanovaOverlayContainerState
   final Map<String, StreamSubscription<StreamEvent>> _streamSubscriptions = {};
   int _selectionGeneration = 0;
   Future<void> _sessionMutationTail = Future<void>.value();
+  bool _hotkeyInitializationPending = false;
+  bool _disposeHotkeyServiceAfterInitialization = false;
 
   String _activePrompt = '';
   String _streamingResponse = '';
   String _thoughtStream = '';
+  StreamEvent? _pendingToolApproval;
+  bool _isResolvingApproval = false;
+  bool? _approvalDecision;
+  String? _approvalError;
+  String? _terminalStatusMessage;
+  final Map<String, String> _terminalStatusBySession = {};
   bool _isGenerating = false;
   bool _isThinking = false;
   final List<Map<String, dynamic>> _toolEvents = [];
@@ -174,7 +263,215 @@ class _PiertanovaOverlayContainerState
     summaryCount: 0,
   );
   List<SkillManifest> _skills = [];
+  final Set<String> _skillOperations = <String>{};
   bool _isQuitting = false;
+  Future<void> _quickConfigSaveTail = Future<void>.value();
+  bool _firstRunSetupRequired = false;
+  bool _setupBootstrapFailed = false;
+  bool _managedSearxngBootStarted = false;
+  SetupStatusModel? _initialSetupStatus;
+  Object? _initialSetupError;
+
+  static bool _configsEqual(PiertanovaConfig left, PiertanovaConfig right) =>
+      jsonEncode(left.toJson()) == jsonEncode(right.toJson());
+
+  static PiertanovaConfig _mergeConfigChanges(
+    PiertanovaConfig baseline,
+    PiertanovaConfig requested,
+    PiertanovaConfig latest,
+  ) {
+    final baselineJson = baseline.toJson();
+    final requestedJson = requested.toJson();
+    final mergedJson = latest.toJson();
+    for (final entry in baselineJson.entries) {
+      final baseValue = entry.value;
+      final requestedValue = requestedJson[entry.key];
+      if (baseValue is Map && requestedValue is Map) {
+        final nested = Map<String, dynamic>.from(
+          mergedJson[entry.key] as Map,
+        );
+        for (final nestedEntry in baseValue.entries) {
+          if (requestedValue[nestedEntry.key] != nestedEntry.value) {
+            nested[nestedEntry.key as String] = requestedValue[nestedEntry.key];
+          }
+        }
+        mergedJson[entry.key] = nested;
+      } else if (requestedValue != baseValue) {
+        mergedJson[entry.key] = requestedValue;
+      }
+    }
+    return PiertanovaConfig.fromJson(mergedJson);
+  }
+
+  Future<void> _saveQuickConfig(PiertanovaConfig requested) async {
+    final baseline = _config;
+    final operation = _quickConfigSaveTail.then((_) async {
+      if (!mounted) return;
+      final candidate = _mergeConfigChanges(baseline, requested, _config);
+      try {
+        final internetWasEnabled = _settingsRepo.getConfig().internetEnabled;
+        await _settingsRepo.saveConfig(candidate);
+        if (mounted) setState(() => _config = candidate);
+        if (internetWasEnabled != candidate.internetEnabled) {
+          await _reconcileManagedSearxng(candidate.internetEnabled);
+        }
+      } catch (error) {
+        PiertanovaConfig? persisted;
+        try {
+          persisted = _settingsRepo.getConfig();
+        } catch (_) {
+          // Report the unavailable readback with the save failure below.
+        }
+        final persistedCandidate =
+            persisted != null && _configsEqual(persisted, candidate);
+        if (persistedCandidate && mounted) {
+          setState(() => _config = persisted!);
+        }
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(persistedCandidate
+                  ? 'Quick setting saved, but a runtime apply step failed: $error'
+                  : 'Could not save quick setting: $error'),
+              backgroundColor: AppColors.danger,
+            ),
+          );
+        }
+      }
+    });
+    _quickConfigSaveTail = operation.catchError((_) {});
+    await operation;
+  }
+
+  Future<void> _saveSettings(PiertanovaConfig candidate) async {
+    await _quickConfigSaveTail;
+    if (!mounted) throw StateError('The application is closing.');
+    final previousConfig = _settingsRepo.getConfig();
+    final previousAutostart = await _settingsRepo.isAutostartEnabled();
+    final previousActiveSummon =
+        _hotkeyService.activeSummonHotkey ?? _hotkeyService.savedSummonHotkey;
+    var hotkeyAttempted = false;
+    var registrationAttempted = false;
+    var rustSaveAttempted = false;
+    try {
+      if (candidate.hotkeySummon != previousConfig.hotkeySummon) {
+        hotkeyAttempted = true;
+        await _hotkeyService.rebindSummon(candidate.hotkeySummon);
+      }
+
+      final requestedAutostart =
+          candidate.startWithWindows || candidate.daemon.autostartOnBoot;
+      final registryChanged = requestedAutostart != previousAutostart ||
+          candidate.daemon.startMinimized !=
+              previousConfig.daemon.startMinimized;
+      if (registryChanged) {
+        registrationAttempted = true;
+        await _settingsRepo.setAutostartRegistration(
+          enabled: requestedAutostart,
+          startMinimized: candidate.daemon.startMinimized,
+        );
+      }
+
+      rustSaveAttempted = true;
+      await _settingsRepo.saveConfig(candidate);
+      _hotkeyService.setSavedSummon(candidate.hotkeySummon);
+      if (mounted) setState(() => _config = candidate);
+      if (previousConfig.internetEnabled != candidate.internetEnabled) {
+        await _reconcileManagedSearxng(candidate.internetEnabled);
+      }
+    } catch (error) {
+      PiertanovaConfig? persisted;
+      Object? readbackError;
+      try {
+        persisted = _settingsRepo.getConfig();
+      } catch (failure) {
+        readbackError = failure;
+      }
+
+      if (rustSaveAttempted &&
+          persisted != null &&
+          _configsEqual(persisted, candidate)) {
+        _hotkeyService.setSavedSummon(persisted.hotkeySummon);
+        if (mounted) setState(() => _config = persisted!);
+        throw StateError(
+          'Rust saved the settings, but a runtime or Windows apply step did not finish: $error',
+        );
+      }
+
+      if (persisted != null &&
+          !_configsEqual(persisted, previousConfig) &&
+          !_configsEqual(persisted, candidate)) {
+        final reconciliationErrors = <String>[];
+        try {
+          await _hotkeyService.rebindSummon(persisted.hotkeySummon);
+        } catch (failure) {
+          reconciliationErrors.add('summon shortcut: $failure');
+        }
+        _hotkeyService.setSavedSummon(persisted.hotkeySummon);
+        try {
+          final enabled = await _settingsRepo.isAutostartEnabled();
+          final expected =
+              persisted.startWithWindows || persisted.daemon.autostartOnBoot;
+          if (registrationAttempted ||
+              enabled != expected ||
+              persisted.daemon.startMinimized !=
+                  previousConfig.daemon.startMinimized) {
+            await _settingsRepo.setAutostartRegistration(
+              enabled: expected,
+              startMinimized: persisted.daemon.startMinimized,
+            );
+          }
+        } catch (failure) {
+          reconciliationErrors.add('Windows startup registration: $failure');
+        }
+        if (mounted) setState(() => _config = persisted!);
+        final reconciled = reconciliationErrors.isEmpty
+            ? ''
+            : ' Reconciliation errors: ${reconciliationErrors.join('; ')}.';
+        throw StateError(
+          'Rust now contains a different saved configuration; the latest values were reloaded. The requested save could not be confirmed: $error.$reconciled',
+        );
+      }
+
+      final rollbackErrors = <String>[];
+      if (registrationAttempted) {
+        try {
+          await _settingsRepo.setAutostartRegistration(
+            enabled: previousAutostart,
+            startMinimized: previousConfig.daemon.startMinimized,
+          );
+        } catch (failure) {
+          rollbackErrors.add('Windows startup registration: $failure');
+        }
+      }
+      if (hotkeyAttempted) {
+        try {
+          await _hotkeyService.rebindSummon(previousActiveSummon);
+        } catch (failure) {
+          rollbackErrors.add('summon shortcut: $failure');
+        }
+      }
+      final rollbackNote = rollbackErrors.isEmpty
+          ? ''
+          : ' Rollback could not be confirmed for ${rollbackErrors.join('; ')}.';
+      final minimizedNote = registrationAttempted
+          ? ' The prior start-minimized registry value is unavailable; rollback used the saved preference.'
+          : '';
+      if (persisted != null && _configsEqual(persisted, candidate)) {
+        throw StateError(
+          'The configuration values were already saved, but an external apply step failed: $error.$rollbackNote$minimizedNote',
+        );
+      }
+      if (persisted != null && _configsEqual(persisted, previousConfig)) {
+        throw StateError(
+          'Settings were not saved: $error.$rollbackNote$minimizedNote',
+        );
+      }
+      throw StateError(
+        'Could not confirm whether Rust saved the settings: $error${readbackError == null ? '' : ' Readback failed: $readbackError.'}$rollbackNote$minimizedNote',
+      );
+    }
+  }
 
   @override
   void initState() {
@@ -190,14 +487,28 @@ class _PiertanovaOverlayContainerState
       _windowService.show();
       _handleModeChanged(_windowService.currentMode);
     };
+    _windowService.onGlobalSummon = _onGlobalSummon;
     _loadInitialData();
   }
 
   @override
   void dispose() {
+    final activeStreamId = _chatRepo.activeStreamId;
+    if (activeStreamId != null) {
+      unawaited(_chatRepo.cancelStream(activeStreamId).catchError((_) {}));
+    }
     for (final subscription in _streamSubscriptions.values) {
       unawaited(subscription.cancel());
     }
+    if (identical(_windowService.onGlobalSummon, _onGlobalSummon)) {
+      _windowService.onGlobalSummon = null;
+    }
+    if (_hotkeyInitializationPending) {
+      _disposeHotkeyServiceAfterInitialization = true;
+    } else {
+      _hotkeyService.dispose();
+    }
+    _setupStatusRefreshSignal.dispose();
     super.dispose();
   }
 
@@ -216,7 +527,9 @@ class _PiertanovaOverlayContainerState
               'the model is still loaded after the unload request');
         }
       }
-      await RustBridgeService().shutdownRuntime();
+      final shutdownRuntime =
+          widget.runtimeShutdown ?? RustBridgeService().shutdownRuntime;
+      await shutdownRuntime();
       await _windowService.forceClose();
     } catch (error) {
       if (mounted) {
@@ -289,12 +602,33 @@ class _PiertanovaOverlayContainerState
       } catch (error) {
         if (mounted) {
           debugPrint('Rust bridge initialization failed: $error');
+          setState(() {
+            _setupBootstrapFailed = true;
+            _firstRunSetupRequired = true;
+            _initialSetupError = error;
+          });
+          _handleModeChanged(OverlayMode.docked);
         }
         return;
       }
       if (!RustBridgeService().isInitialized) return;
     }
+    if (widget.chatRepository == null || widget.managedSearxngStarter != null) {
+      _startManagedSearxngOnce();
+    }
+    _setupBootstrapFailed = false;
     _config = _settingsRepo.getConfig();
+    if (widget.chatRepository == null || widget.setupStatusLoader != null) {
+      await _checkInitialSetupStatus();
+    }
+    _hotkeyInitializationPending = true;
+    unawaited(_hotkeyService.initializeSummon(_config.hotkeySummon).then<void>(
+      (_) => _finishHotkeyInitialization(),
+      onError: (Object error, StackTrace stackTrace) {
+        debugPrint('Saved summon shortcut is not active: $error');
+        _finishHotkeyInitialization();
+      },
+    ));
     _hardwareProfile = await _settingsRepo.getHardwareProfile();
     final runtimeStatus = await _settingsRepo.getSystemStatus();
     _isSleeping = runtimeStatus.isSleeping;
@@ -317,6 +651,200 @@ class _PiertanovaOverlayContainerState
     setState(() {});
   }
 
+  void _startManagedSearxngOnce() {
+    if (_managedSearxngBootStarted) return;
+    _managedSearxngBootStarted = true;
+    unawaited(_startManagedSearxng());
+  }
+
+  Future<void> _startManagedSearxng() async {
+    try {
+      final starter = widget.managedSearxngStarter;
+      if (starter != null) {
+        await starter();
+      } else {
+        await RustBridgeService().startSearxng();
+      }
+    } catch (error) {
+      // Optional search startup must not prevent local chat from opening.
+      debugPrint('Managed SearXNG did not start: $error');
+    } finally {
+      if (mounted) _setupStatusRefreshSignal.value++;
+    }
+  }
+
+  Future<void> _reconcileManagedSearxng(bool internetEnabled) async {
+    try {
+      final reconcile = widget.managedSearxngReconciler;
+      if (reconcile != null) {
+        await reconcile(internetEnabled);
+      } else {
+        final status = await RustBridgeService().reconcileSearxng();
+        if (status.state == 'failed') {
+          debugPrint('Managed SearXNG reconciliation failed: ${status.detail}');
+        }
+      }
+    } catch (error) {
+      // Search failures must not undo a saved internet policy or block chat.
+      debugPrint('Could not reconcile managed SearXNG: $error');
+    } finally {
+      if (mounted) _setupStatusRefreshSignal.value++;
+    }
+  }
+
+  Future<SetupStatusModel> _requestSetupStatus() async {
+    final loader = widget.setupStatusLoader;
+    if (loader != null) return loader();
+    final bridge = RustBridgeService();
+    await bridge.initialize();
+    return bridge.getSetupStatus();
+  }
+
+  Future<SetupStatusModel> _saveSetupPaths(
+      SetupPathSelectionModel paths) async {
+    final saver = widget.setupPathsSaver;
+    final bridge = RustBridgeService();
+    final status =
+        saver != null ? await saver(paths) : await bridge.saveSetupPaths(paths);
+    final savedConfig = _settingsRepo.getConfig();
+    final completedFirstRun = _firstRunSetupRequired && status.localChatReady;
+    if (mounted) {
+      setState(() {
+        _initialSetupStatus = status;
+        _initialSetupError = null;
+        _config = savedConfig;
+        if (completedFirstRun) _firstRunSetupRequired = false;
+      });
+    }
+    if (completedFirstRun &&
+        _windowService.currentMode != OverlayMode.settings) {
+      _handleModeChanged(OverlayMode.inputBar);
+    }
+    return status;
+  }
+
+  Future<SetupStatusModel> _refreshSetupStatus() async {
+    if (_setupBootstrapFailed && widget.chatRepository == null) {
+      await RustBridgeService().initialize();
+      await _loadInitialData();
+      if (_setupBootstrapFailed) {
+        throw _initialSetupError ??
+            StateError('Rust setup services are still unavailable.');
+      }
+      final recoveredStatus = _initialSetupStatus;
+      if (recoveredStatus != null) return recoveredStatus;
+      return _requestSetupStatus();
+    }
+
+    final status = await _requestSetupStatus();
+    final completedFirstRun = _firstRunSetupRequired && status.localChatReady;
+    if (mounted) {
+      setState(() {
+        _initialSetupStatus = status;
+        _initialSetupError = null;
+        if (completedFirstRun) _firstRunSetupRequired = false;
+      });
+    }
+    if (completedFirstRun &&
+        _windowService.currentMode != OverlayMode.settings) {
+      _handleModeChanged(OverlayMode.inputBar);
+    }
+    return status;
+  }
+
+  Future<List<SetupModelPreset>> _listModelPresets() async =>
+      RustBridgeService().listModelPresets();
+
+  Future<SetupModelDownloadStatus> _startModelDownload(String presetId) =>
+      RustBridgeService().startModelDownload(presetId);
+
+  Future<SetupModelDownloadStatus> _pollModelDownload(int operationId) async {
+    final status =
+        await RustBridgeService().getModelDownloadStatus(operationId);
+    if (status.phase == SetupModelDownloadPhase.completed && mounted) {
+      setState(() => _config = _settingsRepo.getConfig());
+    }
+    return status;
+  }
+
+  Future<SetupModelDownloadStatus> _cancelModelDownload(int operationId) =>
+      RustBridgeService().cancelModelDownload(operationId);
+
+  Future<void> _checkInitialSetupStatus() async {
+    try {
+      final status = await _requestSetupStatus();
+      if (!mounted) return;
+      _initialSetupStatus = status;
+      _initialSetupError = null;
+      if (status.localChatReady) {
+        if (_firstRunSetupRequired) {
+          setState(() => _firstRunSetupRequired = false);
+        }
+        return;
+      }
+      setState(() => _firstRunSetupRequired = true);
+      _handleModeChanged(OverlayMode.docked);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _firstRunSetupRequired = true;
+        _initialSetupError = error;
+      });
+      _handleModeChanged(OverlayMode.docked);
+    }
+  }
+
+  void _openOfficialSetupLink(Uri uri) {
+    if (!isOfficialSetupLink(uri)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('This setup link is not on the official list.')),
+      );
+      return;
+    }
+    unawaited(_launchOfficialSetupLink(uri));
+  }
+
+  Future<void> _launchOfficialSetupLink(Uri uri) async {
+    try {
+      await Process.start(
+        'rundll32.exe',
+        ['url.dll,FileProtocolHandler', uri.toString()],
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open the setup link: $error')),
+        );
+      }
+    }
+  }
+
+  SetupScreen _setupScreen({bool firstRun = false}) => SetupScreen(
+        key: ValueKey(firstRun ? 'first-run-setup' : 'settings-setup'),
+        statusRefreshSignal: _setupStatusRefreshSignal,
+        onRefresh: _refreshSetupStatus,
+        onSavePaths: _saveSetupPaths,
+        onListModelPresets:
+            widget.chatRepository == null ? _listModelPresets : null,
+        onStartModelDownload:
+            widget.chatRepository == null ? _startModelDownload : null,
+        onPollModelDownload:
+            widget.chatRepository == null ? _pollModelDownload : null,
+        onCancelModelDownload:
+            widget.chatRepository == null ? _cancelModelDownload : null,
+        onOpenOfficialLink: _openOfficialSetupLink,
+        initialStatus: firstRun ? _initialSetupStatus : null,
+        initialError: firstRun ? _initialSetupError : null,
+      );
+
+  void _finishHotkeyInitialization() {
+    _hotkeyInitializationPending = false;
+    if (_disposeHotkeyServiceAfterInitialization) {
+      _hotkeyService.dispose();
+    }
+  }
+
   Future<void> _loadSessionMessages(
     String sessionId, {
     required int generation,
@@ -331,6 +859,7 @@ class _PiertanovaOverlayContainerState
       _messages
         ..clear()
         ..addAll(persisted.map((message) => {
+              'id': message.id,
               'role': message.role,
               'content': message.content ?? '',
               if (message.name != null) 'name': message.name,
@@ -338,17 +867,31 @@ class _PiertanovaOverlayContainerState
                 'tool_call_id': message.toolCallId,
               if (message.toolCallsJson != null)
                 'tool_calls_json': message.toolCallsJson,
+              if (message.sourcesJson != null)
+                'sources_json': message.sourcesJson,
             }));
     });
   }
 
+  Future<void> _loadSkills() async {
+    final skills = await _skillsRepo.scanSkills();
+    if (mounted) {
+      setState(() => _skills = skills);
+    }
+  }
+
   void _restoreStreamState(String sessionId) {
     final state = _streamStates[sessionId];
+    _terminalStatusMessage = _terminalStatusBySession[sessionId];
     if (state == null || state.terminal) {
       _activePrompt = '';
       _streamingResponse = '';
       _thoughtStream = '';
       _toolEvents.clear();
+      _pendingToolApproval = null;
+      _isResolvingApproval = false;
+      _approvalDecision = null;
+      _approvalError = null;
       _isGenerating = false;
       _isThinking = false;
       if (state?.terminal == true) _streamStates.remove(sessionId);
@@ -362,6 +905,10 @@ class _PiertanovaOverlayContainerState
       ..clear()
       ..addAll(
           state.toolEvents.map((event) => Map<String, dynamic>.from(event)));
+    _pendingToolApproval = state.pendingToolApproval;
+    _isResolvingApproval = state.isResolvingApproval;
+    _approvalDecision = state.approvalDecision;
+    _approvalError = state.approvalError;
     _isGenerating = state.isGenerating;
     _isThinking = state.isThinking;
     if (state.contextStats != null) _contextStats = state.contextStats!;
@@ -438,6 +985,151 @@ class _PiertanovaOverlayContainerState
     });
   }
 
+  Future<void> _renameSession(String sessionId, String title) {
+    final operation = _sessionMutationTail.then((_) async {
+      final renamed = await _chatRepo.renameSession(sessionId, title);
+      if (!mounted) return;
+      setState(() {
+        _sessions = _sessions
+            .map((session) => session.id == renamed.id ? renamed : session)
+            .toList();
+      });
+    });
+    final handled = operation.catchError((error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not rename session: $error'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    });
+    _sessionMutationTail = handled;
+    return handled;
+  }
+
+  Future<void> _deleteSession(String sessionId, String confirmation) {
+    final requestedGeneration = _selectionGeneration;
+    final operation = _sessionMutationTail.then((_) async {
+      final deletion = await _chatRepo.deleteSession(sessionId, confirmation);
+      if (!mounted) return;
+
+      final persistedSessions = await _chatRepo.listSessions();
+      if (!mounted) return;
+      var replacementId = deletion.replacementActiveSessionId;
+      if (replacementId != null &&
+          !persistedSessions.any((session) => session.id == replacementId)) {
+        replacementId =
+            persistedSessions.isEmpty ? null : persistedSessions.first.id;
+        if (replacementId != null) {
+          await _chatRepo.switchSession(replacementId);
+        }
+      }
+
+      _streamStates.remove(deletion.deletedSessionId);
+      _streamSubscriptions.remove(deletion.deletedSessionId)?.cancel();
+      _terminalStatusBySession.remove(deletion.deletedSessionId);
+      setState(() => _sessions = persistedSessions);
+      if (requestedGeneration == _selectionGeneration ||
+          _activeSessionId == deletion.deletedSessionId) {
+        final generation = ++_selectionGeneration;
+        setState(() {
+          _activeSessionId = replacementId ?? '';
+          _messages.clear();
+          _restoreStreamState(_activeSessionId);
+          if (replacementId == null) {
+            _contextStats = const ContextStats(
+              sessionId: '',
+              sessionTitle: 'No active session',
+              isSummarizing: false,
+              totalContext: 0,
+              generationReserve: 0,
+              totalBranchMessages: 0,
+              assembledTokens: 0,
+              injectedMemoryChunks: 0,
+              summaryCount: 0,
+            );
+          }
+        });
+
+        if (replacementId != null) {
+          await _loadSessionMessages(replacementId, generation: generation);
+          if (!mounted || generation != _selectionGeneration) return;
+          final stats = await _chatRepo.getContextStats();
+          if (mounted && generation == _selectionGeneration) {
+            setState(() => _contextStats = stats);
+          }
+        }
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Deleted session and its history: ${deletion.deletedMessageCount} messages, '
+            '${deletion.deletedSummaryCount} summaries, ${deletion.deletedMemoryCount} session memories.',
+          ),
+        ),
+      );
+    });
+    final handled = operation.catchError((error) {
+      if (mounted && requestedGeneration == _selectionGeneration) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not delete session: $error'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    });
+    _sessionMutationTail = handled;
+    return handled;
+  }
+
+  Future<void> _branchFromMessage(String messageId) {
+    final sourceSessionId = _activeSessionId;
+    final requestedGeneration = _selectionGeneration;
+    final operation = _sessionMutationTail.then((_) async {
+      if (!mounted || requestedGeneration != _selectionGeneration) return;
+      await _chatRepo.switchSession(sourceSessionId);
+      if (!mounted || requestedGeneration != _selectionGeneration) return;
+      final branch = await _chatRepo.branchSession(messageId);
+      if (!mounted) return;
+
+      setState(() {
+        _sessions = [
+          branch,
+          ..._sessions.where((session) => session.id != branch.id),
+        ];
+      });
+      if (requestedGeneration != _selectionGeneration) return;
+      final generation = ++_selectionGeneration;
+      setState(() {
+        _activeSessionId = branch.id;
+        _messages.clear();
+        _restoreStreamState(branch.id);
+      });
+      await _loadSessionMessages(branch.id, generation: generation);
+      if (!mounted || generation != _selectionGeneration) return;
+      final stats = await _chatRepo.getContextStats();
+      if (mounted && generation == _selectionGeneration) {
+        setState(() => _contextStats = stats);
+      }
+    });
+    final handled = operation.catchError((error) {
+      if (mounted && requestedGeneration == _selectionGeneration) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Could not branch this conversation: $error'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
+      }
+    });
+    _sessionMutationTail = handled;
+    return handled;
+  }
+
   Future<void> _toggleSleep() async {
     try {
       final wasSleeping = _isSleeping;
@@ -471,6 +1163,12 @@ class _PiertanovaOverlayContainerState
   }
 
   bool _handlePromptSubmit(String prompt) {
+    if (_activeSessionId.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Create or select a session first.')),
+      );
+      return false;
+    }
     if (_hasRunningStream()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -484,6 +1182,7 @@ class _PiertanovaOverlayContainerState
 
     final streamSessionId = _activeSessionId;
     final streamState = _SessionStreamState(prompt);
+    _terminalStatusBySession.remove(streamSessionId);
     _streamStates[streamSessionId] = streamState;
     setState(() {
       _restoreStreamState(streamSessionId);
@@ -511,14 +1210,15 @@ class _PiertanovaOverlayContainerState
         if (!mounted) return;
         streamState.apply(event);
         final belongsToDisplayedSession = _activeSessionId == streamSessionId;
-        if (event.type == StreamEventType.completed ||
-            event.type == StreamEventType.cancelled) {
+        final isTerminal = event.type == StreamEventType.completed ||
+            event.type == StreamEventType.cancelled ||
+            event.type == StreamEventType.error;
+        if (isTerminal) {
           _streamSubscriptions.remove(streamSessionId);
         }
         setState(() {
           if (belongsToDisplayedSession) {
-            if (event.type == StreamEventType.completed ||
-                event.type == StreamEventType.cancelled) {
+            if (isTerminal) {
               _commitTerminalStream(streamSessionId, streamState);
             } else {
               _restoreStreamState(streamSessionId);
@@ -532,21 +1232,33 @@ class _PiertanovaOverlayContainerState
       },
       onError: (err) {
         if (!mounted) return;
+        if (streamState.terminal) return;
         streamState.isGenerating = false;
         streamState.isThinking = false;
         streamState.response += '\n\n[Stream Error: $err]';
+        streamState.terminalStatus =
+            'The stream failed. Any partial response was kept.';
+        streamState._clearPendingApproval();
+        streamState.terminal = true;
+        _streamSubscriptions.remove(streamSessionId);
         if (_activeSessionId == streamSessionId) {
-          setState(() => _restoreStreamState(streamSessionId));
+          setState(() => _commitTerminalStream(streamSessionId, streamState));
         }
       },
       onDone: () {
         _streamSubscriptions.remove(streamSessionId);
-        if (!mounted || !streamState.isGenerating) return;
+        if (!mounted || streamState.terminal || !streamState.isGenerating) {
+          return;
+        }
         streamState.isGenerating = false;
         streamState.isThinking = false;
         streamState.response += '\n\n[Stream closed before completion]';
+        streamState.terminalStatus =
+            'The stream closed early. Any partial response was kept.';
+        streamState._clearPendingApproval();
+        streamState.terminal = true;
         if (_activeSessionId == streamSessionId) {
-          setState(() => _restoreStreamState(streamSessionId));
+          setState(() => _commitTerminalStream(streamSessionId, streamState));
         }
       },
     );
@@ -558,6 +1270,11 @@ class _PiertanovaOverlayContainerState
     String sessionId,
     _SessionStreamState state,
   ) {
+    if (state.terminalStatus == null) {
+      _terminalStatusBySession.remove(sessionId);
+    } else {
+      _terminalStatusBySession[sessionId] = state.terminalStatus!;
+    }
     _messages.add({'role': 'user', 'content': state.prompt});
     final responseContent = state.response.trim();
     if (responseContent.isNotEmpty) {
@@ -576,18 +1293,62 @@ class _PiertanovaOverlayContainerState
     if (state.contextStats != null) _contextStats = state.contextStats!;
   }
 
+  Future<void> _resolveToolApproval(String sessionId, bool approved) async {
+    final state = _streamStates[sessionId];
+    final requestId = state?.pendingToolApproval?.requestId;
+    if (state == null ||
+        requestId == null ||
+        requestId.trim().isEmpty ||
+        state.isResolvingApproval ||
+        state.terminal) {
+      return;
+    }
+
+    state.isResolvingApproval = true;
+    state.approvalError = null;
+    if (_activeSessionId == sessionId) {
+      setState(() => _restoreStreamState(sessionId));
+    }
+
+    try {
+      await _chatRepo.approveTool(requestId, approved);
+    } catch (error) {
+      if (!mounted || !identical(_streamStates[sessionId], state)) return;
+      state.isResolvingApproval = false;
+      state.approvalError = error.toString();
+      if (_activeSessionId == sessionId) {
+        setState(() => _restoreStreamState(sessionId));
+      }
+      return;
+    }
+
+    if (!mounted ||
+        !identical(_streamStates[sessionId], state) ||
+        state.pendingToolApproval?.requestId != requestId) {
+      return;
+    }
+    state.isResolvingApproval = false;
+    state.approvalDecision = approved;
+    state.approvalError = null;
+    if (_activeSessionId == sessionId) {
+      setState(() => _restoreStreamState(sessionId));
+    }
+  }
+
   Future<void> _reloadCompletedSession(String sessionId) async {
     final generation = _selectionGeneration;
+    final recentAssistant = _messages
+        .where((message) => message['role'] == 'assistant')
+        .toList(growable: false);
     final persisted = await _chatRepo.getSessionMessages(sessionId);
     if (!mounted ||
         _activeSessionId != sessionId ||
         _selectionGeneration != generation) {
       return;
     }
-    setState(() {
-      _messages
-        ..clear()
-        ..addAll(persisted.map((message) => {
+    final loadedMessages = persisted
+        .map((message) => <String, dynamic>{
+              'id': message.id,
               'role': message.role,
               'content': message.content ?? '',
               if (message.name != null) 'name': message.name,
@@ -595,8 +1356,25 @@ class _PiertanovaOverlayContainerState
                 'tool_call_id': message.toolCallId,
               if (message.toolCallsJson != null)
                 'tool_calls_json': message.toolCallsJson,
-            }));
-    });
+              if (message.sourcesJson != null)
+                'sources_json': message.sourcesJson,
+            })
+        .toList();
+    for (var index = loadedMessages.length - 1; index >= 0; index--) {
+      final loaded = loadedMessages[index];
+      if (loaded['role'] != 'assistant') continue;
+      for (final recent in recentAssistant.reversed) {
+        if (recent['content'] == loaded['content'] &&
+            recent['thought'] is String) {
+          loaded['thought'] = recent['thought'];
+          break;
+        }
+      }
+      break;
+    }
+    setState(() => _messages
+      ..clear()
+      ..addAll(loadedMessages));
     final stats = await _chatRepo.getContextStats();
     if (mounted &&
         _activeSessionId == sessionId &&
@@ -609,6 +1387,11 @@ class _PiertanovaOverlayContainerState
 
   void _handleModeChanged(OverlayMode mode) {
     if (_isQuitting) return;
+    if (_firstRunSetupRequired &&
+        mode != OverlayMode.docked &&
+        mode != OverlayMode.settings) {
+      return;
+    }
     if (mode == OverlayMode.inputBar) {
       _windowService.latchWindow('center', width: 660, height: 82);
     } else if (mode == OverlayMode.working) {
@@ -659,9 +1442,7 @@ class _PiertanovaOverlayContainerState
         return Focus(
           autofocus: true,
           onKeyEvent: (node, event) {
-            if (event is KeyDownEvent &&
-                event.logicalKey == LogicalKeyboardKey.keyD &&
-                HardwareKeyboard.instance.isControlPressed) {
+            if (_hotkeyService.isDockShortcut(event, _config.hotkeyDock)) {
               _handleModeChanged(mode == OverlayMode.docked
                   ? OverlayMode.inputBar
                   : OverlayMode.docked);
@@ -758,6 +1539,13 @@ class _PiertanovaOverlayContainerState
   }
 
   Widget _buildActiveOverlayView(OverlayMode mode) {
+    if (_firstRunSetupRequired && mode != OverlayMode.settings) {
+      return KeyedSubtree(
+        key: const ValueKey('FirstRunSetupView'),
+        child: SizedBox.expand(child: _setupScreen(firstRun: true)),
+      );
+    }
+
     switch (mode) {
       case OverlayMode.inputBar:
         return KeyedSubtree(
@@ -767,8 +1555,7 @@ class _PiertanovaOverlayContainerState
               onSubmit: _handlePromptSubmit,
               config: _config,
               onConfigChanged: (c) {
-                setState(() => _config = c);
-                _settingsRepo.saveConfig(c);
+                unawaited(_saveQuickConfig(c));
               },
               onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
               onOpenSettings: _openSettings,
@@ -787,11 +1574,18 @@ class _PiertanovaOverlayContainerState
             isGenerating: _isGenerating,
             isThinking: _isThinking,
             toolEvents: _toolEvents,
+            pendingToolApproval: _pendingToolApproval,
+            isResolvingApproval: _isResolvingApproval,
+            approvalDecision: _approvalDecision,
+            approvalError: _approvalError,
+            onResolveToolApproval: (approved) => unawaited(
+              _resolveToolApproval(_activeSessionId, approved),
+            ),
+            terminalStatus: _terminalStatusMessage,
             messages: _messages,
             config: _config,
             onConfigChanged: (c) {
-              setState(() => _config = c);
-              _settingsRepo.saveConfig(c);
+              unawaited(_saveQuickConfig(c));
             },
             onStop: _handleStop,
             onExpandToDocked: () => _handleModeChanged(OverlayMode.docked),
@@ -808,7 +1602,18 @@ class _PiertanovaOverlayContainerState
             activeSessionId: _activeSessionId,
             onSelectSession: _selectSession,
             onNewSession: _createSession,
+            onRenameSession: _renameSession,
+            onDeleteSession: _deleteSession,
+            onBranchFromMessage: _branchFromMessage,
             messages: _messages,
+            pendingToolApproval: _pendingToolApproval,
+            isResolvingApproval: _isResolvingApproval,
+            approvalDecision: _approvalDecision,
+            approvalError: _approvalError,
+            onResolveToolApproval: (approved) => unawaited(
+              _resolveToolApproval(_activeSessionId, approved),
+            ),
+            terminalStatus: _terminalStatusMessage,
             activePrompt: _activePrompt,
             streamingResponse: _streamingResponse,
             thoughtStream: _thoughtStream,
@@ -819,18 +1624,75 @@ class _PiertanovaOverlayContainerState
             skills: _skills,
             config: _config,
             onConfigChanged: (c) {
-              setState(() => _config = c);
-              _settingsRepo.saveConfig(c);
+              unawaited(_saveQuickConfig(c));
             },
             hardwareProfile: _hardwareProfile,
             onSubmitPrompt: _handlePromptSubmit,
             onStop: _handleStop,
             onOpenSettings: _openSettings,
             onInstallSkill: (skill) async {
-              await _skillsRepo.installSkill(skill);
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('Installed skill ${skill.name}')),
-              );
+              final identity = skill.installPath ?? skill.name;
+              if (!_skillOperations.add(identity)) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('${skill.name} is already updating')),
+                );
+                return;
+              }
+              try {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Installing ${skill.name}...')),
+                );
+                await _skillsRepo.installSkill(skill);
+                await _loadSkills();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Installed ${skill.name}')),
+                  );
+                }
+              } catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Skill install failed: $error'),
+                      backgroundColor: Colors.red.shade800,
+                    ),
+                  );
+                }
+              } finally {
+                _skillOperations.remove(identity);
+              }
+            },
+            onRemoveSkill: (skill) async {
+              final identity = skill.installPath ?? skill.name;
+              if (!_skillOperations.add(identity)) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('${skill.name} is already changing')),
+                );
+                return;
+              }
+              try {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Removing ${skill.name}...')),
+                );
+                await _skillsRepo.removeSkill(skill);
+                await _loadSkills();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Removed ${skill.name}')),
+                  );
+                }
+              } catch (error) {
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Skill removal failed: $error'),
+                      backgroundColor: Colors.red.shade800,
+                    ),
+                  );
+                }
+              } finally {
+                _skillOperations.remove(identity);
+              }
             },
           ),
         );
@@ -842,12 +1704,11 @@ class _PiertanovaOverlayContainerState
             child: SettingsDialog(
               config: _config,
               hardwareProfile: _hardwareProfile,
+              hotkeyService: _hotkeyService,
               isOverlay: true,
-              onSave: (c) async {
-                setState(() => _config = c);
-                await _settingsRepo.saveConfig(c);
-              },
+              onSave: _saveSettings,
               onClose: _closeSettings,
+              setupTab: _setupScreen(),
             ),
           ),
         );

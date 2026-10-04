@@ -1,14 +1,11 @@
 use anyhow::Result;
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_memory::{
-    IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult, TrustRecord, TrustStore,
+    DomainPreference, IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult,
+    TrustRecord, TrustStore,
 };
 use piertanova_tools::{rag_pipeline_for_store, run_with_public_policy};
 use std::path::Path;
-
-fn configured_trust_store() -> Result<TrustStore> {
-    TrustStore::from_metadata_store(&crate::chat::get_runtime_services()?.metadata_store())
-}
 
 /// Perform RAG semantic vector search over indexed documents.
 pub async fn search_knowledge_base(query: String, top_k: usize) -> Result<Vec<SearchResult>> {
@@ -45,9 +42,11 @@ pub async fn execute_deep_search(
     max_subqueries: Option<usize>,
     trust_weight: Option<f64>,
 ) -> Result<SearchGraphResult> {
+    let runtime = crate::chat::get_runtime_services()?;
     let config = crate::settings::get_config();
     config.require_public_network("deep search")?;
-    let pipeline = SearchGraphPipeline::new(configured_trust_store()?);
+    let trust_store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
+    let pipeline = SearchGraphPipeline::new(trust_store);
     let subs = max_subqueries.unwrap_or(3);
     let weight = trust_weight.unwrap_or(config.trust_weight).clamp(0.0, 1.0);
     run_with_public_policy(pipeline.execute(&query, subs, weight), "deep search").await
@@ -55,19 +54,39 @@ pub async fn execute_deep_search(
 
 /// Look up the trust score and tier for a given domain or URL.
 pub fn get_domain_trust(domain: String) -> Result<TrustRecord> {
-    let store = configured_trust_store()?;
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = TrustStore::from_metadata_store_for_domain_preferences(&runtime.metadata_store())?;
     store.get_domain_trust(&domain)
+}
+
+/// Return only explicitly user-set domain preferences, without synthesizing neutral or curated entries.
+pub fn get_domain_preferences() -> Result<Vec<DomainPreference>> {
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = TrustStore::from_metadata_store_for_domain_preferences(&runtime.metadata_store())?;
+    store.list_domain_preferences()
+}
+
+/// Replace or clear the explicit user preference for one normalized domain.
+pub fn set_domain_preference(
+    domain: String,
+    preference: Option<i8>,
+) -> Result<Option<DomainPreference>> {
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
+    store.set_domain_preference(&domain, preference)
 }
 
 /// Record a rating feedback for a domain, updating the score via Bayesian smoothing.
 pub fn record_domain_rating(domain: String, rating: f64) -> Result<TrustRecord> {
-    let store = configured_trust_store()?;
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
     store.record_rating(&domain, rating)
 }
 
 /// Explicitly set or override a domain's trust score.
 pub fn set_domain_trust(domain: String, score: f64, count: Option<i64>) -> Result<TrustRecord> {
-    let store = configured_trust_store()?;
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
     store.set_domain_trust(&domain, score, count)
 }
 
@@ -77,13 +96,15 @@ pub fn list_trusted_domains(
     offset: usize,
     search: Option<String>,
 ) -> Result<Vec<TrustRecord>> {
-    let store = configured_trust_store()?;
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
     store.list_domains(limit, offset, search.as_deref())
 }
 
 /// Delete a domain from the trust database.
 pub fn delete_trusted_domain(domain: String) -> Result<bool> {
-    let store = configured_trust_store()?;
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
     store.delete_domain(&domain)
 }
 
@@ -173,5 +194,32 @@ mod tests {
         let list_res = list_trusted_domains(10, 0, None);
         let list = list_res.unwrap_or_else(|error| panic!("trust listing failed: {error:#}"));
         assert!(!list.is_empty());
+    }
+
+    #[test]
+    fn deep_search_api_serializes_provider_outcomes_for_ui_consumers() {
+        let result = SearchGraphResult {
+            root_query: "fixture query".to_string(),
+            atomic_queries: Vec::new(),
+            total_sources_queried: 1,
+            nodes: Vec::new(),
+            synthesized_summary:
+                "No source findings matched; some configured search providers were unavailable."
+                    .to_string(),
+            duration_ms: 0,
+            provider_statuses: vec![
+                piertanova_memory::search_graph::models::ProviderStatus::with_results("SearXNG", 0),
+                piertanova_memory::search_graph::models::ProviderStatus::unavailable("Wikipedia"),
+            ],
+        };
+
+        let json = serde_json::to_value(result).expect("search DTO serializes");
+        assert_eq!(json["provider_statuses"][0]["available"], true);
+        assert_eq!(json["provider_statuses"][0]["result_count"], 0);
+        assert_eq!(json["provider_statuses"][1]["available"], false);
+        assert!(json["synthesized_summary"]
+            .as_str()
+            .expect("summary string")
+            .contains("providers were unavailable"));
     }
 }

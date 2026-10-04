@@ -1,10 +1,101 @@
 import 'package:flutter/material.dart';
+import '../../../../data/models/memory_record_model.dart';
 import '../../../../data/models/storage_stats_model.dart';
 import '../../../../data/services/rust_bridge_service.dart';
+import 'memory_management.dart';
+import 'full_backup_restore.dart';
+
+abstract interface class DataPrivacyActions implements MemoryManagementActions {
+  Future<StorageStatsModel> getStorageStats();
+
+  Future<String> exportFullBackupJson();
+
+  Future<void> openDataDirectory();
+
+  Future<int> wipeVectorCache();
+
+  Future<int> resetTrustScores();
+
+  Future<void> clearAllSessions();
+}
+
+class RustDataPrivacyActions
+    implements DataPrivacyActions, FullBackupRestoreActions {
+  final RustBridgeService bridge;
+
+  RustDataPrivacyActions({RustBridgeService? bridge})
+      : bridge = bridge ?? RustBridgeService();
+
+  @override
+  Future<StorageStatsModel> getStorageStats() => bridge.getStorageStats();
+
+  @override
+  Future<String> exportFullBackupJson() => bridge.exportFullBackupJson();
+
+  @override
+  Future<int> validateBackupFile(String filePath) =>
+      bridge.validateFullBackupFile(filePath);
+
+  @override
+  Future<int> restoreBackupFile({
+    required String filePath,
+    required String destructiveConfirmation,
+  }) =>
+      bridge.restoreFullBackupFile(
+        filePath: filePath,
+        destructiveConfirmation: destructiveConfirmation,
+      );
+
+  @override
+  Future<FullBackupOperationStatusModel> getBackupOperationStatus(
+          int operationId) async =>
+      FullBackupOperationStatusModel.fromJson(
+          bridge.getFullBackupOperationStatusJson(operationId));
+
+  @override
+  Future<void> openDataDirectory() => bridge.openDataDirectory();
+
+  @override
+  Future<int> wipeVectorCache() => bridge.wipeVectorCache();
+
+  @override
+  Future<int> resetTrustScores() => bridge.resetTrustScores();
+
+  @override
+  Future<void> clearAllSessions() => bridge.clearAllSessions();
+
+  @override
+  Future<List<MemoryRecordModel>> listMemories() => bridge.listMemories();
+
+  @override
+  Future<MemoryRecordModel> updateMemory({
+    required String id,
+    required MemoryScopeModel scope,
+    required String key,
+    required String text,
+  }) =>
+      bridge.updateMemory(id: id, scope: scope, key: key, text: text);
+
+  @override
+  Future<bool> forgetMemory({
+    required String id,
+    required MemoryScopeModel scope,
+  }) =>
+      bridge.forgetMemory(id: id, scope: scope);
+}
 
 /// Settings sub-panel for data management, privacy, and full backups.
 class DataPrivacySettingsView extends StatefulWidget {
-  const DataPrivacySettingsView({super.key});
+  final DataPrivacyActions? actions;
+  final FullBackupRestoreActions? backupRestoreActions;
+  final BackupFilePicker? pickBackupFile;
+
+  const DataPrivacySettingsView({
+    super.key,
+    this.actions,
+    this.backupRestoreActions,
+    this.pickBackupFile,
+  });
 
   @override
   State<DataPrivacySettingsView> createState() =>
@@ -12,28 +103,48 @@ class DataPrivacySettingsView extends StatefulWidget {
 }
 
 class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
-  final RustBridgeService _bridge = RustBridgeService();
+  late DataPrivacyActions _actions;
   StorageStatsModel _stats = const StorageStatsModel();
   bool _isLoading = true;
+  String? _statsError;
+  Key _memoryWidgetKey = UniqueKey();
 
   @override
   void initState() {
     super.initState();
+    _actions = widget.actions ?? RustDataPrivacyActions();
     _loadStats();
   }
 
+  @override
+  void didUpdateWidget(covariant DataPrivacySettingsView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.actions != widget.actions) {
+      _actions = widget.actions ?? RustDataPrivacyActions();
+      _loadStats();
+    }
+  }
+
   Future<void> _loadStats() async {
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _statsError = null;
+    });
     try {
-      final stats = await _bridge.getStorageStats();
+      final stats = await _actions.getStorageStats();
       if (mounted) {
         setState(() {
           _stats = stats;
           _isLoading = false;
         });
       }
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _statsError = 'Storage counts are unavailable: $error';
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -53,7 +164,7 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
 
   Future<void> _exportBackup() async {
     try {
-      final path = await _bridge.exportFullBackupJson();
+      final path = await _actions.exportFullBackupJson();
       _showFeedback('Full database backup exported to: $path');
     } catch (e) {
       _showFeedback('Backup failed: $e', isSuccess: false);
@@ -61,119 +172,20 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
   }
 
   Future<void> _showDeleteConfirmDialog() async {
-    final controller = TextEditingController();
-    bool canDelete = false;
-
-    await showDialog(
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) {
-          return AlertDialog(
-            backgroundColor: const Color(0xFF121212),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(
-                  color: const Color(0xFFEF4444).withValues(alpha: 0.4),
-                  width: 1),
-            ),
-            title: Row(
-              children: const [
-                Icon(Icons.warning_amber_rounded,
-                    color: Color(0xFFEF4444), size: 22),
-                SizedBox(width: 8),
-                Text(
-                  'Wipe All Conversations',
-                  style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white),
-                ),
-              ],
-            ),
-            content: SizedBox(
-              width: 440,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'This action is irreversible. All chat sessions, message trees, and consolidated memory summaries will be permanently deleted.',
-                    style: TextStyle(
-                        fontSize: 13, color: Color(0xFF9E9E9E), height: 1.4),
-                  ),
-                  const SizedBox(height: 16),
-                  const Text(
-                    'Type DELETE below to confirm:',
-                    style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFFE0E0E0)),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: controller,
-                    autofocus: true,
-                    style: const TextStyle(
-                        color: Colors.white,
-                        fontFamily: 'monospace',
-                        fontSize: 13),
-                    decoration: InputDecoration(
-                      hintText: 'DELETE',
-                      hintStyle: const TextStyle(color: Color(0xFF555555)),
-                      filled: true,
-                      fillColor: const Color(0xFF1E1E1E),
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 10),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(6),
-                        borderSide: const BorderSide(color: Color(0xFF333333)),
-                      ),
-                      focusedBorder: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(6),
-                        borderSide: const BorderSide(color: Color(0xFFEF4444)),
-                      ),
-                    ),
-                    onChanged: (val) {
-                      setDialogState(() {
-                        canDelete = val.trim() == 'DELETE';
-                      });
-                    },
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('Cancel',
-                    style: TextStyle(color: Color(0xFF9E9E9E))),
-              ),
-              ElevatedButton(
-                onPressed: canDelete
-                    ? () async {
-                        Navigator.of(ctx).pop();
-                        await _bridge.clearAllSessions();
-                        await _loadStats();
-                        _showFeedback(
-                            'All conversation history wiped successfully.');
-                      }
-                    : null,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFEF4444),
-                  disabledBackgroundColor: const Color(0xFF331111),
-                  foregroundColor: Colors.white,
-                  disabledForegroundColor: const Color(0xFF774444),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(6)),
-                ),
-                child: const Text('Permanently Wipe Data',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
-              ),
-            ],
-          );
-        },
-      ),
+      builder: (_) => const _DeleteConversationsDialog(),
     );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await _actions.clearAllSessions();
+      if (mounted) setState(() => _memoryWidgetKey = UniqueKey());
+      await _loadStats();
+      _showFeedback('All conversation history wiped successfully.');
+    } catch (error) {
+      _showFeedback('Conversation wipe failed: $error', isSuccess: false);
+    }
   }
 
   @override
@@ -189,9 +201,32 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
       );
     }
 
+    final actions = _actions;
+    final FullBackupRestoreActions? defaultBackupRestoreActions =
+        actions is FullBackupRestoreActions
+            ? actions as FullBackupRestoreActions
+            : null;
+    final restoreActions =
+        widget.backupRestoreActions ?? defaultBackupRestoreActions;
+
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: const Color(0xFF141414),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: const Color(0xFF222222)),
+          ),
+          child: MemoryManagementView(
+            key: _memoryWidgetKey,
+            actions: _actions,
+            onChanged: _loadStats,
+          ),
+        ),
+        const SizedBox(height: 20),
+
         // 1. Storage & Database Metrics Card
         _buildSectionHeader(
             'STORAGE & DATABASE FOOTPRINT', Icons.storage_rounded),
@@ -240,7 +275,9 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                               const Color(0xFF4A9EFF).withValues(alpha: 0.3)),
                     ),
                     child: Text(
-                      _stats.formattedDatabaseSize,
+                      _statsError == null
+                          ? _stats.formattedDatabaseSize
+                          : 'Unavailable',
                       style: const TextStyle(
                         fontFamily: 'monospace',
                         fontWeight: FontWeight.bold,
@@ -252,26 +289,46 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                 ],
               ),
               const SizedBox(height: 16),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  _buildMetricChip('Sessions', '${_stats.sessionCount} active',
-                      const Color(0xFF4A9EFF)),
-                  _buildMetricChip('Messages', '${_stats.messageCount} stored',
-                      const Color(0xFF818CF8)),
-                  _buildMetricChip('Summaries', '${_stats.summaryCount} nodes',
-                      const Color(0xFF34D399)),
-                  _buildMetricChip('Chunks', '${_stats.chunkCount} indexed',
-                      const Color(0xFFF59E0B)),
-                  _buildMetricChip(
-                      'Trust Graph',
-                      '${_stats.trustDomainCount} domains',
-                      const Color(0xFF22C55E)),
-                  _buildMetricChip('Tasks', '${_stats.scheduledTaskCount} jobs',
-                      const Color(0xFFA78BFA)),
-                ],
-              ),
+              if (_statsError case final error?) ...[
+                Text(error, style: const TextStyle(color: Color(0xFFEF4444))),
+                TextButton.icon(
+                  onPressed: _loadStats,
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('Retry storage counts'),
+                ),
+              ] else
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  children: [
+                    _buildMetricChip(
+                        'Sessions',
+                        '${_stats.sessionCount} active',
+                        const Color(0xFF4A9EFF)),
+                    _buildMetricChip(
+                        'Messages',
+                        '${_stats.messageCount} stored',
+                        const Color(0xFF818CF8)),
+                    _buildMetricChip(
+                        'Summaries',
+                        '${_stats.summaryCount} nodes',
+                        const Color(0xFF34D399)),
+                    _buildMetricChip(
+                        'Memories',
+                        '${_stats.memoryCount} records',
+                        const Color(0xFFEC4899)),
+                    _buildMetricChip('Chunks', '${_stats.chunkCount} indexed',
+                        const Color(0xFFF59E0B)),
+                    _buildMetricChip(
+                        'Trust Graph',
+                        '${_stats.trustDomainCount} domains',
+                        const Color(0xFF22C55E)),
+                    _buildMetricChip(
+                        'Tasks',
+                        '${_stats.scheduledTaskCount} jobs',
+                        const Color(0xFFA78BFA)),
+                  ],
+                ),
             ],
           ),
         ),
@@ -301,11 +358,13 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Export all conversation sessions, message trees, source trust scores, and tasks into a portable JSON backup archive.',
+                'Export a consistent v0.6.0 JSON snapshot of conversations and branches, summaries, saved memories and their scopes, trust statistics, scheduled tasks, and run history. Restore validates the selected file first and requires typing DELETE. Imported scheduled tasks stay disabled. Model files, external source files, indexed documents, and the vector cache are not included.',
                 style: TextStyle(fontSize: 12, color: Color(0xFF8E8E93)),
               ),
               const SizedBox(height: 12),
-              Row(
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
                 children: [
                   ElevatedButton.icon(
                     onPressed: _exportBackup,
@@ -320,9 +379,8 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                           borderRadius: BorderRadius.circular(6)),
                     ),
                   ),
-                  const SizedBox(width: 10),
                   OutlinedButton.icon(
-                    onPressed: () => _bridge.openDataDirectory(),
+                    onPressed: _actions.openDataDirectory,
                     icon: const Icon(Icons.folder_open_outlined, size: 16),
                     label: const Text('Open App Data Folder'),
                     style: OutlinedButton.styleFrom(
@@ -337,6 +395,18 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
             ],
           ),
         ),
+
+        if (restoreActions case final restoreActions?) ...[
+          const SizedBox(height: 10),
+          FullBackupRestorePanel(
+            actions: restoreActions,
+            pickBackupFile: widget.pickBackupFile ?? pickJsonBackupFile,
+            onRestored: () {
+              if (mounted) setState(() => _memoryWidgetKey = UniqueKey());
+              _loadStats();
+            },
+          ),
+        ],
 
         const SizedBox(height: 20),
 
@@ -362,7 +432,7 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                     'Deletes cached TurboVec binary index files from data/vectors/ without wiping database documents.',
                 buttonText: 'Wipe Vector Cache',
                 onPressed: () async {
-                  final count = await _bridge.wipeVectorCache();
+                  final count = await _actions.wipeVectorCache();
                   await _loadStats();
                   _showFeedback('Cleared $count vector cache index file(s).');
                 },
@@ -374,7 +444,7 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
                     'Restores the source trust graph to the default ~100 curated authoritative domain seeds.',
                 buttonText: 'Reset Trust Graph',
                 onPressed: () async {
-                  await _bridge.resetTrustScores();
+                  await _actions.resetTrustScores();
                   await _loadStats();
                   _showFeedback(
                       'Source trust graph reset to curated defaults.');
@@ -384,7 +454,7 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
               _buildDangerRow(
                 title: 'Wipe All Conversations',
                 description:
-                    'Permanently deletes all sessions, message history, and memory summaries.',
+                    'Permanently deletes sessions, message history, and conversation summaries. Global and project memories remain; session-scoped memories are removed with their session.',
                 buttonText: 'Wipe Chat History',
                 isCritical: true,
                 onPressed: _showDeleteConfirmDialog,
@@ -497,4 +567,126 @@ class _DataPrivacySettingsViewState extends State<DataPrivacySettingsView> {
       ],
     );
   }
+}
+
+class _DeleteConversationsDialog extends StatefulWidget {
+  const _DeleteConversationsDialog();
+
+  @override
+  State<_DeleteConversationsDialog> createState() =>
+      _DeleteConversationsDialogState();
+}
+
+class _DeleteConversationsDialogState
+    extends State<_DeleteConversationsDialog> {
+  late final TextEditingController _controller;
+  bool _canDelete = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        key: const ValueKey('delete_conversations_dialog'),
+        backgroundColor: const Color(0xFF121212),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+              color: const Color(0xFFEF4444).withValues(alpha: 0.4), width: 1),
+        ),
+        title: Row(
+          children: const [
+            Icon(Icons.warning_amber_rounded,
+                color: Color(0xFFEF4444), size: 22),
+            SizedBox(width: 8),
+            Text(
+              'Wipe All Conversations',
+              style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white),
+            ),
+          ],
+        ),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'This action is irreversible. It deletes chat sessions, message trees, and conversation summaries. Global and project memories remain; memories scoped to a deleted session are removed, and other memories lose their conversation source link.',
+                style: TextStyle(
+                    fontSize: 13, color: Color(0xFF9E9E9E), height: 1.4),
+              ),
+              const SizedBox(height: 16),
+              const Text(
+                'Type DELETE below to confirm:',
+                style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFE0E0E0)),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                key: const ValueKey('delete_conversations_input'),
+                controller: _controller,
+                autofocus: true,
+                style: const TextStyle(
+                    color: Colors.white, fontFamily: 'monospace', fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: 'DELETE',
+                  hintStyle: const TextStyle(color: Color(0xFF555555)),
+                  filled: true,
+                  fillColor: const Color(0xFF1E1E1E),
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: const BorderSide(color: Color(0xFF333333)),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(6),
+                    borderSide: const BorderSide(color: Color(0xFFEF4444)),
+                  ),
+                ),
+                onChanged: (value) => setState(
+                  () => _canDelete = value.trim() == 'DELETE',
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel',
+                style: TextStyle(color: Color(0xFF9E9E9E))),
+          ),
+          ElevatedButton(
+            key: const ValueKey('delete_conversations_confirm'),
+            onPressed:
+                _canDelete ? () => Navigator.of(context).pop(true) : null,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFEF4444),
+              disabledBackgroundColor: const Color(0xFF331111),
+              foregroundColor: Colors.white,
+              disabledForegroundColor: const Color(0xFF774444),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(6)),
+            ),
+            child: const Text('Permanently Wipe Data',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      );
 }

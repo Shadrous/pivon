@@ -1,34 +1,15 @@
 use anyhow::Result;
+#[cfg(feature = "nvml")]
 use piertanova_core::process::ProcessRegistry;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 #[cfg(test)]
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
-#[cfg(feature = "nvml")]
-use nvml_wrapper::Nvml;
-
-/// Snapshot of active GPU VRAM allocation and compute load.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct VramSnapshot {
-    /// Total VRAM capacity in Megabytes.
-    pub total_mb: u64,
-    /// Total active VRAM used across entire system in Megabytes.
-    pub used_mb: u64,
-    /// Free VRAM remaining in Megabytes.
-    pub free_mb: u64,
-    /// VRAM used by external processes (excluding Piertanova's llama-server.exe) in Megabytes.
-    pub external_used_mb: Option<u64>,
-    /// VRAM allocated specifically by Piertanova's llama-server.exe in Megabytes.
-    pub llama_server_used_mb: Option<u64>,
-    /// GPU core compute utilization percentage (0 - 100).
-    pub gpu_utilization_pct: Option<u32>,
-    /// Unix timestamp in milliseconds when this sample was collected.
-    pub sampled_at_unix_ms: u64,
-}
+pub use piertanova_core::hardware::VramSnapshot;
 
 /// Observed external pressure that reached the debounce threshold.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -87,14 +68,8 @@ impl ResourceMonitor {
     /// Dynamically detect installed GPU name via NVML.
     pub fn detect_gpu_name() -> String {
         #[cfg(feature = "nvml")]
-        {
-            if let Ok(nvml) = Nvml::init() {
-                if let Ok(device) = nvml.device_by_index(0) {
-                    if let Ok(name) = device.name() {
-                        return name;
-                    }
-                }
-            }
+        if let Some(name) = piertanova_core::hardware::detect_gpu_name() {
+            return name;
         }
         "GPU telemetry unavailable".to_string()
     }
@@ -109,79 +84,17 @@ impl ResourceMonitor {
         }
 
         #[cfg(feature = "nvml")]
-        let llama_pid = {
-            match ProcessRegistry::global().get_server_process().try_lock() {
-                Ok(guard) => guard.as_ref().and_then(|p| p.pid()),
-                Err(_) => None,
-            }
-        };
-
-        #[cfg(feature = "nvml")]
         {
-            if let Ok(nvml) = Nvml::init() {
-                if let Ok(device) = nvml.device_by_index(0) {
-                    if let Ok(mem) = device.memory_info() {
-                        let total_mb = mem.total / (1024 * 1024);
-                        let free_mb = mem.free / (1024 * 1024);
-                        let used_mb = mem.used / (1024 * 1024);
-
-                        let gpu_utilization_pct = device.utilization_rates().ok().map(|u| u.gpu);
-
-                        let llama_server_used_mb = llama_pid.and_then(|target_pid| {
-                            let mut found = None;
-                            if let Ok(procs) = device.running_compute_processes() {
-                                for proc in procs {
-                                    if proc.pid == target_pid {
-                                        found = match proc.used_gpu_memory {
-                                            nvml_wrapper::enums::device::UsedGpuMemory::Used(b) =>
-                                                Some(b / (1024 * 1024)),
-                                            nvml_wrapper::enums::device::UsedGpuMemory::Unavailable => None,
-                                        };
-                                        break;
-                                    }
-                                }
-                            }
-                            if found.is_none() {
-                                if let Ok(procs) = device.running_graphics_processes() {
-                                    for proc in procs {
-                                        if proc.pid == target_pid {
-                                            found = match proc.used_gpu_memory {
-                                                nvml_wrapper::enums::device::UsedGpuMemory::Used(b) =>
-                                                    Some(b / (1024 * 1024)),
-                                                nvml_wrapper::enums::device::UsedGpuMemory::Unavailable => None,
-                                            };
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            found
-                        });
-
-                        let external_used_mb =
-                            llama_server_used_mb.map(|own| used_mb.saturating_sub(own));
-                        let sampled_at_unix_ms = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64;
-
-                        return Ok(VramSnapshot {
-                            total_mb,
-                            used_mb,
-                            free_mb,
-                            external_used_mb,
-                            llama_server_used_mb,
-                            gpu_utilization_pct,
-                            sampled_at_unix_ms,
-                        });
-                    }
-                }
-            }
+            let llama_pid = match ProcessRegistry::global().get_server_process().try_lock() {
+                Ok(guard) => guard.as_ref().and_then(|process| process.pid()),
+                Err(_) => None,
+            };
+            piertanova_core::hardware::poll_gpu_vram_snapshot(llama_pid)
         }
 
-        anyhow::bail!("GPU VRAM telemetry unavailable: NVML could not provide a memory snapshot")
+        #[cfg(not(feature = "nvml"))]
+        anyhow::bail!("GPU VRAM telemetry unavailable: NVML support is disabled")
     }
-
     /// Return an attributed heavy-load observation after three consecutive polls.
     pub fn observe_heavy_load(&self) -> Result<Option<HeavyLoadObservation>> {
         let snapshot = match self.poll_gpu_vram() {

@@ -20,11 +20,14 @@ class TrustDomainModel {
     return TrustDomainModel(
       domain: json['domain'] as String? ?? '',
       trustScore: (json['trust_score'] as num?)?.toDouble() ?? 5.0,
-      totalRatings: json['total_ratings'] as int? ?? 0,
+      totalRatings: (json['total_ratings'] as num?)?.toInt() ?? 0,
       tier: json['tier'] as String? ?? 'Unverified',
       badgeColorHex: json['badge_color'] as String? ?? '#9CA3AF',
     );
   }
+
+  /// Historical aggregate count whose rating origins may not be recorded.
+  int get legacyAggregateRatingCount => totalRatings;
 
   Map<String, dynamic> toJson() => {
         'domain': domain,

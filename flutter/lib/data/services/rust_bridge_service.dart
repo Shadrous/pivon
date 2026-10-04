@@ -9,8 +9,17 @@ import 'package:piertanova/bridge/generated/frb_generated.dart';
 
 import '../models/config_model.dart';
 import '../models/hardware_model.dart';
+import '../models/knowledge_embedding_status_model.dart';
+import '../models/knowledge_ingestion_stats_model.dart';
+import '../models/knowledge_search_result_model.dart';
+import '../models/memory_candidate_attempt_model.dart';
+import '../models/memory_record_model.dart';
+import '../models/scheduled_task_run_model.dart';
 import '../models/session_model.dart';
+import '../models/source_evidence_model.dart';
+import '../models/skill_catalog_snapshot_model.dart';
 import '../models/skill_model.dart';
+import '../models/setup_status_model.dart';
 import '../models/storage_stats_model.dart';
 import '../models/stream_event.dart';
 import '../models/trust_domain_model.dart';
@@ -72,6 +81,14 @@ class RustBridgeService {
 
   List<dynamic> _decodeList(String json) => jsonDecode(json) as List<dynamic>;
 
+  int _decodeBackupOperationId(String json) {
+    final value = jsonDecode(json);
+    if (value is! int || value <= 0) {
+      throw const FormatException('Invalid backup operation ID from Rust.');
+    }
+    return value;
+  }
+
   PiertanovaConfig _configFromBridge(rust_bridge.BridgeConfig value) {
     return PiertanovaConfig(
       modelPath: value.modelPath,
@@ -83,6 +100,9 @@ class RustBridgeService {
       temperature: value.temperature,
       systemPrompt: value.systemPrompt,
       maxTokens: value.maxTokens,
+      explicitMemoryTokenCap: value.explicitMemoryTokenCap,
+      conversationMemoryLearningEnabled:
+          value.conversationMemoryLearningEnabled,
       disableThinking: value.disableThinking,
       thinkingLevel: value.thinkingLevel,
       internetEnabled: value.internetEnabled,
@@ -123,6 +143,9 @@ class RustBridgeService {
       systemPrompt: config.systemPrompt,
       dataDir: current.dataDir,
       maxTokens: config.maxTokens,
+      explicitMemoryTokenCap: config.explicitMemoryTokenCap,
+      conversationMemoryLearningEnabled:
+          config.conversationMemoryLearningEnabled,
       maxToolTurns: current.maxToolTurns,
       requireToolConfirmation: config.requireToolConfirmation,
       safeMode: config.safeMode,
@@ -172,6 +195,70 @@ class RustBridgeService {
     }
   }
 
+  Future<rust_bridge.BridgeSearxngStatus> startSearxng() async {
+    _requireRust();
+    return rust_bridge.startBridgeSearxng();
+  }
+
+  Future<rust_bridge.BridgeSearxngStatus> reconcileSearxng() async {
+    _requireRust();
+    return rust_bridge.reconcileBridgeSearxng();
+  }
+
+  Future<rust_bridge.BridgeSearxngStatus> getSearxngStatus() async {
+    _requireRust();
+    return rust_bridge.getBridgeSearxngStatus();
+  }
+
+  Future<SetupStatusModel> getSetupStatus() async {
+    _requireRust();
+    final json = await rust_bridge.getBridgeSetupStatusJson();
+    return SetupStatusModel.fromJson(_decodeObject(json));
+  }
+
+  Future<SetupStatusModel> saveSetupPaths(
+      SetupPathSelectionModel selection) async {
+    _requireRust();
+    final json = await rust_bridge.saveBridgeSetupPathsJson(
+      selectionJson: jsonEncode(selection.toJson()),
+    );
+    return SetupStatusModel.fromJson(_decodeObject(json));
+  }
+
+  Future<List<SetupModelPreset>> listModelPresets() async {
+    _requireRust();
+    final json = rust_bridge.listBridgeModelPresetsJson();
+    return _decodeList(json)
+        .map((item) =>
+            SetupModelPreset.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList(growable: false);
+  }
+
+  Future<SetupModelDownloadStatus> startModelDownload(String presetId) async {
+    _requireRust();
+    final json = await rust_bridge.startBridgeModelDownloadJson(
+      presetId: presetId,
+    );
+    return SetupModelDownloadStatus.fromJson(_decodeObject(json));
+  }
+
+  Future<SetupModelDownloadStatus> getModelDownloadStatus(
+      int operationId) async {
+    _requireRust();
+    final json = rust_bridge.getBridgeModelDownloadStatusJson(
+      operationId: operationId,
+    );
+    return SetupModelDownloadStatus.fromJson(_decodeObject(json));
+  }
+
+  Future<SetupModelDownloadStatus> cancelModelDownload(int operationId) async {
+    _requireRust();
+    final json = rust_bridge.cancelBridgeModelDownloadJson(
+      operationId: operationId,
+    );
+    return SetupModelDownloadStatus.fromJson(_decodeObject(json));
+  }
+
   Future<HardwareProfile> getHardwareProfile() async {
     _requireRust();
     return HardwareProfile.fromJson(
@@ -193,6 +280,13 @@ class RustBridgeService {
       lifecycleError: status.lifecycleError,
       activeInferenceLeases: status.activeInferenceLeases,
       storageError: status.storageError,
+    );
+  }
+
+  RuntimeConfigStatusModel getRuntimeConfigStatus() {
+    _requireRust();
+    return RuntimeConfigStatusModel.fromJson(
+      _decodeObject(rust_bridge.getBridgeRuntimeConfigStatusJson()),
     );
   }
 
@@ -242,6 +336,13 @@ class RustBridgeService {
     ));
   }
 
+  Future<void> setAutostartRegistration(
+      {required bool enabled, required bool startMinimized}) async {
+    _requireRust();
+    rust_bridge.setBridgeAutostart(
+        enabled: enabled, startMinimized: startMinimized);
+  }
+
   Future<bool> isAutostartEnabled() async {
     _requireRust();
     return rust_bridge.getBridgeAutostart();
@@ -287,6 +388,61 @@ class RustBridgeService {
     return rust_bridge.cancelBridgeScheduledTask(taskId: taskId);
   }
 
+  Future<bool> setScheduledTaskEnabled(String taskId, bool enabled) async {
+    _requireRust();
+    return rust_bridge.setBridgeScheduledTaskEnabled(
+        taskId: taskId, enabled: enabled);
+  }
+
+  Future<List<ScheduledTaskRunModel>> listScheduledTaskRunHistory(
+      String taskId) async {
+    _requireRust();
+    if (taskId.trim().isEmpty) {
+      throw ArgumentError.value(taskId, 'taskId', 'must not be empty');
+    }
+    return _decodeList(
+            rust_bridge.listBridgeScheduledTaskRunsJson(taskId: taskId))
+        .map((item) => ScheduledTaskRunModel.fromJson(
+            Map<String, dynamic>.from(item as Map)))
+        .toList(growable: false);
+  }
+
+  Future<KnowledgeEmbeddingStatusModel> getKnowledgeEmbeddingStatus() async {
+    _requireRust();
+    final json = await rust_bridge.getBridgeEmbeddingStatusJson();
+    return KnowledgeEmbeddingStatusModel.fromJson(jsonDecode(json));
+  }
+
+  Future<KnowledgeIngestionStatsModel> indexKnowledgeFolder(String path) async {
+    _requireRust();
+    if (path.trim().isEmpty) {
+      throw ArgumentError.value(path, 'path', 'must not be empty');
+    }
+    final json = await rust_bridge.indexBridgeFolder(path: path);
+    return KnowledgeIngestionStatsModel.fromJson(_decodeObject(json));
+  }
+
+  Future<List<KnowledgeSearchResultModel>> searchKnowledge(
+    String query, {
+    int topK = 5,
+  }) async {
+    _requireRust();
+    if (query.trim().isEmpty) {
+      throw ArgumentError.value(query, 'query', 'must not be empty');
+    }
+    if (topK <= 0) {
+      throw ArgumentError.value(topK, 'topK', 'must be greater than zero');
+    }
+    final json = await rust_bridge.searchBridgeKnowledgeBase(
+      query: query.trim(),
+      topK: topK,
+    );
+    return _decodeList(json)
+        .map((item) => KnowledgeSearchResultModel.fromJson(
+            Map<String, dynamic>.from(item as Map)))
+        .toList(growable: false);
+  }
+
   int estimateVramUsage(int contextLength, String kvQuant) {
     _requireRust();
     return rust_bridge.estimateBridgeVramUsage(
@@ -305,6 +461,26 @@ class RustBridgeService {
     _requireRust();
     return SessionRecord.fromJson(
         _decodeObject(rust_bridge.createBridgeSessionJson(title: title)));
+  }
+
+  Future<SessionRecord> renameSession(String sessionId, String title) async {
+    _requireRust();
+    return SessionRecord.fromJson(_decodeObject(
+      rust_bridge.renameBridgeSessionJson(sessionId: sessionId, title: title),
+    ));
+  }
+
+  Future<SessionDeleteResult> deleteSession(
+    String sessionId,
+    String confirmation,
+  ) async {
+    _requireRust();
+    return SessionDeleteResult.fromJson(_decodeObject(
+      rust_bridge.deleteBridgeSessionJson(
+        sessionId: sessionId,
+        confirmation: confirmation,
+      ),
+    ));
   }
 
   Future<List<MessageRecord>> getSessionMessages(String sessionId) async {
@@ -374,10 +550,31 @@ class RustBridgeService {
         .toList();
   }
 
+  Future<SkillCatalogSnapshotModel> scanSkillCatalog() async {
+    _requireRust();
+    return SkillCatalogSnapshotModel.fromJson(
+        _decodeObject(rust_bridge.scanBridgeSkillCatalogSnapshotJson()));
+  }
+
   Future<void> installSkill(SkillManifest skill) async {
     _requireRust();
-    final source = skill.installPath ?? skill.name;
-    await rust_bridge.installBridgeSkill(source: source, skillName: skill.name);
+    final source = skill.source == null
+        ? (skill.installPath ?? skill.name)
+        : jsonEncode(skill.source);
+    await rust_bridge.installBridgeSkill(
+      source: source,
+      skillName: skill.displayName ?? skill.name,
+      installationRoot: skill.installationRoot,
+    );
+  }
+
+  Future<bool> removeSkill(SkillManifest skill) async {
+    _requireRust();
+    final path = skill.installPath;
+    if (path == null || !skill.canRemove) {
+      throw StateError('This skill has no removable app-managed install path');
+    }
+    return rust_bridge.removeBridgeSkill(installPath: path);
   }
 
   Future<List<String>> scanAvailableModels() async {
@@ -451,6 +648,34 @@ class RustBridgeService {
     return rust_bridge.exportBridgeFullBackup();
   }
 
+  Future<int> validateFullBackupFile(String filePath) async {
+    _requireRust();
+    final operationId =
+        await rust_bridge.validateBridgeFullBackupFile(path: filePath);
+    return _decodeBackupOperationId(operationId);
+  }
+
+  Future<int> restoreFullBackupFile({
+    required String filePath,
+    required String destructiveConfirmation,
+  }) async {
+    _requireRust();
+    final operationId = await rust_bridge.restoreBridgeFullBackupFile(
+      path: filePath,
+      destructiveConfirmation: destructiveConfirmation,
+    );
+    return _decodeBackupOperationId(operationId);
+  }
+
+  Map<String, dynamic> getFullBackupOperationStatusJson(int operationId) {
+    _requireRust();
+    return _decodeObject(
+      rust_bridge.getBridgeFullBackupOperationStatusJson(
+        operationId: operationId,
+      ),
+    );
+  }
+
   Future<List<TrustDomainModel>> listTrustedDomains({String? search}) async {
     _requireRust();
     return _decodeList(rust_bridge.listBridgeTrustedDomainsJson(
@@ -458,6 +683,50 @@ class RustBridgeService {
         .map((item) =>
             TrustDomainModel.fromJson(Map<String, dynamic>.from(item as Map)))
         .toList();
+  }
+
+  /// Current explicit user preferences, keyed by the normalized domain.
+  Map<String, int> getDomainPreferences() {
+    _requireRust();
+    final rows = _decodeList(rust_bridge.getBridgeDomainPreferencesJson());
+    return Map.unmodifiable({
+      for (final row in rows)
+        if (row is Map &&
+            row['domain'] is String &&
+            (row['preference'] == -1 || row['preference'] == 1))
+          row['domain'] as String: row['preference'] as int,
+    });
+  }
+
+  /// Replace or clear one explicit user-owned domain preference.
+  Future<void> setDomainPreference(String domain, int? preference) async {
+    _requireRust();
+    final normalizedDomain = domain.trim().toLowerCase();
+    if (normalizedDomain.isEmpty ||
+        normalizedDomain.contains('/') ||
+        normalizedDomain.contains('@')) {
+      throw ArgumentError.value(domain, 'domain', 'must be a domain name');
+    }
+    if (preference != null && preference != -1 && preference != 1) {
+      throw ArgumentError.value(
+          preference, 'preference', 'must be -1, 1, or null');
+    }
+    final result = rust_bridge.setBridgeDomainPreferenceJson(
+      domain: normalizedDomain,
+      preference: preference,
+    );
+    if (result.trim().isEmpty || result.trim() == 'null') return;
+    final decoded = _decodeObject(result);
+    if (decoded['domain'] != normalizedDomain ||
+        (decoded['preference'] != -1 && decoded['preference'] != 1)) {
+      throw const FormatException(
+          'Rust returned an invalid domain preference.');
+    }
+  }
+
+  void openSourceUrl(String url) {
+    _requireRust();
+    rust_bridge.openBridgeSourceUrl(url: url);
   }
 
   Future<TrustDomainModel> rateSourceTrust(String domain, double score) async {
@@ -475,6 +744,103 @@ class RustBridgeService {
     _requireRust();
     return StorageStatsModel.fromJson(
         _decodeObject(rust_bridge.getBridgeStorageStatsJson()));
+  }
+
+  Future<List<MemoryRecordModel>> listMemories() async {
+    _requireRust();
+    final json = rust_bridge.listBridgeMemoriesJson(
+      filterJson: jsonEncode({'include_forgotten': false}),
+    );
+    return _decodeList(json)
+        .map((item) =>
+            MemoryRecordModel.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList();
+  }
+
+  Future<MemoryRecordModel> updateMemory({
+    required String id,
+    required MemoryScopeModel scope,
+    required String key,
+    required String text,
+  }) async {
+    _requireRust();
+    final json = rust_bridge.updateBridgeMemoryJson(
+      memoryId: id,
+      updateJson: jsonEncode({
+        'scope': scope.toJson(),
+        'key': key,
+        'text': text,
+      }),
+    );
+    return MemoryRecordModel.fromJson(_decodeObject(json));
+  }
+
+  Future<bool> forgetMemory({
+    required String id,
+    required MemoryScopeModel scope,
+  }) async {
+    _requireRust();
+    return rust_bridge.forgetBridgeMemory(
+      memoryId: id,
+      scopeJson: jsonEncode(scope.toJson()),
+    );
+  }
+
+  Future<List<MemoryRecordModel>> listMemoryCandidates() async {
+    _requireRust();
+    return _decodeList(rust_bridge.listBridgeMemoryCandidatesJson())
+        .map((item) =>
+            MemoryRecordModel.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList();
+  }
+
+  Future<MemoryRecordModel> acceptMemoryCandidate({
+    required String id,
+    required MemoryScopeModel scope,
+    String? correctedKey,
+    String? correctedText,
+    String? supersedesMemoryId,
+  }) async {
+    _requireRust();
+    if ((correctedKey == null) != (correctedText == null)) {
+      throw ArgumentError(
+          'A memory correction must include both a key and its text.');
+    }
+    final correctionJson = correctedKey == null
+        ? null
+        : jsonEncode({'key': correctedKey, 'text': correctedText});
+    final json = rust_bridge.acceptBridgeMemoryCandidateJson(
+      memoryId: id,
+      scopeJson: jsonEncode(scope.toJson()),
+      correctionJson: correctionJson,
+      supersedesMemoryId: supersedesMemoryId,
+    );
+    return MemoryRecordModel.fromJson(_decodeObject(json));
+  }
+
+  Future<bool> rejectMemoryCandidate({required String id}) async {
+    _requireRust();
+    return rust_bridge.rejectBridgeMemoryCandidate(memoryId: id);
+  }
+
+  Future<List<MemoryCandidateAttemptStatusModel>>
+      listRecentMemoryCandidateAttempts() async {
+    _requireRust();
+    return _decodeList(rust_bridge.listBridgeMemoryCandidateAttemptsJson())
+        .map((item) => MemoryCandidateAttemptStatusModel.fromJson(
+            Map<String, dynamic>.from(item as Map)))
+        .toList();
+  }
+
+  bool get conversationMemoryLearningEnabled {
+    return getConfig().conversationMemoryLearningEnabled;
+  }
+
+  Future<void> setConversationMemoryLearningEnabled(bool enabled) async {
+    final config = getConfig();
+    await saveConfig(config.copyWith(
+      conversationMemoryLearningEnabled: enabled,
+    ));
   }
 
   Future<int> wipeVectorCache() async {
@@ -550,14 +916,23 @@ class RustBridgeService {
     if (event.contextStatsJson != null) {
       stats = ContextStats.fromJson(_decodeObject(event.contextStatsJson!));
     }
+    final sourcesJson = event.sourcesJson;
+    final sources = event.kind == 'toolFinished'
+        ? SourceEvidence.decodeList(sourcesJson)
+        : const <SourceEvidence>[];
+    final isToolLifecycle =
+        event.kind == 'toolStarted' || event.kind == 'toolFinished';
     return StreamEvent(
       type: type,
       delta: event.delta,
       fullContent: event.fullContent,
-      requestId: event.requestId,
+      requestId: event.kind == 'toolApprovalRequired' ? event.requestId : null,
+      toolCallId: isToolLifecycle ? event.requestId : null,
       toolName: event.toolName,
       arguments: arguments,
       output: event.output,
+      sourcesJson: sourcesJson,
+      sources: sources,
       success: event.success,
       stats: stats,
       errorMessage: event.errorMessage,

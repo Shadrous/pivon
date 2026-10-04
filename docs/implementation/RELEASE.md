@@ -1,6 +1,6 @@
 # Release completion and handoff
 
-Follow the index groups: P03/P04 belong to G5 desktop completion; P01/P02/P05/P06/P07 belong to G6 after G5. These tasks prepare a release candidate; independent confirmation and user acceptance follow. Do not publish, sign with real credentials, install autostart or run real model benchmarks just to finish this plan.
+Follow the index parallel batches: P03/P04 run in B2 desktop lanes alongside memory work. In B3, P01 and P02 tooling may run concurrently against an agreed artifact contract; final P02 bundle validation consumes accepted P01 artifacts, then P05 → P06 → P07 use the integrated result. These tasks prepare a release candidate; independent confirmation and user acceptance follow. Do not publish, sign with real credentials, install autostart or run real model benchmarks just to finish this plan.
 
 ## P01
 

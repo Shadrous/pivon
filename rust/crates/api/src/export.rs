@@ -1,10 +1,211 @@
 use anyhow::{Context, Result};
 use chrono::Local;
 use piertanova_core::debug::DebugSnapshot;
+use piertanova_memory::metadata::restore::{
+    stage_full_backup_json, validate_full_backup_json, BackupStagePublicationError,
+    BackupValidation, RestoreImportReport, MAX_FULL_BACKUP_BYTES,
+};
 use piertanova_memory::{MetadataStore, StorageStats};
-use std::fs;
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tracing::info;
+
+static NEXT_RESTORE_STAGE: AtomicU64 = AtomicU64::new(1);
+static NEXT_BACKUP_OPERATION: AtomicU64 = AtomicU64::new(1);
+const MAX_RECORDED_BACKUP_OPERATIONS: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupOperationKind {
+    Validate,
+    Restore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupOperationPhase {
+    Validating,
+    Staging,
+    WaitingForMaintenance,
+    Publishing,
+    Refreshing,
+    Completed,
+    Failed,
+    CommittedNeedsRefresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BackupOperationStatus {
+    pub operation_id: u64,
+    pub kind: BackupOperationKind,
+    pub phase: BackupOperationPhase,
+    pub message: String,
+    pub result_json: Option<String>,
+    pub error_message: Option<String>,
+}
+
+struct BackupOperationRegistry {
+    active_operation_id: Option<u64>,
+    statuses: VecDeque<BackupOperationStatus>,
+}
+
+static BACKUP_OPERATIONS: OnceLock<Mutex<BackupOperationRegistry>> = OnceLock::new();
+
+fn backup_operations() -> &'static Mutex<BackupOperationRegistry> {
+    BACKUP_OPERATIONS.get_or_init(|| {
+        Mutex::new(BackupOperationRegistry {
+            active_operation_id: None,
+            statuses: VecDeque::new(),
+        })
+    })
+}
+
+fn record_restore_publication_failure(
+    operation: &mut BackupOperationHandle,
+    error: BackupStagePublicationError,
+) -> (bool, anyhow::Error) {
+    let committed = error.committed();
+    let error = anyhow::Error::new(error).context("restore publication failed");
+    operation.finish_error(&format!("{error:#}"), committed);
+    (committed, error)
+}
+
+/// Return a stable per-operation status for validation/import progress polling.
+pub fn get_full_backup_operation_status(operation_id: u64) -> Result<BackupOperationStatus> {
+    let registry = backup_operations()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("backup operation status lock poisoned"))?;
+    registry
+        .statuses
+        .iter()
+        .find(|status| status.operation_id == operation_id)
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("unknown or expired backup operation ID"))
+}
+
+pub(crate) struct BackupOperationHandle {
+    operation_id: u64,
+    finished: bool,
+}
+
+impl BackupOperationHandle {
+    pub(crate) fn operation_id(&self) -> u64 {
+        self.operation_id
+    }
+
+    pub(crate) fn set_phase(&mut self, phase: BackupOperationPhase) -> Result<()> {
+        let mut registry = backup_operations()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("backup operation status lock poisoned"))?;
+        if registry.active_operation_id != Some(self.operation_id) {
+            anyhow::bail!("backup operation is no longer current");
+        }
+        let status = registry
+            .statuses
+            .iter_mut()
+            .find(|status| status.operation_id == self.operation_id)
+            .ok_or_else(|| anyhow::anyhow!("backup operation status expired"))?;
+        status.phase = phase;
+        status.message = phase.message().to_owned();
+        Ok(())
+    }
+
+    fn finish_success(&mut self, result_json: String) -> Result<()> {
+        self.finish(BackupOperationPhase::Completed, Some(result_json), None)
+    }
+
+    fn finish_error(&mut self, error: &str, committed: bool) {
+        if self.finished {
+            return;
+        }
+        let phase = if committed {
+            BackupOperationPhase::CommittedNeedsRefresh
+        } else {
+            BackupOperationPhase::Failed
+        };
+        let _ = self.finish(phase, None, Some(error.to_owned()));
+    }
+
+    fn finish(
+        &mut self,
+        phase: BackupOperationPhase,
+        result_json: Option<String>,
+        error_message: Option<String>,
+    ) -> Result<()> {
+        let mut registry = backup_operations()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("backup operation status lock poisoned"))?;
+        if registry.active_operation_id != Some(self.operation_id) {
+            anyhow::bail!("backup operation is no longer current");
+        }
+        let status = registry
+            .statuses
+            .iter_mut()
+            .find(|status| status.operation_id == self.operation_id)
+            .ok_or_else(|| anyhow::anyhow!("backup operation status expired"))?;
+        status.phase = phase;
+        status.message = phase.message().to_owned();
+        status.result_json = result_json;
+        status.error_message = error_message;
+        registry.active_operation_id = None;
+        self.finished = true;
+        Ok(())
+    }
+}
+
+impl Drop for BackupOperationHandle {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish_error("backup operation ended before publishing a result", false);
+        }
+    }
+}
+
+impl BackupOperationPhase {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Validating => "Checking the selected backup",
+            Self::Staging => "Preparing a private restore database",
+            Self::WaitingForMaintenance => "Checking that the runtime is idle",
+            Self::Publishing => "Publishing the restored database",
+            Self::Refreshing => "Refreshing runtime and vector state",
+            Self::Completed => "Backup operation completed",
+            Self::Failed => "Backup operation failed",
+            Self::CommittedNeedsRefresh => "Restore committed; runtime refresh needs retry",
+        }
+    }
+}
+
+pub(crate) fn begin_backup_operation(kind: BackupOperationKind) -> Result<BackupOperationHandle> {
+    let mut registry = backup_operations()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("backup operation status lock poisoned"))?;
+    if registry.active_operation_id.is_some() {
+        anyhow::bail!("another backup operation is already in progress");
+    }
+    let operation_id = NEXT_BACKUP_OPERATION.fetch_add(1, Ordering::Relaxed);
+    registry.statuses.push_back(BackupOperationStatus {
+        operation_id,
+        kind,
+        phase: BackupOperationPhase::Validating,
+        message: BackupOperationPhase::Validating.message().to_owned(),
+        result_json: None,
+        error_message: None,
+    });
+    while registry.statuses.len() > MAX_RECORDED_BACKUP_OPERATIONS {
+        registry.statuses.pop_front();
+    }
+    registry.active_operation_id = Some(operation_id);
+    Ok(BackupOperationHandle {
+        operation_id,
+        finished: false,
+    })
+}
 
 /// Cross-platform Desktop directory resolver.
 /// Tries system desktop directory, then user home/Desktop, then home dir, then fallback to local data dir.
@@ -44,10 +245,6 @@ pub fn resolve_desktop_dir() -> PathBuf {
 
 /// Helper to get the metadata store for export operations.
 fn get_metadata_store() -> Result<MetadataStore> {
-    #[cfg(test)]
-    return MetadataStore::open_in_memory();
-
-    #[cfg(not(test))]
     crate::chat::get_runtime_services().map(|services| services.metadata_store())
 }
 
@@ -183,6 +380,10 @@ pub(crate) fn export_debug_log_to_path(
                     if !tool_list.is_empty() {
                         md.push_str("#### 🛠️ Tool Invocations\n\n");
                         for t in tool_list {
+                            let t_call_id = t
+                                .get("tool_call_id")
+                                .and_then(|id| id.as_str())
+                                .unwrap_or("unknown");
                             let t_name = t
                                 .get("tool_name")
                                 .and_then(|n| n.as_str())
@@ -197,6 +398,7 @@ pub(crate) fn export_debug_log_to_path(
                                 .unwrap_or("(no output)");
 
                             md.push_str(&format!("- **Tool:** `{}`\n", t_name));
+                            md.push_str(&format!("  - **Call ID:** `{}`\n", t_call_id));
                             if !t_args.is_empty() {
                                 md.push_str(&format!("  - **Arguments:** `{}`\n", t_args));
                             }
@@ -276,6 +478,175 @@ pub fn export_full_backup_to_file(dest_path: Option<&Path>) -> Result<PathBuf> {
     Ok(target_file)
 }
 
+/// Validate a selected portable backup without changing the active profile.
+pub fn validate_full_backup_file(path: &Path) -> Result<BackupValidation> {
+    let operation = begin_backup_operation(BackupOperationKind::Validate)?;
+    run_full_backup_validation(path.to_path_buf(), operation)
+}
+
+pub(crate) fn run_full_backup_validation(
+    path: PathBuf,
+    mut operation: BackupOperationHandle,
+) -> Result<BackupValidation> {
+    let validation = (|| {
+        operation.set_phase(BackupOperationPhase::Validating)?;
+        let bytes = read_bounded_backup(&path)?;
+        validate_full_backup_json(&bytes)
+    })();
+    match validation {
+        Ok(validation) => {
+            operation.finish_success(serde_json::to_string(&validation)?)?;
+            Ok(validation)
+        }
+        Err(error) => {
+            operation.finish_error(&format!("{error:#}"), false);
+            Err(error)
+        }
+    }
+}
+
+/// Replace the active profile from a selected portable backup after the exact
+/// destructive confirmation. Restore requires an idle, unchanged runtime root.
+pub fn restore_full_backup_from_file(
+    path: &Path,
+    destructive_confirmation: &str,
+) -> Result<RestoreImportReport> {
+    let operation = begin_backup_operation(BackupOperationKind::Restore)?;
+    run_full_backup_restore(
+        path.to_path_buf(),
+        destructive_confirmation.to_owned(),
+        operation,
+    )
+}
+
+pub(crate) fn run_full_backup_restore(
+    path: PathBuf,
+    destructive_confirmation: String,
+    mut operation: BackupOperationHandle,
+) -> Result<RestoreImportReport> {
+    let mut committed = false;
+    let result = (|| {
+        if destructive_confirmation != "DELETE" {
+            anyhow::bail!("restore confirmation must exactly match DELETE");
+        }
+
+        operation.set_phase(BackupOperationPhase::Validating)?;
+        let bytes = read_bounded_backup(&path)?;
+        // Parse and validate the whole input before staging or acquiring active state.
+        let validation = validate_full_backup_json(&bytes)?;
+        let coordinator = crate::chat::get_runtime_coordinator()?;
+        let _transition = crate::settings::CONFIG_TRANSITION
+            .lock()
+            .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
+        let status = coordinator.status();
+        let active_root = PathBuf::from(&status.active_data_dir);
+        let database_directory = active_root.join("db");
+        let stage_path = database_directory.join(format!(
+            ".piertanova-restore-{}-{}.sqlite",
+            std::process::id(),
+            NEXT_RESTORE_STAGE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let stage = RestoreStage(stage_path);
+        operation.set_phase(BackupOperationPhase::Staging)?;
+        let report = stage_full_backup_json(&stage.0, &bytes)
+            .context("restore input failed staging validation")?;
+        if report.source_version != validation.source_version {
+            anyhow::bail!("restore validation version changed while staging");
+        }
+
+        operation.set_phase(BackupOperationPhase::WaitingForMaintenance)?;
+        let mut maintenance = coordinator
+            .maintenance_lease(&active_root, status.active_revision)
+            .context("restore could not acquire an idle matching runtime owner")?;
+        let store = maintenance.metadata_store();
+        operation.set_phase(BackupOperationPhase::Publishing)?;
+        if let Err(error) = store.publish_full_backup_stage(&stage.0) {
+            let (publication_committed, error) =
+                record_restore_publication_failure(&mut operation, error);
+            committed = publication_committed;
+            return Err(error);
+        }
+        committed = true;
+
+        // The database now carries a durable dirty marker; even if cache-file
+        // removal fails, later RAG reads refuse the stale generation and require rebuild.
+        operation.set_phase(BackupOperationPhase::Refreshing)?;
+        let cache_error = maintenance.rag_pipeline().clear_cache().err();
+        let context_error = crate::chat::reset_context_after_restore().err();
+        if let Some(error) = cache_error.or(context_error) {
+            let admission_error = maintenance.finish().err();
+            let error = if let Some(admission_error) = admission_error {
+                anyhow::anyhow!("restore committed, but runtime refresh needs retry: {error:#}; profile admission refresh also failed: {admission_error:#}")
+            } else {
+                anyhow::anyhow!("restore committed, but runtime refresh needs retry: {error:#}")
+            };
+            operation.finish_error(&format!("{error:#}"), true);
+            return Err(error);
+        }
+
+        if let Err(error) = maintenance.finish() {
+            let error = anyhow::anyhow!(
+                "restore committed, but profile admission could not return to shared mode: {error:#}"
+            );
+            operation.finish_error(&format!("{error:#}"), true);
+            return Err(error);
+        }
+
+        info!(
+            "Restored portable backup version {}: {} sessions, {} messages; {} scheduled tasks remain disabled",
+            report.source_version,
+            report.session_count,
+            report.message_count,
+            report.disabled_task_count
+        );
+        operation.finish_success(serde_json::to_string(&report)?)?;
+        Ok(report)
+    })();
+
+    match result {
+        Ok(report) => Ok(report),
+        Err(error) => {
+            operation.finish_error(&format!("{error:#}"), committed);
+            Err(error)
+        }
+    }
+}
+
+fn read_bounded_backup(path: &Path) -> Result<Vec<u8>> {
+    let file = File::open(path)
+        .with_context(|| format!("failed to open selected backup {}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FULL_BACKUP_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read selected backup {}", path.display()))?;
+    if bytes.len() > MAX_FULL_BACKUP_BYTES {
+        anyhow::bail!(
+            "backup exceeds the {} MiB size limit",
+            MAX_FULL_BACKUP_BYTES / (1024 * 1024)
+        );
+    }
+    Ok(bytes)
+}
+
+struct RestoreStage(PathBuf);
+
+impl Drop for RestoreStage {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        for suffix in [
+            "-wal",
+            "-shm",
+            "-journal",
+            ".runtime.lock",
+            ".runtime.lock.maintenance",
+        ] {
+            let mut sidecar = self.0.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+}
+
 /// Retrieve live database storage statistics.
 pub fn get_storage_stats() -> Result<StorageStats> {
     let store = get_metadata_store()?;
@@ -301,19 +672,42 @@ pub fn wipe_vector_cache() -> Result<usize> {
 
 /// Reset source trust graph to initial curated domain seeds.
 pub fn reset_trust_scores() -> Result<usize> {
-    let store = get_metadata_store()?;
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = runtime.metadata_store();
     store.reset_trust_scores_to_curated()
 }
 
 /// Clear all conversation history (sessions, messages, summaries).
 pub fn clear_all_conversations() -> Result<()> {
-    let store = get_metadata_store()?;
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = runtime.metadata_store();
     store.clear_session_history()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_BACKUP: AtomicU64 = AtomicU64::new(1);
+
+    struct TemporaryBackup(PathBuf);
+
+    impl TemporaryBackup {
+        fn new() -> Self {
+            let id = NEXT_BACKUP.fetch_add(1, Ordering::Relaxed);
+            Self(std::env::temp_dir().join(format!(
+                "piertanova-m03-api-backup-{}-{id}.json",
+                std::process::id()
+            )))
+        }
+    }
+
+    impl Drop for TemporaryBackup {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
 
     #[test]
     fn test_desktop_dir_resolution() {
@@ -330,6 +724,7 @@ mod tests {
         recorder.record_thought(1, "Active pondering thoughts...");
         recorder.record_tool(
             1,
+            "call-time",
             "get_current_time",
             &serde_json::json!({}),
             Some("14:00 Local Time"),
@@ -349,6 +744,7 @@ mod tests {
         let content = fs::read_to_string(&log_path).unwrap();
         assert!(content.contains("Active pondering thoughts..."));
         assert!(content.contains("get_current_time"));
+        assert!(content.contains("call-time"));
 
         // Cleanup test artifact
         let _ = fs::remove_file(&log_path);
@@ -362,5 +758,166 @@ mod tests {
         let seeds = reset_trust_scores();
         assert!(seeds.is_ok());
         assert!(seeds.unwrap() > 30);
+    }
+
+    #[test]
+    fn full_backup_api_writes_the_versioned_snapshot_to_the_requested_path() {
+        let destination = TemporaryBackup::new();
+
+        let exported = export_full_backup_to_file(Some(&destination.0)).unwrap();
+
+        assert_eq!(exported, destination.0);
+        let json = fs::read_to_string(&exported).unwrap();
+        let backup: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(backup["version"], "0.6.0");
+        assert!(backup["trust_statistics"].is_array());
+        assert!(backup["scheduled_task_runs"].is_array());
+        assert!(backup["explicit_memories"].is_array());
+        assert!(backup["explicit_memory_revisions"].is_array());
+    }
+
+    #[test]
+    fn restore_stage_drop_removes_stage_owned_lock_sidecars() {
+        let destination = TemporaryBackup::new();
+        let stage = destination.0.with_extension("stage.sqlite");
+        for suffix in [
+            "",
+            "-wal",
+            "-shm",
+            "-journal",
+            ".runtime.lock",
+            ".runtime.lock.maintenance",
+        ] {
+            let mut path = stage.as_os_str().to_os_string();
+            path.push(suffix);
+            fs::write(PathBuf::from(path), b"stage-owned").unwrap();
+        }
+
+        drop(RestoreStage(stage.clone()));
+
+        assert!(!stage.exists());
+        for suffix in [
+            "-wal",
+            "-shm",
+            "-journal",
+            ".runtime.lock",
+            ".runtime.lock.maintenance",
+        ] {
+            let mut path = stage.as_os_str().to_os_string();
+            path.push(suffix);
+            assert!(
+                !PathBuf::from(path).exists(),
+                "stage sidecar {suffix} remains"
+            );
+        }
+    }
+
+    #[test]
+    fn confirmed_file_restore_replaces_only_the_private_configured_profile() {
+        const TEST_NAME: &str =
+            "export::tests::confirmed_file_restore_replaces_only_the_private_configured_profile";
+        if !crate::test_support::in_isolated_process_without_inherited_data_root(TEST_NAME) {
+            return;
+        }
+
+        let runtime = crate::chat::get_runtime_coordinator().unwrap();
+        let status = runtime.status();
+        let private_root = PathBuf::from(&status.active_data_dir);
+        let active_lease = runtime.services();
+        let active_store = active_lease.metadata_store().clone();
+        active_store
+            .create_session("discarded-private-session", None, "Discarded")
+            .unwrap();
+        drop(active_lease);
+
+        let backup_store = MetadataStore::open_in_memory().unwrap();
+        backup_store
+            .create_session("imported-private-session", None, "Imported")
+            .unwrap();
+        let backup_path = private_root.join("selected-backup.json");
+        fs::write(
+            &backup_path,
+            backup_store.export_full_backup_json().unwrap(),
+        )
+        .unwrap();
+        drop(backup_store);
+
+        let operation = begin_backup_operation(BackupOperationKind::Restore).unwrap();
+        let operation_id = operation.operation_id();
+        let report = run_full_backup_restore(backup_path, "DELETE".to_owned(), operation).unwrap();
+        assert_eq!(report.session_count, 1);
+        assert_eq!(report.source_version, "0.6.0");
+        assert_eq!(
+            get_full_backup_operation_status(operation_id)
+                .unwrap()
+                .phase,
+            BackupOperationPhase::Completed
+        );
+
+        let reopened = runtime.services();
+        let sessions = reopened.metadata_store().list_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "imported-private-session");
+        assert!(active_store
+            .get_session("discarded-private-session")
+            .unwrap()
+            .is_none());
+        drop(reopened);
+        drop(active_store);
+        drop(runtime);
+    }
+
+    #[test]
+    fn backup_operation_phases_and_terminal_results_remain_bound_to_their_ids() {
+        let mut first = begin_backup_operation(BackupOperationKind::Validate).unwrap();
+        let first_id = first.operation_id();
+        assert_eq!(
+            get_full_backup_operation_status(first_id).unwrap().phase,
+            BackupOperationPhase::Validating
+        );
+        assert!(begin_backup_operation(BackupOperationKind::Restore).is_err());
+
+        first.set_phase(BackupOperationPhase::Staging).unwrap();
+        assert_eq!(
+            get_full_backup_operation_status(first_id).unwrap().phase,
+            BackupOperationPhase::Staging
+        );
+        first
+            .finish_success("{\"validated\":true}".to_owned())
+            .unwrap();
+
+        let mut second = begin_backup_operation(BackupOperationKind::Restore).unwrap();
+        let second_id = second.operation_id();
+        assert_ne!(first_id, second_id);
+        second.finish_error("injected precommit failure", false);
+
+        let first_status = get_full_backup_operation_status(first_id).unwrap();
+        assert_eq!(first_status.phase, BackupOperationPhase::Completed);
+        assert_eq!(
+            first_status.result_json.as_deref(),
+            Some("{\"validated\":true}")
+        );
+        let second_status = get_full_backup_operation_status(second_id).unwrap();
+        assert_eq!(second_status.phase, BackupOperationPhase::Failed);
+        assert_eq!(
+            second_status.error_message.as_deref(),
+            Some("injected precommit failure")
+        );
+
+        let mut third = begin_backup_operation(BackupOperationKind::Restore).unwrap();
+        let third_id = third.operation_id();
+        third.set_phase(BackupOperationPhase::Publishing).unwrap();
+        let (committed, error) = record_restore_publication_failure(
+            &mut third,
+            BackupStagePublicationError::Committed(anyhow::anyhow!(
+                "injected post-commit cleanup failure"
+            )),
+        );
+        assert!(committed);
+        assert!(format!("{error:#}").contains("cleanup failure"));
+        assert_eq!(
+            get_full_backup_operation_status(third_id).unwrap().phase,
+            BackupOperationPhase::CommittedNeedsRefresh
+        );
     }
 }

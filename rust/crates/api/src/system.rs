@@ -173,8 +173,8 @@ pub async fn ensure_server_registered() -> Result<bool> {
         .await
 }
 
-/// Trigger sub-10ms Sleep mode, immediately killing `llama-server.exe` and freeing 100% of GPU VRAM.
-/// Returns elapsed shutdown time in milliseconds.
+/// Request Sleep mode through the managed server lifecycle and report the observed shutdown time in milliseconds.
+/// The elapsed value measures server shutdown; it does not establish when GPU allocations become reusable.
 pub async fn trigger_sleep() -> Result<u64> {
     let server_registered = ensure_server_registered().await?;
     if !server_registered && !is_daemon_sleeping() {
@@ -263,6 +263,13 @@ pub fn get_active_agent_tasks() -> Result<Vec<piertanova_memory::ScheduledTaskRe
 }
 
 /// Schedule a background task (system_command, agent_prompt, or reminder).
+fn with_task_control_runtime<T>(
+    operation: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let _runtime = crate::chat::get_runtime_services()?;
+    operation()
+}
+
 pub fn schedule_task(
     task_type: &str,
     schedule_type: &str,
@@ -270,8 +277,10 @@ pub fn schedule_task(
     payload: &str,
     description: &str,
 ) -> Result<String> {
+    let persisted_expr =
+        piertanova_tools::schedule::persisted_schedule_expression(schedule_type, schedule_expr);
     let next_run_at =
-        piertanova_tools::schedule::compute_next_run_at(schedule_type, schedule_expr)?;
+        piertanova_tools::schedule::compute_next_run_at(schedule_type, &persisted_expr)?;
     let max_runs = if schedule_type == "once" {
         Some(1)
     } else {
@@ -285,7 +294,7 @@ pub fn schedule_task(
         id: task_id.clone(),
         task_type: task_type.to_string(),
         schedule_type: schedule_type.to_string(),
-        schedule_expr: schedule_expr.to_string(),
+        schedule_expr: persisted_expr,
         next_run_at,
         payload: payload.to_string(),
         description: description.to_string(),
@@ -295,27 +304,43 @@ pub fn schedule_task(
         last_status: None,
         run_count: 0,
         max_runs,
+        permission_policy: piertanova_tools::schedule::default_permission_policy(task_type)
+            .to_string(),
     };
 
-    let daemon_lock = get_global_daemon()?
-        .lock()
-        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-    daemon_lock
-        .task_scheduler()
-        .store()
-        .add_scheduled_task(&record)?;
-    Ok(task_id)
+    with_task_control_runtime(|| {
+        let daemon_lock = get_global_daemon()?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+        daemon_lock
+            .task_scheduler()
+            .store()
+            .add_scheduled_task(&record)?;
+        Ok(task_id)
+    })
 }
 
-/// Cancel and delete a scheduled task.
+/// Cancel a scheduled task while retaining its durable run history.
 pub fn cancel_scheduled_task(task_id: &str) -> Result<bool> {
-    let daemon_lock = get_global_daemon()?
-        .lock()
-        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-    daemon_lock
-        .task_scheduler()
-        .store()
-        .delete_scheduled_task(task_id)
+    with_task_control_runtime(|| {
+        let daemon_lock = get_global_daemon()?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+        daemon_lock.task_scheduler().cancel_scheduled_task(task_id)
+    })
+}
+
+/// Pause or resume a persisted scheduled task without deleting its history.
+pub fn set_scheduled_task_enabled(task_id: &str, enabled: bool) -> Result<bool> {
+    with_task_control_runtime(|| {
+        let daemon_lock = get_global_daemon()?
+            .lock()
+            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+        daemon_lock
+            .task_scheduler()
+            .store()
+            .set_task_enabled(task_id, enabled)
+    })
 }
 
 #[cfg(test)]
@@ -366,8 +391,7 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&root).expect("create isolated storage fixture");
-        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &root);
-        let _ = crate::test_support::in_isolated_process(test_name);
+        let _ = crate::test_support::in_isolated_process_with_data_root(test_name, &root);
         let _ = std::fs::remove_dir_all(&root);
         None
     }
@@ -406,6 +430,35 @@ mod tests {
 
         let deleted = cancel_scheduled_task(&task_id).expect("cancel succeeds");
         assert!(deleted);
+    }
+
+    #[test]
+    fn task_control_runtime_admission_covers_the_store_mutation() {
+        const TEST_NAME: &str =
+            "system::tests::task_control_runtime_admission_covers_the_store_mutation";
+        if !crate::test_support::in_isolated_process_without_inherited_data_root(TEST_NAME) {
+            return;
+        }
+
+        let runtime = crate::chat::get_runtime_coordinator().unwrap();
+        let status = runtime.status();
+        let root = PathBuf::from(&status.active_data_dir);
+        let blocked = with_task_control_runtime(|| {
+            match runtime.maintenance_lease(&root, status.active_revision) {
+                Ok(_) => Ok(false),
+                Err(error) => Ok(error.to_string().contains("runtime operations to be idle")),
+            }
+        })
+        .unwrap();
+        assert!(
+            blocked,
+            "the task-control mutation closure retains its runtime lease"
+        );
+
+        let mut maintenance = runtime
+            .maintenance_lease(&root, status.active_revision)
+            .expect("maintenance resumes when the task-control closure has returned");
+        maintenance.finish().unwrap();
     }
 
     #[test]
@@ -498,6 +551,102 @@ mod tests {
             .is_some_and(|error| error.contains("storage is unavailable")));
         drop(lock);
         assert!(crate::chat::get_runtime_coordinator().is_ok());
+    }
+
+    #[tokio::test]
+    #[cfg(windows)]
+    async fn api_cancel_stops_active_scheduled_child_and_reopens_terminal_run() {
+        let Some(root) = prepare_isolated_storage_root(
+            "system::tests::api_cancel_stops_active_scheduled_child_and_reopens_terminal_run",
+        ) else {
+            return;
+        };
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let script = format!(
+            "$client = [System.Net.Sockets.TcpClient]::new('127.0.0.1', {port}); $stream = $client.GetStream(); $stream.WriteByte(65); $stream.ReadByte() | Out-Null; Start-Sleep -Seconds 30"
+        );
+        let utf16le = script
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect::<Vec<_>>();
+        let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, utf16le);
+        let command = format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}");
+        let task_id = schedule_task(
+            "system_command",
+            "interval",
+            "60",
+            &command,
+            "private cancellation fixture",
+        )
+        .expect("schedule private child fixture");
+        let scheduler = {
+            let daemon = get_global_daemon().expect("global daemon");
+            let daemon = daemon.lock().expect("daemon lock");
+            daemon.task_scheduler()
+        };
+        let task = scheduler
+            .store()
+            .get_scheduled_task(&task_id)
+            .unwrap()
+            .unwrap();
+        let mut due_task = task;
+        due_task.next_run_at = chrono::Utc::now().timestamp().saturating_sub(1) as u64;
+        scheduler.store().add_scheduled_task(&due_task).unwrap();
+        let running = scheduler.clone();
+        let mut evaluation = tokio::spawn(async move { running.evaluate_due_tasks().await });
+
+        // Parallel API fixtures can delay PowerShell startup. Observe a child
+        // connection within its 30-second shell lifetime plus cleanup margin,
+        // and report an early terminal task instead of hiding dispatch failure.
+        let (mut child_socket, _) = tokio::select! {
+            connection = tokio::time::timeout(std::time::Duration::from_secs(35), listener.accept()) => {
+                connection.expect("private scheduled child connected to loopback fixture").unwrap()
+            }
+            outcome = &mut evaluation => {
+                panic!("scheduled fixture ended before connection: {outcome:?}; run: {:?}",
+                    scheduler.store().get_latest_scheduled_task_run(&task_id));
+            }
+        };
+        let mut started = [0_u8; 1];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncReadExt::read_exact(&mut child_socket, &mut started),
+        )
+        .await
+        .expect("private scheduled child start signal arrived")
+        .unwrap();
+        assert_eq!(started[0], 65);
+        assert!(cancel_scheduled_task(&task_id).expect("API cancel request"));
+        assert_eq!(
+            scheduler
+                .store()
+                .get_scheduled_task(&task_id)
+                .unwrap()
+                .unwrap()
+                .last_status
+                .as_deref(),
+            Some("cancellation-requested")
+        );
+        assert_eq!(evaluation.await.unwrap().unwrap(), 1);
+
+        let database = root.join("db").join("piertanova.db");
+        let reopened = piertanova_memory::MetadataStore::open(&database)
+            .expect("reopen isolated scheduler database");
+        let run = reopened
+            .get_latest_scheduled_task_run(&task_id)
+            .unwrap()
+            .expect("retain terminal run");
+        assert_eq!(run.status, "cancelled");
+        assert!(run
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("cleanup was observed")));
+        drop(reopened);
+        drop(scheduler);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

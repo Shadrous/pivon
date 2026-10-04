@@ -34,8 +34,10 @@ class ContextMeter extends StatelessWidget {
     final usedRatio = total > 0 ? (used / total).clamp(0.0, 1.0) : 0.0;
     final freeTokens = total > 0 ? (total - used).clamp(0, total) : 0;
     final totalLabel = total > 0 ? '${total ~/ 1024}K' : 'unavailable';
-    // Flutter flex values must be positive; the displayed values remain the
-    // exact Rust telemetry, while an empty segment uses one layout unit.
+    // Rust's request accounting estimates token usage; the model's tokenizer
+    // may produce a different count. The total is the configured context limit.
+    // Flutter flex values must be positive, so an empty segment uses one layout
+    // unit without displaying that layout value as token usage.
     final systemFlex = systemTokens > 0 ? systemTokens : 1;
 
     return Container(
@@ -90,12 +92,16 @@ class ContextMeter extends StatelessWidget {
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerRight,
-                  child: Text(
-                    '$used / $totalLabel tokens (${(usedRatio * 100).toStringAsFixed(1)}%)',
-                    style: AppTypography.monoSmall.copyWith(
-                      color: usedRatio > 0.85
-                          ? AppColors.danger
-                          : AppColors.textSecondary,
+                  child: Tooltip(
+                    message:
+                        'Usage is estimated by Rust request accounting. The total is the configured context limit.',
+                    child: Text(
+                      '~$used / $totalLabel tokens (~${(usedRatio * 100).toStringAsFixed(1)}%)',
+                      style: AppTypography.monoSmall.copyWith(
+                        color: usedRatio > 0.85
+                            ? AppColors.danger
+                            : AppColors.textSecondary,
+                      ),
                     ),
                   ),
                 ),

@@ -4,12 +4,14 @@
 #include <chrono>
 #include <cmath>
 #include <optional>
+#include <string>
 
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 #include <flutter_windows.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "instance_coordinator.h"
 #include "resource.h"
 
 RECT CalculateGlideRect(const RECT& start_rect, const RECT& target_rect, double elapsed_ms, double duration_ms) {
@@ -30,8 +32,11 @@ RECT CalculateGlideRect(const RECT& start_rect, const RECT& target_rect, double 
   return cur;
 }
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project,
+                             std::wstring profile_id, bool start_minimized)
+    : project_(project),
+      profile_id_(std::move(profile_id)),
+      start_minimized_(start_minimized) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -186,6 +191,125 @@ bool FlutterWindow::OnCreate() {
         ShowWindow(hwnd, SW_MAXIMIZE);
       }
       result->Success();
+    } else if (call.method_name() == "registerGlobalHotkey") {
+      if (!call.arguments() ||
+          !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+        result->Error("INVALID_HOTKEY", "Hotkey modifiers and virtual key are required.");
+        return;
+      }
+
+      const auto& arguments = std::get<flutter::EncodableMap>(*call.arguments());
+      const auto modifiers_it = arguments.find(flutter::EncodableValue("modifiers"));
+      const auto virtual_key_it = arguments.find(flutter::EncodableValue("virtualKey"));
+      if (modifiers_it == arguments.end() || virtual_key_it == arguments.end() ||
+          !std::holds_alternative<int>(modifiers_it->second) ||
+          !std::holds_alternative<int>(virtual_key_it->second)) {
+        result->Error("INVALID_HOTKEY", "Hotkey modifiers and virtual key must be integers.");
+        return;
+      }
+
+      const UINT modifiers = static_cast<UINT>(std::get<int>(modifiers_it->second));
+      const UINT virtual_key = static_cast<UINT>(std::get<int>(virtual_key_it->second));
+      constexpr UINT kSupportedModifiers = MOD_ALT | MOD_CONTROL | MOD_SHIFT;
+      const bool valid_character =
+          (virtual_key >= 0x30 && virtual_key <= 0x39) ||
+          (virtual_key >= 0x41 && virtual_key <= 0x5A);
+      const bool valid_function_key = virtual_key >= VK_F1 && virtual_key <= VK_F11;
+      if (modifiers == 0 || (modifiers & ~kSupportedModifiers) != 0 ||
+          (!valid_character && virtual_key != VK_SPACE && !valid_function_key)) {
+        result->Error("INVALID_HOTKEY", "The shortcut uses an unsupported modifier or key.");
+        return;
+      }
+
+      // Repeating the current binding is idempotent. For a change, register
+      // the candidate before releasing the existing hot key so a conflict
+      // leaves the previous binding working.
+      if (active_global_hotkey_id_ != 0 &&
+          modifiers == active_global_hotkey_modifiers_ &&
+          virtual_key == active_global_hotkey_vk_) {
+        result->Success();
+        return;
+      }
+
+      // A previous rollback failure can leave more than one registration.
+      // Clear all known registrations before retrying, or report uncertainty.
+      if (registered_global_hotkey_ids_.size() > 1 ||
+          (active_global_hotkey_id_ == 0 &&
+           !registered_global_hotkey_ids_.empty())) {
+        std::string cleanup_error;
+        if (!UnregisterGlobalHotkeys(&cleanup_error)) {
+          result->Error("HOTKEY_STATE_UNCERTAIN", cleanup_error);
+          return;
+        }
+      }
+
+      int candidate_id = next_global_hotkey_id_++;
+      if (next_global_hotkey_id_ > 0xBFFF) {
+        next_global_hotkey_id_ = 0xA500;
+      }
+      while (std::find(registered_global_hotkey_ids_.begin(),
+                       registered_global_hotkey_ids_.end(), candidate_id) !=
+             registered_global_hotkey_ids_.end()) {
+        candidate_id = next_global_hotkey_id_++;
+        if (next_global_hotkey_id_ > 0xBFFF) {
+          next_global_hotkey_id_ = 0xA500;
+        }
+      }
+
+      if (!RegisterHotKey(hwnd, candidate_id, modifiers | MOD_NOREPEAT,
+                          virtual_key)) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_HOTKEY_ALREADY_REGISTERED) {
+          result->Error("HOTKEY_CONFLICT",
+                        "The shortcut is already registered by Windows or another application.");
+        } else {
+          result->Error("HOTKEY_REGISTRATION_FAILED",
+                        "Windows could not register the shortcut (error " +
+                            std::to_string(error) + ").");
+        }
+        return;
+      }
+      registered_global_hotkey_ids_.push_back(candidate_id);
+
+      if (active_global_hotkey_id_ != 0 &&
+          !UnregisterHotKey(hwnd, active_global_hotkey_id_)) {
+        const DWORD error = GetLastError();
+        if (UnregisterHotKey(hwnd, candidate_id)) {
+          registered_global_hotkey_ids_.erase(
+              std::remove(registered_global_hotkey_ids_.begin(),
+                          registered_global_hotkey_ids_.end(), candidate_id),
+              registered_global_hotkey_ids_.end());
+          result->Error("HOTKEY_UNREGISTER_FAILED",
+                        "Windows could not release the previous shortcut (error " +
+                            std::to_string(error) + "). The previous shortcut remains active.");
+        } else {
+          active_global_hotkey_id_ = 0;
+          active_global_hotkey_modifiers_ = 0;
+          active_global_hotkey_vk_ = 0;
+          result->Error("HOTKEY_STATE_UNCERTAIN",
+                        "Windows could not roll back the new registration. Retry the saved shortcut.");
+        }
+        return;
+      }
+
+      if (active_global_hotkey_id_ != 0) {
+        registered_global_hotkey_ids_.erase(
+            std::remove(registered_global_hotkey_ids_.begin(),
+                        registered_global_hotkey_ids_.end(), active_global_hotkey_id_),
+            registered_global_hotkey_ids_.end());
+      }
+      global_hotkey_window_ = hwnd;
+      active_global_hotkey_id_ = candidate_id;
+      active_global_hotkey_modifiers_ = modifiers;
+      active_global_hotkey_vk_ = virtual_key;
+      result->Success();
+    } else if (call.method_name() == "unregisterGlobalHotkey") {
+      std::string cleanup_error;
+      if (UnregisterGlobalHotkeys(&cleanup_error)) {
+        result->Success();
+      } else {
+        result->Error("HOTKEY_UNREGISTER_FAILED", cleanup_error);
+      }
     } else if (call.method_name() == "close") {
       if (flutter_controller_ && window_channel_ && !force_close_) {
         window_channel_->InvokeMethod("requestQuit", nullptr);
@@ -322,12 +446,16 @@ bool FlutterWindow::OnCreate() {
   });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    first_frame_completed_ = true;
+    if (!start_minimized_) {
+      this->Show();
+    }
+    DeliverPendingInstanceSummon();
   });
 
-  // Flutter can complete the first frame before the "show window" callback is
-  // registered. The following call ensures a frame is pending to ensure the
-  // window is shown. It is a no-op if the first frame hasn't completed yet.
+  // Flutter can complete the first frame before the callback is registered.
+  // Force a frame so startup and any queued summon can complete; the callback
+  // keeps a minimized launch hidden until Dart applies its startup state.
   flutter_controller_->ForceRedraw();
 
   // Initialize Windows System Tray icon
@@ -370,6 +498,61 @@ void FlutterWindow::RestoreAndShowWindow(HWND hwnd) {
   SetForegroundWindow(hwnd);
 }
 
+void FlutterWindow::DeliverPendingInstanceSummon() {
+  if (!pending_instance_summon_ || !first_frame_completed_ ||
+      !window_channel_) {
+    return;
+  }
+  pending_instance_summon_ = false;
+  window_channel_->InvokeMethod("globalSummon", nullptr);
+}
+
+bool FlutterWindow::UnregisterGlobalHotkeys(std::string* error_message) {
+  std::vector<int> retained_ids;
+  std::string failures;
+  for (const int id : registered_global_hotkey_ids_) {
+    if (global_hotkey_window_ && UnregisterHotKey(global_hotkey_window_, id)) {
+      continue;
+    }
+
+    const DWORD error = global_hotkey_window_ ? GetLastError()
+                                               : ERROR_INVALID_WINDOW_HANDLE;
+    retained_ids.push_back(id);
+    if (!failures.empty()) failures += "; ";
+    failures += "hotkey id " + std::to_string(id) +
+                " remains tracked (Windows error " + std::to_string(error) + ")";
+  }
+
+  registered_global_hotkey_ids_ = std::move(retained_ids);
+  const bool active_registration_retained =
+      std::find(registered_global_hotkey_ids_.begin(),
+                registered_global_hotkey_ids_.end(), active_global_hotkey_id_) !=
+      registered_global_hotkey_ids_.end();
+  if (!active_registration_retained) {
+    active_global_hotkey_id_ = 0;
+    active_global_hotkey_modifiers_ = 0;
+    active_global_hotkey_vk_ = 0;
+  }
+  if (registered_global_hotkey_ids_.empty()) {
+    global_hotkey_window_ = nullptr;
+  }
+
+  if (error_message) {
+    if (failures.empty()) {
+      error_message->clear();
+    } else {
+      *error_message = "Could not unregister all global shortcuts: " + failures;
+      if (active_registration_retained) {
+        *error_message +=
+            ". The active shortcut could not be confirmed released; its state is uncertain.";
+      } else {
+        *error_message += ". No active shortcut remains; retry cleanup for retained registrations.";
+      }
+    }
+  }
+  return registered_global_hotkey_ids_.empty();
+}
+
 void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
   if (!hwnd) return;
   POINT pt;
@@ -389,6 +572,13 @@ void FlutterWindow::ShowTrayContextMenu(HWND hwnd) {
 }
 
 void FlutterWindow::OnDestroy() {
+  std::string cleanup_error;
+  if (!UnregisterGlobalHotkeys(&cleanup_error)) {
+    const std::string diagnostic =
+        "Piertanova best-effort hotkey cleanup failed during OnDestroy: " +
+        cleanup_error + "\n";
+    OutputDebugStringA(diagnostic.c_str());
+  }
   CancelGlide("WINDOW_DESTROYED");
   RemoveSystemTray();
 
@@ -403,6 +593,38 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_HOTKEY &&
+      static_cast<int>(wparam) == active_global_hotkey_id_ &&
+      active_global_hotkey_id_ != 0) {
+    RestoreAndShowWindow(hwnd);
+    if (flutter_controller_ && flutter_controller_->view()) {
+      SetFocus(flutter_controller_->view()->GetNativeWindow());
+    }
+    if (window_channel_) {
+      window_channel_->InvokeMethod("globalSummon", nullptr);
+    }
+    return 0;
+  }
+
+  if (message == WM_COPYDATA &&
+      IsPiertanovaSummonCopyData(
+          reinterpret_cast<const COPYDATASTRUCT*>(lparam), profile_id_)) {
+    RestoreAndShowWindow(hwnd);
+    pending_instance_summon_ = true;
+    DeliverPendingInstanceSummon();
+    return TRUE;
+  }
+
+  if (message == WM_DESTROY) {
+    std::string cleanup_error;
+    if (!UnregisterGlobalHotkeys(&cleanup_error)) {
+      const std::string diagnostic =
+          "Piertanova best-effort hotkey cleanup failed during WM_DESTROY: " +
+          cleanup_error + "\n";
+      OutputDebugStringA(diagnostic.c_str());
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

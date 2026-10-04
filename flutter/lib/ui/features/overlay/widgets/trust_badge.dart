@@ -68,7 +68,7 @@ class TrustBadge extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.verified_outlined, size: 10, color: color),
+            Icon(Icons.insights_outlined, size: 10, color: color),
             const SizedBox(width: 3),
             Text(
               '${trustScore.toStringAsFixed(1)}/10',

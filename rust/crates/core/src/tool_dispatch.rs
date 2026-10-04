@@ -1,8 +1,70 @@
-use piertanova_tools::{Tool, ToolExecutionPolicy};
+use piertanova_tools::{Tool, ToolExecutionPolicy, ToolExecutionResult};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
+
+pub const TOOL_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CleanupStatus {
+    Observed,
+    Incomplete,
+    Uncertain,
+}
+
+#[derive(Debug)]
+pub struct ToolCleanupError {
+    pub tool_name: String,
+    pub status: CleanupStatus,
+    pub detail: String,
+}
+
+impl ToolCleanupError {
+    pub fn new(
+        tool_name: impl Into<String>,
+        status: CleanupStatus,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            tool_name: tool_name.into(),
+            status,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl fmt::Display for ToolCleanupError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "tool '{}' cleanup {:?}: {}",
+            self.tool_name, self.status, self.detail
+        )
+    }
+}
+
+impl std::error::Error for ToolCleanupError {}
+
+pub fn cleanup_status(error: &anyhow::Error) -> Option<CleanupStatus> {
+    error
+        .downcast_ref::<ToolCleanupError>()
+        .map(|error| error.status)
+}
+
+pub fn cleanup_is_uncertain(error: &anyhow::Error) -> bool {
+    matches!(
+        cleanup_status(error),
+        Some(CleanupStatus::Incomplete | CleanupStatus::Uncertain)
+    )
+}
+
+static NEXT_SHELL_CANCELLATION: AtomicU64 = AtomicU64::new(1);
 
 /// Multi-tool registry and dispatcher for native and MCP tools.
 #[derive(Clone)]
@@ -62,12 +124,14 @@ impl ToolDispatcher {
         self.tools.get(name).cloned()
     }
 
-    /// Check if a tool by name performs mutating or shell operations.
-    pub fn is_mutating(&self, name: &str) -> bool {
-        self.tools
+    /// Validate invocation arguments and classify mutation risk. Unknown tools
+    /// and malformed mixed-action calls are errors so callers can fail closed.
+    pub fn mutation_for_args(&self, name: &str, args: &Value) -> anyhow::Result<bool> {
+        let tool = self
+            .tools
             .get(name)
-            .map(|t| t.is_mutating())
-            .unwrap_or(false)
+            .ok_or_else(|| anyhow::anyhow!("Unknown tool '{}'", name))?;
+        tool.mutation_for_args(args)
     }
 
     /// List all registered tool names.
@@ -113,6 +177,17 @@ impl ToolDispatcher {
 
     /// Dispatch a tool call by name with JSON arguments.
     pub async fn dispatch(&self, name: &str, args: Value) -> anyhow::Result<String> {
+        self.dispatch_result(name, args)
+            .await
+            .map(|result| result.output)
+    }
+
+    /// Dispatch a tool and retain any structured outcome metadata it provides.
+    pub async fn dispatch_result(
+        &self,
+        name: &str,
+        args: Value,
+    ) -> anyhow::Result<ToolExecutionResult> {
         let tool = self
             .tools
             .get(name)
@@ -124,7 +199,138 @@ impl ToolDispatcher {
         }
 
         debug!("Dispatching tool '{}' with arguments: {}", name, args);
-        tool.execute(args).await
+        tool.execute_result(args).await
+    }
+
+    /// Dispatch a tool while retaining ownership until cancellation cleanup is
+    /// observed or explicitly classified as incomplete/uncertain.
+    pub async fn dispatch_with_cancellation(
+        &self,
+        name: &str,
+        args: Value,
+        cancel_token: Option<&CancellationToken>,
+    ) -> anyhow::Result<String> {
+        self.dispatch_with_cancellation_result(name, args, cancel_token)
+            .await
+            .map(|result| result.output)
+    }
+
+    /// Dispatch a tool with cancellation ownership and preserve structured
+    /// process outcomes through the same bounded cleanup path.
+    pub async fn dispatch_with_cancellation_result(
+        &self,
+        name: &str,
+        mut args: Value,
+        cancel_token: Option<&CancellationToken>,
+    ) -> anyhow::Result<ToolExecutionResult> {
+        let shell_cancellation = if name == "shell_exec" && cancel_token.is_some() {
+            let id = NEXT_SHELL_CANCELLATION.fetch_add(1, Ordering::Relaxed);
+            let (sender, receiver) = watch::channel(false);
+            piertanova_tools::shell::register_cancellation(id, receiver);
+            if let Value::Object(object) = &mut args {
+                object.insert(
+                    piertanova_tools::shell::INTERNAL_CANCELLATION_ID.to_string(),
+                    json!(id),
+                );
+            }
+            Some((id, sender))
+        } else {
+            None
+        };
+
+        let dispatch_name = name.to_string();
+        let mut task = tokio::spawn({
+            let dispatcher = self.clone();
+            async move { dispatcher.dispatch_result(&dispatch_name, args).await }
+        });
+
+        let finish =
+            |result: Result<anyhow::Result<ToolExecutionResult>, tokio::task::JoinError>,
+             cancelled: bool| {
+                let result =
+                    result.map_err(|error| anyhow::anyhow!("tool task join failed: {}", error))?;
+                match result {
+                    Ok(output) => Ok(output),
+                    Err(error) => {
+                        if let Some(shell_error) =
+                            error.downcast_ref::<piertanova_tools::shell::ShellCleanupError>()
+                        {
+                            let status = match shell_error.status {
+                                piertanova_tools::shell::ShellCleanupStatus::Observed => {
+                                    CleanupStatus::Observed
+                                }
+                                piertanova_tools::shell::ShellCleanupStatus::Incomplete => {
+                                    CleanupStatus::Incomplete
+                                }
+                                piertanova_tools::shell::ShellCleanupStatus::Uncertain => {
+                                    CleanupStatus::Uncertain
+                                }
+                            };
+                            return Err(anyhow::Error::new(ToolCleanupError::new(
+                                name,
+                                status,
+                                shell_error.to_string(),
+                            )));
+                        }
+                        if cancelled {
+                            return Err(anyhow::Error::new(ToolCleanupError::new(
+                                name,
+                                CleanupStatus::Observed,
+                                error.to_string(),
+                            )));
+                        }
+                        Err(error)
+                    }
+                }
+            };
+
+        if let Some(token) = cancel_token {
+            tokio::select! {
+                result = &mut task => {
+                    if let Some((id, _)) = shell_cancellation.as_ref() {
+                        piertanova_tools::shell::unregister_cancellation(*id);
+                    }
+                    finish(result, token.is_cancelled())
+                }
+                _ = token.cancelled() => {
+                    if let Some((_, sender)) = shell_cancellation.as_ref() {
+                        let _ = sender.send(true);
+                    }
+                    match tokio::time::timeout(TOOL_CLEANUP_TIMEOUT, &mut task).await {
+                        Ok(result) => {
+                            if let Some((id, _)) = shell_cancellation.as_ref() {
+                                piertanova_tools::shell::unregister_cancellation(*id);
+                            }
+                            finish(result, true)
+                        }
+                        Err(_) => {
+                            if let Some((id, sender)) = shell_cancellation {
+                                let _owner = tokio::spawn(async move {
+                                    let _sender = sender;
+                                    let _ = task.await;
+                                    piertanova_tools::shell::unregister_cancellation(id);
+                                });
+                            } else {
+                                let _owner = tokio::spawn(async move {
+                                    let _ = task.await;
+                                });
+                            }
+                            Err(anyhow::Error::new(ToolCleanupError::new(
+                                name,
+                                CleanupStatus::Uncertain,
+                                "cancellation cleanup exceeded its bounded observation window; the external effect outcome is unknown",
+                            )))
+                        }
+                    }
+                }
+            }
+        } else {
+            let result = task.await;
+            if let Some((id, _)) = shell_cancellation.as_ref() {
+                piertanova_tools::shell::unregister_cancellation(*id);
+            }
+            finish(result, false)
+        }
     }
 }
 
@@ -132,8 +338,9 @@ impl ToolDispatcher {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use piertanova_tools::{ToolCapability, WebSearchTool};
+    use piertanova_tools::{SearchTool, ToolCapability};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
 
     struct DummyTool {
         name: String,
@@ -175,7 +382,9 @@ mod tests {
 
         assert_eq!(dispatcher.len(), 1);
         assert!(!dispatcher.is_empty());
-        assert!(dispatcher.is_mutating("test_dummy"));
+        assert!(dispatcher
+            .mutation_for_args("test_dummy", &json!({"msg": "hello dispatcher"}))
+            .unwrap());
 
         let output = dispatcher
             .dispatch("test_dummy", json!({ "msg": "hello dispatcher" }))
@@ -202,6 +411,163 @@ mod tests {
         let res = dispatcher.dispatch("non_existent_tool", json!({})).await;
         assert!(res.is_err());
         assert!(res.unwrap_err().to_string().contains("Unknown tool"));
+    }
+
+    struct BlockingTool {
+        started: Arc<Notify>,
+        dropped: Arc<AtomicUsize>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Tool for BlockingTool {
+        fn name(&self) -> &str {
+            "blocking_tool"
+        }
+
+        fn description(&self) -> &str {
+            "A cancellable fixture tool"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+            struct DropProbe(Arc<AtomicUsize>);
+            impl Drop for DropProbe {
+                fn drop(&mut self) {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+
+            let _probe = DropProbe(self.dropped.clone());
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok("late effect completed".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_drops_in_flight_tool_future() {
+        let started = Arc::new(Notify::new());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(BlockingTool {
+            started: started.clone(),
+            dropped: dropped.clone(),
+            release: release.clone(),
+        }));
+        let cancellation = CancellationToken::new();
+        let task = tokio::spawn({
+            let dispatcher = dispatcher.clone();
+            let cancellation = cancellation.clone();
+            async move {
+                dispatcher
+                    .dispatch_with_cancellation("blocking_tool", json!({}), Some(&cancellation))
+                    .await
+            }
+        });
+
+        started.notified().await;
+        cancellation.cancel();
+        let error = tokio::time::timeout(TOOL_CLEANUP_TIMEOUT + TOOL_CLEANUP_TIMEOUT, task)
+            .await
+            .expect("cancellation must complete the task")
+            .expect("tool task must not panic")
+            .expect_err("cancelled tool must not report success");
+        assert!(cleanup_is_uncertain(&error));
+        release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while dropped.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("retained cleanup owner must eventually observe the late effect exit");
+    }
+
+    struct McpLikeBlockingTool {
+        started: Arc<Notify>,
+        completed: Arc<AtomicUsize>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl Tool for McpLikeBlockingTool {
+        fn name(&self) -> &str {
+            "mcp_external_effect"
+        }
+
+        fn description(&self) -> &str {
+            "A private MCP-like external effect fixture"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        fn capability(&self, _args: &Value) -> ToolCapability {
+            ToolCapability::UnrestrictedExternal
+        }
+
+        async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+            self.started.notify_one();
+            self.release.notified().await;
+            self.completed.fetch_add(1, Ordering::SeqCst);
+            Ok("external effect completed after the caller learned cleanup was uncertain".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn external_mcp_effect_reports_uncertain_cleanup_and_keeps_owner() {
+        let started = Arc::new(Notify::new());
+        let completed = Arc::new(AtomicUsize::new(0));
+        let release = Arc::new(Notify::new());
+        let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::new(true));
+        dispatcher.register(Arc::new(McpLikeBlockingTool {
+            started: started.clone(),
+            completed: completed.clone(),
+            release: release.clone(),
+        }));
+
+        let cancellation = CancellationToken::new();
+        let task = tokio::spawn({
+            let dispatcher = dispatcher.clone();
+            let cancellation = cancellation.clone();
+            async move {
+                dispatcher
+                    .dispatch_with_cancellation(
+                        "mcp_external_effect",
+                        json!({}),
+                        Some(&cancellation),
+                    )
+                    .await
+            }
+        });
+
+        started.notified().await;
+        cancellation.cancel();
+        let error = tokio::time::timeout(TOOL_CLEANUP_TIMEOUT + TOOL_CLEANUP_TIMEOUT, task)
+            .await
+            .expect("dispatcher must report bounded cleanup uncertainty")
+            .expect("dispatcher task must not panic")
+            .expect_err("an external effect must not be reported as cancelled success");
+        assert!(cleanup_is_uncertain(&error));
+        assert!(error
+            .to_string()
+            .contains("external effect outcome is unknown"));
+        assert_eq!(completed.load(Ordering::SeqCst), 0);
+
+        release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while completed.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("retained MCP cleanup owner must observe the late effect exit");
     }
 
     #[test]
@@ -231,7 +597,7 @@ mod tests {
     #[tokio::test]
     async fn offline_policy_filters_and_blocks_network_tools() {
         let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::new(false));
-        dispatcher.register(Arc::new(WebSearchTool::default()));
+        dispatcher.register(Arc::new(SearchTool::default()));
         dispatcher.register(Arc::new(DummyTool {
             name: "local_dummy".to_string(),
             mutating: false,
@@ -242,7 +608,7 @@ mod tests {
             .as_array()
             .expect("tool definitions should be an array")
             .iter()
-            .all(|definition| definition["function"]["name"] != "web_search"));
+            .all(|definition| definition["function"]["name"] != "search"));
         assert!(definitions
             .as_array()
             .expect("tool definitions should be an array")
@@ -250,7 +616,7 @@ mod tests {
             .any(|definition| definition["function"]["name"] == "local_dummy"));
 
         let error = dispatcher
-            .dispatch("web_search", json!({ "query": "should not request" }))
+            .dispatch("search", json!({ "query": "should not request" }))
             .await
             .expect_err("offline dispatch must be rejected before HTTP");
         assert!(error.to_string().contains("public-network"));

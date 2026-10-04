@@ -2,9 +2,13 @@ pub mod config;
 pub mod context;
 pub mod debug;
 pub mod engine;
+pub mod hardware;
 pub mod mcp;
+pub mod memory_candidates;
+pub(crate) mod native_diagnostics;
 pub mod process;
 pub mod runtime;
+pub mod searxng;
 pub mod tool_dispatch;
 pub mod windows;
 

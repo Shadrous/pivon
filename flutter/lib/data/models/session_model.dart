@@ -38,6 +38,36 @@ class SessionRecord {
       };
 }
 
+/// Result of a persisted session deletion and any cascade it performed.
+class SessionDeleteResult {
+  final String deletedSessionId;
+  final String? replacementActiveSessionId;
+  final int deletedSessionCount;
+  final int deletedMessageCount;
+  final int deletedSummaryCount;
+  final int deletedMemoryCount;
+
+  const SessionDeleteResult({
+    required this.deletedSessionId,
+    required this.replacementActiveSessionId,
+    required this.deletedSessionCount,
+    required this.deletedMessageCount,
+    required this.deletedSummaryCount,
+    required this.deletedMemoryCount,
+  });
+
+  factory SessionDeleteResult.fromJson(Map<String, dynamic> json) =>
+      SessionDeleteResult(
+        deletedSessionId: json['deleted_session_id'] as String,
+        replacementActiveSessionId:
+            json['replacement_active_session_id'] as String?,
+        deletedSessionCount: json['deleted_session_count'] as int? ?? 0,
+        deletedMessageCount: json['deleted_message_count'] as int? ?? 0,
+        deletedSummaryCount: json['deleted_summary_count'] as int? ?? 0,
+        deletedMemoryCount: json['deleted_memory_count'] as int? ?? 0,
+      );
+}
+
 /// Node in the branching session graph.
 class SessionTreeNode {
   final String id;
@@ -75,6 +105,7 @@ class MessageRecord {
   final String? name;
   final String? toolCallId;
   final String? toolCallsJson;
+  final String? sourcesJson;
   final int tokenCount;
   final int createdAt;
 
@@ -87,6 +118,7 @@ class MessageRecord {
     this.name,
     this.toolCallId,
     this.toolCallsJson,
+    this.sourcesJson,
     required this.tokenCount,
     required this.createdAt,
   });
@@ -101,6 +133,7 @@ class MessageRecord {
       name: json['name'] as String?,
       toolCallId: json['tool_call_id'] as String?,
       toolCallsJson: json['tool_calls_json'] as String?,
+      sourcesJson: json['sources_json'] as String?,
       tokenCount: json['token_count'] as int? ?? 0,
       createdAt: json['created_at'] as int? ?? 0,
     );

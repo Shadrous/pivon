@@ -12,6 +12,8 @@ Acceptance: every public installation route invokes the same Rust operation; an 
 
 ## K02
 
+Correction scope: FINDINGS B1-5. Deliver nested remote package resources, validate remote single-file dependencies, enforce bytes while streaming, and preserve existing installs on update/collision/rollback failure. Add private HTTP package fixtures; Local-source success cannot certify remote installation.
+
 **Contained complete skill installation.** IDs: SKILL-3. Start: `tools/src/skills.rs::SkillInstallTool::execute`, source parser and owned staging destination.
 
 Validate destination names and canonical containment before writing: reject absolute/UNC paths, separators, traversal, reserved Windows names and symlink/reparse escapes. Bound download bytes/time and enforce current policy including redirects. Stage and validate real SKILL.md/frontmatter before atomic install; error HTML and empty bodies fail. Include selected repository skill-directory resources without executing scripts. Explicit single-file sources with required missing local resources are incomplete and cannot be reported installed/ready. Stage updates separately so failures preserve the existing install; handle collisions explicitly and clean only owned staging paths.
@@ -19,6 +21,8 @@ Validate destination names and canonical containment before writing: reject abso
 Acceptance: nested package/resources, valid single file, traversal/reparse escape, bad body, no SKILL.md, timeout, offline/redirect, collision and failed update. Inject downloads into temporary roots. Run tools/API tests. Do not create a second installer to simplify the bridge.
 
 ## K03
+
+Correction scope: FINDINGS B1-6. Derive labeled risk independently of manifest risk claims; display unknown permissions and actual source/ref. Update the selected installation root, refresh after install/update, and provide pending/failure handling. Verify callbacks and rendered state, not only DTO fields.
 
 **Truthful skill provenance and controls.** IDs: SKILL-2/4. Start: SkillManifest risk assessment, metadata persisted by K02, Flutter skill manifest dialog and store views.
 
@@ -35,6 +39,10 @@ Persist sufficient statistics: raw feedback sum/count with a prior applied once,
 Acceptance: incremental versus batch calculation, insertion order, concurrent updates, old-schema migration preserving score, invalid numeric input and restart. Run memory/API/tools tests. Do not invent historical ratings or tune seed values to imply validated credibility.
 
 ## T02
+
+Current correction: FINDINGS B1C-5. Validate DuckDuckGo field and topic-entry shapes in both existing consumers; malformed nonempty arrays cannot become successful empty searches. Retain supported grouped entries, valid empty responses, findings/URLs and outage reporting. Exercise both consumers with private response fixtures; share parsing only if it reduces duplication without a new abstraction layer. Leave accepted K01–K03/T01 behavior intact.
+
+Correction scope: FINDINGS B1-7. A partial-success fixture must contain real nodes and a failed provider. Preserve those nodes/URLs and report outages; malformed HTTP-200 bodies must not count as successful empty searches. Exercise transport parsing as well as synthesis.
 
 **Search results with honest meaning.** IDs: TRUST-1/3. Start: `memory/src/search_graph` fanout/providers/ranker, deep_search/web_search output, Flutter trust badges/settings.
 

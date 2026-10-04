@@ -4,9 +4,37 @@ use crate::context::smart_truncator::SmartTruncator;
 use crate::context::token_counter::TokenCounter;
 use crate::engine::{ChatMessage, MessageRole, ToolCall};
 use anyhow::Result;
-use piertanova_memory::{MessageRecord, SummaryRecord};
+use piertanova_memory::{MemoryRecord, MessageRecord, SummaryRecord};
 use serde_json::Value;
 use std::collections::HashSet;
+
+pub const EXPLICIT_MEMORY_MESSAGE_NAME: &str = "confirmed_memory_reference";
+
+/// Refresh only the ephemeral memory reference in a protocol-local request.
+/// Tool envelopes/results are retained so a pre-persistence CLI turn remains
+/// complete while stale memory is removed or replaced.
+pub fn replace_explicit_memory_message(
+    messages: &mut Vec<ChatMessage>,
+    fresh_messages: &[ChatMessage],
+) {
+    messages.retain(|message| !is_explicit_memory_message(message));
+    if let Some(memory) = fresh_messages
+        .iter()
+        .find(|message| is_explicit_memory_message(message))
+    {
+        let insert_at = usize::from(
+            messages
+                .first()
+                .is_some_and(|message| message.role == MessageRole::System),
+        );
+        messages.insert(insert_at, memory.clone());
+    }
+}
+
+fn is_explicit_memory_message(message: &ChatMessage) -> bool {
+    message.role == MessageRole::User
+        && message.name.as_deref() == Some(EXPLICIT_MEMORY_MESSAGE_NAME)
+}
 
 /// Token accounting captured from one concrete outgoing request.
 ///
@@ -26,6 +54,8 @@ pub struct ContextAccounting {
     pub convo_tokens: usize,
     pub summary_tokens: usize,
     pub injected_tokens: usize,
+    pub explicit_memory_tokens: usize,
+    pub explicit_memory_records: usize,
     pub injected_memory_chunks: usize,
     pub included_history_messages: usize,
     /// Input tokens estimated for the final request payload, including tools
@@ -57,14 +87,22 @@ impl ContextAccounting {
         let tool_schema_tokens = token_counter.estimate_tools(tools_schema);
         let mut skills_tokens = 0;
         let mut convo_tokens = 0;
+        let mut explicit_memory_tokens = 0;
+        let mut explicit_memory_present = false;
         let mut included_history_messages = 0;
 
         for message in messages.iter().skip(1) {
-            included_history_messages += 1;
             let tokens = token_counter.estimate_message(message);
-            if message.role == MessageRole::Tool && message.name.as_deref() == Some("read_skills") {
+            if is_explicit_memory_message(message) {
+                explicit_memory_tokens += tokens;
+                explicit_memory_present = true;
+            } else if message.role == MessageRole::Tool
+                && message.name.as_deref() == Some("read_skills")
+            {
+                included_history_messages += 1;
                 skills_tokens += tokens;
             } else {
+                included_history_messages += 1;
                 convo_tokens += tokens;
             }
         }
@@ -77,10 +115,18 @@ impl ContextAccounting {
                 .summary_tokens
                 .saturating_add(semantic.injected_tokens),
         );
-        let assembled_tokens = system_message_tokens
+        let explicit_memory_records = if explicit_memory_present {
+            semantic.explicit_memory_records
+        } else {
+            0
+        };
+        let assembled_tokens = system_tokens
+            + semantic.summary_tokens
+            + semantic.injected_tokens
             + tool_schema_tokens
             + skills_tokens
             + convo_tokens
+            + explicit_memory_tokens
             + framing_tokens;
         let request_total_tokens = assembled_tokens.saturating_add(generation_reserve);
 
@@ -94,6 +140,8 @@ impl ContextAccounting {
             convo_tokens,
             summary_tokens: semantic.summary_tokens,
             injected_tokens: semantic.injected_tokens,
+            explicit_memory_tokens,
+            explicit_memory_records,
             injected_memory_chunks: semantic.injected_memory_chunks,
             included_history_messages,
             assembled_tokens,
@@ -121,6 +169,18 @@ pub struct AssembledContext {
 /// Dynamic sliding window context assembler.
 pub struct SlidingWindow;
 
+pub(crate) struct AssemblyInput<'a> {
+    pub(crate) system_prompt: &'a str,
+    pub(crate) injected_memory: &'a InjectedMemory,
+    pub(crate) summaries: &'a [SummaryRecord],
+    pub(crate) branch_messages: &'a [MessageRecord],
+    pub(crate) budget: &'a ContextBudget,
+    pub(crate) token_counter: &'a TokenCounter,
+    pub(crate) tools_schema: Option<&'a Value>,
+    pub(crate) session_id: &'a str,
+    pub(crate) explicit_memories: &'a [MemoryRecord],
+}
+
 #[derive(Debug, Clone, Copy)]
 struct HistoryUnit {
     start: usize,
@@ -139,6 +199,35 @@ impl SlidingWindow {
         token_counter: &TokenCounter,
         tools_schema: Option<&Value>,
     ) -> Result<AssembledContext> {
+        Self::assemble_with_explicit_memories(AssemblyInput {
+            system_prompt,
+            injected_memory,
+            summaries,
+            branch_messages,
+            budget,
+            token_counter,
+            tools_schema,
+            session_id: "",
+            explicit_memories: &[],
+        })
+    }
+
+    pub(crate) fn assemble_with_explicit_memories(
+        input: AssemblyInput<'_>,
+    ) -> Result<AssembledContext> {
+        let AssemblyInput {
+            system_prompt,
+            injected_memory,
+            summaries,
+            branch_messages,
+            budget,
+            token_counter,
+            tools_schema,
+            session_id,
+            explicit_memories,
+        } = input;
+
+        budget.validate_explicit_memory_token_cap()?;
         let mut final_messages = Vec::new();
 
         // 1. System Prompt + Injected Knowledge
@@ -158,29 +247,13 @@ impl SlidingWindow {
         }
 
         let system_msg = ChatMessage::system(&combined_system_text);
-        let combined_system_tokens = token_counter.estimate_message(&system_msg);
         let summary_tokens = summary_text
             .as_ref()
             .map(|text| token_counter.estimate_text(text))
             .unwrap_or_default();
         let injected_tokens = injected_memory.token_count(token_counter);
-        // Keep the message framing and separator estimate with the system
-        // partition while reporting summary and RAG blocks separately.
         let tool_schema_tokens = token_counter.estimate_tools(tools_schema);
-        final_messages.push(system_msg);
 
-        // 3. Compute available token capacity for raw sliding window turns
-        let working_budget = budget.working_window_budget(
-            combined_system_tokens + 2,
-            tool_schema_tokens,
-            0, // Summary tokens are already part of combined system_msg
-            0, // Injected tokens are already part of combined system_msg
-        );
-
-        // 4. Select protocol-complete history units backward from the latest
-        // records. An assistant tool-call envelope and all of its results are
-        // one indivisible unit; orphan or incomplete tool records are never
-        // eligible for a request.
         let history_units = Self::history_units(branch_messages);
         let latest_user_index = branch_messages
             .iter()
@@ -190,6 +263,64 @@ impl SlidingWindow {
                 .iter()
                 .position(|unit| unit.start <= message_index && message_index < unit.end)
         });
+        let mandatory_tokens = mandatory_unit
+            .map(|unit_index| {
+                Self::unit_tokens(history_units[unit_index], branch_messages, token_counter)
+            })
+            .unwrap_or_default();
+
+        // Reserve enough room for the latest user unit and the full generation
+        // reserve before allocating any optional memory tokens.
+        let base_system_tokens = token_counter.estimate_message(&system_msg);
+        let memory_allowance = budget
+            .total_context
+            .saturating_sub(budget.generation_reserve)
+            .saturating_sub(tool_schema_tokens)
+            .saturating_sub(2)
+            .saturating_sub(base_system_tokens)
+            .saturating_sub(mandatory_tokens)
+            .min(budget.explicit_memory_token_cap);
+        let rendered_memories = crate::context::explicit_memory::render_memories(
+            explicit_memories,
+            session_id,
+            memory_allowance,
+            |text| {
+                let mut message = ChatMessage::user(text);
+                message.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+                token_counter.estimate_message(&message)
+            },
+        );
+        let (memory_message, explicit_memory_tokens, explicit_memory_records) =
+            if let Some((memory_block, token_count, record_count)) = rendered_memories {
+                let mut message = ChatMessage::user(memory_block);
+                message.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+                (Some(message), token_count, record_count)
+            } else {
+                (None, 0, 0)
+            };
+
+        let system_msg = ChatMessage::system(&combined_system_text);
+        let combined_system_tokens = token_counter.estimate_message(&system_msg);
+        final_messages.push(system_msg);
+        if let Some(memory_message) = memory_message {
+            final_messages.push(memory_message);
+        }
+
+        // 3. Compute available token capacity for raw sliding window turns
+        let window_overhead_tokens = combined_system_tokens
+            .saturating_add(explicit_memory_tokens)
+            .saturating_add(2);
+        let working_budget = budget.working_window_budget(
+            window_overhead_tokens,
+            tool_schema_tokens,
+            0, // Summary tokens are already part of combined system_msg
+            0, // Injected tokens are already part of combined system_msg
+        );
+
+        // 4. Select protocol-complete history units backward from the latest
+        // records. An assistant tool-call envelope and all of its results are
+        // one indivisible unit; orphan or incomplete tool records are never
+        // eligible for a request.
         let mut selected_units = vec![false; history_units.len()];
         let mut accumulated_tokens = 0;
 
@@ -263,7 +394,7 @@ impl SlidingWindow {
         let needs_compaction = !older_messages.is_empty()
             || budget.needs_compaction(
                 accumulated_tokens,
-                combined_system_tokens + 2,
+                window_overhead_tokens,
                 tool_schema_tokens,
                 0,
                 0,
@@ -272,6 +403,8 @@ impl SlidingWindow {
         let semantic_accounting = ContextAccounting {
             summary_tokens,
             injected_tokens,
+            explicit_memory_tokens,
+            explicit_memory_records,
             injected_memory_chunks: injected_memory.len(),
             ..ContextAccounting::default()
         };
@@ -473,6 +606,7 @@ mod tests {
             name: name.map(str::to_string),
             tool_call_id: tool_call_id.map(str::to_string),
             tool_calls_json,
+            sources_json: None,
             token_count: 0,
             created_at: 0,
         }
@@ -501,6 +635,47 @@ mod tests {
     }
 
     #[test]
+    fn explicit_memory_refresh_replaces_only_the_ephemeral_message() {
+        let mut old_memory = ChatMessage::user("old confirmed memory");
+        old_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+        let mut fresh_memory = ChatMessage::user("fresh confirmed memory");
+        fresh_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+        let mut messages = vec![
+            ChatMessage::system("system"),
+            old_memory,
+            ChatMessage::user("latest user prompt"),
+            ChatMessage::assistant("tool call envelope"),
+            ChatMessage::tool("tool result", "call-1", "fixture"),
+        ];
+
+        replace_explicit_memory_message(
+            &mut messages,
+            &[ChatMessage::system("fresh system"), fresh_memory],
+        );
+        assert_eq!(messages.len(), 5);
+        assert_eq!(
+            messages[1].name.as_deref(),
+            Some(EXPLICIT_MEMORY_MESSAGE_NAME)
+        );
+        assert_eq!(
+            messages[1].content.as_deref(),
+            Some("fresh confirmed memory")
+        );
+        assert_eq!(messages[2].content.as_deref(), Some("latest user prompt"));
+        assert_eq!(messages[3].content.as_deref(), Some("tool call envelope"));
+        assert_eq!(messages[4].content.as_deref(), Some("tool result"));
+
+        replace_explicit_memory_message(&mut messages, &[ChatMessage::system("fresh system")]);
+        assert_eq!(messages.len(), 4);
+        assert!(messages
+            .iter()
+            .all(|message| !is_explicit_memory_message(message)));
+        assert_eq!(messages[1].content.as_deref(), Some("latest user prompt"));
+        assert_eq!(messages[2].content.as_deref(), Some("tool call envelope"));
+        assert_eq!(messages[3].content.as_deref(), Some("tool result"));
+    }
+
+    #[test]
     fn grounding_is_reserved_before_filling_history() {
         let budget = ContextBudget::new(2048, 512);
         let counter = TokenCounter::new("127.0.0.1", 1);
@@ -520,6 +695,7 @@ mod tests {
                 role: "user".into(),
                 content: Some("history word ".repeat(20)),
                 tool_calls_json: None,
+                sources_json: None,
                 tool_call_id: None,
                 name: None,
                 token_count: 0,
@@ -570,6 +746,7 @@ mod tests {
                 name: None,
                 tool_call_id: None,
                 tool_calls_json: None,
+                sources_json: None,
                 token_count: 20,
                 created_at: i as u64 * 100,
             });

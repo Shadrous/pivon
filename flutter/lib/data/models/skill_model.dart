@@ -11,6 +11,13 @@ class SkillManifest {
   final bool verified;
   final bool isInstalled;
   final String? installPath;
+  final String? installationRoot;
+  final String? displayName;
+  final Map<String, dynamic>? source;
+  final bool canUpdate;
+  final bool canRemove;
+  final String provenanceStatus;
+  final String? contentHash;
 
   const SkillManifest({
     required this.name,
@@ -24,6 +31,13 @@ class SkillManifest {
     this.verified = false,
     this.isInstalled = false,
     this.installPath,
+    this.installationRoot,
+    this.displayName,
+    this.source,
+    this.canUpdate = false,
+    this.canRemove = false,
+    this.provenanceStatus = 'local-unverified',
+    this.contentHash,
   });
 
   factory SkillManifest.fromJson(Map<String, dynamic> json) {
@@ -48,6 +62,15 @@ class SkillManifest {
       verified: json['verified'] as bool? ?? false,
       isInstalled: json['is_installed'] as bool? ?? false,
       installPath: json['install_path'] as String?,
+      installationRoot: json['installation_root'] as String?,
+      displayName: json['display_name'] as String?,
+      source: (json['source'] as Map<dynamic, dynamic>?)
+          ?.map((key, value) => MapEntry(key.toString(), value)),
+      canUpdate: json['can_update'] as bool? ?? false,
+      canRemove: json['can_remove'] as bool? ?? false,
+      provenanceStatus:
+          json['provenance_status'] as String? ?? 'local-unverified',
+      contentHash: json['content_hash'] as String?,
     );
   }
 

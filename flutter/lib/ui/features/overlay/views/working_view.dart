@@ -1,10 +1,17 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:piertanova/data/models/config_model.dart';
+import 'package:piertanova/data/models/stream_event.dart';
+import 'package:piertanova/data/models/source_evidence_model.dart';
 import 'package:piertanova/ui/core/theme/app_colors.dart';
 import 'package:piertanova/ui/core/theme/app_typography.dart';
 import 'package:piertanova/ui/core/widgets/action_badge_accordion.dart';
 import 'package:piertanova/ui/core/widgets/thought_process_button.dart';
 import 'package:piertanova/ui/core/widgets/throttled_markdown_renderer.dart';
+import 'package:piertanova/ui/features/overlay/widgets/tool_approval_card.dart';
+import 'package:piertanova/ui/features/overlay/widgets/source_evidence_panel.dart';
+import 'package:piertanova/ui/features/overlay/widgets/tool_presentation.dart';
 
 /// State 2 — Active Reasoning, Streaming, and Latched Sidebar Companion.
 class WorkingView extends StatefulWidget {
@@ -15,6 +22,12 @@ class WorkingView extends StatefulWidget {
   final bool isThinking;
   final List<Map<String, dynamic>> toolEvents;
   final List<Map<String, dynamic>> messages;
+  final StreamEvent? pendingToolApproval;
+  final bool isResolvingApproval;
+  final bool? approvalDecision;
+  final String? approvalError;
+  final ValueChanged<bool>? onResolveToolApproval;
+  final String? terminalStatus;
   final PiertanovaConfig config;
   final VoidCallback onStop;
   final VoidCallback onExpandToDocked;
@@ -32,6 +45,12 @@ class WorkingView extends StatefulWidget {
     required this.isThinking,
     required this.toolEvents,
     this.messages = const [],
+    this.pendingToolApproval,
+    this.isResolvingApproval = false,
+    this.approvalDecision,
+    this.approvalError,
+    this.onResolveToolApproval,
+    this.terminalStatus,
     required this.config,
     this.onConfigChanged,
     required this.onStop,
@@ -119,7 +138,7 @@ class _WorkingViewState extends State<WorkingView> {
       } else if (name == 'get_current_time') {
         return 'Checking system clock...';
       }
-      return 'Executing $name...';
+      return 'Running ${friendlyToolName(name)}...';
     }
     if (widget.isThinking) return 'Reasoning & planning...';
     if (widget.isGenerating) return 'Generating response...';
@@ -182,18 +201,60 @@ class _WorkingViewState extends State<WorkingView> {
                                     size: 14, color: AppColors.primary),
                                 const SizedBox(width: 8),
                                 Expanded(
-                                    child: Text(msg['content'] ?? '',
-                                        style: AppTypography.bodyRegular
-                                            .copyWith(fontSize: 12))),
+                                  child: SelectableText(
+                                    msg['content'] as String? ?? '',
+                                    style: AppTypography.bodyRegular
+                                        .copyWith(fontSize: 12),
+                                  ),
+                                ),
                               ],
                             ),
                           )
+                        else if (msg['role'] == 'tool')
+                          Padding(
+                            padding: const EdgeInsets.only(left: 20, right: 12),
+                            child: ActionBadgeAccordion(
+                              title: toolStatusLabel(
+                                id: msg['name'] as String?,
+                                running: false,
+                              ),
+                              toolOutput: msg['content'] as String? ?? '',
+                              badgeColor: AppColors.toolAccent,
+                              icon: Icons.build_circle_outlined,
+                            ),
+                          )
+                        else if ((msg['content'] as String? ?? '')
+                                .trim()
+                                .isEmpty &&
+                            msg['tool_calls_json'] is String)
+                          _buildStoredToolRequest(msg)
                         else ...[
-                          if (msg.containsKey('thought') &&
-                              (msg['thought'] as String).isNotEmpty)
-                            ThoughtProcessButton(
-                              thought: msg['thought'] as String,
-                              initialExpanded: false,
+                          if ((msg['thought'] as String?)?.isNotEmpty == true ||
+                              sourcesForAssistantTurn(msg, widget.messages)
+                                  .isNotEmpty)
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.start,
+                              children: [
+                                if ((msg['thought'] as String?)?.isNotEmpty ==
+                                    true)
+                                  ThoughtProcessButton(
+                                    thought: msg['thought'] as String,
+                                    initialExpanded: false,
+                                  ),
+                                if (sourcesForAssistantTurn(
+                                        msg, widget.messages)
+                                    .isNotEmpty)
+                                  ConstrainedBox(
+                                    constraints:
+                                        const BoxConstraints(maxWidth: 440),
+                                    child: SourceEvidencePanel(
+                                      sources: sourcesForAssistantTurn(
+                                          msg, widget.messages),
+                                    ),
+                                  ),
+                              ],
                             ),
                           Padding(
                             padding: const EdgeInsets.only(bottom: 12),
@@ -205,66 +266,100 @@ class _WorkingViewState extends State<WorkingView> {
                         ],
                       ],
 
-                      // Active User Prompt Bubble with smooth animated reveal
+                      if (widget.messages.isEmpty &&
+                          widget.activePrompt.isEmpty &&
+                          !widget.isGenerating &&
+                          widget.streamingResponse.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 24),
+                          child: Text(
+                            'No conversation history in this session yet. Send a message to begin.',
+                            style: AppTypography.bodySmall
+                                .copyWith(color: AppColors.textMuted),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+
+                      // Keep the prompt stable while the streamed response updates.
                       if (widget.activePrompt.isNotEmpty) ...[
-                        TweenAnimationBuilder<double>(
-                          tween: Tween<double>(begin: 0.0, end: 1.0),
-                          duration: const Duration(milliseconds: 250),
-                          curve: Curves.easeOutCubic,
-                          builder: (context, val, child) {
-                            return Opacity(
-                              opacity: val,
-                              child: Transform.translate(
-                                offset: Offset(0, 8 * (1 - val)),
-                                child: child,
-                              ),
-                            );
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 12, vertical: 8),
-                            decoration: BoxDecoration(
-                              color: AppColors.surfaceElevated,
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: AppColors.border),
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Icon(Icons.person,
-                                    size: 14, color: AppColors.primary),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    widget.activePrompt,
-                                    style: AppTypography.bodyRegular.copyWith(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w500),
-                                  ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(Icons.person,
+                                  size: 14, color: AppColors.primary),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SelectableText(
+                                  widget.activePrompt,
+                                  style: AppTypography.bodyRegular.copyWith(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500),
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
                         ),
                         const SizedBox(height: 10),
                       ],
 
                       // Active Turn Thought Process Button
-                      if (widget.thoughtStream.isNotEmpty || widget.isThinking)
-                        ThoughtProcessButton(
-                          thought: widget.thoughtStream,
-                          isThinking: widget.isThinking,
+                      if (widget.thoughtStream.isNotEmpty ||
+                          widget.isThinking ||
+                          _liveSources.isNotEmpty)
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.start,
+                          children: [
+                            if (widget.thoughtStream.isNotEmpty ||
+                                widget.isThinking)
+                              ThoughtProcessButton(
+                                thought: widget.thoughtStream,
+                                isThinking: widget.isThinking,
+                              ),
+                            if (_liveSources.isNotEmpty)
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 440),
+                                child:
+                                    SourceEvidencePanel(sources: _liveSources),
+                              ),
+                          ],
+                        ),
+
+                      if (widget.pendingToolApproval != null)
+                        ToolApprovalCard(
+                          request: widget.pendingToolApproval,
+                          isResolving: widget.isResolvingApproval,
+                          decision: widget.approvalDecision,
+                          errorMessage: widget.approvalError,
+                          onResolve: widget.onResolveToolApproval,
                         ),
 
                       // Tool Event Badges
                       for (final evt in widget.toolEvents)
                         ActionBadgeAccordion(
-                          title: 'Tool: ${evt['tool_name'] ?? 'Operation'}',
+                          title: toolStatusLabel(
+                            id: evt['tool_name'] as String?,
+                            running: evt['output'] == null,
+                            success: evt['success'] as bool?,
+                          ),
                           toolArguments:
                               evt['arguments'] as Map<String, dynamic>?,
                           toolOutput: evt['output'] as String?,
+                          outputFailed: evt['success'] == false,
                           isRunning: evt['output'] == null,
-                          badgeColor: AppColors.toolAccent,
+                          badgeColor: evt['success'] == false
+                              ? AppColors.danger
+                              : AppColors.toolAccent,
                           icon: Icons.build_circle_outlined,
                         ),
 
@@ -281,6 +376,24 @@ class _WorkingViewState extends State<WorkingView> {
                               : (widget.isGenerating ? 'Thinking...' : ''),
                           isStreaming: widget.isGenerating,
                           onStop: widget.onStop,
+                        ),
+
+                      if (widget.terminalStatus != null)
+                        Container(
+                          margin: const EdgeInsets.only(top: 8),
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.danger.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color:
+                                    AppColors.danger.withValues(alpha: 0.35)),
+                          ),
+                          child: SelectableText(
+                            widget.terminalStatus!,
+                            style: AppTypography.caption
+                                .copyWith(color: AppColors.textSecondary),
+                          ),
                         ),
                     ],
                   ),
@@ -538,6 +651,59 @@ class _WorkingViewState extends State<WorkingView> {
         ),
       ],
     );
+  }
+
+  List<SourceEvidence> get _liveSources {
+    final sources = <SourceEvidence>[];
+    for (final event in widget.toolEvents) {
+      final value = event['sources'];
+      if (value is Iterable) {
+        sources.addAll(value.whereType<SourceEvidence>());
+      }
+    }
+    return sources;
+  }
+
+  Widget _buildStoredToolRequest(Map<String, dynamic> message) {
+    List<dynamic> calls;
+    try {
+      final decoded = jsonDecode(message['tool_calls_json'] as String);
+      calls = decoded is List ? decoded : const [];
+    } catch (_) {
+      calls = const [];
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final rawCall in calls)
+          if (rawCall is Map)
+            ActionBadgeAccordion(
+              title: toolStatusLabel(
+                id: rawCall['function'] is Map
+                    ? (rawCall['function'] as Map)['name'] as String?
+                    : null,
+                running: false,
+              ),
+              toolArguments: _storedCallArguments(rawCall),
+              badgeColor: AppColors.toolAccent,
+              icon: Icons.build_circle_outlined,
+            ),
+      ],
+    );
+  }
+
+  Map<String, dynamic>? _storedCallArguments(Map<dynamic, dynamic> call) {
+    final function = call['function'];
+    if (function is! Map) return null;
+    final raw = function['arguments'];
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    if (raw is! String) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
+    } catch (_) {
+      return null;
+    }
   }
 }
 

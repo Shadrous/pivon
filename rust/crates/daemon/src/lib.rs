@@ -4,6 +4,9 @@ pub mod scheduler;
 pub mod sleep_wake;
 pub mod windows;
 
+#[cfg(test)]
+mod test_fixtures;
+
 pub use journal::{AppJournal, JournalEntry, JournalEventType};
 pub use resource::{ResourceMonitor, VramSnapshot};
 pub use scheduler::TaskScheduler;
@@ -73,7 +76,7 @@ impl PiertanovaDaemon {
         scheduler_store: Option<MetadataStore>,
         runtime_services: Option<Arc<RuntimeCoordinator>>,
     ) -> Result<Self> {
-        let journal = Arc::new(AppJournal::default_log());
+        let journal = Arc::new(AppJournal::for_data_dir(config.resolve_data_dir()));
         let resource_monitor = Arc::new(ResourceMonitor::new(
             poll_interval_ms,
             config.heavy_load_vram_threshold_mb,
@@ -195,6 +198,98 @@ impl Drop for PiertanovaDaemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestRoot(std::path::PathBuf);
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let Ok(temp_root) = std::env::temp_dir().canonicalize() else {
+                return;
+            };
+            let Ok(target) = self.0.canonicalize() else {
+                return;
+            };
+            let expected_prefix =
+                format!("piertanova-test-package-journal-{}-", std::process::id());
+            let has_expected_prefix = target
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|name| name.starts_with(&expected_prefix));
+            if target.parent() == Some(temp_root.as_path()) && has_expected_prefix {
+                let _ = std::fs::remove_dir_all(target);
+            }
+        }
+    }
+
+    #[test]
+    fn daemon_journal_uses_configured_root_when_package_has_flutter_data() {
+        const FIXTURE_ROOT_ENV: &str = "PIERTANOVA_DAEMON_JOURNAL_TEST_ROOT";
+
+        if let Some(fixture_root) = std::env::var_os(FIXTURE_ROOT_ENV) {
+            let fixture_root = std::path::PathBuf::from(fixture_root);
+            let package_data = std::env::current_dir()
+                .expect("read isolated package directory")
+                .join("data");
+            let configured_data_root = fixture_root.join("LocalAppData/Piertanova/data");
+            let config = PiertanovaConfig {
+                data_dir: configured_data_root.clone(),
+                ..PiertanovaConfig::default()
+            };
+            let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
+            let daemon = PiertanovaDaemon::new_with_config_and_store(100, 10, &config, Some(store))
+                .expect("construct daemon with configured data root");
+
+            daemon.journal.record_event(
+                JournalEventType::Error {
+                    message: "journal path regression fixture".to_string(),
+                },
+                "journal path regression fixture",
+            );
+
+            assert!(
+                configured_data_root.join("logs/daemon.log").is_file(),
+                "daemon logs must be written under config.resolve_data_dir()"
+            );
+            assert!(
+                !package_data.join("logs").exists(),
+                "Flutter's package data directory must not receive daemon logs"
+            );
+            return;
+        }
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let fixture_root = std::env::temp_dir().join(format!(
+            "piertanova-test-package-journal-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(fixture_root.join("package/data/flutter_assets"))
+            .expect("create portable Flutter data fixture");
+        let _fixture_root = TestRoot(fixture_root.clone());
+
+        let package_root = fixture_root.join("package");
+        let package_data = package_root.join("data");
+        std::fs::write(package_data.join("app.so"), b"fixture AOT library")
+            .expect("write Flutter AOT fixture");
+        std::fs::write(package_data.join("icudtl.dat"), b"fixture ICU data")
+            .expect("write Flutter ICU fixture");
+
+        let status = std::process::Command::new(
+            std::env::current_exe().expect("locate isolated daemon test executable"),
+        )
+        .arg("--exact")
+        .arg("tests::daemon_journal_uses_configured_root_when_package_has_flutter_data")
+        .env(FIXTURE_ROOT_ENV, &fixture_root)
+        .current_dir(&package_root)
+        .status()
+        .expect("run portable package fixture in isolated child process");
+        assert!(
+            status.success(),
+            "isolated daemon journal fixture failed with status {status}"
+        );
+    }
 
     #[tokio::test]
     async fn test_daemon_lifecycle() {

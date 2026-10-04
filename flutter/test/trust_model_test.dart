@@ -21,6 +21,7 @@ void main() {
       expect(reconstructed.trustScore, equals(10.0));
       expect(reconstructed.tier, equals('Authoritative'));
       expect(reconstructed.totalRatings, equals(50));
+      expect(reconstructed.legacyAggregateRatingCount, equals(50));
     });
 
     test('Default values on missing fields', () {

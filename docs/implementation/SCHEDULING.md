@@ -4,6 +4,8 @@ Paths are under `rust/crates/`. Depends on repairs and context ownership. Each c
 
 ## S01
 
+Retain the reviewer's B1-1 correction: daily schedules use the same DST evaluator as equivalent cron, covered by a permanent failing-before/passing-after regression.
+
 **Real schedule parsing.** IDs: JOB-1. Start: `tools/src/schedule.rs::compute_next_run_at`, config/task DTO validation.
 
 Use a maintained parser for the promised five-field cron syntax; verify its official semantics before adding/reusing a dependency. If its internal format has seconds, adapt explicitly instead of silently changing user syntax. Reject invalid expressions, nonpositive intervals, overflow and invalid/past one-shot input before persistence. Persist the schedule timezone, defaulting to the user's local zone at creation; evaluate consistently after system timezone changes. DST decision: nonexistent local occurrences are skipped and repeated wall-clock occurrences run once. After downtime run at most one catch-up, then advance to a future occurrence. No unsupported-to-one-hour fallback.
@@ -11,6 +13,8 @@ Use a maintained parser for the promised five-field cron syntax; verify its offi
 Acceptance: `*/5`, weekday/month restrictions, invalid fields, DST spring/fall, timezone change, zero interval, overflow and missed-run cases with an injected clock. Show next occurrence from the Rust result. Run tools and affected scheduler/API tests. No real OS schedules are created.
 
 ## S02
+
+Correction scope: FINDINGS B1-2. Fence stale occurrence/revision and pause/delete transitions at effect admission, preserve cancelled run history, define bounded retention and migrate old task policies truthfully. Tests must reach scheduler barriers and reopen SQLite; a successful claim helper alone is insufficient. Agree cancellation/status/transcript contracts with S03 before integration.
 
 Carry-forward acceptance from C04/C05: initializing a second scheduler must not reclaim a live run; persisted owner/attempt identity must distinguish processes. Reclaim only with evidence of owner death. Record uncertain external effects as needs-review, and test actual child/effect termination rather than executor-future drop. Use repeated task types with distinct run IDs in status/result mapping.
 
@@ -22,6 +26,12 @@ Acceptance: independent schedulers competing for one occurrence, restart before/
 
 ## S03
 
+B1D-1/2 completed (2026-09-23): independent-owner cancellation uses durable run-scoped intent, the owning scheduler observes active-child cleanup, and terminal result/replacement fencing survives reopen. The three daemon fixtures mutating the process-global lifecycle registry share a narrow async guard. The private two-owner child regression failed before/passed after; ordinary parallel daemon and workspace tests pass. The accepted real-engine policy, typed shell exit, same-owner cancellation and durable transcript/result work remain in place. See the sole plan ledger for current evidence.
+
+Current correction: FINDINGS B1C-1/2/3. Retain the common shell containment, task transcripts and configured MCP. Enforce task policy on every real engine tool dispatch, preserve typed nonzero command outcomes and route Cancel to the active run with observed cleanup. Acceptance uses the actual engine/scheduler/API paths with injected external I/O; remove the alternate `run_test_agent_transport` orchestration. Required failures: read-only external tool under bounded-local policy; exit code 7; cancellation after a private child has started. Persist/reopen outcomes. Coordinate shared engine/tool result interfaces with the coordinator.
+
+Correction scope: FINDINGS B1-3. Preserve approved command bytes; route scheduled commands through owned bounded cancellation; use task-owned persisted sessions/configured tools and durable needs-attention/uncertainty. Restore only the prior valid lifecycle state and expose cleanup errors. Inject only external boundaries so tests actually execute this production path.
+
 Carry-forward acceptance: scheduled inference and summary requests must use the same policy-aware transport as foreground chat, including redirects and revocation during headers/body waits. A new call site must not rebuild only part of that contract. Request validity includes retained current instructions and complete tool groups, not just a token total below the limit.
 
 **Bounded scheduled permissions and runtime ownership.** IDs: JOB-2/3, NET-1/2. Start: `daemon/src/scheduler.rs::execute_agent_prompt`, system-command route, common factory, task creation API/UI.
@@ -31,6 +41,10 @@ Remove the unconditional true approval callback. Persist the exact permission po
 Acceptance: denied mutation, policy revocation, approved exact command, generated shell rejection, configured MCP, isolated task transcript and overlapping foreground lease. No real mutating OS command runs in tests. Run workspace/bridge checks.
 
 ## S04
+
+Current correction: FINDINGS B1C-4. Preserve notifier lifetime ownership and working widgets. A child failing after initial try_wait must produce a failed durable submission result; add bounded async acknowledgement and explicit script failure semantics. Start Windows notifier work alongside S03 under exclusive windows.rs ownership; coordinator integrates scheduler caller changes after S03 releases scheduler.rs. Then verify the existing Cancel control reaches S03 active-run cancellation and displays requested/terminal/uncertain states truthfully. No real desktop notification in automated tests.
+
+Correction scope: FINDINGS B1-4. Observe notifier submission failure after process startup, fix saved-zone versus displayed-clock mismatch, and provide pending/error/retry state for real controls. Test the real notifier wrapper with an injected child boundary and actual widget actions, not a forced return at the top of the function.
 
 **Honest reminder delivery and task controls.** IDs: JOB-4 and task UI. Start: `daemon/src/windows.rs::show_tray_notification`, scheduler notification result, API task DTOs, Flutter task views.
 

@@ -1,13 +1,96 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::{ContextManager, InjectedChunk};
-use piertanova_core::engine::{InferenceEngine, MessageRole, ToolEngineEvent};
+use piertanova_core::context::{
+    replace_explicit_memory_message, ContextManager, InjectedChunk, EXPLICIT_MEMORY_MESSAGE_NAME,
+};
+use piertanova_core::engine::{ChatMessage, InferenceEngine, MessageRole, ToolEngineEvent};
 use piertanova_core::tool_dispatch::ToolDispatcher;
-use piertanova_memory::{MetadataStore, SessionTreeNode};
+use piertanova_memory::metadata::restore::{
+    stage_full_backup_json, validate_full_backup_json, BackupValidation, RestoreImportReport,
+    MAX_FULL_BACKUP_BYTES,
+};
+use piertanova_memory::{MemoryFilter, MetadataStore, SessionTreeNode};
+use piertanova_tools::Tool;
 use serde_json::Value;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use tracing::info;
+
+static NEXT_CLI_RESTORE_STAGE: AtomicU64 = AtomicU64::new(1);
+
+async fn execute_cli_index(
+    pipeline: Arc<piertanova_memory::RagPipeline>,
+    path: &str,
+) -> Result<String> {
+    piertanova_tools::IndexFolderTool::new(pipeline)
+        .execute(serde_json::json!({"path": path}))
+        .await
+}
+
+fn cli_memory_action_args(action: &str, mut args: Value) -> Result<Value> {
+    if !matches!(action, "remember" | "update" | "forget") {
+        anyhow::bail!("unknown CLI memory action");
+    }
+    let object = args
+        .as_object_mut()
+        .context("memory arguments must be a JSON object")?;
+    if object
+        .get("action")
+        .is_some_and(|value| value.as_str() != Some(action))
+    {
+        anyhow::bail!("memory JSON action conflicts with the CLI command");
+    }
+    object.insert("action".into(), Value::String(action.into()));
+    Ok(args)
+}
+
+fn persist_cli_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>) -> Result<()> {
+    match event {
+        ToolEngineEvent::AssistantToolCalls { calls } => {
+            manager.record_assistant_message(None, Some(calls))?;
+        }
+        ToolEngineEvent::ToolResult {
+            call_id,
+            name,
+            output,
+            sources,
+            ..
+        } => {
+            manager.record_tool_message_with_sources(output, call_id, name, sources)?;
+        }
+        ToolEngineEvent::CallingTool { .. } => {}
+    }
+    Ok(())
+}
+
+fn is_ephemeral_explicit_memory(message: &ChatMessage) -> bool {
+    message.role == MessageRole::User
+        && message.name.as_deref() == Some(EXPLICIT_MEMORY_MESSAGE_NAME)
+}
+
+fn durable_history_message_count(messages: &[ChatMessage]) -> usize {
+    messages
+        .iter()
+        .filter(|message| {
+            message.role != MessageRole::System && !is_ephemeral_explicit_memory(message)
+        })
+        .count()
+}
+
+fn new_durable_messages(
+    messages: &[ChatMessage],
+    initial_history_count: usize,
+) -> impl Iterator<Item = &ChatMessage> {
+    messages
+        .iter()
+        .filter(|message| {
+            message.role != MessageRole::System && !is_ephemeral_explicit_memory(message)
+        })
+        .skip(initial_history_count)
+}
 
 /// Piertanova CLI — interactive terminal chat with multi-turn tool calling & persistent session trees.
 ///
@@ -17,6 +100,14 @@ use tracing::info;
 ///   piertanova-cli --prompt <text>      # Run single prompt with tools and exit
 #[tokio::main]
 async fn main() -> Result<()> {
+    let result = run_cli().await;
+    if let Err(error) = piertanova_core::searxng::stop_managed_searxng().await {
+        eprintln!("SearXNG shutdown was not confirmed: {error:#}");
+    }
+    result
+}
+
+async fn run_cli() -> Result<()> {
     // Initialize logging
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -28,7 +119,7 @@ async fn main() -> Result<()> {
     // Parse CLI args
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Piertanova CLI v0.5.0 - 100% Local AI Assistant with Tools, RAG & Search Graph");
+        println!("Piertanova CLI v0.5.0 - Local inference and storage with optional online tools");
         println!();
         println!("Usage:");
         println!("  piertanova-cli                      # Interactive chat with default config");
@@ -38,13 +129,13 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let mut config_path = PathBuf::from("config/default.toml");
+    let (config_path, explicit_config) =
+        cli_config_path(&args, piertanova_core::config::ensure_user_config_file)?;
     let mut single_prompt: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
         if (args[i] == "--config" || args[i] == "-c") && i + 1 < args.len() {
-            config_path = PathBuf::from(&args[i + 1]);
             i += 2;
         } else if (args[i] == "--prompt" || args[i] == "-p") && i + 1 < args.len() {
             single_prompt = Some(args[i + 1].clone());
@@ -54,24 +145,23 @@ async fn main() -> Result<()> {
         }
     }
 
-    if !config_path.exists() {
-        let rust_config = PathBuf::from("rust/config/default.toml");
-        if rust_config.exists() {
-            config_path = rust_config;
-        }
-    }
-
-    let mut config = PiertanovaConfig::load_or_default(&config_path);
+    let mut config = if explicit_config {
+        PiertanovaConfig::load(&config_path)?
+    } else {
+        PiertanovaConfig::load_or_default(&config_path)
+    };
     info!("Configuration loaded from {}", config_path.display());
+
+    validate_cli_setup_paths(&config)?;
+    for warning in optional_cli_setup_warnings(&config) {
+        eprintln!("Setup: {warning}");
+    }
 
     // 1. Initialize SQLite MetadataStore & ContextManager
     let data_dir = config.resolve_data_dir();
     let db_dir = data_dir.join("db");
     let db_path = db_dir.join("piertanova.db");
     let metadata_store = MetadataStore::open(&db_path)?;
-
-    let context_manager = ContextManager::new(metadata_store.clone(), &config);
-    let active_session = context_manager.ensure_active_session()?;
 
     let runtime_services = piertanova_core::RuntimeServices::new(
         &config,
@@ -80,13 +170,20 @@ async fn main() -> Result<()> {
             trust_weight: config.trust_weight,
         },
     )?;
+    let runtime_coordinator = Arc::new(piertanova_core::RuntimeCoordinator::new(
+        config.clone(),
+        runtime_services,
+    ));
+    let context_manager =
+        ContextManager::new_with_runtime(metadata_store.clone(), runtime_coordinator.clone());
+    let active_session = context_manager.ensure_active_session()?;
 
     piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
 
     // 2. Initialize ToolDispatcher with Native Tools
     let mut dispatcher =
         ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime_services.native_tools());
+    dispatcher.register_all(runtime_coordinator.services().native_tools());
 
     // 3. Load MCP Servers from the same application-owned path used by GUI.
     match piertanova_core::mcp::configured_mcp_tools(&config).await {
@@ -95,8 +192,8 @@ async fn main() -> Result<()> {
     }
 
     println!("\n╔══════════════════════════════════════════════════════════╗");
-    println!("║       🌟 Piertanova CLI v0.5.0 (M12 SearXNG & Tools)     ║");
-    println!("║   100% Local Assistant with Tools, RAG & Search Graph    ║");
+    println!("║          🌟 Piertanova CLI v0.5.0 (Rust runtime)         ║");
+    println!("║  Local inference, storage & optional online tools       ║");
     println!("╠══════════════════════════════════════════════════════════╣");
     println!("║  Model: {:<48} ║", truncate_str(&config.model_file, 48));
     println!(
@@ -115,8 +212,10 @@ async fn main() -> Result<()> {
         format!("{} loaded", dispatcher.len())
     );
     println!("║  Commands: /session, /rag, /index, /tools, /skills,      ║");
-    println!("║  /model, /thinking, /system, /trust, /tasks, /storage   ║");
-    println!("║  /export, /backup, /debuglog, /clear, /safe             ║");
+    println!("║  /model, /thinking, /system, /trust, /tasks, /memory   ║");
+    println!("║  /storage, /export, /backup, /restore <file>          ║");
+    println!("║  /restore validate <file>                             ║");
+    println!("║  /debuglog, /clear, /safe                              ║");
     println!("╚══════════════════════════════════════════════════════════╝\n");
 
     // Load the model
@@ -124,11 +223,30 @@ async fn main() -> Result<()> {
     let mut engine = match InferenceEngine::load(&config).await {
         Ok(eng) => eng,
         Err(e) => {
-            eprintln!("\n❌ Failed to load engine: {:?}", e);
-            return Err(e);
+            let message = format!(
+                "Could not start local inference using llama-server '{}' and model '{}': {e:#}. Check `server_path`, `model_path`, and `model_file` in the selected config, then retry from Setup. llama.cpp releases: https://github.com/ggml-org/llama.cpp/releases; model files: https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF",
+                config.resolve_server_path().display(),
+                config.resolve_model_path().display()
+            );
+            eprintln!("\n❌ {message}");
+            return Err(anyhow::anyhow!(message));
         }
     };
     println!("✅ Model and tools loaded successfully!\n");
+
+    if config.internet_enabled {
+        let status = piertanova_core::searxng::start_managed_searxng(&config).await;
+        if status.state != piertanova_core::searxng::SearxngState::Ready {
+            eprintln!(
+                "Search service is {}: {} Local chat remains available.",
+                status.state.as_str(),
+                status
+                    .detail
+                    .as_deref()
+                    .unwrap_or("SearXNG readiness was not confirmed.")
+            );
+        }
+    }
 
     let approve_fn = |tool_name: &str, args: &Value| -> bool {
         println!(
@@ -169,6 +287,7 @@ async fn main() -> Result<()> {
                 name,
                 output,
                 success,
+                ..
             } => {
                 if success {
                     println!(
@@ -197,10 +316,10 @@ async fn main() -> Result<()> {
 
         print!("\x1b[32m🤖\x1b[0m ");
         io::stdout().flush()?;
-        let initial_len = assembled.messages.len();
+        let initial_history_count = durable_history_message_count(&assembled.messages);
 
         match engine
-            .chat_with_tools_async_approval_streaming_with_accounting(
+            .chat_with_tools_async_approval_streaming_with_request_preparation(
                 &mut assembled.messages,
                 &dispatcher,
                 {
@@ -209,7 +328,10 @@ async fn main() -> Result<()> {
                         async move { approved }
                     }
                 },
-                event_handler,
+                |event| {
+                    persist_cli_tool_event(&context_manager, &event)?;
+                    event_handler(event)
+                },
                 |_| {},
                 {
                     let session_id = accounting_session_id.clone();
@@ -219,23 +341,30 @@ async fn main() -> Result<()> {
                     }
                 },
                 Some(initial_accounting),
+                |_, messages| {
+                    let refreshed = context_manager.assemble_context(tools_schema.as_ref())?;
+                    if let Some(system_message) = refreshed.messages.first() {
+                        if let Some(current_system) = messages
+                            .first_mut()
+                            .filter(|message| message.role == MessageRole::System)
+                        {
+                            *current_system = system_message.clone();
+                        }
+                    }
+                    replace_explicit_memory_message(messages, &refreshed.messages);
+                    Ok(Some(refreshed.accounting))
+                },
                 None,
             )
             .await
         {
             Ok(response) => {
                 println!("\n\x1b[32m🤖\x1b[0m {}\n", response);
-                for msg in assembled.messages.iter().skip(initial_len) {
-                    if msg.role == MessageRole::Assistant {
+                for msg in new_durable_messages(&assembled.messages, initial_history_count) {
+                    if msg.role == MessageRole::Assistant && msg.tool_calls.is_none() {
                         let _ = context_manager.record_assistant_message(
                             msg.content.as_deref(),
                             msg.tool_calls.as_deref(),
-                        );
-                    } else if msg.role == MessageRole::Tool {
-                        let _ = context_manager.record_tool_message(
-                            msg.content.as_deref().unwrap_or(""),
-                            msg.tool_call_id.as_deref().unwrap_or(""),
-                            msg.name.as_deref().unwrap_or("tool"),
                         );
                     }
                 }
@@ -379,8 +508,8 @@ async fn main() -> Result<()> {
                         "\x1b[36m[Level 1 - Block]\x1b[0m"
                     };
                     println!(
-                        "\n{} ({} tokens):\n{}",
-                        lvl_tag, sum.token_count, sum.summary_text
+                        "\n{} ({} tokens; method: {}; degraded: {}):\n{}",
+                        lvl_tag, sum.token_count, sum.method, sum.degraded, sum.summary_text
                     );
                 }
             }
@@ -669,7 +798,9 @@ async fn main() -> Result<()> {
             println!("\n🛠️  Registered Tools ({}):", dispatcher.len());
             for tool_name in dispatcher.list_tools() {
                 if let Some(t) = dispatcher.get(&tool_name) {
-                    let mut_tag = if t.is_mutating() {
+                    let mut_tag = if t.name() == "memory" {
+                        " [approval depends on action]"
+                    } else if t.is_mutating() {
                         " [mutating/protected]"
                     } else {
                         ""
@@ -709,14 +840,11 @@ async fn main() -> Result<()> {
         }
 
         if input == "/safe" {
-            config.require_tool_confirmation = !config.require_tool_confirmation;
+            config.safe_mode = !config.safe_mode;
+            engine.set_safe_mode(config.safe_mode);
             println!(
-                "🛡️  Tool confirmation policy set to: {}\n",
-                if config.require_tool_confirmation {
-                    "ALWAYS REQUIRE CONFIRMATION"
-                } else {
-                    "AUTO-APPROVE"
-                }
+                "🛡️  Safe mode: {}. Interactive mutations always require approval.\n",
+                config.safe_mode
             );
             continue;
         }
@@ -725,10 +853,8 @@ async fn main() -> Result<()> {
             let path_arg = input.strip_prefix("/index").unwrap_or("").trim();
             let target_path = if path_arg.is_empty() { "." } else { path_arg };
             println!("📚 Indexing directory '{}'...", target_path);
-            match dispatcher
-                .dispatch("index_folder", serde_json::json!({ "path": target_path }))
-                .await
-            {
+            let runtime = runtime_coordinator.services();
+            match execute_cli_index(runtime.rag_pipeline(), target_path).await {
                 Ok(out) => println!("\x1b[32m{}\x1b[0m\n", out),
                 Err(e) => println!("\x1b[31m❌ Indexing failed: {}\x1b[0m\n", e),
             }
@@ -744,7 +870,7 @@ async fn main() -> Result<()> {
             println!("🔍 Searching RAG index for '{}'...", query_arg);
             match dispatcher
                 .dispatch(
-                    "rag_search",
+                    "knowledge_search",
                     serde_json::json!({ "query": query_arg, "top_k": 3 }),
                 )
                 .await
@@ -838,7 +964,10 @@ async fn main() -> Result<()> {
             }
             println!("🌐 Executing Search & Trust Graph for '{}'...", query);
             match dispatcher
-                .dispatch("deep_search", serde_json::json!({ "query": query }))
+                .dispatch(
+                    "search",
+                    serde_json::json!({ "query": query, "effort": "deep" }),
+                )
                 .await
             {
                 Ok(out) => println!("\n{}\n", out),
@@ -872,6 +1001,60 @@ async fn main() -> Result<()> {
                     Ok(out) => println!("\n{}\n", out),
                     Err(e) => println!("\x1b[31m❌ Failed to list tasks: {}\x1b[0m\n", e),
                 }
+            }
+            continue;
+        }
+
+        if input == "/memory" || input.starts_with("/memory ") {
+            let args = input.strip_prefix("/memory").unwrap_or("").trim();
+            let (command, payload) = args
+                .split_once(' ')
+                .map(|(command, payload)| (command, payload.trim()))
+                .unwrap_or((args, ""));
+            if command == "list" {
+                let filter: Result<MemoryFilter> = if payload.is_empty() {
+                    Ok(MemoryFilter::default())
+                } else {
+                    serde_json::from_str::<MemoryFilter>(payload).map_err(Into::into)
+                };
+                match filter.and_then(|filter| metadata_store.list_memories(filter)) {
+                    Ok(memories) => match serde_json::to_string_pretty(&memories) {
+                        Ok(json) => println!("\n{json}\n"),
+                        Err(error) => println!("❌ Failed to serialize memories: {error}\n"),
+                    },
+                    Err(error) => println!("❌ Failed to list memories: {error}\n"),
+                }
+                continue;
+            }
+            let operation = match command {
+                "remember" => Some(("remember", "Failed to remember memory")),
+                "update" => Some(("update", "Failed to update memory")),
+                "forget" => Some(("forget", "Failed to forget memory")),
+                _ => None,
+            };
+            let Some((action, failure_message)) = operation else {
+                println!(
+                    "Usage: /memory list [filter JSON] | /memory remember <JSON> | /memory update <JSON> | /memory forget <JSON>\n\
+                     Mutations require an explicit scope. Example: /memory remember {{\"key\":\"style\",\"text\":\"Use concise answers\",\"scope\":{{\"kind\":\"global\"}}}}\n"
+                );
+                continue;
+            };
+            if payload.is_empty() {
+                println!("{failure_message}: JSON arguments are required.\n");
+                continue;
+            }
+            let tool_args = serde_json::from_str::<serde_json::Value>(payload)
+                .map_err(anyhow::Error::from)
+                .and_then(|args| cli_memory_action_args(action, args));
+            match tool_args {
+                Ok(tool_args) => match dispatcher.dispatch("memory", tool_args).await {
+                    Ok(output) => println!("\n{}\n", output),
+                    Err(error) => println!("\x1b[31m❌ {}: {}\x1b[0m\n", failure_message, error),
+                },
+                Err(error) => println!(
+                    "\x1b[31m❌ {}: provide valid JSON arguments ({})\x1b[0m\n",
+                    failure_message, error
+                ),
             }
             continue;
         }
@@ -924,6 +1107,67 @@ async fn main() -> Result<()> {
                 }
                 Err(e) => println!("\x1b[31m❌ Backup failed: {}\x1b[0m\n", e),
             }
+            continue;
+        }
+
+        if input == "/restore" {
+            println!("Usage: /restore validate <backup.json> | /restore <backup.json>\n");
+            continue;
+        }
+
+        if let Some(arguments) = input.strip_prefix("/restore ") {
+            if let Some(path_argument) = arguments.strip_prefix("validate ") {
+                match parse_cli_restore_path(path_argument)
+                    .and_then(|path| load_and_validate_cli_backup(&path))
+                {
+                    Ok((_, validation)) => print_cli_backup_validation(&validation),
+                    Err(error) => println!("❌ Backup validation failed: {error:#}\n"),
+                }
+                continue;
+            }
+
+            let path = match parse_cli_restore_path(arguments) {
+                Ok(path) => path,
+                Err(error) => {
+                    println!("❌ {error:#}\n");
+                    continue;
+                }
+            };
+            println!("Validating the selected backup...");
+            let (backup_bytes, validation) = match load_and_validate_cli_backup(&path) {
+                Ok(loaded) => loaded,
+                Err(error) => {
+                    println!("❌ Backup validation failed: {error:#}\n");
+                    continue;
+                }
+            };
+            print_cli_backup_validation(&validation);
+            print!("This replaces the backed-up conversations, memories, trust data, and scheduled tasks. Type DELETE exactly to continue: ");
+            io::stdout().flush()?;
+            let mut confirmation = String::new();
+            if io::stdin().read_line(&mut confirmation).is_err()
+                || !is_exact_cli_delete_confirmation(&confirmation)
+            {
+                println!("🛡️  Restore cancelled; app data was not replaced.\n");
+                continue;
+            }
+
+            match restore_cli_backup(
+                    &backup_bytes,
+                    &validation,
+                    &confirmation,
+                    &runtime_coordinator,
+                    &context_manager,
+                    &data_dir,
+                ) {
+                    Ok(report) => print_cli_restore_report(&report),
+                    Err(CliRestoreFailure::BeforeCommit(error)) => println!(
+                        "❌ Restore did not commit; app data was not replaced: {error:#}\n"
+                    ),
+                    Err(CliRestoreFailure::CommittedNeedsRefresh(error)) => println!(
+                        "⚠️  Restore committed, but runtime refresh did not finish: {error:#}. Do not repeat the import; close and reopen the app before using memory or vector search.\n"
+                    ),
+                }
             continue;
         }
 
@@ -1018,10 +1262,10 @@ async fn main() -> Result<()> {
         print!("\x1b[32m🤖 Thinking...\x1b[0m ");
         io::stdout().flush()?;
 
-        let initial_msg_count = assembled.messages.len();
+        let initial_history_count = durable_history_message_count(&assembled.messages);
 
         match engine
-            .chat_with_tools_async_approval_streaming_with_accounting(
+            .chat_with_tools_async_approval_streaming_with_request_preparation(
                 &mut assembled.messages,
                 &dispatcher,
                 {
@@ -1030,7 +1274,10 @@ async fn main() -> Result<()> {
                         async move { approved }
                     }
                 },
-                event_handler,
+                |event| {
+                    persist_cli_tool_event(&context_manager, &event)?;
+                    event_handler(event)
+                },
                 |_| {},
                 {
                     let session_id = accounting_session_id.clone();
@@ -1040,6 +1287,19 @@ async fn main() -> Result<()> {
                     }
                 },
                 Some(initial_accounting),
+                |_, messages| {
+                    let refreshed = context_manager.assemble_context(tools_schema.as_ref())?;
+                    if let Some(system_message) = refreshed.messages.first() {
+                        if let Some(current_system) = messages
+                            .first_mut()
+                            .filter(|message| message.role == MessageRole::System)
+                        {
+                            *current_system = system_message.clone();
+                        }
+                    }
+                    replace_explicit_memory_message(messages, &refreshed.messages);
+                    Ok(Some(refreshed.accounting))
+                },
                 None,
             )
             .await
@@ -1047,18 +1307,12 @@ async fn main() -> Result<()> {
             Ok(full_response) => {
                 println!("\n\x1b[32m🤖\x1b[0m {}\n", full_response);
 
-                // Persist any assistant and tool messages generated during the turn
-                for msg in assembled.messages.iter().skip(initial_msg_count) {
-                    if msg.role == MessageRole::Assistant {
+                // Tool envelopes/results were persisted at their event boundary.
+                for msg in new_durable_messages(&assembled.messages, initial_history_count) {
+                    if msg.role == MessageRole::Assistant && msg.tool_calls.is_none() {
                         let _ = context_manager.record_assistant_message(
                             msg.content.as_deref(),
                             msg.tool_calls.as_deref(),
-                        );
-                    } else if msg.role == MessageRole::Tool {
-                        let _ = context_manager.record_tool_message(
-                            msg.content.as_deref().unwrap_or(""),
-                            msg.tool_call_id.as_deref().unwrap_or(""),
-                            msg.name.as_deref().unwrap_or("tool"),
                         );
                     }
                 }
@@ -1163,6 +1417,82 @@ fn save_cli_config(path: &std::path::Path, config: &PiertanovaConfig) -> Result<
     Ok(())
 }
 
+fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> {
+    let runtime_path = config.resolve_server_path();
+    if !runtime_path.is_file() {
+        anyhow::bail!(
+            "Required llama-server executable is missing at '{}'. Install the Windows build from https://github.com/ggml-org/llama.cpp/releases, then set the full `server_path` in the config or Setup.",
+            runtime_path.display()
+        );
+    }
+
+    let model_path = config.resolve_model_path();
+    let mut model = std::fs::File::open(&model_path).map_err(|error| {
+        anyhow::anyhow!(
+            "Required inference model is missing or unreadable at '{}': {error}. Select a full GGUF file path in Setup (stored in `model_path` and `model_file`) or obtain a supported model from https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF.",
+            model_path.display()
+        )
+    })?;
+    let mut header = [0_u8; 4];
+    use std::io::Read;
+    model.read_exact(&mut header).map_err(|error| {
+        anyhow::anyhow!(
+            "Configured inference model '{}' does not contain a readable GGUF header: {error}. Select a valid `.gguf` model in Setup or obtain a supported model from https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF.",
+            model_path.display()
+        )
+    })?;
+    if &header != b"GGUF" {
+        anyhow::bail!(
+            "Configured inference model '{}' is not a GGUF file. Select a valid `.gguf` model in Setup or obtain a supported model from https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF.",
+            model_path.display()
+        );
+    }
+    Ok(())
+}
+
+fn optional_cli_setup_warnings(config: &PiertanovaConfig) -> Vec<String> {
+    let mut warnings = Vec::new();
+    let embedding_path = config.resolve_embedding_model_path();
+    if !embedding_path.is_file() {
+        warnings.push(format!(
+            "RAG is unavailable because the optional CPU embedding model is missing at '{}'. Set the full embedding model path in Setup; model files: https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF. Local chat remains available.",
+            embedding_path.display()
+        ));
+    }
+    if !config.internet_enabled {
+        warnings.push(
+            "Offline mode is enabled; search and network MCP services may be unavailable. Local chat remains available."
+                .to_string(),
+        );
+    }
+    warnings
+}
+
+fn cli_config_path(
+    args: &[String],
+    initialize_default: impl FnOnce() -> Result<PathBuf>,
+) -> Result<(PathBuf, bool)> {
+    let mut explicit = None;
+    let mut index = 1;
+    while index < args.len() {
+        if args[index] == "--config" || args[index] == "-c" {
+            let path = args.get(index + 1).ok_or_else(|| {
+                anyhow::anyhow!("{} requires a configuration file path", args[index])
+            })?;
+            explicit = Some(PathBuf::from(path));
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+
+    if let Some(path) = explicit {
+        Ok((path, true))
+    } else {
+        initialize_default().map(|path| (path, false))
+    }
+}
+
 type LiveVramSnapshot = (u64, u64, u64, Option<u64>, Option<u64>, Option<u32>);
 
 fn live_vram_snapshot() -> Result<LiveVramSnapshot> {
@@ -1218,4 +1548,638 @@ fn cli_autostart_minimized() -> bool {
 
 fn set_cli_autostart(enabled: bool, minimized: bool) -> Result<()> {
     piertanova_core::windows::set_autostart_registry(enabled, minimized)
+}
+
+fn parse_cli_restore_path(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    if unquoted.is_empty() {
+        anyhow::bail!("a backup file path is required");
+    }
+    Ok(PathBuf::from(unquoted))
+}
+
+fn load_and_validate_cli_backup(path: &std::path::Path) -> Result<(Vec<u8>, BackupValidation)> {
+    let file = File::open(path)
+        .with_context(|| format!("failed to open selected backup {}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_FULL_BACKUP_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("failed to read selected backup {}", path.display()))?;
+    if bytes.len() > MAX_FULL_BACKUP_BYTES {
+        anyhow::bail!(
+            "backup exceeds the {} MiB size limit",
+            MAX_FULL_BACKUP_BYTES / (1024 * 1024)
+        );
+    }
+    let validation = validate_full_backup_json(&bytes)?;
+    Ok((bytes, validation))
+}
+
+fn print_cli_backup_validation(validation: &BackupValidation) {
+    println!(
+        "✅ Backup {} is valid: {} sessions, {} messages, {} summaries, {} trust domains, {} scheduled tasks ({} runs), and {} explicit memories ({} revision records).",
+        validation.source_version,
+        validation.session_count,
+        validation.message_count,
+        validation.summary_count,
+        validation.trust_domain_count,
+        validation.scheduled_task_count,
+        validation.scheduled_task_run_count,
+        validation.explicit_memory_count,
+        validation.explicit_memory_revision_count,
+    );
+    println!(
+        "Imported tasks remain disabled. Document indexes and vector cache are not included.\n"
+    );
+}
+
+fn is_exact_cli_delete_confirmation(input: &str) -> bool {
+    matches!(input, "DELETE" | "DELETE\n" | "DELETE\r\n")
+}
+
+#[derive(Debug)]
+enum CliRestoreFailure {
+    BeforeCommit(anyhow::Error),
+    CommittedNeedsRefresh(anyhow::Error),
+}
+
+fn restore_cli_backup(
+    bytes: &[u8],
+    validated: &BackupValidation,
+    confirmation: &str,
+    runtime: &piertanova_core::RuntimeCoordinator,
+    context_manager: &ContextManager,
+    expected_data_root: &std::path::Path,
+) -> std::result::Result<RestoreImportReport, CliRestoreFailure> {
+    if !is_exact_cli_delete_confirmation(confirmation) {
+        return Err(CliRestoreFailure::BeforeCommit(anyhow::anyhow!(
+            "restore confirmation must exactly match DELETE"
+        )));
+    }
+
+    let validation = validate_full_backup_json(bytes).map_err(CliRestoreFailure::BeforeCommit)?;
+    if &validation != validated {
+        return Err(CliRestoreFailure::BeforeCommit(anyhow::anyhow!(
+            "backup validation changed before staging"
+        )));
+    }
+
+    let status = runtime.status();
+    let active_root = PathBuf::from(&status.active_data_dir);
+    if active_root != expected_data_root
+        || status.restart_required
+        || status.replacement_pending
+        || status.active_revision != status.saved_revision
+    {
+        return Err(CliRestoreFailure::BeforeCommit(anyhow::anyhow!(
+            "restore target no longer matches the active runtime configuration"
+        )));
+    }
+
+    println!("Restore phase: building a private database stage...");
+    let stage_path = active_root.join("db").join(format!(
+        ".piertanova-cli-restore-{}-{}.sqlite",
+        std::process::id(),
+        NEXT_CLI_RESTORE_STAGE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let stage = CliRestoreStage(stage_path.clone());
+    let report = stage_full_backup_json(&stage_path, bytes)
+        .context("restore input failed staging validation")
+        .map_err(CliRestoreFailure::BeforeCommit)?;
+    if report.source_version != validation.source_version {
+        return Err(CliRestoreFailure::BeforeCommit(anyhow::anyhow!(
+            "restore validation version changed while staging"
+        )));
+    }
+
+    println!("Restore phase: waiting for runtime operations to become idle...");
+    let mut maintenance = runtime
+        .maintenance_lease(&active_root, status.active_revision)
+        .context("restore could not acquire an idle matching runtime owner")
+        .map_err(CliRestoreFailure::BeforeCommit)?;
+
+    println!("Restore phase: publishing the database transaction...");
+    if let Err(error) = maintenance
+        .metadata_store()
+        .publish_full_backup_stage(&stage_path)
+    {
+        if error.committed() {
+            return Err(CliRestoreFailure::CommittedNeedsRefresh(error.into()));
+        }
+        return Err(CliRestoreFailure::BeforeCommit(error.into()));
+    }
+
+    println!("Restore phase: refreshing memory and vector-search state...");
+    if let Err(error) = maintenance.rag_pipeline().clear_cache() {
+        let admission_error = maintenance.finish().err();
+        let message = if let Some(admission_error) = admission_error {
+            format!("database committed, but vector cache refresh failed: {error:#}; profile admission refresh also failed: {admission_error:#}")
+        } else {
+            format!("database committed, but vector cache refresh failed: {error:#}")
+        };
+        return Err(CliRestoreFailure::CommittedNeedsRefresh(anyhow::anyhow!(
+            "{message}"
+        )));
+    }
+    context_manager.reset_after_restore();
+    maintenance.finish().map_err(|error| {
+        CliRestoreFailure::CommittedNeedsRefresh(anyhow::anyhow!(
+            "database committed, but profile admission could not return to shared mode: {error:#}"
+        ))
+    })?;
+    drop(maintenance);
+    drop(stage);
+    Ok(report)
+}
+
+struct CliRestoreStage(PathBuf);
+
+impl Drop for CliRestoreStage {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        for suffix in [
+            "-wal",
+            "-shm",
+            "-journal",
+            ".runtime.lock",
+            ".runtime.lock.maintenance",
+        ] {
+            let mut sidecar = self.0.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
+    }
+}
+
+fn print_cli_restore_report(report: &RestoreImportReport) {
+    println!(
+        "✅ Restored backup {}: {} sessions, {} messages, {} summaries, {} trust domains, {} explicit memories. {} scheduled tasks remain disabled.",
+        report.source_version,
+        report.session_count,
+        report.message_count,
+        report.summary_count,
+        report.trust_domain_count,
+        report.explicit_memory_count,
+        report.disabled_task_count,
+    );
+    println!("Document indexes and vector cache were cleared; source and model files were not imported.\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_persists_tool_protocol_before_a_turn_can_fail() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let manager = ContextManager::new(store.clone(), &PiertanovaConfig::default());
+        let session = manager
+            .create_session(Some("Interrupted tool turn"), None)
+            .unwrap();
+        manager.record_user_message("Inspect a file").unwrap();
+        let calls: Vec<piertanova_core::engine::ToolCall> = serde_json::from_value(serde_json::json!([
+            {"id":"denied-write", "type":"function", "function":{"name":"write_file", "arguments":"{\"path\":\"private.txt\",\"content\":\"sentinel\"}"}}
+        ])).unwrap();
+        persist_cli_tool_event(
+            &manager,
+            &ToolEngineEvent::AssistantToolCalls { calls: &calls },
+        )
+        .unwrap();
+        persist_cli_tool_event(
+            &manager,
+            &ToolEngineEvent::ToolResult {
+                call_id: "denied-write",
+                name: "write_file",
+                output: "Rejected",
+                success: false,
+                sources: &[],
+            },
+        )
+        .unwrap();
+        let messages = store.get_session_messages(&session.id).unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(
+            messages[1].tool_calls_json.as_deref(),
+            Some(serde_json::to_string(&calls).unwrap().as_str())
+        );
+        assert_eq!(
+            messages[2].parent_message_id.as_deref(),
+            Some(messages[1].id.as_str())
+        );
+        assert_eq!(messages[2].tool_call_id.as_deref(), Some("denied-write"));
+    }
+
+    #[test]
+    fn cli_setup_errors_are_actionable_and_optional_rag_does_not_block_chat() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture = std::env::temp_dir().join(format!(
+            "piertanova-cli-setup-{}-{nonce}",
+            std::process::id()
+        ));
+        let runtime_path = fixture.join("llama").join("llama-server.exe");
+        let model_path = fixture.join("models").join("chat.gguf");
+        let embedding_path = fixture.join("embeddings").join("nomic.gguf");
+        let config = PiertanovaConfig {
+            server_path: runtime_path.clone(),
+            model_path: model_path.parent().unwrap().to_path_buf(),
+            model_file: "chat.gguf".to_string(),
+            embedding_model_file: embedding_path.to_string_lossy().into_owned(),
+            internet_enabled: false,
+            ..PiertanovaConfig::default()
+        };
+
+        let missing_runtime = validate_cli_setup_paths(&config).unwrap_err().to_string();
+        assert!(missing_runtime.contains(&runtime_path.to_string_lossy().to_string()));
+        assert!(missing_runtime.contains("https://github.com/ggml-org/llama.cpp/releases"));
+
+        std::fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
+        std::fs::write(&runtime_path, b"fixture executable").unwrap();
+        let missing_model = validate_cli_setup_paths(&config).unwrap_err().to_string();
+        assert!(missing_model.contains(&model_path.to_string_lossy().to_string()));
+        assert!(missing_model.contains("https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF"));
+
+        std::fs::create_dir_all(model_path.parent().unwrap()).unwrap();
+        std::fs::write(&model_path, b"not a model").unwrap();
+        let invalid_model = validate_cli_setup_paths(&config).unwrap_err().to_string();
+        assert!(invalid_model.contains("not a GGUF file"));
+
+        std::fs::write(&model_path, b"GGUFfixture").unwrap();
+        validate_cli_setup_paths(&config).expect(
+            "valid local inference files should pass even when optional services are absent",
+        );
+        let warnings = optional_cli_setup_warnings(&config);
+        assert!(warnings.iter().any(|warning| {
+            warning.contains("optional CPU embedding model is missing")
+                && warning.contains("Local chat remains available")
+        }));
+        assert!(warnings
+            .iter()
+            .any(|warning| warning.contains("Offline mode is enabled")));
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn explicit_config_argument_skips_default_initialization_and_requires_the_exact_file() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let fixture = std::env::temp_dir().join(format!(
+            "piertanova-cli-config-{}-{nonce}",
+            std::process::id()
+        ));
+        let default_path = fixture.join("LocalAppData/Piertanova/config/default.toml");
+        let explicit_path = fixture.join("custom/settings.toml");
+        std::fs::create_dir_all(explicit_path.parent().unwrap()).unwrap();
+        let explicit_config = PiertanovaConfig {
+            model_file: "explicit-model.gguf".to_owned(),
+            ..PiertanovaConfig::default()
+        };
+        std::fs::write(&explicit_path, toml::to_string(&explicit_config).unwrap()).unwrap();
+        let args = vec![
+            "piertanova-cli".to_owned(),
+            "--config".to_owned(),
+            explicit_path.to_string_lossy().into_owned(),
+            "--prompt".to_owned(),
+            "hello".to_owned(),
+        ];
+        let default_initializer_called = std::cell::Cell::new(false);
+        let (selected, is_explicit) = cli_config_path(&args, || {
+            default_initializer_called.set(true);
+            std::fs::create_dir_all(default_path.parent().unwrap())?;
+            std::fs::write(&default_path, "unexpected default file")?;
+            Ok(default_path.clone())
+        })
+        .unwrap();
+
+        assert_eq!(selected, explicit_path);
+        assert!(is_explicit);
+        assert!(!default_initializer_called.get());
+        assert!(
+            !default_path.exists(),
+            "explicit config must not initialize the default file"
+        );
+        assert_eq!(
+            PiertanovaConfig::load(&selected).unwrap().model_file,
+            "explicit-model.gguf"
+        );
+
+        let missing_explicit = fixture.join("missing.toml");
+        let missing_args = vec![
+            "piertanova-cli".to_owned(),
+            "--config".to_owned(),
+            missing_explicit.to_string_lossy().into_owned(),
+        ];
+        let (selected_missing, is_explicit) =
+            cli_config_path(&missing_args, || Ok(default_path.clone())).unwrap();
+        assert!(is_explicit);
+        assert_eq!(selected_missing, missing_explicit);
+        assert!(PiertanovaConfig::load(&selected_missing).is_err());
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn cli_memory_command_rejects_conflicting_action_and_nonobject_args() {
+        assert!(
+            cli_memory_action_args("remember", serde_json::json!({"action":"forget"})).is_err()
+        );
+        assert!(cli_memory_action_args("remember", serde_json::json!([])).is_err());
+        assert!(cli_memory_action_args("unknown", serde_json::json!({})).is_err());
+    }
+
+    #[tokio::test]
+    async fn cli_consolidated_memory_actions_preserve_scoped_crud() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(piertanova_tools::MemoryTool::new(store.clone())));
+        let remembered = dispatcher
+            .dispatch(
+                "memory",
+                cli_memory_action_args(
+                    "remember",
+                    serde_json::json!({
+                        "key":"style", "text":"concise", "scope":{"kind":"global"}
+                    }),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let memory: Value = serde_json::from_str(&remembered).unwrap();
+        let id = memory["id"].as_str().unwrap();
+        dispatcher
+            .dispatch(
+                "memory",
+                cli_memory_action_args(
+                    "update",
+                    serde_json::json!({
+                        "memory_id":id, "key":"style", "text":"clear", "scope":{"kind":"global"}
+                    }),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(dispatcher
+            .dispatch("memory", serde_json::json!({"action":"list"}))
+            .await
+            .unwrap()
+            .contains("clear"));
+        dispatcher
+            .dispatch(
+                "memory",
+                cli_memory_action_args(
+                    "forget",
+                    serde_json::json!({
+                        "memory_id":id, "scope":{"kind":"global"}
+                    }),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let forgotten = store
+            .list_memories(MemoryFilter {
+                include_forgotten: true,
+                ..MemoryFilter::default()
+            })
+            .unwrap();
+        assert!(forgotten[0].text.is_none());
+    }
+
+    #[tokio::test]
+    async fn cli_explicit_index_and_consolidated_knowledge_search_remain_available() {
+        let root =
+            std::env::temp_dir().join(format!("piertanova-cli-index-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join("fixture.md"),
+            "The fixture project documents Rust ownership rules.",
+        )
+        .unwrap();
+        let pipeline = Arc::new(
+            piertanova_memory::RagPipeline::new(
+                None,
+                None,
+                piertanova_memory::DeterministicTestEmbedder::new(768),
+                piertanova_memory::ChunkerConfig::default(),
+            )
+            .unwrap(),
+        );
+        let indexed = execute_cli_index(pipeline.clone(), root.to_str().unwrap())
+            .await
+            .unwrap();
+        assert!(indexed.contains("1 file(s) indexed"));
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(piertanova_tools::KnowledgeSearchTool::new(
+            pipeline,
+        )));
+        assert!(dispatcher.get("index_folder").is_none());
+        let output = dispatcher
+            .dispatch(
+                "knowledge_search",
+                serde_json::json!({"query":"Rust ownership rules", "min_score":0.0}),
+            )
+            .await
+            .unwrap();
+        assert!(output.contains("Rust ownership rules"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cli_persistence_boundary_ignores_ephemeral_memory_refresh() {
+        let mut initial_memory = ChatMessage::user("old memory");
+        initial_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+        let initial = vec![
+            ChatMessage::system("trusted system"),
+            initial_memory,
+            ChatMessage::user("persisted prompt"),
+            ChatMessage::assistant("persisted answer"),
+        ];
+        let history_count = durable_history_message_count(&initial);
+        assert_eq!(history_count, 2);
+
+        let after_forget = vec![
+            ChatMessage::system("trusted system"),
+            ChatMessage::user("persisted prompt"),
+            ChatMessage::assistant("persisted answer"),
+            ChatMessage::assistant("new tool call"),
+            ChatMessage::tool("new tool result", "call-1", "fixture"),
+        ];
+        let persisted_after_forget: Vec<_> =
+            new_durable_messages(&after_forget, history_count).collect();
+        assert_eq!(persisted_after_forget.len(), 2);
+        assert_eq!(
+            persisted_after_forget[0].content.as_deref(),
+            Some("new tool call")
+        );
+        assert_eq!(
+            persisted_after_forget[1].content.as_deref(),
+            Some("new tool result")
+        );
+
+        let mut newly_added_memory = ChatMessage::user("new memory");
+        newly_added_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+        let after_remember = vec![
+            ChatMessage::system("trusted system"),
+            newly_added_memory,
+            ChatMessage::user("persisted prompt"),
+            ChatMessage::assistant("persisted answer"),
+            ChatMessage::assistant("new response"),
+        ];
+        let persisted_after_remember: Vec<_> =
+            new_durable_messages(&after_remember, history_count).collect();
+        assert_eq!(persisted_after_remember.len(), 1);
+        assert_eq!(
+            persisted_after_remember[0].content.as_deref(),
+            Some("new response")
+        );
+    }
+
+    #[test]
+    fn restore_path_and_delete_confirmation_parsing_are_exact() {
+        assert_eq!(
+            parse_cli_restore_path(r#""C:\backup files\snapshot.json""#).unwrap(),
+            PathBuf::from(r#"C:\backup files\snapshot.json"#)
+        );
+        assert!(parse_cli_restore_path("   ").is_err());
+        assert!(is_exact_cli_delete_confirmation("DELETE\n"));
+        assert!(is_exact_cli_delete_confirmation("DELETE\r\n"));
+        assert!(!is_exact_cli_delete_confirmation(" DELETE\n"));
+        assert!(!is_exact_cli_delete_confirmation("DELETE \n"));
+        assert!(!is_exact_cli_delete_confirmation("delete\n"));
+    }
+
+    #[test]
+    fn cli_restore_stage_drop_removes_stage_owned_lock_sidecars() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-cli-stage-cleanup-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let stage = root.join("restore-stage.sqlite");
+        for suffix in [
+            "",
+            "-wal",
+            "-shm",
+            "-journal",
+            ".runtime.lock",
+            ".runtime.lock.maintenance",
+        ] {
+            let mut path = stage.as_os_str().to_os_string();
+            path.push(suffix);
+            fs::write(PathBuf::from(path), b"stage-owned").unwrap();
+        }
+
+        drop(CliRestoreStage(stage.clone()));
+
+        assert!(!stage.exists());
+        for suffix in [
+            "-wal",
+            "-shm",
+            "-journal",
+            ".runtime.lock",
+            ".runtime.lock.maintenance",
+        ] {
+            let mut path = stage.as_os_str().to_os_string();
+            path.push(suffix);
+            assert!(
+                !PathBuf::from(path).exists(),
+                "stage sidecar {suffix} remains"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn confirmed_cli_restore_is_private_root_scoped_and_resets_live_context() {
+        static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
+
+        struct PrivateRoot(PathBuf);
+        impl Drop for PrivateRoot {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-cli-restore-{}-{}",
+            std::process::id(),
+            NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let _root = PrivateRoot(root.clone());
+        let data_root = root.join("private-data");
+        let database_path = data_root.join("db/piertanova.db");
+        let store = MetadataStore::open(&database_path).unwrap();
+        store
+            .create_session("restored-session", None, "Restored")
+            .unwrap();
+        let backup = store.export_full_backup_json().unwrap();
+        let validation = validate_full_backup_json(backup.as_bytes()).unwrap();
+        store
+            .create_session("discarded-session", None, "Discarded")
+            .unwrap();
+
+        let config = PiertanovaConfig {
+            data_dir: data_root.clone(),
+            model_path: root.join("models"),
+            server_path: root.join("llama-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let services = piertanova_core::RuntimeServices::new(
+            &config,
+            store.clone(),
+            piertanova_core::RuntimePolicy {
+                trust_weight: config.trust_weight,
+            },
+        )
+        .unwrap();
+        let runtime = Arc::new(piertanova_core::RuntimeCoordinator::new(config, services));
+        let context_manager = ContextManager::new_with_runtime(store.clone(), runtime.clone());
+        context_manager.ensure_active_session().unwrap();
+        assert!(context_manager.active_session_id().is_some());
+
+        let before_cancel = restore_cli_backup(
+            backup.as_bytes(),
+            &validation,
+            "DELETE \n",
+            &runtime,
+            &context_manager,
+            &data_root,
+        )
+        .unwrap_err();
+        assert!(matches!(before_cancel, CliRestoreFailure::BeforeCommit(_)));
+        assert_eq!(store.list_sessions().unwrap().len(), 2);
+
+        let report = restore_cli_backup(
+            backup.as_bytes(),
+            &validation,
+            "DELETE\r\n",
+            &runtime,
+            &context_manager,
+            &data_root,
+        )
+        .unwrap();
+        assert_eq!(report.session_count, 1);
+        let sessions = store.list_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "restored-session");
+        assert_eq!(context_manager.active_session_id(), None);
+    }
 }

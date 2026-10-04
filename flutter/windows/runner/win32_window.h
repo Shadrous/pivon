@@ -7,6 +7,10 @@
 #include <memory>
 #include <string>
 
+inline constexpr wchar_t PIERTANOVA_WINDOW_CLASS_NAME[] =
+    L"FLUTTER_RUNNER_WIN32_WINDOW";
+inline constexpr wchar_t PIERTANOVA_WINDOW_TITLE[] = L"piertanova";
+
 // A class abstraction for a high DPI-aware Win32 Window. Intended to be
 // inherited from by classes that wish to specialize with custom
 // rendering and input handling

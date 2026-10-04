@@ -54,6 +54,17 @@ class ChatRepository {
   Future<SessionRecord> createSession([String? title]) =>
       _bridge.createSession(title);
 
+  /// Rename a session and return the persisted record.
+  Future<SessionRecord> renameSession(String sessionId, String title) =>
+      _bridge.renameSession(sessionId, title);
+
+  /// Permanently delete a session with the Rust-validated confirmation.
+  Future<SessionDeleteResult> deleteSession(
+    String sessionId,
+    String confirmation,
+  ) =>
+      _bridge.deleteSession(sessionId, confirmation);
+
   /// Switch active session.
   Future<void> switchSession(String sessionId) =>
       _bridge.switchSession(sessionId);

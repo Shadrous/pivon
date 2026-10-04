@@ -1,4 +1,7 @@
 use crate::config::PiertanovaConfig;
+use crate::native_diagnostics::{
+    drain_output, runtime_diagnostic, DiagnosticPhase, NativeDiagnostic,
+};
 use anyhow::{Context, Result};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
@@ -6,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify};
+use tokio::task::JoinHandle;
 use tracing::info;
 
 #[cfg(windows)]
@@ -41,6 +45,8 @@ pub struct LlamaServerProcess {
     is_alive: Arc<AtomicBool>,
     adopted: bool,
     identity: Option<ServerConfigIdentity>,
+    diagnostic: Option<Arc<NativeDiagnostic>>,
+    diagnostic_drains: Vec<JoinHandle<()>>,
     #[cfg(any(test, feature = "test-helpers"))]
     kill_started: Option<Arc<Notify>>,
     #[cfg(any(test, feature = "test-helpers"))]
@@ -67,7 +73,29 @@ impl LlamaServerProcess {
             );
         }
 
-        config.validate_gpu_admission()?;
+        let diagnostic = runtime_diagnostic()?;
+        if let Some(diagnostic) = &diagnostic {
+            diagnostic.claim_server_attempt()?;
+            diagnostic.record_phase(DiagnosticPhase::AdmissionStarted)?;
+            diagnostic.record_launch(
+                None,
+                &server_exe,
+                &model_full_path,
+                config.gpu_layers,
+                config.context_length,
+                &config.server_host,
+                config.server_port,
+            )?;
+        }
+        if let Err(error) = config.validate_gpu_admission() {
+            if let Some(diagnostic) = &diagnostic {
+                diagnostic.record_phase(DiagnosticPhase::AdmissionFailed)?;
+            }
+            return Err(error);
+        }
+        if let Some(diagnostic) = &diagnostic {
+            diagnostic.record_phase(DiagnosticPhase::AdmissionPassed)?;
+        }
 
         info!(
             "Spawning llama-server: {} -m {} -ngl {} -c {} --host {} --port {}",
@@ -92,34 +120,81 @@ impl LlamaServerProcess {
             .arg(config.server_port.to_string())
             .arg("--no-warmup")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(if diagnostic.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stderr(if diagnostic.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .kill_on_drop(diagnostic.is_some());
 
         // llama-server is a console executable. Prevent Windows from opening
         // a console window when the GUI or daemon starts it in the background.
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        let child = cmd
-            .spawn()
-            .with_context(|| format!("Failed to spawn llama-server: {}", server_exe.display()))?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                if let Some(diagnostic) = &diagnostic {
+                    let _ = diagnostic.record_error("spawn");
+                }
+                return Err(error).with_context(|| {
+                    format!("Failed to spawn llama-server: {}", server_exe.display())
+                });
+            }
+        };
 
         let pid = child.id();
+        let mut diagnostic_drains = Vec::new();
+        if let Some(diagnostic) = &diagnostic {
+            if let Some(stdout) = child.stdout.take() {
+                diagnostic_drains.push(drain_output(stdout, diagnostic.clone(), "stdout"));
+            }
+            if let Some(stderr) = child.stderr.take() {
+                diagnostic_drains.push(drain_output(stderr, diagnostic.clone(), "stderr"));
+            }
+        }
         let is_alive = Arc::new(AtomicBool::new(true));
 
-        Ok(Self {
+        let mut process = Self {
             child: Some(child),
             pid,
             is_alive,
             adopted: false,
             identity: Some(ServerConfigIdentity::from_config(config)),
+            diagnostic,
+            diagnostic_drains,
             #[cfg(any(test, feature = "test-helpers"))]
             kill_started: None,
             #[cfg(any(test, feature = "test-helpers"))]
             kill_release: None,
             #[cfg(any(test, feature = "test-helpers"))]
             kill_error: None,
-        })
+        };
+        if let Some(diagnostic) = &process.diagnostic {
+            if let Err(error) = diagnostic.record_launch(
+                pid,
+                &server_exe,
+                &model_full_path,
+                config.gpu_layers,
+                config.context_length,
+                &config.server_host,
+                config.server_port,
+            ) {
+                return match process.kill().await {
+                    Ok(_) => Err(error).context("failed to record spawned llama-server process; child was terminated and reaped"),
+                    Err(cleanup_error) => Err(error).context(format!(
+                        "failed to record spawned llama-server process; termination/reap also failed: {cleanup_error:#}"
+                    )),
+                };
+            }
+        }
+        Ok(process)
     }
 
     /// Adopt an already-running configured llama-server process so the
@@ -139,6 +214,8 @@ impl LlamaServerProcess {
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: true,
             identity: Some(ServerConfigIdentity::from_config(config)),
+            diagnostic: None,
+            diagnostic_drains: Vec::new(),
             #[cfg(any(test, feature = "test-helpers"))]
             kill_started: None,
             #[cfg(any(test, feature = "test-helpers"))]
@@ -158,6 +235,8 @@ impl LlamaServerProcess {
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
+            diagnostic: None,
+            diagnostic_drains: Vec::new(),
             kill_started: None,
             kill_release: None,
             kill_error: None,
@@ -187,6 +266,8 @@ impl LlamaServerProcess {
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
+            diagnostic: None,
+            diagnostic_drains: Vec::new(),
             kill_started: Some(kill_started),
             kill_release: Some(kill_release),
             kill_error: None,
@@ -203,6 +284,8 @@ impl LlamaServerProcess {
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
+            diagnostic: None,
+            diagnostic_drains: Vec::new(),
             kill_started: None,
             kill_release: None,
             kill_error: Some(error.into()),
@@ -230,15 +313,21 @@ impl LlamaServerProcess {
                 "Stopping llama-server process (PID {:?}) to free VRAM...",
                 self.pid
             );
-            let child = self.child.as_mut().expect("child presence was checked");
-            child
-                .kill()
-                .await
-                .context("failed to terminate llama-server child process")?;
-            child
-                .wait()
-                .await
-                .context("failed to reap llama-server child process")?;
+            let status = {
+                let child = self.child.as_mut().expect("child presence was checked");
+                child
+                    .kill()
+                    .await
+                    .context("failed to terminate llama-server child process")?;
+                child
+                    .wait()
+                    .await
+                    .context("failed to reap llama-server child process")?
+            };
+            if let Some(diagnostic) = &self.diagnostic {
+                let _ = diagnostic.record_exit(&status);
+            }
+            self.finish_diagnostic_drains().await;
             self.child.take();
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
@@ -279,19 +368,46 @@ impl LlamaServerProcess {
         self.is_alive.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn diagnostic(&self) -> Option<Arc<NativeDiagnostic>> {
+        self.diagnostic.clone()
+    }
+
+    async fn finish_diagnostic_drains(&mut self) {
+        for mut drain in self.diagnostic_drains.drain(..) {
+            if tokio::time::timeout(Duration::from_secs(2), &mut drain)
+                .await
+                .is_err()
+            {
+                drain.abort();
+            }
+        }
+    }
+
     async fn refresh_alive(&mut self) -> bool {
         if !self.is_alive() {
             return false;
         }
-        if let Some(child) = self.child.as_mut() {
-            match child.try_wait() {
-                Ok(Some(_)) => {
+        if self.child.is_some() {
+            let status = self
+                .child
+                .as_mut()
+                .expect("child presence was checked")
+                .try_wait();
+            match status {
+                Ok(Some(status)) => {
+                    if let Some(diagnostic) = &self.diagnostic {
+                        let _ = diagnostic.record_exit(&status);
+                    }
                     self.is_alive.store(false, Ordering::SeqCst);
                     self.pid = None;
+                    self.finish_diagnostic_drains().await;
                     false
                 }
                 Ok(None) => true,
                 Err(_) => {
+                    if let Some(diagnostic) = &self.diagnostic {
+                        let _ = diagnostic.record_error("cleanup");
+                    }
                     self.is_alive.store(false, Ordering::SeqCst);
                     self.pid = None;
                     false
@@ -949,6 +1065,13 @@ impl ProcessRegistry {
         if !process.is_alive() {
             anyhow::bail!("llama-server exited before becoming ready");
         }
+        if let Some(diagnostic) = process.diagnostic() {
+            if let Err(error) = diagnostic.record_phase(DiagnosticPhase::ServerReady) {
+                let mut process = process;
+                let _ = process.kill().await;
+                return Err(error).context("failed to record llama-server readiness");
+            }
+        }
         let mut guard = self.server_process.lock().await;
         *guard = Some(process);
         drop(guard);
@@ -1325,6 +1448,8 @@ mod tests {
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
+            diagnostic: None,
+            diagnostic_drains: Vec::new(),
             kill_started: None,
             kill_release: None,
             kill_error: None,
@@ -1374,12 +1499,14 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn adopted_identity_rejects_pid_reuse_with_different_arguments() {
-        let mut config = PiertanovaConfig::default();
-        config.model_path = std::path::PathBuf::from(r"C:\models");
-        config.model_file = "model.gguf".to_string();
-        config.server_path = std::path::PathBuf::from(r"C:\llama\llama-server.exe");
-        config.gpu_layers = 24;
-        config.context_length = 8192;
+        let config = PiertanovaConfig {
+            model_path: std::path::PathBuf::from(r"C:\models"),
+            model_file: "model.gguf".to_string(),
+            server_path: std::path::PathBuf::from(r"C:\llama\llama-server.exe"),
+            gpu_layers: 24,
+            context_length: 8192,
+            ..PiertanovaConfig::default()
+        };
         let identity = ServerConfigIdentity::from_config(&config);
         let matching = r#""C:\llama\llama-server.exe" -m "C:\models\model.gguf" -ngl 24 -c 8192 --host 127.0.0.1 --port 8080"#;
         let reused = r#""C:\llama\llama-server.exe" -m "C:\models\other.gguf" -ngl 24 -c 8192 --host 127.0.0.1 --port 8080"#;

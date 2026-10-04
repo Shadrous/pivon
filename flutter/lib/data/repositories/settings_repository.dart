@@ -12,6 +12,9 @@ class SettingsRepository {
 
   PiertanovaConfig getConfig() => _bridge.getConfig();
 
+  RuntimeConfigStatusModel getRuntimeConfigStatus() =>
+      _bridge.getRuntimeConfigStatus();
+
   Future<void> saveConfig(PiertanovaConfig config) =>
       _bridge.saveConfig(config);
 
@@ -28,6 +31,11 @@ class SettingsRepository {
   Future<void> setAutostart(
           {required bool enabled, required bool startMinimized}) =>
       _bridge.setAutostart(enabled: enabled, startMinimized: startMinimized);
+
+  Future<void> setAutostartRegistration(
+          {required bool enabled, required bool startMinimized}) =>
+      _bridge.setAutostartRegistration(
+          enabled: enabled, startMinimized: startMinimized);
 
   Future<bool> isAutostartEnabled() => _bridge.isAutostartEnabled();
 

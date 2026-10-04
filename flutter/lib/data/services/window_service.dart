@@ -13,12 +13,25 @@ enum OverlayMode {
 class WindowService extends ChangeNotifier {
   static final WindowService _instance = WindowService._internal();
   factory WindowService() => _instance;
-  WindowService._internal() {
-    _channel.setMethodCallHandler(_handleNativeCall);
+
+  WindowService._internal() : _channel = _nativeChannel {
+    _installMethodHandler();
   }
 
-  static const MethodChannel _channel =
+  /// Create an isolated window service around a channel, for integration tests
+  /// and alternate embedders that provide the same native contract.
+  WindowService.withChannel(MethodChannel channel) : _channel = channel {
+    _installMethodHandler();
+  }
+
+  static const MethodChannel _nativeChannel =
       MethodChannel('piertanova/window_control');
+
+  final MethodChannel _channel;
+
+  void _installMethodHandler() {
+    _channel.setMethodCallHandler(_handleNativeCall);
+  }
 
   OverlayMode _currentMode = OverlayMode.inputBar;
   OverlayMode get currentMode => _currentMode;
@@ -28,6 +41,7 @@ class WindowService extends ChangeNotifier {
 
   VoidCallback? onQuitRequested;
   VoidCallback? onTrayShow;
+  VoidCallback? onGlobalSummon;
 
   Future<dynamic> _handleNativeCall(MethodCall call) async {
     switch (call.method) {
@@ -40,6 +54,9 @@ class WindowService extends ChangeNotifier {
         break;
       case 'trayShow':
         onTrayShow?.call();
+        break;
+      case 'globalSummon':
+        onGlobalSummon?.call();
         break;
     }
   }
@@ -56,6 +73,26 @@ class WindowService extends ChangeNotifier {
     try {
       await _channel.invokeMethod('show');
     } catch (_) {}
+  }
+
+  /// Register or transactionally replace the system-wide summon shortcut.
+  ///
+  /// The native runner reports conflicts as a [PlatformException] with code
+  /// `HOTKEY_CONFLICT`; it keeps the previous registration active on failure.
+  Future<void> registerGlobalHotkey({
+    required int modifiers,
+    required int virtualKey,
+  }) async {
+    await _channel.invokeMethod<void>('registerGlobalHotkey', {
+      'modifiers': modifiers,
+      'virtualKey': virtualKey,
+    });
+  }
+
+  /// Release the current summon shortcut. The runner also releases it during
+  /// native window destruction, including forced process exit.
+  Future<void> unregisterGlobalHotkey() async {
+    await _channel.invokeMethod<void>('unregisterGlobalHotkey');
   }
 
   /// Hide the desktop window to the system tray.
@@ -141,5 +178,14 @@ class WindowService extends ChangeNotifier {
       case OverlayMode.settings:
         return const Size(740, 600);
     }
+  }
+
+  @override
+  void dispose() {
+    onQuitRequested = null;
+    onTrayShow = null;
+    onGlobalSummon = null;
+    _channel.setMethodCallHandler(null);
+    super.dispose();
   }
 }

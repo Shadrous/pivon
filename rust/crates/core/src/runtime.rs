@@ -1,13 +1,17 @@
 use crate::config::PiertanovaConfig;
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use piertanova_memory::{
     ChunkerConfig, CpuEmbedder, EmbedderConfig, ManagedEmbeddingServerConfig, MetadataStore,
-    RagPipeline, DEFAULT_EMBEDDING_DIMENSION,
+    RagPipeline, TrustStore, DEFAULT_EMBEDDING_DIMENSION,
 };
-use piertanova_tools::{native_tools_with_context, NativeToolContext, Tool};
+use piertanova_tools::{
+    native_tools_with_context, HardwareDiagnostics, HardwareDiagnosticsReader, NativeToolContext,
+    Tool,
+};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Policy inputs shared by all native-tool runtimes.
@@ -59,6 +63,7 @@ pub struct RuntimeConfigStatus {
 #[derive(Clone)]
 pub struct RuntimeServices {
     metadata_store: MetadataStore,
+    trust_store: TrustStore,
     rag_pipeline: Arc<RagPipeline>,
     policy: Arc<RuntimePolicyState>,
 }
@@ -71,6 +76,8 @@ impl RuntimeServices {
         policy: RuntimePolicy,
     ) -> Result<Self> {
         validate_runtime_config(config)?;
+        let trust_store = TrustStore::from_metadata_store(&metadata_store)
+            .context("failed to initialize source-trust storage for runtime")?;
         let data_dir = config.resolve_data_dir();
         let vector_path = data_dir.join("vectors").join("index.tvec");
         let embedding_port = config.embedding_server_port;
@@ -81,8 +88,7 @@ impl RuntimeServices {
             timeout_secs: 30,
             ..EmbedderConfig::default()
         };
-        let embedding_model_path =
-            config.resolve_path(&config.model_path.join(&config.embedding_model_file));
+        let embedding_model_path = config.resolve_embedding_model_path();
         let embedder = CpuEmbedder::with_managed_server(
             embedding_config,
             ManagedEmbeddingServerConfig {
@@ -104,6 +110,7 @@ impl RuntimeServices {
         )?);
         Ok(Self {
             metadata_store,
+            trust_store,
             rag_pipeline,
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
         })
@@ -127,6 +134,7 @@ impl RuntimeServices {
     pub fn with_policy(&self, policy: RuntimePolicy) -> Self {
         Self {
             metadata_store: self.metadata_store.clone(),
+            trust_store: self.trust_store.clone(),
             rag_pipeline: self.rag_pipeline.clone(),
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
         }
@@ -151,11 +159,36 @@ impl RuntimeServices {
     }
 
     pub fn native_tools(&self) -> Vec<Arc<dyn Tool>> {
-        native_tools_with_context(&NativeToolContext::new(
-            self.metadata_store.clone(),
-            self.rag_pipeline.clone(),
-            self.trust_weight(),
-        ))
+        let hardware_reader: HardwareDiagnosticsReader = Arc::new(|| {
+            let inference_pid = crate::process::ProcessRegistry::global()
+                .get_server_process()
+                .try_lock()
+                .ok()
+                .and_then(|server| server.as_ref().and_then(|process| process.pid()));
+            match crate::hardware::poll_gpu_vram_snapshot(inference_pid) {
+                Ok(snapshot) => HardwareDiagnostics {
+                    status: "available",
+                    gpu_name: crate::hardware::detect_gpu_name(),
+                    total_vram_mb: Some(snapshot.total_mb),
+                    used_vram_mb: Some(snapshot.used_mb),
+                    free_vram_mb: Some(snapshot.free_mb),
+                    inference_process_vram_mb: snapshot.llama_server_used_mb,
+                    other_process_vram_mb: snapshot.external_used_mb,
+                    gpu_utilization_pct: snapshot.gpu_utilization_pct,
+                    sampled_at_unix_ms: Some(snapshot.sampled_at_unix_ms),
+                },
+                Err(_) => HardwareDiagnostics::unavailable(),
+            }
+        });
+        native_tools_with_context(
+            &NativeToolContext::new(
+                self.metadata_store.clone(),
+                self.rag_pipeline.clone(),
+                self.trust_store.clone(),
+                self.trust_weight(),
+            )
+            .with_hardware_diagnostics_reader(hardware_reader),
+        )
     }
 
     pub fn trust_weight(&self) -> f64 {
@@ -180,6 +213,42 @@ pub struct RuntimeLease {
     config: PiertanovaConfig,
     // Fields drop in declaration order; release the snapshot before admission.
     _admission: RuntimeAdmission,
+}
+
+/// Exclusive admission boundary for a short maintenance operation on the
+/// currently active metadata root. Keeping this value alive blocks new
+/// runtime admissions and configuration publication until the operation ends.
+pub struct RuntimeMaintenanceLease<'a> {
+    // Drop the OS exclusive admission before allowing new same-process
+    // runtime admissions through the coordinator mutex.
+    profile_admission: Option<piertanova_memory::metadata::ProfileMaintenanceGuard>,
+    state: MutexGuard<'a, RuntimeState>,
+}
+
+impl RuntimeMaintenanceLease<'_> {
+    /// Rejoin shared cross-process profile admission after maintenance.
+    pub fn finish(&mut self) -> Result<()> {
+        if let Some(admission) = self.profile_admission.as_mut() {
+            admission.finish()?;
+        }
+        Ok(())
+    }
+
+    pub fn metadata_store(&self) -> MetadataStore {
+        self.state.services.metadata_store()
+    }
+
+    pub fn rag_pipeline(&self) -> Arc<RagPipeline> {
+        self.state.services.rag_pipeline()
+    }
+
+    pub fn config(&self) -> &PiertanovaConfig {
+        &self.state.active_config
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.state.active_revision
+    }
 }
 
 struct RuntimeAdmission(Arc<AtomicUsize>);
@@ -258,6 +327,40 @@ impl RuntimeCoordinator {
             config: state.active_config.clone(),
             _admission: RuntimeAdmission(state.active_operations.clone()),
         }
+    }
+
+    /// Block new admissions for destructive metadata replacement. The caller
+    /// supplies the root and revision it validated before staging; stale or
+    /// pending saved configuration must not silently redirect publication.
+    pub fn maintenance_lease(
+        &self,
+        expected_data_dir: &Path,
+        expected_revision: u64,
+    ) -> Result<RuntimeMaintenanceLease<'_>> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("runtime coordinator mutex poisoned"))?;
+        if state.active_operations.load(Ordering::Acquire) != 0 {
+            bail!("restore requires all runtime operations to be idle");
+        }
+        if state.active_revision != expected_revision
+            || state.saved_revision != expected_revision
+            || state.pending_reason.is_some()
+            || state.active_config.resolve_data_dir() != expected_data_dir
+            || state.saved_config.resolve_data_dir() != expected_data_dir
+        {
+            bail!("restore target no longer matches the active runtime configuration");
+        }
+        let profile_admission = state
+            .services
+            .metadata_store()
+            .try_exclusive_profile_admission()
+            .context("restore could not promote the profile's cross-process admission lock")?;
+        Ok(RuntimeMaintenanceLease {
+            profile_admission,
+            state,
+        })
     }
 
     /// Apply a persisted configuration. Immediate policy fields are applied
@@ -428,6 +531,34 @@ mod tests {
         RuntimeCoordinator::new(config, services)
     }
 
+    #[tokio::test]
+    async fn runtime_native_tools_expose_search_without_a_model_preference_writer() {
+        let runtime = coordinator().services();
+        let metadata_store = runtime.metadata_store();
+        let tools = runtime.native_tools();
+        let web_search = tools
+            .iter()
+            .find(|tool| tool.name() == "search")
+            .expect("runtime tools include web search");
+        assert_eq!(
+            web_search.capability(&serde_json::json!({})),
+            piertanova_tools::ToolCapability::PublicNetwork
+        );
+        assert!(!tools.iter().any(|tool| tool.name() == "rate_source_trust"));
+        let trust_store = TrustStore::from_metadata_store(&metadata_store).unwrap();
+        trust_store
+            .set_domain_preference("runtime-context.example", Some(1))
+            .unwrap();
+        assert_eq!(
+            trust_store
+                .get_domain_preference("runtime-context.example")
+                .unwrap()
+                .unwrap()
+                .preference,
+            1
+        );
+    }
+
     #[test]
     fn policy_updates_immediately_without_reusing_old_owner() {
         let coordinator = coordinator();
@@ -497,6 +628,106 @@ mod tests {
             status.saved_chunk_overlap_chars,
             status.saved_chunk_size_chars
         );
+    }
+
+    #[test]
+    fn restore_maintenance_requires_idle_matching_identity_and_blocks_admission() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let coordinator = Arc::new(coordinator());
+        let status = coordinator.status();
+        let root = PathBuf::from(&status.active_data_dir);
+        let active = coordinator.services();
+        assert!(coordinator
+            .maintenance_lease(&root, status.active_revision)
+            .is_err());
+        drop(active);
+
+        assert!(coordinator
+            .maintenance_lease(&root, status.active_revision.saturating_add(1))
+            .is_err());
+        let maintenance = coordinator
+            .maintenance_lease(&root, status.active_revision)
+            .expect("matching idle owner should admit restore maintenance");
+        assert_eq!(maintenance.revision(), status.active_revision);
+
+        let (attempted_tx, attempted_rx) = mpsc::channel();
+        let (admitted_tx, admitted_rx) = mpsc::channel();
+        let worker_coordinator = coordinator.clone();
+        let worker = std::thread::spawn(move || {
+            attempted_tx.send(()).unwrap();
+            drop(worker_coordinator.services());
+            admitted_tx.send(()).unwrap();
+        });
+        attempted_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(admitted_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(maintenance);
+        admitted_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn restore_maintenance_requires_independent_profile_owners_to_close() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-runtime-profile-owner-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let database = root.join("db").join("piertanova.sqlite");
+        let mut config = test_config();
+        config.data_dir = root.clone();
+        let store = MetadataStore::open(&database).unwrap();
+        let services = RuntimeServices::new(
+            &config,
+            store,
+            RuntimePolicy {
+                trust_weight: config.trust_weight,
+            },
+        )
+        .unwrap();
+        let policy_snapshot = services.with_policy(RuntimePolicy { trust_weight: 0.7 });
+        drop(policy_snapshot);
+        let coordinator = RuntimeCoordinator::new(config, services);
+        let status = coordinator.status();
+        let runtime_lease = coordinator.services();
+        let runtime_store = runtime_lease.metadata_store().clone();
+        runtime_store
+            .create_session("preserve-on-refused-restore", None, "Original")
+            .unwrap();
+        runtime_store.commit_vector_generation(7).unwrap();
+        let original_vector_state = runtime_store.get_vector_publication_state().unwrap();
+        drop(runtime_lease);
+        let other_owner = MetadataStore::open(&database).unwrap();
+
+        let error = match coordinator.maintenance_lease(&root, status.active_revision) {
+            Ok(_) => panic!("another independently opened store must prevent restore"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("using the profile"));
+        assert_eq!(
+            other_owner.list_sessions().unwrap()[0].id,
+            "preserve-on-refused-restore",
+            "a refused restore must preserve existing conversation rows"
+        );
+        assert_eq!(
+            other_owner.get_vector_publication_state().unwrap(),
+            original_vector_state,
+            "a refused restore must preserve the vector generation marker"
+        );
+        drop(other_owner);
+
+        let mut maintenance = coordinator
+            .maintenance_lease(&root, status.active_revision)
+            .expect("the runtime's shared handle and policy snapshot must not self-block");
+        maintenance.finish().unwrap();
+        drop(maintenance);
+        drop(runtime_store);
+        drop(coordinator);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

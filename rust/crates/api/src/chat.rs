@@ -1,20 +1,24 @@
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::{ContextManager, ContextStats};
 use piertanova_core::debug::{DebugRecorder, DebugSnapshot, DebugSnapshotLookup};
 #[cfg(test)]
 use piertanova_core::engine::{FunctionCall, ToolCall};
 use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
-use piertanova_core::tool_dispatch::ToolDispatcher;
+use piertanova_core::tool_dispatch::{cleanup_is_uncertain, ToolDispatcher};
+#[cfg(test)]
+use piertanova_core::tool_dispatch::{CleanupStatus, ToolCleanupError};
 use piertanova_core::{
     RuntimeConfigStatus, RuntimeCoordinator, RuntimeLease, RuntimePolicy, RuntimeServices,
 };
+#[cfg(test)]
+use piertanova_memory::{MemoryFilter, MemoryScope};
 use piertanova_memory::{MetadataStore, SessionRecord, SessionTreeNode};
 use piertanova_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -32,6 +36,23 @@ static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
 type McpToolList = Vec<Arc<dyn piertanova_tools::Tool>>;
 static MCP_TOOLS: OnceLock<Mutex<Option<McpToolList>>> = OnceLock::new();
 static MCP_POLICY_HOOK_REGISTERED: OnceLock<()> = OnceLock::new();
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SessionDeleteResult {
+    pub deleted_session_id: String,
+    pub replacement_active_session_id: Option<String>,
+    pub deleted_session_count: usize,
+    pub deleted_message_count: usize,
+    pub deleted_summary_count: usize,
+    pub deleted_memory_count: usize,
+}
+
+fn remove_tool_approvals_for_stream(stream_id: u64) {
+    let prefix = format!("{}:", stream_id);
+    if let Ok(mut approvals) = get_tool_approvals().lock() {
+        approvals.retain(|request_id, _| !request_id.starts_with(&prefix));
+    }
+}
 
 /// Remove cached MCP wrappers and stop their app-owned transports.
 ///
@@ -145,11 +166,25 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
         return Ok(mgr);
     }
 
-    let runtime = get_runtime_services()?;
-    let manager = ContextManager::new(runtime.metadata_store(), runtime.config());
+    let coordinator = get_runtime_coordinator()?;
+    let runtime = coordinator.services();
+    let manager = ContextManager::new_with_runtime(runtime.metadata_store(), coordinator);
     let _ = CONTEXT_MGR.set(Mutex::new(manager));
 
     Ok(CONTEXT_MGR.get().unwrap())
+}
+
+/// Clear cached foreground/session material after a committed database restore.
+/// The caller must hold the runtime maintenance lease so no request can admit
+/// against the old in-memory context while this reset runs.
+pub(crate) fn reset_context_after_restore() -> Result<()> {
+    if let Some(manager) = CONTEXT_MGR.get() {
+        manager
+            .lock()
+            .map_err(|_| anyhow::anyhow!("context manager mutex poisoned"))?
+            .reset_after_restore();
+    }
+    Ok(())
 }
 
 /// Apply prompt changes to the live context manager after settings persist.
@@ -259,12 +294,13 @@ pub(crate) fn record_debug_content(stream_id: u64, delta: &str) {
 
 pub(crate) fn record_debug_tool(
     stream_id: u64,
+    tool_call_id: &str,
     tool_name: &str,
     arguments: &Value,
     output: Option<&str>,
 ) {
     if let Ok(mut recorder) = get_active_debug().lock() {
-        recorder.record_tool(stream_id, tool_name, arguments, output);
+        recorder.record_tool(stream_id, tool_call_id, tool_name, arguments, output);
     }
 }
 
@@ -302,13 +338,17 @@ pub enum StreamEvent {
         arguments: Value,
     },
     ToolStarted {
+        tool_call_id: String,
         tool_name: String,
         arguments: Value,
     },
     ToolFinished {
+        tool_call_id: String,
         tool_name: String,
         output: String,
         success: bool,
+        #[serde(default)]
+        sources: Vec<piertanova_memory::search_graph::models::SourceEvidence>,
     },
     ContextUpdate {
         stats: ContextStats,
@@ -334,47 +374,117 @@ pub fn get_all_tool_definitions() -> Result<Value> {
     if let Some(mcp_tools) = cached_mcp_tools() {
         dispatcher.register_all(mcp_tools);
     }
-    Ok(dispatcher.openai_tools_definitions())
+    let mut definitions = dispatcher
+        .openai_tools_definitions()
+        .as_array()
+        .context("native tool definitions were not an array")?
+        .clone();
+    for memory_schema in piertanova_tools::memory::memory_tool_schemas() {
+        let memory_name = memory_schema["function"]["name"].as_str();
+        let already_registered = definitions
+            .iter()
+            .any(|definition| definition["function"]["name"].as_str() == memory_name);
+        if !already_registered {
+            definitions.push(memory_schema);
+        }
+    }
+    definitions.sort_by(|left, right| {
+        left["function"]["name"]
+            .as_str()
+            .cmp(&right["function"]["name"].as_str())
+    });
+    Ok(Value::Array(definitions))
 }
 
 /// Create a new session via API.
 pub fn create_session(title: Option<String>) -> Result<SessionRecord> {
+    let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.create_session(title.as_deref(), None)
 }
 
 /// List all stored sessions via API.
 pub fn list_sessions() -> Result<Vec<SessionRecord>> {
+    let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.list_sessions()
 }
 
+/// Rename a persisted session and return the record read back from SQLite.
+pub fn rename_session(session_id: String, title: String) -> Result<SessionRecord> {
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("session title must not be empty");
+    }
+    let _runtime = get_runtime_services()?;
+    let mgr = get_context_manager()?
+        .lock()
+        .map_err(|_| anyhow::anyhow!("context manager mutex poisoned"))?;
+    mgr.rename_session(&session_id, title)
+}
+
+/// Delete exactly one leaf session after an explicit destructive confirmation.
+/// A foreground stream blocks deletion so its durable writes retain their owner.
+pub fn delete_session(session_id: String, confirmation: String) -> Result<SessionDeleteResult> {
+    if confirmation != "DELETE" {
+        bail!("session deletion requires the exact confirmation DELETE");
+    }
+
+    let foreground = get_foreground_chat()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("foreground chat admission lock poisoned"))?;
+    if foreground.is_some() {
+        bail!("cannot delete a session while a foreground response is running");
+    }
+
+    let _runtime = get_runtime_services()?;
+    let mgr = get_context_manager()?
+        .lock()
+        .map_err(|_| anyhow::anyhow!("context manager mutex poisoned"))?;
+    let (replacement_active_session_id, deleted_counts) =
+        mgr.delete_session_with_counts(&session_id)?;
+
+    Ok(SessionDeleteResult {
+        deleted_session_id: session_id,
+        replacement_active_session_id,
+        deleted_session_count: deleted_counts.deleted_session_count,
+        deleted_message_count: deleted_counts.deleted_message_count,
+        deleted_summary_count: deleted_counts.deleted_summary_count,
+        deleted_memory_count: deleted_counts.deleted_memory_count,
+    })
+}
+
 /// Switch active session via API.
 pub fn switch_session(session_id: String) -> Result<SessionRecord> {
+    let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.switch_session(&session_id)
 }
 
 /// Branch from a specific message in a session.
 pub fn branch_session(message_id: String, new_title: Option<String>) -> Result<SessionRecord> {
+    let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.branch_from_message(&message_id, new_title.as_deref())
 }
 
 /// Get hierarchical session tree for visual branch navigation.
 pub fn get_session_tree(session_id: String) -> Result<Vec<SessionTreeNode>> {
+    let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.get_session_tree(&session_id)
 }
 
 /// Get all persisted messages for a session in chronological order.
 pub fn get_session_messages(session_id: String) -> Result<Vec<piertanova_memory::MessageRecord>> {
+    let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.metadata_store().get_session_messages(&session_id)
 }
 
 /// Get context stats (budget, tokens, consolidating state) via API.
 pub fn get_context_stats() -> Result<ContextStats> {
+    let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.get_context_stats()
 }
@@ -435,6 +545,73 @@ fn emit_event(emitter: &EventEmitter, event: StreamEvent) {
     }
 }
 
+fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<StreamEvent> {
+    match event {
+        ToolEngineEvent::CallingTool {
+            call_id,
+            name,
+            arguments,
+        } => Some(StreamEvent::ToolStarted {
+            tool_call_id: (*call_id).to_string(),
+            tool_name: (*name).to_string(),
+            arguments: (*arguments).clone(),
+        }),
+        ToolEngineEvent::ToolResult {
+            call_id,
+            name,
+            output,
+            success,
+            sources,
+        } => Some(StreamEvent::ToolFinished {
+            tool_call_id: (*call_id).to_string(),
+            tool_name: (*name).to_string(),
+            output: (*output).to_string(),
+            success: *success,
+            sources: sources.to_vec(),
+        }),
+        ToolEngineEvent::AssistantToolCalls { .. } => None,
+    }
+}
+
+fn emit_terminal_event(emitter: &EventEmitter, emitted: &AtomicBool, event: StreamEvent) {
+    if !emitted.swap(true, Ordering::AcqRel) {
+        emit_event(emitter, event);
+    }
+}
+
+fn terminal_event_for_error(error: &anyhow::Error, cancellation_requested: bool) -> StreamEvent {
+    if cancellation_requested && !cleanup_is_uncertain(error) {
+        StreamEvent::Cancelled
+    } else {
+        StreamEvent::Error {
+            message: error.to_string(),
+        }
+    }
+}
+
+struct StreamTerminalGuard {
+    emitter: EventEmitter,
+    emitted: Arc<AtomicBool>,
+    cancel_token: CancellationToken,
+}
+
+impl Drop for StreamTerminalGuard {
+    fn drop(&mut self) {
+        if self.cancel_token.is_cancelled() {
+            emit_terminal_event(&self.emitter, &self.emitted, StreamEvent::Cancelled);
+        } else {
+            emit_terminal_event(
+                &self.emitter,
+                &self.emitted,
+                StreamEvent::Error {
+                    message: "Inference stream ended before a terminal event was emitted."
+                        .to_string(),
+                },
+            );
+        }
+    }
+}
+
 /// Persist protocol records emitted by the engine against the stream-owned
 /// context. Keeping this at the API event boundary ensures tool results can
 /// never be saved without their preceding grouped assistant envelope.
@@ -464,9 +641,10 @@ fn persist_tool_engine_event(
             call_id,
             name,
             output,
+            sources,
             ..
         } => guard
-            .record_tool_message_in(&mut context, output, call_id, name)
+            .record_tool_message_with_sources_in(&mut context, output, call_id, name, sources)
             .map_err(|error| {
                 anyhow::anyhow!(
                     "failed to persist tool result for stream {}: {error:#}",
@@ -506,6 +684,12 @@ pub(crate) async fn send_message_stream_to_emitter(
         let mut streams = get_active_streams().lock().unwrap();
         streams.entry(stream_id).or_default().clone()
     };
+    let terminal_emitted = Arc::new(AtomicBool::new(false));
+    let _terminal_guard = StreamTerminalGuard {
+        emitter: emitter.clone(),
+        emitted: terminal_emitted.clone(),
+        cancel_token: cancel_token.clone(),
+    };
 
     // Ensure cleanup of stream on exit
     struct StreamGuard(u64);
@@ -513,13 +697,15 @@ pub(crate) async fn send_message_stream_to_emitter(
         fn drop(&mut self) {
             let mut streams = get_active_streams().lock().unwrap();
             streams.remove(&self.0);
+            remove_tool_approvals_for_stream(self.0);
             // Completed diagnostic snapshots remain available until their own
             // session-specific export succeeds or the bounded recorder evicts them.
         }
     }
     let _guard = StreamGuard(stream_id);
     let _foreground_guard = try_admit_foreground_chat(stream_id)?;
-    let runtime = get_runtime_services()?;
+    let coordinator = get_runtime_coordinator()?;
+    let runtime = coordinator.services();
 
     let mgr = get_context_manager()?;
     let stream_context = {
@@ -529,12 +715,13 @@ pub(crate) async fn send_message_stream_to_emitter(
     let stream_context = Arc::new(Mutex::new(stream_context));
 
     // 1. Record user message
-    {
+    let (source_session_id, source_message_id) = {
         let mut context = stream_context.lock().unwrap();
         let guard = mgr.lock().unwrap();
-        guard.record_user_message_in(&mut context, &message)?;
+        let user_message = guard.record_user_message_in(&mut context, &message)?;
         guard.activate_context_if_foreground(&context);
-    }
+        (context.session_id().to_string(), user_message.id)
+    };
 
     let mut config = runtime.config().clone();
     // Per-turn options cannot activate pending model/storage configuration.
@@ -543,6 +730,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         config.thinking_level = options.thinking_level;
         config.internet_enabled = options.internet_enabled;
     }
+    config.validate_explicit_memory_token_cap()?;
     config.validate_offline_endpoints()?;
 
     if config.debug_mode {
@@ -583,7 +771,7 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     // 4. Check if cancellation fired early
     if cancel_token.is_cancelled() {
-        emit_event(&emitter, StreamEvent::Cancelled);
+        emit_terminal_event(&emitter, &terminal_emitted, StreamEvent::Cancelled);
         return Ok("Inference cancelled.".to_string());
     }
 
@@ -617,8 +805,9 @@ pub(crate) async fn send_message_stream_to_emitter(
             let mut map = get_tool_approvals().lock().unwrap();
             map.insert(req_id.clone(), tx);
         }
+        let request_id_for_cleanup = req_id.clone();
 
-        record_debug_tool(stream_id, &tool_name, &args, None);
+        record_debug_tool(stream_id, &call_id, &tool_name, &args, None);
         emit_event(
             &approval_emitter,
             StreamEvent::ToolApprovalRequired {
@@ -632,51 +821,46 @@ pub(crate) async fn send_message_stream_to_emitter(
         async move {
             tokio::select! {
                 res = rx => res.unwrap_or(false),
-                _ = cancel.cancelled() => false,
+                _ = cancel.cancelled() => {
+                    if let Ok(mut approvals) = get_tool_approvals().lock() {
+                        approvals.remove(&request_id_for_cleanup);
+                    }
+                    false
+                },
             }
         }
     };
 
-    let mut streamed_content = false;
+    let mut streamed_content = String::new();
     let final_content = match engine
-        .chat_with_tools_async_approval_streaming_with_accounting(
+        .chat_with_tools_async_approval_streaming_with_request_preparation(
             &mut chat_messages,
             &dispatcher,
             should_approve,
             |evt| -> anyhow::Result<()> {
                 persist_tool_engine_event(mgr, &stream_context, stream_id, &evt)?;
+                if let Some(stream_event) = stream_event_for_tool_engine_event(&evt) {
+                    emit_event(&emitter, stream_event);
+                }
                 match evt {
                     ToolEngineEvent::AssistantToolCalls { calls } => {
                         let _ = calls;
                     }
                     ToolEngineEvent::CallingTool {
-                        name, arguments, ..
+                        call_id,
+                        name,
+                        arguments,
                     } => {
-                        emit_event(
-                            &emitter,
-                            StreamEvent::ToolStarted {
-                                tool_name: name.to_string(),
-                                arguments: arguments.clone(),
-                            },
-                        );
-                        record_debug_tool(stream_id, name, arguments, None);
+                        record_debug_tool(stream_id, call_id, name, arguments, None);
                     }
                     ToolEngineEvent::ToolResult {
                         call_id,
                         name,
                         output,
-                        success,
+                        success: _,
+                        ..
                     } => {
-                        let _ = (call_id, output);
-                        emit_event(
-                            &emitter,
-                            StreamEvent::ToolFinished {
-                                tool_name: name.to_string(),
-                                output: output.to_string(),
-                                success,
-                            },
-                        );
-                        record_debug_tool(stream_id, name, &Value::Null, Some(output));
+                        record_debug_tool(stream_id, call_id, name, &Value::Null, Some(output));
                     }
                 }
                 Ok(())
@@ -687,7 +871,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                     emit_event(&emitter, StreamEvent::ThoughtDelta { delta });
                 }
                 piertanova_core::StreamChunkEvent::Content(delta) => {
-                    streamed_content = true;
+                    streamed_content.push_str(&delta);
                     record_debug_content(stream_id, &delta);
                     emit_event(&emitter, StreamEvent::Token { delta });
                 }
@@ -709,6 +893,21 @@ pub(crate) async fn send_message_stream_to_emitter(
                 }
             },
             Some(initial_accounting),
+            {
+                let stream_context = stream_context.clone();
+                move |_, messages| -> Result<Option<piertanova_core::context::ContextAccounting>> {
+                    let context = stream_context
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("stream context lock poisoned"))?
+                        .clone();
+                    let guard = mgr
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                    let assembled = guard.assemble_context_in(&context, tools_schema.as_ref())?;
+                    *messages = assembled.messages;
+                    Ok(Some(assembled.accounting))
+                }
+            },
             Some(cancel_token.clone()),
         )
         .await
@@ -716,7 +915,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         Ok(content) => {
             // Compatibility fallback for servers that close a stream without
             // yielding content chunks; normal streamed output is not duplicated.
-            if !streamed_content && !content.is_empty() {
+            if streamed_content.is_empty() && !content.is_empty() {
                 record_debug_content(stream_id, &content);
                 emit_event(
                     &emitter,
@@ -724,20 +923,30 @@ pub(crate) async fn send_message_stream_to_emitter(
                         delta: content.clone(),
                     },
                 );
+                streamed_content.push_str(&content);
             }
             content
         }
         Err(e) => {
-            if cancel_token.is_cancelled() {
-                emit_event(&emitter, StreamEvent::Cancelled);
+            if cancel_token.is_cancelled() && !cleanup_is_uncertain(&e) {
+                if !streamed_content.trim().is_empty() {
+                    let mut context = stream_context.lock().unwrap();
+                    let guard = mgr.lock().unwrap();
+                    guard.record_assistant_message_in(
+                        &mut context,
+                        Some(&streamed_content),
+                        None,
+                    )?;
+                    guard.activate_context_if_foreground(&context);
+                }
+                emit_terminal_event(&emitter, &terminal_emitted, StreamEvent::Cancelled);
                 return Ok("Inference cancelled.".to_string());
             }
 
-            emit_event(
+            emit_terminal_event(
                 &emitter,
-                StreamEvent::Error {
-                    message: e.to_string(),
-                },
+                &terminal_emitted,
+                terminal_event_for_error(&e, cancel_token.is_cancelled()),
             );
             return Err(e);
         }
@@ -745,8 +954,9 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     if final_content.trim().is_empty() {
         let error = anyhow::anyhow!("Inference completed without assistant content");
-        emit_event(
+        emit_terminal_event(
             &emitter,
+            &terminal_emitted,
             StreamEvent::Error {
                 message: error.to_string(),
             },
@@ -755,6 +965,14 @@ pub(crate) async fn send_message_stream_to_emitter(
     }
 
     // 6. Record assistant response in ContextManager
+    if cancel_token.is_cancelled() {
+        let mut context = stream_context.lock().unwrap();
+        let guard = mgr.lock().unwrap();
+        guard.record_assistant_message_in(&mut context, Some(&final_content), None)?;
+        guard.activate_context_if_foreground(&context);
+        emit_terminal_event(&emitter, &terminal_emitted, StreamEvent::Cancelled);
+        return Ok("Inference cancelled.".to_string());
+    }
     {
         let mut context = stream_context.lock().unwrap();
         let guard = mgr.lock().unwrap();
@@ -763,12 +981,21 @@ pub(crate) async fn send_message_stream_to_emitter(
     }
 
     // 7. Emit Completed and updated ContextStats
-    emit_event(
+    emit_terminal_event(
         &emitter,
+        &terminal_emitted,
         StreamEvent::Completed {
             full_content: final_content.clone(),
         },
     );
+
+    if config.conversation_memory_learning_enabled {
+        piertanova_core::memory_candidates::enqueue_conversation_memory_candidates(
+            coordinator,
+            source_session_id,
+            source_message_id,
+        );
+    }
 
     let stream_stats = {
         let context = stream_context.lock().unwrap().clone();
@@ -892,6 +1119,204 @@ mod tests {
     }
 
     #[test]
+    fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() {
+        if !crate::test_support::in_isolated_process_without_inherited_data_root(
+            "chat::tests::session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics",
+        ) {
+            return;
+        }
+
+        let database = crate::settings::get_config()
+            .resolve_data_dir()
+            .join("db")
+            .join("piertanova.db");
+        let parent = create_session(Some("Parent conversation".into())).unwrap();
+        let parent_message = get_context_manager()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .record_user_message("Keep this parent branch")
+            .unwrap();
+        let branch =
+            branch_session(parent_message.id.clone(), Some("Branch to remove".into())).unwrap();
+        assert_eq!(
+            branch.parent_session_id.as_deref(),
+            Some(parent.id.as_str())
+        );
+        let branch_message = get_context_manager()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .record_user_message("Delete this child branch")
+            .unwrap();
+
+        let store = get_runtime_services().unwrap().metadata_store();
+        store
+            .save_summary(&piertanova_memory::SummaryRecord {
+                id: "summary-to-delete".into(),
+                session_id: branch.id.clone(),
+                level: 1,
+                start_message_id: None,
+                end_message_id: Some(branch_message.id.clone()),
+                summary_text: "A summary owned by the deleted branch.".into(),
+                token_count: 8,
+                created_at: 1,
+                method: "extractive".into(),
+                degraded: false,
+                failure_reason: None,
+            })
+            .unwrap();
+        let session_memory = store
+            .remember_memory(piertanova_memory::NewMemory {
+                key: "session fact".into(),
+                text: "Only this branch knows this fact.".into(),
+                scope: MemoryScope::Session {
+                    session_id: branch.id.clone(),
+                },
+                source_session_id: Some(branch.id.clone()),
+                source_message_id: Some(branch_message.id.clone()),
+                provenance: piertanova_memory::MemoryProvenance::ExplicitUser,
+            })
+            .unwrap();
+        let global_memory = store
+            .remember_memory(piertanova_memory::NewMemory {
+                key: "global fact".into(),
+                text: "Keep this global fact after source deletion.".into(),
+                scope: MemoryScope::Global,
+                source_session_id: Some(branch.id.clone()),
+                source_message_id: Some(branch_message.id.clone()),
+                provenance: piertanova_memory::MemoryProvenance::ExplicitUser,
+            })
+            .unwrap();
+
+        let rename_error = rename_session(branch.id.clone(), "   ".into())
+            .expect_err("rename rejects an empty title after trimming");
+        assert!(rename_error.to_string().contains("must not be empty"));
+        let renamed = rename_session(branch.id.clone(), "  Branch, renamed  ".into()).unwrap();
+        assert_eq!(renamed.title, "Branch, renamed");
+        let reopened_after_rename = MetadataStore::open(&database).unwrap();
+        assert_eq!(
+            reopened_after_rename
+                .get_session(&branch.id)
+                .unwrap()
+                .unwrap()
+                .title,
+            "Branch, renamed"
+        );
+
+        let wrong_confirmation = delete_session(branch.id.clone(), "delete".into())
+            .expect_err("wrong confirmation must not delete a session");
+        assert!(wrong_confirmation
+            .to_string()
+            .contains("exact confirmation DELETE"));
+        assert!(store.get_session(&branch.id).unwrap().is_some());
+        assert_eq!(
+            get_context_manager()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .active_session_id()
+                .as_deref(),
+            Some(branch.id.as_str())
+        );
+
+        let foreground = try_admit_foreground_chat(9301).unwrap();
+        let busy_delete = delete_session(branch.id.clone(), "DELETE".into())
+            .expect_err("a foreground response must keep its session alive");
+        assert!(busy_delete
+            .to_string()
+            .contains("foreground response is running"));
+        drop(foreground);
+        assert!(store.get_session(&branch.id).unwrap().is_some());
+
+        let parent_delete = delete_session(parent.id.clone(), "DELETE".into())
+            .expect_err("a parent with a branch cannot be removed first");
+        assert!(parent_delete.to_string().contains("branched sessions"));
+        assert_eq!(
+            get_context_manager()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .active_session_id()
+                .as_deref(),
+            Some(branch.id.as_str())
+        );
+
+        let deletion = delete_session(branch.id.clone(), "DELETE".into()).unwrap();
+        assert_eq!(deletion.deleted_session_id, branch.id);
+        assert_eq!(
+            deletion.replacement_active_session_id.as_deref(),
+            Some(parent.id.as_str())
+        );
+        assert_eq!(deletion.deleted_session_count, 1);
+        assert_eq!(deletion.deleted_message_count, 2);
+        assert_eq!(deletion.deleted_summary_count, 1);
+        assert_eq!(deletion.deleted_memory_count, 1);
+        assert_eq!(
+            get_context_manager()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .active_session_id()
+                .as_deref(),
+            Some(parent.id.as_str())
+        );
+
+        let reopened_after_delete = MetadataStore::open(&database).unwrap();
+        assert!(reopened_after_delete
+            .get_session(&branch.id)
+            .unwrap()
+            .is_none());
+        assert!(reopened_after_delete
+            .get_session_messages(&branch.id)
+            .unwrap()
+            .is_empty());
+        assert!(reopened_after_delete
+            .list_memories(MemoryFilter {
+                include_forgotten: true,
+                scope: Some(MemoryScope::Session {
+                    session_id: branch.id.clone(),
+                }),
+                state: None,
+            })
+            .unwrap()
+            .is_empty());
+        let persisted_memories = reopened_after_delete
+            .list_memories(MemoryFilter {
+                include_forgotten: true,
+                scope: None,
+                state: None,
+            })
+            .unwrap();
+        let retained_global = persisted_memories
+            .iter()
+            .find(|memory| memory.id == global_memory.id)
+            .expect("global memory remains after its source session is deleted");
+        assert_eq!(
+            retained_global.text.as_deref(),
+            Some("Keep this global fact after source deletion.")
+        );
+        assert_eq!(retained_global.source_session_id, None);
+        assert_eq!(retained_global.source_message_id, None);
+        assert!(!persisted_memories
+            .iter()
+            .any(|memory| memory.id == session_memory.id));
+
+        let last_deletion = delete_session(parent.id.clone(), "DELETE".into()).unwrap();
+        assert_eq!(last_deletion.replacement_active_session_id, None);
+        let manager = get_context_manager().unwrap().lock().unwrap();
+        assert_eq!(manager.active_session_id(), None);
+        assert_eq!(manager.get_active_leaf(), None);
+        assert!(manager.list_sessions().unwrap().is_empty());
+        let next_session = manager.ensure_active_session().unwrap();
+        assert!(manager
+            .list_sessions()
+            .unwrap()
+            .iter()
+            .any(|s| s.id == next_session.id));
+    }
+
+    #[test]
     fn test_tool_approval_oneshot_resolution() {
         let req_id = "test_req_123".to_string();
         let (tx, rx) = oneshot::channel();
@@ -904,6 +1329,80 @@ mod tests {
             .unwrap_or_else(|error| panic!("tool approval failed: {error:#}"));
         let result = rx.blocking_recv().unwrap();
         assert!(result);
+    }
+
+    #[test]
+    fn explicit_memory_tools_are_exposed_by_the_store_free_schema_route() {
+        let definitions = get_all_tool_definitions().unwrap();
+        let names: Vec<_> = definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|definition| definition["function"]["name"].as_str())
+            .collect();
+        for expected in ["memory", "search", "knowledge_search"] {
+            assert!(names.contains(&expected), "missing {expected} schema");
+        }
+        for retired in [
+            "remember_memory",
+            "list_memories",
+            "update_memory",
+            "forget_memory",
+            "web_search",
+            "deep_search",
+            "rate_source_trust",
+            "index_folder",
+            "get_current_time",
+        ] {
+            assert!(
+                !names.contains(&retired),
+                "retired {retired} schema remains exposed"
+            );
+        }
+    }
+
+    #[test]
+    fn gui_schema_snapshot_matches_the_configured_runtime_registry() {
+        if !crate::test_support::in_isolated_process(
+            "chat::tests::gui_schema_snapshot_matches_the_configured_runtime_registry",
+        ) {
+            return;
+        }
+        let runtime = get_runtime_services().unwrap();
+        let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
+        dispatcher.register_all(runtime.native_tools());
+        let actual = dispatcher.openai_tools_definitions();
+        assert_eq!(get_all_tool_definitions().unwrap(), actual);
+        let names: Vec<_> = actual
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|schema| schema["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "cancel_scheduled_task",
+                "find_skills",
+                "hardware_diagnostics",
+                "install_skill",
+                "knowledge_search",
+                "list_scheduled_tasks",
+                "memory",
+                "read_file",
+                "read_skills",
+                "ripgrep_search",
+                "schedule_task",
+                "search",
+                "shell_exec",
+                "write_file"
+            ]
+        );
+        eprintln!(
+            "Q07 schema snapshot: {} native schemas, {} UTF-8 bytes",
+            names.len(),
+            serde_json::to_vec(&actual).unwrap().len()
+        );
     }
 
     #[test]
@@ -963,6 +1462,7 @@ mod tests {
                     name,
                     output,
                     success: name == "first_tool",
+                    sources: &[],
                 },
             )
             .unwrap();
@@ -999,6 +1499,300 @@ mod tests {
             .unwrap_or_else(|error| panic!("stream cancellation failed: {error:#}"));
         assert!(token.is_cancelled());
         get_active_streams().lock().unwrap().remove(&stream_id);
+    }
+
+    #[test]
+    fn cancelled_stream_removes_pending_approvals_and_late_approval_cannot_run() {
+        let stream_id = 998;
+        let request_id = format!("{stream_id}:call_late");
+        let (sender, mut receiver) = oneshot::channel();
+        get_tool_approvals()
+            .lock()
+            .unwrap()
+            .insert(request_id.clone(), sender);
+
+        remove_tool_approvals_for_stream(stream_id);
+        assert!(receiver.try_recv().is_err());
+        let error = approve_tool(request_id, true).expect_err("late approval must be rejected");
+        assert!(error.to_string().contains("not found"));
+    }
+
+    #[test]
+    fn terminal_stream_event_is_emitted_only_once() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emitter: EventEmitter = Arc::new(Mutex::new(Box::new(move |event| {
+            sink.lock().unwrap().push(event);
+        })
+            as Box<dyn FnMut(StreamEvent) + Send>));
+        let emitted = AtomicBool::new(false);
+
+        emit_terminal_event(&emitter, &emitted, StreamEvent::Cancelled);
+        emit_terminal_event(
+            &emitter,
+            &emitted,
+            StreamEvent::Error {
+                message: "late error".to_string(),
+            },
+        );
+
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0], StreamEvent::Cancelled));
+    }
+
+    #[test]
+    fn cleanup_uncertainty_maps_to_error_terminal_instead_of_cancelled() {
+        let uncertain = anyhow::Error::new(ToolCleanupError::new(
+            "mcp_external_effect",
+            CleanupStatus::Uncertain,
+            "external effect outcome is unknown",
+        ));
+        assert!(matches!(
+            terminal_event_for_error(&uncertain, true),
+            StreamEvent::Error { message } if message.contains("external effect outcome is unknown")
+        ));
+
+        let ordinary_cancel = anyhow::anyhow!("Inference cancelled by user.");
+        assert!(matches!(
+            terminal_event_for_error(&ordinary_cancel, true),
+            StreamEvent::Cancelled
+        ));
+    }
+
+    #[test]
+    fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-c05-api-history-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create private API fixture root");
+        let database = root.join("sessions.sqlite");
+        let config = PiertanovaConfig::default();
+        let store = MetadataStore::open(&database).expect("open private database");
+        let context_manager = Mutex::new(ContextManager::new(store.clone(), &config));
+        let session = context_manager
+            .lock()
+            .unwrap()
+            .create_session(Some("cleanup uncertainty"), None)
+            .unwrap();
+        let stream_context = {
+            let manager = context_manager.lock().unwrap();
+            let mut context = manager.bind_session(Some(&session.id)).unwrap();
+            manager
+                .record_user_message_in(&mut context, "run the external effect")
+                .unwrap();
+            manager.activate_context_if_foreground(&context);
+            Mutex::new(context)
+        };
+        let calls = vec![ToolCall {
+            id: "cleanup-call".into(),
+            call_type: "function".into(),
+            function: FunctionCall {
+                name: "mcp_external_effect".into(),
+                arguments: "{}".into(),
+            },
+        }];
+        persist_tool_engine_event(
+            &context_manager,
+            &stream_context,
+            705,
+            &ToolEngineEvent::AssistantToolCalls { calls: &calls },
+        )
+        .unwrap();
+        persist_tool_engine_event(
+            &context_manager,
+            &stream_context,
+            705,
+            &ToolEngineEvent::ToolResult {
+                call_id: "cleanup-call",
+                name: "mcp_external_effect",
+                output: "Tool cleanup incomplete/uncertain; external effect outcome is unknown.",
+                success: false,
+                sources: &[],
+            },
+        )
+        .unwrap();
+        drop(stream_context);
+        drop(context_manager);
+        drop(store);
+
+        let reopened = MetadataStore::open(&database).expect("reopen private database");
+        let messages = reopened
+            .get_session_messages(&session.id)
+            .expect("read persisted retry history");
+        assert!(messages.iter().any(|message| {
+            message.role == "tool"
+                && message
+                    .content
+                    .as_deref()
+                    .is_some_and(|content| content.contains("cleanup incomplete/uncertain"))
+        }));
+
+        let retry_manager = ContextManager::new(reopened.clone(), &config);
+        let mut retry_context = retry_manager
+            .bind_session(Some(&session.id))
+            .expect("bind persisted session for retry");
+        retry_manager
+            .record_user_message_in(&mut retry_context, "retry after cleanup review")
+            .expect("append valid next-request history");
+        let retry_messages = reopened
+            .get_session_messages(&session.id)
+            .expect("read retry history after reopen");
+        assert!(retry_messages
+            .iter()
+            .any(|message| message.content.as_deref() == Some("retry after cleanup review")));
+        drop(retry_context);
+        drop(retry_manager);
+        drop(reopened);
+        std::fs::remove_dir_all(root).expect("remove private API fixture root");
+    }
+
+    #[test]
+    fn source_event_and_durable_record_share_the_same_invocation_evidence() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let manager = Mutex::new(ContextManager::new(
+            store.clone(),
+            &PiertanovaConfig::default(),
+        ));
+        let session = manager.lock().unwrap().create_session(None, None).unwrap();
+        let mut context = manager
+            .lock()
+            .unwrap()
+            .bind_session(Some(&session.id))
+            .unwrap();
+        manager
+            .lock()
+            .unwrap()
+            .record_user_message_in(&mut context, "search fixture")
+            .unwrap();
+        let context = Mutex::new(context);
+        let calls = vec![ToolCall {
+            id: "source-invocation".into(),
+            call_type: "function".into(),
+            function: FunctionCall {
+                name: "search".into(),
+                arguments: "{\"query\":\"fixture\"}".into(),
+            },
+        }];
+        persist_tool_engine_event(
+            &manager,
+            &context,
+            706,
+            &ToolEngineEvent::AssistantToolCalls { calls: &calls },
+        )
+        .unwrap();
+        let sources = vec![piertanova_memory::search_graph::SourceEvidence {
+            source_id: piertanova_memory::search_graph::source_identity(
+                "https://fixture.example/source",
+            ),
+            url: "https://fixture.example/source".into(),
+            title: "Fixture".into(),
+            snippet: "Evidence".into(),
+            domain: "fixture.example".into(),
+            provider: "fixture".into(),
+            relevance_score: 1.0,
+            rank_score: 0.8,
+            domain_prior_score: 5.0,
+            legacy_rating_count: 0,
+            domain_preference: None,
+            preference_available: true,
+        }];
+        let event = ToolEngineEvent::ToolResult {
+            call_id: "source-invocation",
+            name: "search",
+            output: "source finding",
+            success: true,
+            sources: &sources,
+        };
+        let stream = stream_event_for_tool_engine_event(&event).unwrap();
+        persist_tool_engine_event(&manager, &context, 706, &event).unwrap();
+        let record = store
+            .get_session_messages(&session.id)
+            .unwrap()
+            .into_iter()
+            .find(|record| record.role == "tool")
+            .unwrap();
+        let durable: Vec<piertanova_memory::search_graph::SourceEvidence> =
+            serde_json::from_str(record.sources_json.as_deref().unwrap()).unwrap();
+        assert_eq!(record.tool_call_id.as_deref(), Some("source-invocation"));
+        match stream {
+            StreamEvent::ToolFinished {
+                tool_call_id: call_id,
+                sources: streamed,
+                ..
+            } => {
+                assert_eq!(call_id, "source-invocation");
+                assert_eq!(streamed, durable);
+            }
+            other => panic!("unexpected stream event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn production_tool_event_mapping_preserves_ids_on_reverse_completion() {
+        let first_args = serde_json::json!({"path": "a.txt"});
+        let second_args = serde_json::json!({"path": "b.txt"});
+        let events = vec![
+            stream_event_for_tool_engine_event(&ToolEngineEvent::CallingTool {
+                call_id: "call-a",
+                name: "read_file",
+                arguments: &first_args,
+            }),
+            stream_event_for_tool_engine_event(&ToolEngineEvent::CallingTool {
+                call_id: "call-b",
+                name: "read_file",
+                arguments: &second_args,
+            }),
+            stream_event_for_tool_engine_event(&ToolEngineEvent::ToolResult {
+                call_id: "call-b",
+                name: "read_file",
+                output: "b output",
+                success: true,
+                sources: &[],
+            }),
+            stream_event_for_tool_engine_event(&ToolEngineEvent::ToolResult {
+                call_id: "call-a",
+                name: "read_file",
+                output: "a output",
+                success: false,
+                sources: &[],
+            }),
+        ];
+
+        assert_eq!(
+            events,
+            vec![
+                Some(StreamEvent::ToolStarted {
+                    tool_call_id: "call-a".to_string(),
+                    tool_name: "read_file".to_string(),
+                    arguments: first_args,
+                }),
+                Some(StreamEvent::ToolStarted {
+                    tool_call_id: "call-b".to_string(),
+                    tool_name: "read_file".to_string(),
+                    arguments: second_args,
+                }),
+                Some(StreamEvent::ToolFinished {
+                    tool_call_id: "call-b".to_string(),
+                    tool_name: "read_file".to_string(),
+                    output: "b output".to_string(),
+                    success: true,
+                    sources: Vec::new(),
+                }),
+                Some(StreamEvent::ToolFinished {
+                    tool_call_id: "call-a".to_string(),
+                    tool_name: "read_file".to_string(),
+                    output: "a output".to_string(),
+                    success: false,
+                    sources: Vec::new(),
+                }),
+            ]
+        );
     }
 
     #[test]
@@ -1054,8 +1848,14 @@ mod tests {
         record_debug_thought(stream_id, "considering");
         record_debug_content(stream_id, "answer");
         let args = serde_json::json!({"query": "live"});
-        record_debug_tool(stream_id, "web_search", &args, None);
-        record_debug_tool(stream_id, "web_search", &Value::Null, Some("result"));
+        record_debug_tool(stream_id, "call-live", "web_search", &args, None);
+        record_debug_tool(
+            stream_id,
+            "call-live",
+            "web_search",
+            &Value::Null,
+            Some("result"),
+        );
 
         let DebugSnapshotLookup::Available(snapshot) = active_debug_snapshot("debug-test-session")
         else {
@@ -1067,8 +1867,43 @@ mod tests {
             snapshot.messages()[0]["tools"][0]["tool_name"],
             "web_search"
         );
+        assert_eq!(
+            snapshot.messages()[0]["tools"][0]["tool_call_id"],
+            "call-live"
+        );
         assert_eq!(snapshot.messages()[0]["tools"][0]["output"], "result");
 
+        clear_active_debug_snapshot(&snapshot);
+        get_active_streams().lock().unwrap().remove(&stream_id);
+    }
+
+    #[test]
+    fn denied_approval_duplicate_observations_remain_one_identity_bound_record() {
+        let stream_id = allocate_stream_id();
+        begin_debug_snapshot(stream_id, "denied-tool-session");
+        let args = serde_json::json!({"path": "secret.txt"});
+        record_debug_tool(stream_id, "call-denied", "write_file", &args, None);
+        record_debug_tool(stream_id, "call-denied", "write_file", &args, None);
+        record_debug_tool(
+            stream_id,
+            "call-denied",
+            "write_file",
+            &Value::Null,
+            Some("Tool execution was rejected by the user."),
+        );
+
+        let DebugSnapshotLookup::Available(snapshot) = active_debug_snapshot("denied-tool-session")
+        else {
+            panic!("debug snapshot missing")
+        };
+        let tools = snapshot.messages()[0]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["tool_call_id"], "call-denied");
+        assert_eq!(tools[0]["arguments"]["path"], "secret.txt");
+        assert_eq!(
+            tools[0]["output"],
+            "Tool execution was rejected by the user."
+        );
         clear_active_debug_snapshot(&snapshot);
         get_active_streams().lock().unwrap().remove(&stream_id);
     }

@@ -57,14 +57,9 @@ impl AppJournal {
         }
     }
 
-    /// Construct default journal logging to `data/logs/daemon.log`.
-    pub fn default_log() -> Self {
-        let base = if Path::new("data").exists() || Path::new("rust").exists() {
-            PathBuf::from("data/logs/daemon.log")
-        } else {
-            PathBuf::from("daemon.log")
-        };
-        Self::new(500, base)
+    /// Construct a journal beneath the supplied configured data directory.
+    pub fn for_data_dir(data_dir: impl AsRef<Path>) -> Self {
+        Self::new(500, data_dir.as_ref().join("logs/daemon.log"))
     }
 
     /// Record a lifecycle event into the in-memory journal and log anomalies to disk.
@@ -152,12 +147,6 @@ impl AppJournal {
         if let Ok(mut lock) = self.entries.lock() {
             lock.clear();
         }
-    }
-}
-
-impl Default for AppJournal {
-    fn default() -> Self {
-        Self::default_log()
     }
 }
 

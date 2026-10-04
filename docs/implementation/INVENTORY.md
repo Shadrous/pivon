@@ -57,53 +57,55 @@ Paths are repository-relative. Symbols/search strings are stable lookup anchors;
 
 ## Current disposition map
 
-This maps all 46 original IDs to the new cards. Initial entries are scope/status, not completion certificates. On completion, append the implementation commit and named regression/check to the relevant row; P05 reconciles every row. Read current source before searching retired anchors above. Rust owner paths abbreviated above resolve beneath `rust/crates/`.
+This maps all 46 original IDs to the current cards. Task IDs link to their accepted rows in the sole execution ledger, which records focused regressions; the common integrated evidence is the accepted B2 gate: ordinary parallel Rust workspace tests 424/424, production clippy with warnings denied, rustfmt, `dart analyze`, 57-file bridge-boundary scan with positive/negative fixtures, matched Flutter 133/133 including native smoke, ordinary Rust release build, and Flutter Windows release build. These results are the implementation gate, not live hardware or package-content evidence.
+
+**P05 source pass (2026-09-25):** searched 147 hand-written Rust/Dart/script/config candidates for the specified substitute/claim terms and fixed-success patterns, excluding generated output, standalone tests, vendor trees, and protected/runtime data; inline Rust test modules were classified by their `cfg` gates. No production canned response, dummy catalog, or pseudo-vector was confirmed. `deterministic_fallback_embedding`, `DeterministicTestEmbedder`, `MockMcpTransport`, process mocks, and the daemon VRAM snapshot mock are test/test-helper gated; P01's accepted release gate keeps those helpers off the ordinary release path. The embedding error regressions `rejects_http_500_and_malformed_responses_without_fallback` and `rejects_embedding_timeout_without_fallback` establish fail-closed behavior. Extractive summaries persist `method=extractive`, `degraded=true`, and a failure reason (`failed_http_persists_degraded_extractive_provenance`). Token and VRAM accounting are estimates; P06 owns the remaining aggregate context-meter approximation marker. P05-F1 found and corrected the Windows shell cleanup detail default that reported termination when the process handle was unavailable; cleanup still reports `Uncertain`, and focused verification is pending the shared build slot. P06 owns the remaining active copy corrections: local-only and timing claims plus trust rating wording. The obsolete `StreamEvent.fromJson` decoder and parser-only tests were removed after the handwritten caller scan found no production use; the typed constructor/fields and live Rust bridge mapping remain, with tool lifecycle IDs sourced from the generated event request ID. Replacement candidate #2 at `dist/p02-candidate-20260925-002129-06d551b4` contains exactly 51 allowlisted files including both `LICENSE-APACHE` and `LICENSE-LLVM-OpenMP`; all 50 payload checksums, the approved config-template hash, and the 51 ZIP entries match. It contains no model weights, protected/runtime or user database/log/vector content, local MCP config/commands, credentials, or absolute user paths. `FIRST_RUN.txt` names both the inference and CPU embedding models as first-run prerequisites and marks SearXNG/MCP optional. The earlier candidate missing license notices is superseded. P02-F1 remains open because `package_msix.ps1` validates a subset and a self-authored checksum manifest but does not enforce exact bundle contents before staging every `BundleDir` file; it must reject unallowlisted extras, including user data and credentials. Unsigned MakeAppx and final P05 acceptance await P02-F1 and targeted source verification. This source pass did not read or delete protected runtime data.
 
 | ID | New tasks | Current disposition / final evidence |
 |---|---|---|
-| NET-1 | R03, R04, S03 | Reopened: cached MCP/current policy. |
-| NET-2 | R03, R04, K02 | Reopened: direct routes and redirects. |
-| DATA-1 | R09 | Baseline `886f8da`, strengthened by the R06–R09 confirmation correction: operation leases, atomic first initialization/save, per-run daemon ownership and active-store trust routes. See FINDINGS.md for permanent regressions. |
-| DATA-2 | R10, S02 | Persistent store retained; panic/error handling reopened. |
-| DATA-3 | P05 | Exact cache artifact and R06 publication-lock coverage retained; release residue audit remains. |
-| DATA-4 | R05-R07 | Baselines `3ed14f0`, `474b7db`, `f8a4a94`; confirmation correction requires complete coverage for dirty recovery and lets stale observers resume after another owner recovers. Partial rescans preserve the artifact and recovery flag. Release residue audit remains. |
-| DATA-5 | R01 | Path IDs/empty updates retained; literal scoped cleanup reopened. |
-| DATA-6 | C02, C03, C05 | C02 stream/session isolation resolved in `9aa32fe`; session-correct diagnostics (C03) and owned cancellation (C05) remain. |
-| RAG-1 | P05, P07 | Production pseudo-vectors removed in D; verify release exclusion remains. |
-| RAG-2 | R09, R12, P04 | Baselines `b715f48`/`886f8da`; confirmation correction validates cached fingerprints before/after child loading and retains runtime admission during work. Missing-at-construction and same-path replacement fail safely. Lifecycle cleanup/status and setup remain R12/P04. |
-| RAG-3 | R12 | Boundary validation, complete identity-rebuild coverage and model identity resolved by `f8a4a94` and `b715f48`; cleanup/status closure remains. |
-| GPU-1 | R11 | Partial telemetry retained; verify propagation. |
-| GPU-2 | R11 | Budget/model argument correctness still required. |
-| GPU-3 | R02, R11, C04, C05 | Counted leases retained; cancellation closure required. |
-| GPU-4 | R02, R11, R12 | Unload cancellation reproduced. |
-| GPU-5 | P06, P07 | Truthful claims plus later user measurements. |
-| GPU-6 | R11, P05 | Observed trigger fix retained; audit no fabricated status. |
-| CTX-1 | C01 | Actual enabled schema accounting. |
-| CTX-2 | C01, M02 | Sent-window and memory accounting. |
-| CTX-3 | C04 | Owned Unicode-safe summary jobs. |
-| CTX-4 | C01, C04, P05 | Retain estimates/extraction with truthful provenance. |
-| MEM-1 | M01, M02, M03, M04, M05 | Explicit memory, scopes, management, reviewed learning, backup restore. |
-| KEY-1 | U01, P03 | OS registration/single instance. |
-| KEY-2 | U01, U02 | Persisted active bindings and settings. |
-| JOB-1 | S01 | Real cron and clock semantics. |
-| JOB-2 | S03 | Bounded persisted permission policy. |
-| JOB-3 | S02, S03, S04 | Durable claims/results/runtime ownership/UI. |
-| JOB-4 | S04 | Owned notifier and honest submission status. |
-| SKILL-1 | K01 | Retire manifest-only installer. |
-| SKILL-2 | K03 | Provenance/risk separation. |
-| SKILL-3 | K02 | Contained staged complete installation. |
-| SKILL-4 | K01, K03 | Source/path/registry/UI consistency. |
-| TRUST-1 | T02 | Ranked sources, not verified assertions. |
-| TRUST-2 | T01 | Sufficient statistics and migration. |
-| TRUST-3 | T01, T02 | Retain honest heuristics/priors. |
-| TEST-1 | P07 | A/f61d728 retained; confirmation suites pass; guard regressions. |
-| TEST-2 | P01, P07 | A isolation retained; new tests stay isolated. |
-| TEST-3 | P01 | Expand architecture gate. |
-| PKG-1 | P02, P04 | Artifact integrity and real setup. |
-| PKG-2 | P03 | Portable single startup mechanism. |
-| PKG-3 | P03, P04 | Single instance/writable root/optional dependencies. |
-| PKG-4 | P01, P02, P06 | FRB compatibility and truthful distribution metadata. |
-| DOC-1 | U02, M05, P05, P06 | Current claims reconciled after actual implementation, including usable backup restoration. |
-| DOC-2 | P02, P05, P06 | Protected: no read/delete; exclude from package. Cleanup not authorized. |
-| KEEP-1 | P01, P05 | Retain useful isolated doubles, absent in ordinary release. |
-| KEEP-2 | P05 | Retain actual fallbacks/design values; no fake success. |
+| NET-1 | R03, R04, S03 | Closed: cached MCP dispatch uses current policy and S03 persists bounded scheduled permission/cancellation state. Focused cancellation regression is `independent_scheduler_cancellation_stops_only_the_owned_run`; B2 integrated gate accepted. |
+| NET-2 | R03, R04, K02 | Closed: online/direct routes and redirects share policy; installer sources are typed and contained. K02 tools suite 46/46, including nested resources, traversal/collision, and failed-update preservation; B2 integrated gate accepted. |
+| DATA-1 | R09 | Closed: baseline `886f8da`, strengthened by the R06–R09 confirmation correction: operation leases, atomic first initialization/save, per-run daemon ownership and active-store trust routes. R09 card evidence and B2 integrated gate accepted. |
+| DATA-2 | R10, S02 | Closed: fallible store initialization and durable scheduler result/error handling; see R10/S02 card evidence and B2 integrated gate. |
+| DATA-3 | P05 | Exact cache artifact and R06 publication-lock coverage retained; package inclusion/exclusion awaits P02 candidate inspection. |
+| DATA-4 | R05-R07 | Closed: baselines `3ed14f0`, `474b7db`, `f8a4a94`; confirmation correction requires complete dirty recovery coverage and lets stale observers resume after another owner recovers. Partial rescans preserve the artifact and recovery flag; B2 integrated gate accepted. |
+| DATA-5 | R01 | Closed: R01 literal scoped-folder reconciliation; task row and B2 integrated gate are the current evidence. |
+| DATA-6 | C02, C03, C05 | Closed: C02 stream/session isolation (`9aa32fe`), C03 invocation-correct diagnostics, and C05 owned cancellation. P05-F1 also corrects the shell termination detail while preserving `Uncertain`; focused check pending. B2 integrated gate accepted. |
+| RAG-1 | P05, P07 | Production pseudo-vectors removed; only the test/test-helper gated deterministic provider remains. Named fail-closed regressions are `rejects_http_500_and_malformed_responses_without_fallback` and `rejects_embedding_timeout_without_fallback`; package exclusion remains pending. |
+| RAG-2 | R09, R12, P04 | Closed: baselines `b715f48`/`886f8da`; cached fingerprints are checked before/after child loading and runtime admission is retained during work. Missing-at-construction and same-path replacement fail safely; R12/P04 and B2 gates accepted. |
+| RAG-3 | R12 | Closed: boundary validation, complete identity-rebuild coverage, model identity and cleanup/status; see R12 task evidence and B2 integrated gate. |
+| GPU-1 | R11 | Closed: unavailable telemetry is explicit in Rust DTOs and the Flutter consumer; R11/R11b and B2 gate. |
+| GPU-2 | R11 | Closed: only supported model profiles feed context bounds; unknown-model estimates remain unavailable. R11b and B2 gate. |
+| GPU-3 | R02, R11, C04, C05 | Closed: counted lifecycle leases plus owned cancellation/cleanup; R02/R11/C04/C05 and B2 gate. |
+| GPU-4 | R02, R11, R12 | Closed: cancellation-safe unload and child cleanup/status; R02/R11/R12 and B2 gate. |
+| GPU-5 | P06, P07 | Active claims are queued for P06 correction; live timing/VRAM measurements remain user acceptance evidence, not a test result. |
+| GPU-6 | R11, P05 | Closed in source: heavy-load event fields come from observed pressure, with no fabricated GPU sample confirmed in this pass; R11 and B2 gate. |
+| CTX-1 | C01 | Closed: enabled native/MCP schemas and final request payload are accounted; C01 and B2 gates accepted. |
+| CTX-2 | C01, M02 | Closed: sent-window accounting includes ephemeral memory once; C01/M02 focused checks and B2 gate. |
+| CTX-3 | C04 | Closed: summary jobs are owned and Unicode-safe; failed HTTP persists degraded/extractive provenance (`failed_http_persists_degraded_extractive_provenance`); B2 gate. |
+| CTX-4 | C01, C04, P05, P06 | Extractive fallback is stored with `method`, `degraded`, and failure reason; token counts are estimates. P06 owns the remaining aggregate context-meter approximation marker; B2 gate accepted. |
+| MEM-1 | M01, M02, M03, M04, M05 | Closed: explicit scoped memory, bounded injection, inspect/edit/forget, reviewed learning, and restore; task rows name their focused regressions and B2 gate. |
+| KEY-1 | U01, P03 | Closed: OS summon registration and single-instance forwarding; U01 hotkey tests 7/7, native harness, and B2 Windows/Flutter gates. |
+| KEY-2 | U01, U02 | Closed: saved/active bindings and serialized settings transactions; U02 widget 8/8, registration race 1/1, and B2 gate. |
+| JOB-1 | S01 | Closed: cron parsing and clock behavior use injected calendar/timezone coverage; tools schedule suite and B2 gate. |
+| JOB-2 | S03 | Closed: bounded persisted permission policy and run-scoped cancellation; `independent_scheduler_cancellation_stops_only_the_owned_run` and B2 gate. |
+| JOB-3 | S02, S03, S04 | Closed: durable claims/results, cancellation, and UI controls; S02/S03/S04 task evidence and B2 gate. |
+| JOB-4 | S04 | Closed: notifier lifetime/errors reach durable status; S04 task evidence and B2 gate. |
+| SKILL-1 | K01 | Closed: manifest-only install path retired; active catalog scan and installer consumers are Rust-owned through the bridge; K01/K03 and B2 gate. |
+| SKILL-2 | K03 | Closed: declared risk, assessed risk, and provenance are separated; scanned skills set `verified=false`; four API tests and rendered provenance coverage. |
+| SKILL-3 | K02 | Closed: contained staged complete installation; tools tests 46/46 cover nested resources, bounds, traversal/collision, and failed-update preservation. |
+| SKILL-4 | K01, K03 | Closed: source identity and app-managed destination are distinct through Rust and regenerated bridge/UI; four API tests and B2 gate. |
+| TRUST-1 | T02 | Results are ranked sources, not verified facts; P06 owns the remaining trust tool schema phrase at `trust_tool.rs:40`. T02/B2 evidence accepted. |
+| TRUST-2 | T01 | Closed: sufficient statistics, migration and atomic feedback; T01 restart/concurrency/invalid-input coverage and B2 gate. |
+| TRUST-3 | T01, T02 | Curated priors and provider relevance remain heuristics; T01/T02 task evidence and B2 gate. |
+| TEST-1 | P07 | P01/B2 integrated suites passed; final consolidated P07 gate remains pending. |
+| TEST-2 | P01, P07 | P01 isolated feature-root regression and private test DLL passed; P07 final isolation gate remains pending. |
+| TEST-3 | P01 | Closed: 57 handwritten Dart files plus positive/negative fixtures pass the bridge-boundary gate. |
+| PKG-1 | P02, P04 | P04 setup is closed; P02 required-artifact preflight and final private bundle gate remain pending. |
+| PKG-2 | P03 | Closed: portable single startup mechanism; injected PowerShell fixture/native two-instance harness and B2 Windows gate. |
+| PKG-3 | P03, P04 | Closed in source: single instance, writable profile roots and optional dependencies; P03/P04 tests and B2 Windows gate. |
+| PKG-4 | P01, P02-F1, P06 | P01 exact FRB compatibility pins are accepted; P02-F1 exact MSIX bundle-content preflight and malicious extra/rechecksum fixture remain pending before unsigned MakeAppx; P02 publisher/signing and P06 copy review remain. |
+| DOC-1 | U02, M05, P05, P06 | Backup restore is usable; P06 owns active local-only, timing, CLI banner/version/build-command and README clone-URL claims. |
+| DOC-2 | P02-F1, P05, P06 | Protected: runtime dump was not read or deleted; replacement candidate #2 excludes it, but P02-F1 exact-content preflight remains before MakeAppx. Cleanup is unauthorized. |
+| KEEP-1 | P01, P05 | Retain deterministic test helpers; Rust process, resource and MCP mocks are test/test-helper gated and excluded from the ordinary release gate. Final candidate inspection remains. |
+| KEEP-2 | P05 | Retain real provider/path fallbacks and estimates; extractive summaries keep degraded provenance and hardware unavailability is explicit. P05-F1's shell termination-detail correction awaits focused verification. |

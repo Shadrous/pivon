@@ -84,15 +84,19 @@ class _ThoughtProcessButtonState extends State<ThoughtProcessButton>
                           _isExpanded ? AppColors.warning : AppColors.textMuted,
                     ),
                     const SizedBox(width: 5),
-                    Text(
-                      'Thought Process',
-                      style: AppTypography.monoSmall.copyWith(
-                        fontSize: 10.5,
-                        fontWeight:
-                            _isExpanded ? FontWeight.w600 : FontWeight.w500,
-                        color: _isExpanded
-                            ? AppColors.warning
-                            : AppColors.textMuted,
+                    Flexible(
+                      child: Text(
+                        'Thought Process',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTypography.monoSmall.copyWith(
+                          fontSize: 10.5,
+                          fontWeight:
+                              _isExpanded ? FontWeight.w600 : FontWeight.w500,
+                          color: _isExpanded
+                              ? AppColors.warning
+                              : AppColors.textMuted,
+                        ),
                       ),
                     ),
                   ],

@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "win32_window.h"
 
@@ -30,7 +31,8 @@ RECT CalculateGlideRect(const RECT& start_rect, const RECT& target_rect, double 
 class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
-  explicit FlutterWindow(const flutter::DartProject& project);
+  explicit FlutterWindow(const flutter::DartProject& project,
+                         std::wstring profile_id, bool start_minimized);
   virtual ~FlutterWindow();
 
  protected:
@@ -45,6 +47,8 @@ class FlutterWindow : public Win32Window {
   void RemoveSystemTray();
   void ShowTrayContextMenu(HWND hwnd);
   void RestoreAndShowWindow(HWND hwnd);
+  bool UnregisterGlobalHotkeys(std::string* error_message);
+  void DeliverPendingInstanceSummon();
 
   // Smooth window positioning and low-overhead degradation helpers
   bool ShouldBypassWindowAnimation(HWND hwnd);
@@ -54,6 +58,8 @@ class FlutterWindow : public Win32Window {
 
   // The project to run.
   flutter::DartProject project_;
+  std::wstring profile_id_;
+  bool start_minimized_{false};
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
@@ -65,6 +71,17 @@ class FlutterWindow : public Win32Window {
   NOTIFYICONDATAW nid_{};
   bool tray_initialized_{false};
   bool force_close_{false};
+  bool first_frame_completed_{false};
+  bool pending_instance_summon_{false};
+
+  // RegisterHotKey registrations belong to this window and are released both
+  // on explicit request and during native window destruction.
+  HWND global_hotkey_window_{nullptr};
+  int active_global_hotkey_id_{0};
+  int next_global_hotkey_id_{0xA500};
+  UINT active_global_hotkey_modifiers_{0};
+  UINT active_global_hotkey_vk_{0};
+  std::vector<int> registered_global_hotkey_ids_;
 
   // Window Glide state
   LARGE_INTEGER qpc_freq_{};

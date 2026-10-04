@@ -9,6 +9,8 @@ pub struct ContextBudget {
     pub generation_reserve: usize,
     /// Maximum token budget allocated for hierarchical summaries (Level 1 & Level 2).
     pub summary_reserve: usize,
+    /// Hard upper bound for persistent confirmed-memory injection tokens.
+    pub explicit_memory_token_cap: usize,
     /// Ratio of working window utilization at which background compaction is triggered.
     pub compaction_threshold_ratio: f32,
 }
@@ -36,13 +38,27 @@ impl ContextBudget {
             total_context,
             generation_reserve: gen_reserve,
             summary_reserve: sum_reserve,
+            explicit_memory_token_cap: 512,
             compaction_threshold_ratio: 0.75,
         }
     }
 
     /// Construct a ContextBudget directly from PiertanovaConfig.
     pub fn from_config(config: &PiertanovaConfig) -> Self {
-        Self::new(config.context_length, config.max_tokens)
+        let mut budget = Self::new(config.context_length, config.max_tokens);
+        budget.explicit_memory_token_cap = config.explicit_memory_token_cap;
+        budget
+    }
+
+    pub fn validate_explicit_memory_token_cap(&self) -> anyhow::Result<()> {
+        if self.explicit_memory_token_cap > crate::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP {
+            anyhow::bail!(
+                "explicit memory token cap {} exceeds maximum {}",
+                self.explicit_memory_token_cap,
+                crate::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP
+            );
+        }
+        Ok(())
     }
 
     /// Calculate the available token capacity for the active sliding window of raw conversation turns.
@@ -132,6 +148,7 @@ mod tests {
         assert_eq!(budget.total_context, 16384);
         assert_eq!(budget.generation_reserve, 4096);
         assert_eq!(budget.summary_reserve, 1966);
+        assert_eq!(budget.explicit_memory_token_cap, 512);
 
         // System = 200, Tools = 300, Summary = 400, Injected = 500
         // Overhead = 4096 + 200 + 300 + 400 + 500 = 5496

@@ -25,3 +25,5 @@ nvml = ["dep:nvml-wrapper"]
 
 [dev-dependencies]
 piertanova-core = { path = "../core", features = ["test-helpers"] }
+async-trait = "0.1"
+base64 = "0.22"

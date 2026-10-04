@@ -8,6 +8,8 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tracing::info;
+#[cfg(all(not(test), not(feature = "bridge-test-support")))]
+use tracing::warn;
 
 static CURRENT_CONFIG: OnceLock<Mutex<PiertanovaConfig>> = OnceLock::new();
 // Covers persistence, cached settings and first runtime publication as one
@@ -24,6 +26,53 @@ fn test_data_dir() -> PathBuf {
     test_config_root().join("data")
 }
 
+#[cfg(feature = "bridge-test-support")]
+fn resolve_bridge_test_roots(
+    root: &std::path::Path,
+    data_dir: &std::path::Path,
+    temp_dir: &std::path::Path,
+) -> Result<(PathBuf, PathBuf)> {
+    let root = std::fs::canonicalize(root).context("resolve bridge-test root")?;
+    let data_dir = std::fs::canonicalize(data_dir).context("resolve bridge-test data root")?;
+    let temp_dir = std::fs::canonicalize(temp_dir).context("resolve temporary directory")?;
+
+    if !root.is_dir() || root.parent() != Some(temp_dir.as_path()) {
+        bail!("bridge-test root must be a direct child of the temporary directory");
+    }
+    if !root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("piertanova-flutter-tests-"))
+    {
+        bail!("bridge-test root does not have the isolated test-root name");
+    }
+
+    let expected_data_dir = std::fs::canonicalize(root.join("data"))
+        .context("resolve expected bridge-test data root")?;
+    if !expected_data_dir.is_dir()
+        || expected_data_dir.parent() != Some(root.as_path())
+        || data_dir != expected_data_dir
+    {
+        bail!("bridge-test data root must be exactly <test-root>/data");
+    }
+
+    Ok((root, expected_data_dir))
+}
+
+#[cfg(all(not(test), feature = "bridge-test-support"))]
+fn bridge_test_roots() -> Result<(PathBuf, PathBuf)> {
+    let root = std::env::var_os("PIERTANOVA_BRIDGE_TEST_ROOT")
+        .context("bridge-test DLL requires PIERTANOVA_BRIDGE_TEST_ROOT")?;
+    let data_dir = std::env::var_os("PIERTANOVA_TEST_DATA_DIR")
+        .context("bridge-test DLL requires PIERTANOVA_TEST_DATA_DIR")?;
+
+    resolve_bridge_test_roots(
+        std::path::Path::new(&root),
+        std::path::Path::new(&data_dir),
+        &std::env::temp_dir(),
+    )
+}
+
 /// Global configuration access.
 pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
     CURRENT_CONFIG.get_or_init(|| {
@@ -38,21 +87,33 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
         };
         #[cfg(test)]
         {
-            config.data_dir = test_data_dir();
+            // Isolated API test children receive their private storage root as
+            // an explicit child-process environment override. Keep the
+            // override confined to test builds; ordinary runtime and the
+            // bridge-test profile use their separate validated paths below.
+            config.data_dir = std::env::var_os("PIERTANOVA_TEST_DATA_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(test_data_dir);
             config.model_path = test_config_root().join("nonexistent-models");
             config.server_path = test_config_root().join("nonexistent-server.exe");
         }
-        #[cfg(not(test))]
-        let mut config = {
+        #[cfg(all(not(test), feature = "bridge-test-support"))]
+        let config = {
+            let (root, data_dir) = bridge_test_roots()
+                .expect("bridge-test DLL must use a validated private test root");
+            let config = PiertanovaConfig {
+                data_dir,
+                model_path: root.join("models"),
+                server_path: root.join("llama-server.exe"),
+                ..PiertanovaConfig::default()
+            };
+            config
+        };
+        #[cfg(all(not(test), not(feature = "bridge-test-support")))]
+        let config = {
             let config_path = get_default_config_path();
             PiertanovaConfig::load_or_default(&config_path)
         };
-        // Integration harnesses may provide an isolated data root before the
-        // native library is initialized. This avoids changing the process
-        // working directory or touching a user's database during bridge tests.
-        if let Ok(data_dir) = std::env::var("PIERTANOVA_TEST_DATA_DIR") {
-            config.data_dir = PathBuf::from(data_dir);
-        }
         ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         Mutex::new(config)
     })
@@ -63,39 +124,21 @@ pub fn get_default_config_path() -> PathBuf {
     #[cfg(test)]
     return test_config_root().join("config.toml");
 
-    #[cfg(not(test))]
+    #[cfg(all(not(test), feature = "bridge-test-support"))]
+    return bridge_test_roots()
+        .map(|(root, _)| root.join("config.toml"))
+        .expect("bridge-test DLL must use a validated private test root");
+
+    #[cfg(all(not(test), not(feature = "bridge-test-support")))]
     {
-        let mut roots = Vec::new();
-        if let Ok(cwd) = std::env::current_dir() {
-            roots.push(cwd);
-        }
-        if let Ok(exe) = std::env::current_exe() {
-            let mut parent = exe.parent();
-            while let Some(path) = parent {
-                roots.push(path.to_path_buf());
-                parent = path.parent();
-            }
-        }
-
-        // Development runs use rust/config; packaged runs use config beside
-        // the executable. Walking from the executable keeps settings and
-        // model discovery independent of the process working directory.
-        for root in &roots {
-            let source_config = root.join("rust/config/default.toml");
-            if source_config.exists() {
-                return source_config;
-            }
-            let packaged_config = root.join("config/default.toml");
-            if packaged_config.exists() {
-                return packaged_config;
-            }
-        }
-
-        roots
-            .into_iter()
-            .find(|root| root.join("config").is_dir())
-            .map(|root| root.join("config/default.toml"))
-            .unwrap_or_else(|| PathBuf::from("config/default.toml"))
+        piertanova_core::config::ensure_user_config_file().unwrap_or_else(|error| {
+            let path = piertanova_core::config::user_config_path();
+            warn!(
+                "Could not initialize user configuration at {}: {error}",
+                path.display()
+            );
+            path
+        })
     }
 }
 
@@ -243,7 +286,28 @@ pub fn save_config(config: PiertanovaConfig) -> Result<()> {
     let _transition = CONFIG_TRANSITION
         .lock()
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
+    save_config_under_transition(config)
+}
+
+/// Apply a small config mutation against the latest saved config while holding
+/// the same transition lock used by settings saves and runtime publication.
+pub(crate) fn update_config(
+    update: impl FnOnce(&mut PiertanovaConfig) -> Result<()>,
+) -> Result<PiertanovaConfig> {
+    let _transition = CONFIG_TRANSITION
+        .lock()
+        .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
+    let mut config = get_config();
+    update(&mut config)?;
+    config.require_tool_confirmation = true;
+    save_config_under_transition(config.clone())?;
+    Ok(config)
+}
+
+fn save_config_under_transition(mut config: PiertanovaConfig) -> Result<()> {
+    config.require_tool_confirmation = true;
     config.validate_gpu_layers()?;
+    config.validate_explicit_memory_token_cap()?;
     config.validate_offline_endpoints()?;
     let config_path = get_default_config_path();
     let toml_str =
@@ -271,6 +335,55 @@ pub fn save_config(config: PiertanovaConfig) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_disabled_confirmation_is_normalized_at_the_public_save_boundary() {
+        if !crate::test_support::in_isolated_process("settings::tests::legacy_disabled_confirmation_is_normalized_at_the_public_save_boundary") { return; }
+        let mut config = get_config();
+        config.require_tool_confirmation = false;
+        save_config(config).unwrap();
+        assert!(get_config().require_tool_confirmation);
+        let persisted =
+            piertanova_core::config::PiertanovaConfig::load(&get_default_config_path()).unwrap();
+        assert!(persisted.require_tool_confirmation);
+        assert!(crate::bridge::get_bridge_config().require_tool_confirmation);
+    }
+
+    #[cfg(feature = "bridge-test-support")]
+    #[test]
+    fn bridge_test_profile_requires_its_exact_private_temp_root() {
+        struct TestRoot(PathBuf);
+        impl Drop for TestRoot {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let temp_dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp_dir.join(format!(
+            "piertanova-flutter-tests-p01-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let _root = TestRoot(root.clone());
+        let data_dir = root.join("data");
+        std::fs::create_dir(&data_dir).unwrap();
+
+        let (resolved_root, resolved_data) =
+            resolve_bridge_test_roots(&root, &data_dir, &temp_dir).unwrap();
+        assert_eq!(resolved_root, std::fs::canonicalize(&root).unwrap());
+        assert_eq!(resolved_data, std::fs::canonicalize(&data_dir).unwrap());
+
+        let mismatched_data = root.join("other-data");
+        std::fs::create_dir_all(&mismatched_data).unwrap();
+        assert!(resolve_bridge_test_roots(&root, &mismatched_data, &temp_dir).is_err());
+
+        assert!(resolve_bridge_test_roots(&root, &data_dir, &root).is_err());
+    }
 
     #[test]
     fn test_hardware_profile_safe_bounds() {
@@ -348,6 +461,84 @@ mod tests {
         config.gpu_layers = -1;
         let error = save_config(config).expect_err("negative -ngl must be rejected");
         assert!(error.to_string().contains("invalid GPU layer count"));
+    }
+
+    #[test]
+    fn save_config_rejects_invalid_memory_cap_before_json_or_disk_publication() {
+        let original = get_config();
+        let config_path = get_default_config_path();
+        let persisted_before = std::fs::read(&config_path).ok();
+        let mut invalid = original.clone();
+        invalid.explicit_memory_token_cap = usize::MAX;
+
+        let json = serde_json::to_string(&invalid).unwrap();
+        let decoded: PiertanovaConfig = serde_json::from_str(&json).unwrap();
+        let error = save_config(decoded)
+            .expect_err("invalid explicit-memory cap must fail before persistence");
+
+        assert!(error.to_string().contains("explicit memory token cap"));
+        assert_eq!(
+            get_config().explicit_memory_token_cap,
+            original.explicit_memory_token_cap,
+            "invalid configuration must not replace the live cache"
+        );
+        assert_eq!(
+            std::fs::read(config_path).ok(),
+            persisted_before,
+            "invalid configuration must not create or overwrite the saved file"
+        );
+    }
+
+    #[test]
+    fn concurrent_config_updates_rebase_under_the_transition_lock() {
+        let test_name =
+            "settings::tests::concurrent_config_updates_rebase_under_the_transition_lock";
+        if !crate::test_support::in_isolated_process(test_name) {
+            return;
+        }
+
+        use std::sync::{Arc, Barrier};
+        let barrier = Arc::new(Barrier::new(3));
+        let model_path = PathBuf::from(r"C:\Piertanova Setup\models");
+        let prompt = "concurrent user settings update".to_string();
+        let model_barrier = barrier.clone();
+        let prompt_barrier = barrier.clone();
+        let model_update = std::thread::spawn(move || {
+            model_barrier.wait();
+            update_config(|config| {
+                config.model_path = model_path;
+                config.model_file = "setup-model.gguf".to_string();
+                Ok(())
+            })
+        });
+        let prompt_update = std::thread::spawn(move || {
+            prompt_barrier.wait();
+            update_config(|config| {
+                config.system_prompt = prompt;
+                Ok(())
+            })
+        });
+        barrier.wait();
+        model_update
+            .join()
+            .expect("model path updater should not panic")
+            .expect("model path update should save");
+        prompt_update
+            .join()
+            .expect("prompt updater should not panic")
+            .expect("prompt update should save");
+
+        let saved = get_config();
+        assert_eq!(saved.model_file, "setup-model.gguf");
+        assert_eq!(
+            saved.model_path,
+            PathBuf::from(r"C:\Piertanova Setup\models")
+        );
+        assert_eq!(saved.system_prompt, "concurrent user settings update");
+        let persisted = PiertanovaConfig::load(&get_default_config_path())
+            .expect("concurrent updates should reach the persisted config");
+        assert_eq!(persisted.model_file, saved.model_file);
+        assert_eq!(persisted.system_prompt, saved.system_prompt);
     }
 
     #[test]

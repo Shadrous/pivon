@@ -1,33 +1,35 @@
 pub mod deep_search;
 pub mod file_ops;
+pub mod hardware_diagnostics;
+pub mod memory;
 pub mod rag;
 pub mod schedule;
 pub mod search;
+pub mod search_adapter;
 pub mod shell;
 pub mod skills;
-pub mod time;
-pub mod trust_tool;
 pub mod web_search;
 
 use async_trait::async_trait;
-use piertanova_memory::{MetadataStore, RagPipeline};
+use piertanova_memory::{MetadataStore, RagPipeline, TrustStore};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use deep_search::DeepSearchTool;
 pub use file_ops::{FileReadTool, FileWriteTool};
+pub use hardware_diagnostics::{
+    HardwareDiagnostics, HardwareDiagnosticsReader, HardwareDiagnosticsTool,
+};
+pub use memory::MemoryTool;
 pub use rag::{
     default_rag_pipeline, rag_pipeline_for_paths, rag_pipeline_for_store, IndexFolderTool,
     RagSearchTool,
 };
 pub use schedule::{CancelScheduledTaskTool, ListScheduledTasksTool, ScheduleTaskTool};
 pub use search::RipgrepTool;
+pub use search_adapter::{KnowledgeSearchTool, SearchTool};
 pub use shell::ShellExecTool;
 pub use skills::{SkillFinderTool, SkillInstallTool, SkillsReaderTool};
-pub use time::GetCurrentTimeTool;
-pub use trust_tool::RateSourceTrustTool;
-pub use web_search::WebSearchTool;
 
 /// Capability required by a tool execution.
 ///
@@ -112,12 +114,30 @@ pub async fn send_public_request(
     run_with_public_policy(
         async move {
             request.send().await.map_err(|error| {
-                anyhow::anyhow!("public request for '{}' failed: {}", tool_name, error)
+                let kind = public_request_error_kind(&error);
+                anyhow::Error::new(error.without_url()).context(format!(
+                    "public request for '{}' failed ({kind})",
+                    tool_name
+                ))
             })
         },
         tool_name,
     )
     .await
+}
+
+fn public_request_error_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        "timed out"
+    } else if error.is_connect() {
+        "could not connect"
+    } else if error.is_builder() {
+        "request setup failed"
+    } else if error.is_body() {
+        "request body failed"
+    } else {
+        "transport failed"
+    }
 }
 
 /// Run an app-owned public operation while observing policy revocation.
@@ -166,7 +186,11 @@ pub async fn read_public_response_body(
                 .await
                 .map(|bytes| bytes.to_vec())
                 .map_err(|error| {
-                    anyhow::anyhow!("public response for '{}' failed: {}", tool_name, error)
+                    let kind = public_request_error_kind(&error);
+                    anyhow::Error::new(error.without_url()).context(format!(
+                        "public response for '{}' failed ({kind})",
+                        tool_name
+                    ))
                 })
         },
         tool_name,
@@ -264,6 +288,13 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Validate arguments and classify whether this invocation mutates state.
+    /// Mixed-action tools override this and return an error for invalid or
+    /// unknown action shapes so authorization fails closed.
+    fn mutation_for_args(&self, _args: &serde_json::Value) -> anyhow::Result<bool> {
+        Ok(self.is_mutating())
+    }
+
     /// Return the capability required for this argument set.
     ///
     /// Argument-dependent tools can expose a local-only mode while retaining
@@ -288,6 +319,32 @@ pub trait Tool: Send + Sync {
 
     /// Execute the tool with JSON arguments and return string output.
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String>;
+
+    /// Execute the tool and return structured outcome metadata when available.
+    ///
+    /// Most tools only produce text. Process-backed tools can override this
+    /// method to expose observed exit status without encoding it in display text.
+    async fn execute_result(&self, args: serde_json::Value) -> anyhow::Result<ToolExecutionResult> {
+        self.execute(args).await.map(ToolExecutionResult::text)
+    }
+}
+
+/// A tool's user-facing output plus optional structured process outcome.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolExecutionResult {
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub sources: Vec<piertanova_memory::search_graph::models::SourceEvidence>,
+}
+
+impl ToolExecutionResult {
+    pub fn text(output: String) -> Self {
+        Self {
+            output,
+            exit_code: None,
+            sources: Vec::new(),
+        }
+    }
 }
 
 /// Runtime-owned storage and policy dependencies for native tools.
@@ -295,20 +352,30 @@ pub trait Tool: Send + Sync {
 pub struct NativeToolContext {
     pub metadata_store: MetadataStore,
     pub rag_pipeline: Arc<RagPipeline>,
+    pub trust_store: TrustStore,
     pub trust_weight: f64,
+    pub hardware_diagnostics_reader: Option<HardwareDiagnosticsReader>,
 }
 
 impl NativeToolContext {
     pub fn new(
         metadata_store: MetadataStore,
         rag_pipeline: Arc<RagPipeline>,
+        trust_store: TrustStore,
         trust_weight: f64,
     ) -> Self {
         Self {
             metadata_store,
             rag_pipeline,
+            trust_store,
             trust_weight: trust_weight.clamp(0.0, 1.0),
+            hardware_diagnostics_reader: None,
         }
+    }
+
+    pub fn with_hardware_diagnostics_reader(mut self, reader: HardwareDiagnosticsReader) -> Self {
+        self.hardware_diagnostics_reader = Some(reader);
+        self
     }
 }
 
@@ -317,13 +384,11 @@ pub fn default_native_tools() -> Vec<Arc<dyn Tool>> {
     default_native_tools_with_trust_weight(0.35)
 }
 
-/// Returns native tools using the supplied Rust-owned deep-search ranking default.
+/// Returns the default model-facing native tool registry.
 pub fn default_native_tools_with_trust_weight(trust_weight: f64) -> Vec<Arc<dyn Tool>> {
     vec![
-        Arc::new(GetCurrentTimeTool),
-        Arc::new(WebSearchTool::default()),
-        Arc::new(DeepSearchTool::with_default_trust_weight(trust_weight)),
-        Arc::new(RateSourceTrustTool::default()),
+        Arc::new(SearchTool::with_default_trust_weight(trust_weight)),
+        Arc::new(KnowledgeSearchTool::unconfigured()),
         Arc::new(FileReadTool),
         Arc::new(FileWriteTool),
         Arc::new(ShellExecTool::default()),
@@ -334,8 +399,7 @@ pub fn default_native_tools_with_trust_weight(trust_weight: f64) -> Vec<Arc<dyn 
         Arc::new(SkillsReaderTool::default()),
         Arc::new(SkillFinderTool::default()),
         Arc::new(SkillInstallTool::default()),
-        Arc::new(RagSearchTool::default()),
-        Arc::new(IndexFolderTool::default()),
+        Arc::new(HardwareDiagnosticsTool::default()),
     ]
 }
 
@@ -348,17 +412,29 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
             "schedule_task"
                 | "list_scheduled_tasks"
                 | "cancel_scheduled_task"
-                | "rag_search"
-                | "index_folder"
+                | "knowledge_search"
+                | "search"
+                | "hardware_diagnostics"
         )
     });
     tools.extend([
         Arc::new(ScheduleTaskTool::new(context.metadata_store.clone())) as Arc<dyn Tool>,
         Arc::new(ListScheduledTasksTool::new(context.metadata_store.clone())) as Arc<dyn Tool>,
         Arc::new(CancelScheduledTaskTool::new(context.metadata_store.clone())) as Arc<dyn Tool>,
-        Arc::new(RagSearchTool::new(context.rag_pipeline.clone())) as Arc<dyn Tool>,
-        Arc::new(IndexFolderTool::new(context.rag_pipeline.clone())) as Arc<dyn Tool>,
+        Arc::new(KnowledgeSearchTool::new(context.rag_pipeline.clone())) as Arc<dyn Tool>,
+        Arc::new(SearchTool::with_trust_store_and_weight(
+            context.trust_store.clone(),
+            context.trust_weight,
+        )) as Arc<dyn Tool>,
     ]);
+    tools.extend(memory::memory_tools(context.metadata_store.clone()));
+    tools.push(Arc::new(
+        context
+            .hardware_diagnostics_reader
+            .as_ref()
+            .map(|reader| HardwareDiagnosticsTool::with_reader(reader.clone()))
+            .unwrap_or_default(),
+    ));
     tools
 }
 
@@ -378,6 +454,8 @@ pub fn default_native_tools_schemas() -> serde_json::Value {
             })
         })
         .collect();
+    let mut definitions = definitions;
+    definitions.extend(memory::memory_tool_schemas());
     serde_json::Value::Array(definitions)
 }
 
@@ -389,17 +467,47 @@ mod tests {
     #[test]
     fn capability_metadata_distinguishes_network_and_external_tools() {
         assert_eq!(
-            WebSearchTool::default().capability(&json!({})),
-            ToolCapability::PublicNetwork
-        );
-        assert_eq!(
-            DeepSearchTool::with_default_trust_weight(0.35).capability(&json!({})),
+            SearchTool::default().capability(&json!({})),
             ToolCapability::PublicNetwork
         );
         assert_eq!(
             ShellExecTool::default().capability(&json!({})),
             ToolCapability::UnrestrictedExternal
         );
+    }
+
+    #[test]
+    fn model_schema_exposes_consolidated_concepts_only() {
+        let definitions = default_native_tools_schemas();
+        let names: Vec<_> = definitions
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|definition| definition["function"]["name"].as_str())
+            .collect();
+        for expected in [
+            "search",
+            "knowledge_search",
+            "memory",
+            "hardware_diagnostics",
+        ] {
+            assert!(names.contains(&expected), "missing {expected} schema");
+        }
+        for retired in [
+            "web_search",
+            "deep_search",
+            "rag_search",
+            "index_folder",
+            "rate_source_trust",
+            "get_current_time",
+        ] {
+            assert!(
+                !names.contains(&retired),
+                "retired schema remains: {retired}"
+            );
+        }
+        let unique: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(unique.len(), names.len(), "schema names must be unique");
     }
 
     #[test]
@@ -463,6 +571,55 @@ mod tests {
             .unwrap()
             .expect_err("revocation must interrupt a pending response body");
         assert!(is_policy_revoked(&error));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_request_errors_keep_sanitized_source_and_bounded_classification() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+
+        let error = send_public_request(
+            reqwest::Client::new().get(format!("http://{address}/search?api_key=private-value")),
+            "search",
+        )
+        .await
+        .expect_err("a request to the released local port must fail");
+
+        assert!(error.to_string().contains("could not connect"));
+        assert!(error.chain().any(|source| source.is::<reqwest::Error>()));
+        assert!(!format!("{error:#}").contains("private-value"));
+
+        let error = send_public_request(reqwest::Client::new().get("http://[::1"), "search")
+            .await
+            .expect_err("malformed request URL must fail");
+        assert!(error.to_string().contains("request setup failed"));
+        assert!(error.chain().any(|source| source.is::<reqwest::Error>()));
+    }
+
+    #[tokio::test]
+    async fn public_request_timeout_has_bounded_classification() {
+        use tokio::io::AsyncReadExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = socket.read(&mut request).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        });
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(20))
+            .build()
+            .unwrap();
+
+        let error = send_public_request(client.get(format!("http://{address}/slow")), "search")
+            .await
+            .expect_err("the local server response exceeds the configured timeout");
+        assert!(error.to_string().contains("timed out"));
+        assert!(error.chain().any(|source| source.is::<reqwest::Error>()));
         server.await.unwrap();
     }
 

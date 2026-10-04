@@ -17,6 +17,9 @@ tracing = "0.1"
 reqwest = { version = "0.12", features = ["json"] }
 urlencoding = "2.1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+croner = "4.0"
+iana-time-zone = "0.1"
 piertanova-memory = { path = "../memory" }
 
 [dev-dependencies]

@@ -49,6 +49,101 @@ class VramSnapshotModel {
       };
 }
 
+/// Rust-owned saved-versus-active state for runtime configuration.
+class RuntimeConfigStatusModel {
+  final int activeRevision;
+  final int savedRevision;
+  final String activeDataDir;
+  final String savedDataDir;
+  final String activeEmbeddingModelFile;
+  final String savedEmbeddingModelFile;
+  final int activeChunkSizeChars;
+  final int savedChunkSizeChars;
+  final int activeChunkOverlapChars;
+  final int savedChunkOverlapChars;
+  final bool activeInternetEnabled;
+  final bool savedInternetEnabled;
+  final double activeTrustWeight;
+  final double savedTrustWeight;
+  final bool replacementPending;
+  final bool restartRequired;
+  final String? pendingReason;
+
+  const RuntimeConfigStatusModel({
+    required this.activeRevision,
+    required this.savedRevision,
+    required this.activeDataDir,
+    required this.savedDataDir,
+    required this.activeEmbeddingModelFile,
+    required this.savedEmbeddingModelFile,
+    required this.activeChunkSizeChars,
+    required this.savedChunkSizeChars,
+    required this.activeChunkOverlapChars,
+    required this.savedChunkOverlapChars,
+    required this.activeInternetEnabled,
+    required this.savedInternetEnabled,
+    required this.activeTrustWeight,
+    required this.savedTrustWeight,
+    required this.replacementPending,
+    required this.restartRequired,
+    this.pendingReason,
+  });
+
+  factory RuntimeConfigStatusModel.fromJson(Map<String, dynamic> json) {
+    T requiredValue<T>(String key) {
+      final value = json[key];
+      if (value is! T) {
+        throw FormatException('Runtime status is missing valid "$key".');
+      }
+      return value;
+    }
+
+    int requiredInt(String key) {
+      final value = json[key];
+      if (value is! num) {
+        throw FormatException('Runtime status is missing valid "$key".');
+      }
+      return value.toInt();
+    }
+
+    double requiredDouble(String key) {
+      final value = json[key];
+      if (value is! num) {
+        throw FormatException('Runtime status is missing valid "$key".');
+      }
+      return value.toDouble();
+    }
+
+    final pendingReason = json['pending_reason'];
+    if (pendingReason != null && pendingReason is! String) {
+      throw const FormatException(
+          'Runtime status has invalid "pending_reason".');
+    }
+
+    return RuntimeConfigStatusModel(
+      activeRevision: requiredInt('active_revision'),
+      savedRevision: requiredInt('saved_revision'),
+      activeDataDir: requiredValue<String>('active_data_dir'),
+      savedDataDir: requiredValue<String>('saved_data_dir'),
+      activeEmbeddingModelFile:
+          requiredValue<String>('active_embedding_model_file'),
+      savedEmbeddingModelFile:
+          requiredValue<String>('saved_embedding_model_file'),
+      activeChunkSizeChars: requiredInt('active_chunk_size_chars'),
+      savedChunkSizeChars: requiredInt('saved_chunk_size_chars'),
+      activeChunkOverlapChars: requiredInt('active_chunk_overlap_chars'),
+      savedChunkOverlapChars: requiredInt('saved_chunk_overlap_chars'),
+      activeInternetEnabled: requiredValue<bool>('active_internet_enabled'),
+      savedInternetEnabled: requiredValue<bool>('saved_internet_enabled'),
+      activeTrustWeight: requiredDouble('active_trust_weight'),
+      savedTrustWeight: requiredDouble('saved_trust_weight'),
+      replacementPending: requiredValue<bool>('replacement_pending'),
+      restartRequired: requiredValue<bool>('restart_required'),
+      pendingReason: pendingReason as String?,
+    );
+  }
+}
+
 /// Daemon background service & hardware monitor settings.
 class DaemonSettings {
   final bool autoSleepEnabled;
@@ -126,6 +221,8 @@ class PiertanovaConfig {
   final double temperature;
   final String systemPrompt;
   final int maxTokens;
+  final int explicitMemoryTokenCap;
+  final bool conversationMemoryLearningEnabled;
   final bool disableThinking;
   final int thinkingLevel; // 1 (low/quick), 2 (medium), 3 (deep reasoning)
   final bool internetEnabled; // Internet / Web search kill switch
@@ -151,8 +248,10 @@ class PiertanovaConfig {
     this.activeVramBudgetMb = 3500,
     this.temperature = 0.7,
     this.systemPrompt =
-        "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
+        "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
     this.maxTokens = 4096,
+    this.explicitMemoryTokenCap = 512,
+    this.conversationMemoryLearningEnabled = false,
     this.disableThinking = true,
     this.thinkingLevel = 2,
     this.internetEnabled = true,
@@ -179,8 +278,11 @@ class PiertanovaConfig {
       activeVramBudgetMb: json['active_vram_budget_mb'] as int? ?? 3500,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.7,
       systemPrompt: json['system_prompt'] as String? ??
-          "You are Piertanova, a fast, accurate 100% local AI assistant running natively on the user's computer. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
+          "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. NEVER narrate your planning steps or explain what you plan to do before calling a tool. Provide your conversational response only after receiving tool results.",
       maxTokens: json['max_tokens'] as int? ?? 4096,
+      explicitMemoryTokenCap: json['explicit_memory_token_cap'] as int? ?? 512,
+      conversationMemoryLearningEnabled:
+          json['conversation_memory_learning_enabled'] as bool? ?? false,
       disableThinking: json['disable_thinking'] as bool? ?? true,
       thinkingLevel: json['thinking_level'] as int? ?? 2,
       internetEnabled: json['internet_enabled'] as bool? ?? true,
@@ -211,6 +313,9 @@ class PiertanovaConfig {
         'temperature': temperature,
         'system_prompt': systemPrompt,
         'max_tokens': maxTokens,
+        'explicit_memory_token_cap': explicitMemoryTokenCap,
+        'conversation_memory_learning_enabled':
+            conversationMemoryLearningEnabled,
         'disable_thinking': disableThinking,
         'thinking_level': thinkingLevel,
         'internet_enabled': internetEnabled,
@@ -236,6 +341,8 @@ class PiertanovaConfig {
     double? temperature,
     String? systemPrompt,
     int? maxTokens,
+    int? explicitMemoryTokenCap,
+    bool? conversationMemoryLearningEnabled,
     bool? disableThinking,
     int? thinkingLevel,
     bool? internetEnabled,
@@ -260,6 +367,10 @@ class PiertanovaConfig {
       temperature: temperature ?? this.temperature,
       systemPrompt: systemPrompt ?? this.systemPrompt,
       maxTokens: maxTokens ?? this.maxTokens,
+      explicitMemoryTokenCap:
+          explicitMemoryTokenCap ?? this.explicitMemoryTokenCap,
+      conversationMemoryLearningEnabled: conversationMemoryLearningEnabled ??
+          this.conversationMemoryLearningEnabled,
       disableThinking: disableThinking ?? this.disableThinking,
       thinkingLevel: thinkingLevel ?? this.thinkingLevel,
       internetEnabled: internetEnabled ?? this.internetEnabled,
@@ -294,6 +405,12 @@ class ScheduledTaskModel {
   final String? lastStatus;
   final int runCount;
   final int? maxRuns;
+  final String permissionPolicy;
+  final String? lastRunStatus;
+  final String? lastResult;
+  final String? lastError;
+  final String? lastTranscriptRef;
+  final bool needsAttention;
 
   const ScheduledTaskModel({
     required this.id,
@@ -309,6 +426,12 @@ class ScheduledTaskModel {
     this.lastStatus,
     this.runCount = 0,
     this.maxRuns,
+    this.permissionPolicy = 'bounded_local_reads',
+    this.lastRunStatus,
+    this.lastResult,
+    this.lastError,
+    this.lastTranscriptRef,
+    this.needsAttention = false,
   });
 
   factory ScheduledTaskModel.fromJson(Map<String, dynamic> json) {
@@ -326,6 +449,13 @@ class ScheduledTaskModel {
       lastStatus: json['last_status'] as String?,
       runCount: (json['run_count'] as num?)?.toInt() ?? 0,
       maxRuns: (json['max_runs'] as num?)?.toInt(),
+      permissionPolicy:
+          json['permission_policy'] as String? ?? 'bounded_local_reads',
+      lastRunStatus: json['last_run_status'] as String?,
+      lastResult: json['last_result'] as String?,
+      lastError: json['last_error'] as String?,
+      lastTranscriptRef: json['last_transcript_ref'] as String?,
+      needsAttention: json['needs_attention'] == true,
     );
   }
 
@@ -343,5 +473,11 @@ class ScheduledTaskModel {
         'last_status': lastStatus,
         'run_count': runCount,
         'max_runs': maxRuns,
+        'permission_policy': permissionPolicy,
+        'last_run_status': lastRunStatus,
+        'last_result': lastResult,
+        'last_error': lastError,
+        'last_transcript_ref': lastTranscriptRef,
+        'needs_attention': needsAttention,
       };
 }

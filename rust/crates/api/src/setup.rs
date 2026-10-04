@@ -1,0 +1,1746 @@
+//! Non-starting first-run dependency checks and setup path persistence.
+
+use anyhow::{anyhow, bail, Context, Result};
+use piertanova_core::config::PiertanovaConfig;
+use piertanova_mcp_client::McpServersConfig;
+use reqwest::{Client, StatusCode};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::env;
+use std::ffi::OsStr;
+use std::io::Read;
+use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+use tokio::io::AsyncWriteExt;
+use tokio_util::sync::CancellationToken;
+
+const PROBE_TIMEOUT: Duration = Duration::from_millis(450);
+const MODEL_RESPONSE_LIMIT: usize = 64 * 1024;
+const MAX_MODEL_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+const MODEL_PRESETS: &[ModelPreset] = &[
+    ModelPreset {
+        id: "gemma4_e2b_q4_k_xl",
+        label: "Gemma 4 E2B QAT · Q4_K_XL",
+        purpose: ModelPurpose::Inference,
+        filename: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        source_url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        expected_bytes: 2_620_370_976,
+        sha256: "e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889",
+    },
+    ModelPreset {
+        id: "nomic_embed_v2_q4_k_m",
+        label: "Nomic Embed Text v2 · Q4_K_M",
+        purpose: ModelPurpose::Embedding,
+        filename: "nomic-embed-text-v2-moe.Q4_K_M.gguf",
+        source_url: "https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF/resolve/main/nomic-embed-text-v2-moe.Q4_K_M.gguf",
+        expected_bytes: 344_120_288,
+        sha256: "b5fb2811647b8ef461519a68a3bf67014a84a66a130c8a2af9413ff9f06d3f22",
+    },
+];
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelPreset {
+    id: &'static str,
+    label: &'static str,
+    purpose: ModelPurpose,
+    filename: &'static str,
+    source_url: &'static str,
+    expected_bytes: u64,
+    sha256: &'static str,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelPurpose {
+    Inference,
+    Embedding,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelDownloadPhase {
+    Starting,
+    Downloading,
+    Verifying,
+    Selecting,
+    Completed,
+    Canceled,
+    Failed,
+}
+
+/// Progress for one fixed, checksummed model preset download.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelDownloadStatusDto {
+    pub operation_id: u64,
+    pub preset_id: String,
+    pub label: String,
+    pub phase: ModelDownloadPhase,
+    pub received_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub selected_path: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPresetDto {
+    pub id: String,
+    pub label: String,
+    pub purpose: ModelPurpose,
+    pub filename: String,
+    pub source_url: String,
+    pub expected_bytes: u64,
+    pub sha256: String,
+    pub installed: bool,
+    pub installed_path: Option<String>,
+    pub selected: bool,
+    pub selected_path: Option<String>,
+}
+
+struct ModelDownloadOperation {
+    status: Arc<Mutex<ModelDownloadStatusDto>>,
+    cancellation: CancellationToken,
+}
+
+static NEXT_MODEL_DOWNLOAD_ID: AtomicU64 = AtomicU64::new(1);
+static MODEL_DOWNLOADS: OnceLock<Mutex<HashMap<u64, ModelDownloadOperation>>> = OnceLock::new();
+
+fn model_downloads() -> &'static Mutex<HashMap<u64, ModelDownloadOperation>> {
+    MODEL_DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Stable state vocabulary used by the setup UI and other frontends.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyState {
+    NotConfigured,
+    Missing,
+    Installed,
+    Stopped,
+    Starting,
+    Running,
+    Ready,
+    Failed,
+    BlockedOffline,
+    Unknown,
+}
+
+/// A dependency observation. `None` means that setup did not make that
+/// observation; a missing observation is never represented as `false`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DependencyStatusDto {
+    pub id: String,
+    pub label: String,
+    pub state: DependencyState,
+    pub configured: bool,
+    pub configured_path: Option<String>,
+    pub installed: Option<bool>,
+    pub running: Option<bool>,
+    pub ready: Option<bool>,
+    pub optional: bool,
+    pub detail: Option<String>,
+}
+
+/// Current setup status, with file installation separated from live service
+/// readiness. Reading this DTO never starts an inference, embedding, search,
+/// or MCP process.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SetupStatusDto {
+    pub offline_mode: bool,
+    pub local_chat_ready: bool,
+    pub rag_dependencies_ready: bool,
+    pub inference_runtime: DependencyStatusDto,
+    pub inference_model: DependencyStatusDto,
+    pub cpu_embedding_model: DependencyStatusDto,
+    pub cpu_embedding_backend: DependencyStatusDto,
+    pub searxng: DependencyStatusDto,
+    pub mcp_config: DependencyStatusDto,
+    pub mcp_programs: Vec<DependencyStatusDto>,
+}
+
+/// Full paths selected by the user. A missing file path may be saved so the
+/// status view can explain the problem and let the user correct it later.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SetupPathSelectionDto {
+    pub inference_runtime_path: String,
+    pub inference_model_path: String,
+    pub cpu_embedding_model_path: String,
+}
+
+/// Read current setup status without initializing runtime services or starting
+/// their lazy child processes.
+pub async fn get_setup_status() -> Result<SetupStatusDto> {
+    let config = crate::settings::get_config();
+    get_setup_status_for(&config).await
+}
+
+/// Validate and persist the three setup paths, preserving every other setting.
+pub async fn save_setup_paths(selection: SetupPathSelectionDto) -> Result<SetupStatusDto> {
+    let config = crate::settings::update_config(|config| apply_setup_paths(config, selection))?;
+    get_setup_status_for(&config).await
+}
+
+/// Return the two curated, SHA-256-pinned model choices and whether their
+/// destination filenames are already present in the configured model store.
+pub fn list_model_presets() -> Result<Vec<ModelPresetDto>> {
+    let config = crate::settings::get_config();
+    let model_dir = configured_model_storage_dir(&config);
+    MODEL_PRESETS
+        .iter()
+        .map(|preset| {
+            let path = model_dir.join(preset.filename);
+            let installed = match std::fs::metadata(&path) {
+                Ok(metadata) => metadata.is_file(),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "cannot inspect curated model destination {}",
+                            path.display()
+                        )
+                    })
+                }
+            };
+            Ok(ModelPresetDto {
+                id: preset.id.to_string(),
+                label: preset.label.to_string(),
+                purpose: preset.purpose,
+                filename: preset.filename.to_string(),
+                source_url: preset.source_url.to_string(),
+                expected_bytes: preset.expected_bytes,
+                sha256: preset.sha256.to_string(),
+                installed,
+                installed_path: installed.then(|| path.to_string_lossy().into_owned()),
+                selected: selected_preset_path(&config, preset)
+                    .is_some_and(|selected| selected == path),
+                selected_path: selected_preset_path(&config, preset)
+                    .map(|selected| selected.to_string_lossy().into_owned()),
+            })
+        })
+        .collect()
+}
+
+/// Start a managed download for one fixed curated model ID. The caller only
+/// supplies the ID; source URL, filename, destination and digest stay Rust-owned.
+pub fn start_model_download(preset_id: &str) -> Result<ModelDownloadStatusDto> {
+    let preset =
+        preset_by_id(preset_id).ok_or_else(|| anyhow!("unknown curated model preset ID"))?;
+    let config = crate::settings::get_config();
+
+    let model_dir = configured_model_storage_dir(&config);
+    let destination = model_dir.join(preset.filename);
+    let operation_id = NEXT_MODEL_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed);
+    let status = Arc::new(Mutex::new(ModelDownloadStatusDto {
+        operation_id,
+        preset_id: preset.id.to_string(),
+        label: preset.label.to_string(),
+        phase: ModelDownloadPhase::Starting,
+        received_bytes: 0,
+        total_bytes: None,
+        selected_path: None,
+        detail: None,
+    }));
+    let cancellation = CancellationToken::new();
+    let operation = ModelDownloadOperation {
+        status: Arc::clone(&status),
+        cancellation: cancellation.clone(),
+    };
+    {
+        let mut operations = model_downloads()
+            .lock()
+            .map_err(|_| anyhow!("model download operation registry is unavailable"))?;
+        let active_count = operations
+            .values()
+            .filter(|operation| {
+                operation
+                    .status
+                    .lock()
+                    .map(|status| {
+                        !matches!(
+                            status.phase,
+                            ModelDownloadPhase::Completed
+                                | ModelDownloadPhase::Canceled
+                                | ModelDownloadPhase::Failed
+                        )
+                    })
+                    .unwrap_or(true)
+            })
+            .count();
+        if active_count >= 2 {
+            bail!("At most two model downloads can run at once.");
+        }
+        if operations.values().any(|operation| {
+            operation
+                .status
+                .lock()
+                .map(|status| {
+                    status.preset_id == preset.id
+                        && !matches!(
+                            status.phase,
+                            ModelDownloadPhase::Completed
+                                | ModelDownloadPhase::Canceled
+                                | ModelDownloadPhase::Failed
+                        )
+                })
+                .unwrap_or(false)
+        }) {
+            bail!("A download for this model preset is already in progress.");
+        }
+        // Keep a small recent terminal history for UI status refreshes.
+        while operations.len() >= 32 {
+            let oldest_terminal = operations
+                .iter()
+                .filter_map(|(id, operation)| {
+                    operation
+                        .status
+                        .lock()
+                        .ok()
+                        .filter(|status| {
+                            matches!(
+                                status.phase,
+                                ModelDownloadPhase::Completed
+                                    | ModelDownloadPhase::Canceled
+                                    | ModelDownloadPhase::Failed
+                            )
+                        })
+                        .map(|_| *id)
+                })
+                .min();
+            match oldest_terminal {
+                Some(id) => {
+                    operations.remove(&id);
+                }
+                None => bail!("Model download history is full; wait for an active download."),
+            }
+        }
+        operations.insert(operation_id, operation);
+    }
+
+    let status_for_task = Arc::clone(&status);
+    let selection_baseline = config.clone();
+    tokio::spawn(async move {
+        run_model_download(
+            preset,
+            destination,
+            selection_baseline,
+            status_for_task,
+            cancellation,
+        )
+        .await;
+    });
+    snapshot_status(&status)
+}
+
+/// Return the latest progress and terminal result for a model operation.
+pub fn get_model_download_status(operation_id: u64) -> Result<ModelDownloadStatusDto> {
+    let operations = model_downloads()
+        .lock()
+        .map_err(|_| anyhow!("model download operation registry is unavailable"))?;
+    let operation = operations
+        .get(&operation_id)
+        .ok_or_else(|| anyhow!("model download operation was not found or has expired"))?;
+    snapshot_status(&operation.status)
+}
+
+/// Request cancellation. Terminal and selecting operations are already beyond
+/// the safe cancellation point and return their current truthful state.
+pub fn cancel_model_download(operation_id: u64) -> Result<ModelDownloadStatusDto> {
+    let operations = model_downloads()
+        .lock()
+        .map_err(|_| anyhow!("model download operation registry is unavailable"))?;
+    let operation = operations
+        .get(&operation_id)
+        .ok_or_else(|| anyhow!("model download operation was not found or has expired"))?;
+    let mut status = operation
+        .status
+        .lock()
+        .map_err(|_| anyhow!("model download status is unavailable"))?;
+    if !matches!(
+        status.phase,
+        ModelDownloadPhase::Selecting
+            | ModelDownloadPhase::Completed
+            | ModelDownloadPhase::Canceled
+            | ModelDownloadPhase::Failed
+    ) {
+        operation.cancellation.cancel();
+        status.detail = Some("Cancellation requested; cleaning up the partial download.".into());
+    }
+    Ok(status.clone())
+}
+
+/// Cancel active model transfers during application shutdown and wait for their
+/// owned partial files to be closed and removed before runtime teardown.
+pub async fn cancel_active_model_downloads() {
+    let active = model_downloads()
+        .lock()
+        .map(|operations| {
+            operations
+                .values()
+                .filter_map(|operation| {
+                    operation.status.lock().ok().and_then(|status| {
+                        (!matches!(
+                            status.phase,
+                            ModelDownloadPhase::Selecting
+                                | ModelDownloadPhase::Completed
+                                | ModelDownloadPhase::Canceled
+                                | ModelDownloadPhase::Failed
+                        ))
+                        .then(|| operation.cancellation.clone())
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for cancellation in &active {
+        cancellation.cancel();
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let still_active = model_downloads()
+            .lock()
+            .map(|operations| {
+                operations.values().any(|operation| {
+                    operation
+                        .status
+                        .lock()
+                        .map(|status| {
+                            !matches!(
+                                status.phase,
+                                ModelDownloadPhase::Completed
+                                    | ModelDownloadPhase::Canceled
+                                    | ModelDownloadPhase::Failed
+                            )
+                        })
+                        .unwrap_or(true)
+                })
+            })
+            .unwrap_or(false);
+        if !still_active || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn preset_by_id(id: &str) -> Option<&'static ModelPreset> {
+    MODEL_PRESETS.iter().find(|preset| preset.id == id)
+}
+
+fn configured_model_storage_dir(config: &PiertanovaConfig) -> PathBuf {
+    let current_model = config.resolve_model_path();
+    configured_model_storage_dir_for_resolved(
+        config,
+        current_model.is_file().then_some(current_model.as_path()),
+    )
+}
+
+fn configured_model_storage_dir_for_resolved(
+    config: &PiertanovaConfig,
+    existing_model: Option<&Path>,
+) -> PathBuf {
+    if let Some(parent) = existing_model.and_then(Path::parent) {
+        return parent.to_path_buf();
+    }
+    if config.model_path.is_absolute() {
+        return config.model_path.clone();
+    }
+    if let Ok(relative_to_data) = config.model_path.strip_prefix("data") {
+        return config.resolve_data_dir().join(relative_to_data);
+    }
+    config.resolve_path(&config.model_path)
+}
+
+fn selected_preset_path(config: &PiertanovaConfig, preset: &ModelPreset) -> Option<PathBuf> {
+    match preset.purpose {
+        ModelPurpose::Inference => {
+            (config.model_file == preset.filename).then(|| config.resolve_model_path())
+        }
+        ModelPurpose::Embedding => {
+            let path = config.resolve_embedding_model_path();
+            (path.file_name().and_then(OsStr::to_str) == Some(preset.filename)).then_some(path)
+        }
+    }
+}
+
+fn secure_model_download_client() -> Result<Client> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let url = attempt.url();
+            let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+            let trusted_host = host == "huggingface.co"
+                || host.ends_with(".huggingface.co")
+                || host.ends_with(".hf.co");
+            if url.scheme() == "https" && trusted_host {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .build()
+        .context("could not create model download client")?;
+    Ok(client)
+}
+
+async fn run_model_download(
+    preset: &'static ModelPreset,
+    destination: PathBuf,
+    selection_baseline: PiertanovaConfig,
+    status: Arc<Mutex<ModelDownloadStatusDto>>,
+    cancellation: CancellationToken,
+) {
+    let result = async {
+        let client = secure_model_download_client()?;
+        let model_dir = destination
+            .parent()
+            .context("model destination has no parent directory")?;
+        let verified_path = download_or_verify_with_client(
+            preset,
+            preset.source_url,
+            model_dir,
+            &client,
+            &status,
+            &cancellation,
+            || crate::settings::get_config().require_public_network("Model download"),
+        )
+        .await?;
+        persist_selected_preset(preset, &verified_path, &selection_baseline)?;
+        set_download_completed(&status, &verified_path)?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+
+    if let Err(error) = result {
+        if cancellation.is_cancelled() {
+            let already_failed = status
+                .lock()
+                .map(|status| status.phase == ModelDownloadPhase::Failed)
+                .unwrap_or(true);
+            if !already_failed {
+                let _ = set_download_phase(
+                    &status,
+                    ModelDownloadPhase::Canceled,
+                    Some("Operation canceled. Any incomplete download file was cleaned up."),
+                );
+            }
+        } else {
+            let detail = error.to_string();
+            let _ = set_download_phase(&status, ModelDownloadPhase::Failed, Some(&detail));
+        }
+    }
+}
+
+async fn download_or_verify_with_client(
+    preset: &ModelPreset,
+    source_url: &str,
+    model_dir: &Path,
+    client: &Client,
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    cancellation: &CancellationToken,
+    network_allowed: impl Fn() -> Result<()>,
+) -> Result<PathBuf> {
+    let destination = model_dir.join(preset.filename);
+    match tokio::fs::symlink_metadata(&destination).await {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            set_download_phase(status, ModelDownloadPhase::Verifying, None)?;
+            let (sha256, bytes) = hash_file(&destination, status, cancellation).await?;
+            if !sha256.eq_ignore_ascii_case(preset.sha256) {
+                bail!("A file with this preset filename already exists, but its SHA-256 does not match. It was preserved and not overwritten.");
+            }
+            set_received_bytes(status, bytes, Some(bytes))?;
+            begin_model_selection(status, cancellation)?;
+            return Ok(destination);
+        }
+        Ok(_) => bail!(
+            "A non-file entry already exists at the curated model destination; it was preserved."
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!("cannot inspect model destination {}", destination.display())
+            })
+        }
+    }
+
+    network_allowed()?;
+    tokio::fs::create_dir_all(model_dir)
+        .await
+        .with_context(|| format!("cannot create model directory {}", model_dir.display()))?;
+    set_download_phase(status, ModelDownloadPhase::Downloading, None)?;
+    let response = tokio::select! {
+        _ = cancellation.cancelled() => bail!("model download canceled"),
+        response = piertanova_tools::run_with_public_policy(
+            async {
+                client
+                    .get(source_url)
+                    .send()
+                    .await
+                    .map_err(|_| anyhow!("could not connect to the curated model source"))
+            },
+            "model download",
+        ) => response?,
+    };
+    if response.status().is_redirection() {
+        bail!("The curated model source redirected outside the trusted HTTPS hosts.");
+    }
+    if !response.status().is_success() {
+        bail!(
+            "The curated model source returned HTTP status {}.",
+            response.status().as_u16()
+        );
+    }
+    let total_bytes = response.content_length();
+    if total_bytes.is_some_and(|bytes| bytes > MAX_MODEL_DOWNLOAD_BYTES) {
+        bail!("The source advertised a model larger than the 5 GiB safety limit.");
+    }
+    if total_bytes.is_some_and(|bytes| bytes != preset.expected_bytes) {
+        bail!("The curated model source advertised an unexpected file size.");
+    }
+    set_total_bytes(status, total_bytes)?;
+
+    let temporary = model_dir.join(format!(
+        ".{}.{}.part",
+        preset.filename,
+        uuid::Uuid::new_v4()
+    ));
+    let mut partial = PartialModelFile::create(temporary).await?;
+    let mut response = response;
+    let mut hasher = Sha256::new();
+    let mut received = 0_u64;
+    let mut network_policy_poll = tokio::time::interval(Duration::from_millis(250));
+    network_policy_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    network_policy_poll.tick().await;
+    let transfer = async {
+        loop {
+            let chunk = tokio::select! {
+                _ = cancellation.cancelled() => bail!("model download canceled"),
+                _ = network_policy_poll.tick() => {
+                    network_allowed()?;
+                    continue;
+                },
+                chunk = piertanova_tools::run_with_public_policy(
+                    async {
+                        response
+                            .chunk()
+                            .await
+                            .map_err(|_| anyhow!("network transfer failed while downloading the model"))
+                    },
+                    "model download",
+                ) => chunk?,
+            };
+            let Some(chunk) = chunk else { break };
+            let chunk_len = u64::try_from(chunk.len()).context("model chunk length overflow")?;
+            received = received
+                .checked_add(chunk_len)
+                .context("model download byte count overflow")?;
+            if received > MAX_MODEL_DOWNLOAD_BYTES {
+                bail!("The model download exceeded the 5 GiB safety limit.");
+            }
+            if cancellation.is_cancelled() {
+                bail!("model download canceled");
+            }
+            hasher.update(&chunk);
+            partial
+                .file
+                .as_mut()
+                .context("partial model file is already closed")?
+                .write_all(&chunk)
+                .await
+                .context("could not write the partial model file")?;
+            set_received_bytes(status, received, total_bytes)?;
+        }
+        let file = partial
+            .file
+            .as_mut()
+            .context("partial model file is already closed")?;
+        file.flush()
+            .await
+            .context("could not flush the partial model file")?;
+        file.sync_all()
+            .await
+            .context("could not persist the partial model file")?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = transfer {
+        return Err(cleanup_failed_partial(&mut partial, status, error).await);
+    }
+    partial.close();
+
+    let validation = async {
+        network_allowed()?;
+        if total_bytes.is_some_and(|total| total != received) {
+            bail!("The model transfer ended before the advertised content length.");
+        }
+        set_download_phase(status, ModelDownloadPhase::Verifying, None)?;
+        let actual_sha256 = format!("{:x}", hasher.finalize());
+        if !actual_sha256.eq_ignore_ascii_case(preset.sha256) {
+            bail!(
+                "The downloaded model failed its curated SHA-256 check; it will not be installed."
+            );
+        }
+        network_allowed()?;
+        if cancellation.is_cancelled() {
+            bail!("model download canceled");
+        }
+        set_total_bytes(status, Some(received))?;
+        begin_model_selection(status, cancellation)?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = validation {
+        return Err(cleanup_failed_partial(&mut partial, status, error).await);
+    }
+
+    // Hard-linking a fully flushed sibling temp file publishes it atomically
+    // and fails if another writer created the destination in the meantime.
+    let publish = std::fs::hard_link(&partial.path, &destination).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow!("A model file appeared at the destination during download; it was preserved and not overwritten.")
+        } else {
+            anyhow!(error).context(format!(
+                "cannot atomically install model at {}",
+                destination.display()
+            ))
+        }
+    });
+    if let Err(error) = publish {
+        return Err(cleanup_failed_partial(&mut partial, status, error).await);
+    }
+    if let Err(error) = partial.discard().await {
+        let detail = format!(
+            "The verified model was installed at {}, but staging-file cleanup could not be confirmed: {error:#}",
+            destination.display()
+        );
+        let _ = set_download_phase(status, ModelDownloadPhase::Failed, Some(&detail));
+        return Err(anyhow!(detail));
+    }
+    Ok(destination)
+}
+
+struct PartialModelFile {
+    path: PathBuf,
+    file: Option<tokio::fs::File>,
+}
+
+impl PartialModelFile {
+    async fn create(path: PathBuf) -> Result<Self> {
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .await
+            .with_context(|| format!("cannot create partial model file {}", path.display()))?;
+        Ok(Self {
+            path,
+            file: Some(file),
+        })
+    }
+
+    fn close(&mut self) {
+        drop(self.file.take());
+    }
+
+    async fn discard(&mut self) -> Result<()> {
+        self.close();
+        match tokio::fs::remove_file(&self.path).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| {
+                format!(
+                    "could not remove partial model file {}",
+                    self.path.display()
+                )
+            }),
+        }
+    }
+}
+
+async fn cleanup_failed_partial(
+    partial: &mut PartialModelFile,
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    operation_error: anyhow::Error,
+) -> anyhow::Error {
+    match partial.discard().await {
+        Ok(()) => operation_error,
+        Err(cleanup_error) => {
+            let detail = format!(
+                "{operation_error:#}; could not confirm removal of partial model file {}: {cleanup_error:#}",
+                partial.path.display()
+            );
+            let _ = set_download_phase(status, ModelDownloadPhase::Failed, Some(&detail));
+            anyhow!(detail)
+        }
+    }
+}
+
+impl Drop for PartialModelFile {
+    fn drop(&mut self) {
+        // Take first so Windows closes the handle before removing the exact
+        // per-operation staging path.
+        self.file.take();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+async fn hash_file(
+    path: &Path,
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    cancellation: &CancellationToken,
+) -> Result<(String, u64)> {
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .with_context(|| format!("cannot verify existing model {}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut bytes = 0_u64;
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    loop {
+        let count = tokio::select! {
+            _ = cancellation.cancelled() => bail!("model verification canceled"),
+            count = tokio::io::AsyncReadExt::read(&mut file, &mut buffer) => count.context("could not read existing model for verification")?,
+        };
+        if count == 0 {
+            break;
+        }
+        hasher.update(&buffer[..count]);
+        bytes = bytes
+            .checked_add(count as u64)
+            .context("verified model byte count overflow")?;
+        set_received_bytes(status, bytes, None)?;
+    }
+    Ok((format!("{:x}", hasher.finalize()), bytes))
+}
+
+fn persist_selected_preset(
+    preset: &ModelPreset,
+    path: &Path,
+    baseline: &PiertanovaConfig,
+) -> Result<()> {
+    crate::settings::update_config(|config| {
+        ensure_preset_selection_unchanged(config, baseline, preset, path)?;
+        apply_selected_preset(config, preset, path)
+    })?;
+    Ok(())
+}
+
+fn ensure_preset_selection_unchanged(
+    current: &PiertanovaConfig,
+    baseline: &PiertanovaConfig,
+    preset: &ModelPreset,
+    destination: &Path,
+) -> Result<()> {
+    let user_selection_unchanged = match preset.purpose {
+        ModelPurpose::Inference => {
+            current.model_path == baseline.model_path && current.model_file == baseline.model_file
+        }
+        ModelPurpose::Embedding => {
+            current.model_path == baseline.model_path
+                && current.embedding_model_file == baseline.embedding_model_file
+        }
+    };
+    let expected_model_dir = configured_model_storage_dir(current);
+    let target_dir = destination.parent().unwrap_or_else(|| Path::new(""));
+    if !user_selection_unchanged || expected_model_dir != target_dir {
+        bail!("Model settings changed while this file downloaded. The verified file remains at {}; it was not selected. Start the preset again to use the current settings.", destination.display());
+    }
+    Ok(())
+}
+
+fn apply_selected_preset(
+    config: &mut PiertanovaConfig,
+    preset: &ModelPreset,
+    path: &Path,
+) -> Result<()> {
+    match preset.purpose {
+        ModelPurpose::Inference => {
+            config.model_path = path
+                .parent()
+                .context("model destination has no parent directory")?
+                .to_path_buf();
+            config.model_file = preset.filename.to_string();
+        }
+        ModelPurpose::Embedding => {
+            config.embedding_model_file = preset.filename.to_string();
+        }
+    }
+    Ok(())
+}
+
+fn snapshot_status(status: &Arc<Mutex<ModelDownloadStatusDto>>) -> Result<ModelDownloadStatusDto> {
+    status
+        .lock()
+        .map(|status| status.clone())
+        .map_err(|_| anyhow!("model download status is unavailable"))
+}
+
+fn set_download_phase(
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    phase: ModelDownloadPhase,
+    detail: Option<&str>,
+) -> Result<()> {
+    let mut status = status
+        .lock()
+        .map_err(|_| anyhow!("model download status is unavailable"))?;
+    status.phase = phase;
+    status.detail = detail.map(str::to_string);
+    Ok(())
+}
+
+fn set_download_completed(status: &Arc<Mutex<ModelDownloadStatusDto>>, path: &Path) -> Result<()> {
+    let mut status = status
+        .lock()
+        .map_err(|_| anyhow!("model download status is unavailable"))?;
+    status.phase = ModelDownloadPhase::Completed;
+    status.selected_path = Some(path.to_string_lossy().into_owned());
+    status.detail = Some("SHA-256 verified and preset selection saved.".into());
+    Ok(())
+}
+
+fn begin_model_selection(
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    cancellation: &CancellationToken,
+) -> Result<()> {
+    let mut status = status
+        .lock()
+        .map_err(|_| anyhow!("model download status is unavailable"))?;
+    if cancellation.is_cancelled() {
+        bail!("model download canceled");
+    }
+    status.phase = ModelDownloadPhase::Selecting;
+    status.detail = None;
+    Ok(())
+}
+
+fn set_received_bytes(
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    received: u64,
+    total: Option<u64>,
+) -> Result<()> {
+    let mut status = status
+        .lock()
+        .map_err(|_| anyhow!("model download status is unavailable"))?;
+    status.received_bytes = received;
+    if total.is_some() {
+        status.total_bytes = total;
+    }
+    Ok(())
+}
+
+fn set_total_bytes(status: &Arc<Mutex<ModelDownloadStatusDto>>, total: Option<u64>) -> Result<()> {
+    status
+        .lock()
+        .map(|mut status| status.total_bytes = total)
+        .map_err(|_| anyhow!("model download status is unavailable"))
+}
+
+fn apply_setup_paths(
+    config: &mut PiertanovaConfig,
+    selection: SetupPathSelectionDto,
+) -> Result<()> {
+    let runtime = validate_selected_path(
+        &selection.inference_runtime_path,
+        "llama-server executable",
+        None,
+    )?;
+    let model = validate_selected_path(
+        &selection.inference_model_path,
+        "inference model",
+        Some("gguf"),
+    )?;
+    let embedding_model = validate_selected_path(
+        &selection.cpu_embedding_model_path,
+        "CPU embedding model",
+        Some("gguf"),
+    )?;
+    let model_dir = model
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .context("inference model path must include a parent directory")?;
+    let model_file = model
+        .file_name()
+        .context("inference model path must include a file name")?;
+
+    config.server_path = runtime;
+    config.model_path = model_dir.to_path_buf();
+    config.model_file = model_file.to_string_lossy().into_owned();
+    // The existing Rust config stores this as a file-name string. Its path
+    // resolution accepts an absolute value, which allows users to keep the
+    // CPU-only embedding model in a separate directory.
+    config.embedding_model_file = embedding_model.to_string_lossy().into_owned();
+    Ok(())
+}
+
+async fn get_setup_status_for(config: &PiertanovaConfig) -> Result<SetupStatusDto> {
+    let client = Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .context("could not create bounded setup status client")?;
+
+    let inference_model_path = config.resolve_model_path();
+    let embedding_model_path = config.resolve_embedding_model_path();
+    let inference_model = gguf_status(
+        "inference_model",
+        "Inference model file",
+        &inference_model_path,
+        false,
+    );
+    let cpu_embedding_model = gguf_status(
+        "cpu_embedding_model",
+        "CPU embedding model file",
+        &embedding_model_path,
+        true,
+    );
+    let runtime_path = config.resolve_server_path();
+    let runtime_file = file_status(
+        "inference_runtime",
+        "llama-server executable",
+        &runtime_path,
+        false,
+        None,
+    );
+    let runtime_available = runtime_file.installed == Some(true);
+
+    let host = loopback_authority(&config.server_host);
+    let inference_probe = if let Some(host) = host.as_deref() {
+        let url = format!("http://{host}:{}", config.server_port);
+        probe_llama_server(&client, &url, &inference_model_path).await
+    } else {
+        RuntimeProbe::unknown(if config.internet_enabled {
+            format!(
+                "Setup status only probes loopback inference endpoints; '{}' was not contacted.",
+                config.server_host
+            )
+        } else {
+            format!(
+                "Offline mode blocks the configured non-loopback inference endpoint '{}'.",
+                config.server_host
+            )
+        })
+    };
+    let inference_runtime = runtime_status(runtime_file, inference_probe.clone());
+    let inference_model = apply_model_probe(inference_model, &inference_probe);
+
+    let embedding_url = format!("http://127.0.0.1:{}", config.embedding_server_port);
+    let embedding_probe = probe_llama_server(&client, &embedding_url, &embedding_model_path).await;
+    let embedding_probe = explain_lazy_embedding_probe(
+        embedding_probe,
+        runtime_available,
+        cpu_embedding_model.ready == Some(true),
+    );
+    let embedding_runtime_file = file_status(
+        "cpu_embedding_backend",
+        "CPU embedding backend",
+        &runtime_path,
+        true,
+        None,
+    );
+    let cpu_embedding_backend = runtime_status(embedding_runtime_file, embedding_probe.clone());
+    let cpu_embedding_model = apply_model_probe(cpu_embedding_model, &embedding_probe);
+
+    let offline_mode = !config.internet_enabled;
+    let searxng_owner = crate::searxng::status().await;
+    let searxng = managed_searxng_dependency(searxng_owner, offline_mode);
+
+    let (mcp_config, mcp_programs) = inspect_mcp(config, offline_mode);
+    let inference_file_ready = inference_model.ready == Some(true);
+    let endpoint_compatible = inference_probe.running != Some(true) || inference_probe.ready;
+    let local_chat_ready = inference_file_ready && runtime_available && endpoint_compatible;
+    let rag_dependencies_ready = cpu_embedding_model.ready == Some(true)
+        && runtime_available
+        && (embedding_probe.running != Some(true) || embedding_probe.ready);
+
+    Ok(SetupStatusDto {
+        offline_mode,
+        local_chat_ready,
+        rag_dependencies_ready,
+        inference_runtime,
+        inference_model,
+        cpu_embedding_model,
+        cpu_embedding_backend,
+        searxng,
+        mcp_config,
+        mcp_programs,
+    })
+}
+
+fn managed_searxng_dependency(
+    status: piertanova_core::searxng::SearxngStatus,
+    offline: bool,
+) -> DependencyStatusDto {
+    use piertanova_core::searxng::SearxngState;
+
+    let state = if offline {
+        DependencyState::BlockedOffline
+    } else {
+        match status.state {
+            SearxngState::Stopped if status.installed => DependencyState::Installed,
+            SearxngState::Stopped => DependencyState::Stopped,
+            SearxngState::Starting => DependencyState::Starting,
+            SearxngState::Ready => DependencyState::Ready,
+            SearxngState::Failed | SearxngState::Conflict => DependencyState::Failed,
+            SearxngState::MissingRuntime => DependencyState::Missing,
+            SearxngState::BlockedOffline => DependencyState::BlockedOffline,
+        }
+    };
+    let detail = if offline {
+        match status.running {
+            Some(true) => "Search is blocked by offline mode. The managed SearXNG process is still running; process state is reported separately.".to_string(),
+            Some(false) => "Search is blocked by offline mode. The managed SearXNG process is not running.".to_string(),
+            None => "Search is blocked by offline mode. The managed SearXNG process state is unavailable.".to_string(),
+        }
+    } else {
+        status.detail.unwrap_or_else(|| match status.state {
+            SearxngState::Stopped if status.installed => {
+                "The bundled SearXNG runtime is installed and will start with the application."
+                    .into()
+            }
+            SearxngState::Stopped => "The bundled SearXNG runtime has not been started.".into(),
+            _ => "Managed SearXNG status is unavailable.".into(),
+        })
+    };
+    dependency(DependencyInput {
+        id: "searxng",
+        label: "Bundled SearXNG search",
+        state,
+        configured: true,
+        configured_path: Some(&status.endpoint),
+        installed: Some(status.installed),
+        running: status.running,
+        ready: if offline { Some(false) } else { status.ready },
+        optional: true,
+        detail: Some(&detail),
+    })
+}
+
+#[derive(Clone)]
+struct RuntimeProbe {
+    running: Option<bool>,
+    ready: bool,
+    state: DependencyState,
+    detail: Option<String>,
+    model_match: Option<bool>,
+}
+
+impl RuntimeProbe {
+    fn unknown(detail: String) -> Self {
+        Self {
+            running: None,
+            ready: false,
+            state: DependencyState::Unknown,
+            detail: Some(detail),
+            model_match: None,
+        }
+    }
+}
+
+async fn probe_llama_server(
+    client: &Client,
+    base_url: &str,
+    expected_model: &Path,
+) -> RuntimeProbe {
+    let health = match client.get(format!("{base_url}/health")).send().await {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Starting,
+                detail: Some("The loopback server is starting or still loading a model.".into()),
+                model_match: None,
+            };
+        }
+        Ok(response) => {
+            return RuntimeProbe::unknown(format!(
+                "Loopback endpoint returned HTTP {} for /health; no model was loaded.",
+                response.status()
+            ));
+        }
+        Err(error) if error.is_connect() => {
+            return RuntimeProbe {
+                running: Some(false),
+                ready: false,
+                state: DependencyState::Stopped,
+                detail: Some(
+                    "No llama-server health endpoint is listening; it starts when needed.".into(),
+                ),
+                model_match: None,
+            };
+        }
+        Err(error) if error.is_timeout() => {
+            return RuntimeProbe::unknown(format!(
+                "The loopback server health endpoint did not respond before the setup probe timed out: {error}"
+            ));
+        }
+        Err(error) => {
+            return RuntimeProbe::unknown(format!(
+                "Could not confirm the loopback server health endpoint: {error}"
+            ));
+        }
+    };
+    drop(health);
+
+    let mut response = match client.get(format!("{base_url}/v1/models")).send().await {
+        Ok(response) => response,
+        Err(error) => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Failed,
+                detail: Some(format!(
+                    "The health endpoint responded, but /v1/models failed: {error}"
+                )),
+                model_match: Some(false),
+            };
+        }
+    };
+    if !response.status().is_success() {
+        return RuntimeProbe {
+            running: Some(true),
+            ready: false,
+            state: DependencyState::Failed,
+            detail: Some(format!(
+                "The health endpoint responded, but /v1/models returned HTTP {}.",
+                response.status()
+            )),
+            model_match: Some(false),
+        };
+    }
+    let body = match read_bounded_body(&mut response, MODEL_RESPONSE_LIMIT).await {
+        Ok(body) => body,
+        Err(error) => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Failed,
+                detail: Some(format!(
+                    "Could not read a bounded /v1/models response: {error}"
+                )),
+                model_match: Some(false),
+            };
+        }
+    };
+    let value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(error) => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Failed,
+                detail: Some(format!("/v1/models returned invalid JSON: {error}")),
+                model_match: Some(false),
+            };
+        }
+    };
+    let models = value.get("data").and_then(serde_json::Value::as_array);
+    let matching: Vec<&str> = models
+        .into_iter()
+        .flatten()
+        .filter_map(|model| model.get("id").and_then(serde_json::Value::as_str))
+        .filter(|id| model_id_matches(id, expected_model))
+        .collect();
+    if matching.len() == 1 {
+        RuntimeProbe {
+            running: Some(true),
+            ready: true,
+            state: DependencyState::Ready,
+            detail: Some(format!(
+                "Loopback health and configured model identity confirmed ({}).",
+                matching[0]
+            )),
+            model_match: Some(true),
+        }
+    } else {
+        let reason = if models.is_none() {
+            "The server responded, but /v1/models did not contain a model list.".to_string()
+        } else if matching.is_empty() {
+            format!(
+                "The server is running, but /v1/models does not identify the configured model '{}'.",
+                expected_model.display()
+            )
+        } else {
+            "The server returned multiple entries matching the configured model, so its identity is ambiguous.".to_string()
+        };
+        RuntimeProbe {
+            running: Some(true),
+            ready: false,
+            state: DependencyState::Failed,
+            detail: Some(reason),
+            model_match: Some(false),
+        }
+    }
+}
+
+async fn read_bounded_body(response: &mut reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        bail!("response exceeds the {} byte setup probe limit", limit);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("failed while reading response")?
+    {
+        if body.len().saturating_add(chunk.len()) > limit {
+            bail!("response exceeds the {} byte setup probe limit", limit);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn model_id_matches(id: &str, configured_path: &Path) -> bool {
+    normalized_path(Path::new(id)) == normalized_path(configured_path)
+}
+
+fn normalized_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("//?/")
+        .to_ascii_lowercase()
+}
+
+fn apply_model_probe(mut model: DependencyStatusDto, probe: &RuntimeProbe) -> DependencyStatusDto {
+    if let Some(matches) = probe.model_match {
+        if !matches {
+            model.ready = Some(false);
+            model.detail = Some(format!(
+                "{} The configured model file is not the unambiguous model served by the loopback backend.",
+                probe.detail.as_deref().unwrap_or("The active model could not be confirmed.")
+            ));
+        }
+    }
+    model
+}
+
+fn runtime_status(mut runtime: DependencyStatusDto, probe: RuntimeProbe) -> DependencyStatusDto {
+    runtime.running = probe.running;
+    runtime.ready = Some(probe.ready);
+    runtime.state = match (probe.state, runtime.installed) {
+        (DependencyState::Stopped, Some(false)) => DependencyState::Missing,
+        (DependencyState::Stopped, _) => DependencyState::Stopped,
+        (DependencyState::Unknown, _) => DependencyState::Unknown,
+        (state, _) => state,
+    };
+    if probe.detail.is_some() {
+        runtime.detail = probe.detail;
+    }
+    runtime
+}
+
+fn explain_lazy_embedding_probe(
+    mut probe: RuntimeProbe,
+    runtime_installed: bool,
+    model_ready: bool,
+) -> RuntimeProbe {
+    if !(runtime_installed && model_ready) || probe.ready {
+        return probe;
+    }
+
+    let lifecycle = "Piertanova starts its managed CPU embedding backend automatically when indexing or semantic search first needs embeddings; setup status does not start it.";
+    match probe.state {
+        DependencyState::Stopped => {
+            probe.detail = Some(format!(
+                "No embedding server is listening at the configured loopback endpoint. {lifecycle}"
+            ));
+        }
+        DependencyState::Unknown => {
+            let detail = probe
+                .detail
+                .take()
+                .unwrap_or_else(|| "The embedding endpoint could not be confirmed.".to_string());
+            probe.detail = Some(format!("{detail} {lifecycle}"));
+        }
+        _ => {}
+    }
+    probe
+}
+
+fn inspect_mcp(
+    config: &PiertanovaConfig,
+    offline: bool,
+) -> (DependencyStatusDto, Vec<DependencyStatusDto>) {
+    let path = piertanova_core::mcp::configured_mcp_path(config);
+    inspect_mcp_path(&path, offline)
+}
+
+fn inspect_mcp_path(path: &Path, offline: bool) -> (DependencyStatusDto, Vec<DependencyStatusDto>) {
+    if !path.exists() {
+        return (
+            dependency(DependencyInput {
+                id: "mcp_config",
+                label: "Optional MCP configuration",
+                state: DependencyState::NotConfigured,
+                configured: false,
+                configured_path: Some(&path.to_string_lossy()),
+                installed: Some(false),
+                running: None,
+                ready: None,
+                optional: true,
+                detail: Some("No MCP server configuration file was found."),
+            }),
+            Vec::new(),
+        );
+    }
+    let configured = match McpServersConfig::load(path) {
+        Ok(configured) => configured,
+        Err(error) => {
+            return (
+                dependency(DependencyInput {
+                    id: "mcp_config",
+                    label: "Optional MCP configuration",
+                    state: DependencyState::Failed,
+                    configured: true,
+                    configured_path: Some(&path.to_string_lossy()),
+                    installed: Some(true),
+                    running: None,
+                    ready: Some(false),
+                    optional: true,
+                    detail: Some(&format!("MCP configuration could not be read: {error}")),
+                }),
+                Vec::new(),
+            );
+        }
+    };
+    let mut servers: Vec<_> = configured.mcp_servers.into_iter().collect();
+    servers.sort_by(|left, right| left.0.cmp(&right.0));
+    let config_state = if offline && !servers.is_empty() {
+        DependencyState::BlockedOffline
+    } else {
+        DependencyState::Installed
+    };
+    let mcp_config = dependency(DependencyInput {
+        id: "mcp_config",
+        label: "Optional MCP configuration",
+        state: config_state,
+        configured: true,
+        configured_path: Some(&path.to_string_lossy()),
+        installed: Some(true),
+        running: None,
+        ready: Some(!offline || servers.is_empty()),
+        optional: true,
+        detail: Some(if offline && !servers.is_empty() {
+            "Configuration is valid, but configured MCP programs are blocked while offline."
+        } else if servers.is_empty() {
+            "Configuration is valid and contains no MCP programs."
+        } else {
+            "Configuration is valid. Status inspection does not launch MCP programs."
+        }),
+    });
+    let programs = servers
+        .into_iter()
+        .map(|(name, entry)| {
+            let found = find_program(&entry.command, entry.cwd.as_deref());
+            let state = if offline {
+                DependencyState::BlockedOffline
+            } else if found.is_some() {
+                DependencyState::Installed
+            } else {
+                DependencyState::Missing
+            };
+            let detail = if offline {
+                format!(
+                    "MCP program '{}' was not started because offline mode blocks external stdio processes. Executable {}.",
+                    name,
+                    if found.is_some() { "was found" } else { "was not found" }
+                )
+            } else if let Some(path) = found.as_deref() {
+                format!(
+                    "Executable found at {}. Status inspection does not launch stdio programs or report their running state.",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "Executable '{}' was not found on PATH or at its configured path.",
+                    entry.command
+                )
+            };
+            dependency(DependencyInput {
+                id: &format!("mcp:{name}"),
+                label: &format!("MCP program: {name}"),
+                state,
+                configured: true,
+                configured_path: Some(&entry.command),
+                installed: Some(found.is_some()),
+                running: None,
+                ready: None,
+                optional: true,
+                detail: Some(&detail),
+            })
+        })
+        .collect();
+    (mcp_config, programs)
+}
+
+fn find_program(command: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+    let command_path = Path::new(command);
+    if command_path.is_absolute() || command.contains('/') || command.contains('\\') {
+        let candidate = if command_path.is_absolute() {
+            command_path.to_path_buf()
+        } else {
+            cwd.map(Path::to_path_buf)
+                .unwrap_or_else(|| env::current_dir().unwrap_or_default())
+                .join(command_path)
+        };
+        return program_candidate(&candidate);
+    }
+
+    let mut search_roots = Vec::new();
+    if let Some(cwd) = cwd {
+        search_roots.push(if cwd.is_absolute() {
+            cwd.to_path_buf()
+        } else {
+            env::current_dir().unwrap_or_default().join(cwd)
+        });
+    }
+    if let Some(path) = env::var_os("PATH") {
+        search_roots.extend(env::split_paths(&path));
+    }
+    search_roots
+        .into_iter()
+        .map(|root| root.join(command))
+        .find_map(|candidate| program_candidate(&candidate))
+}
+
+fn program_candidate(candidate: &Path) -> Option<PathBuf> {
+    let mut suffixes: Vec<String> = if candidate.extension().is_some() {
+        vec![String::new()]
+    } else {
+        env::var_os("PATHEXT")
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .map(|extensions| {
+                extensions
+                    .split(';')
+                    .filter(|extension| !extension.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![".EXE".into(), ".CMD".into(), ".BAT".into(), ".COM".into()])
+    };
+    if suffixes.is_empty() {
+        suffixes.push(String::new());
+    }
+    suffixes
+        .into_iter()
+        .map(|suffix| {
+            if suffix.is_empty() {
+                candidate.to_path_buf()
+            } else {
+                PathBuf::from(format!("{}{suffix}", candidate.display()))
+            }
+        })
+        .find(|path| path.is_file())
+}
+
+fn validate_selected_path(raw: &str, label: &str, extension: Option<&str>) -> Result<PathBuf> {
+    let value = raw.trim();
+    if value.is_empty() {
+        bail!("Select a full path for the {label}.");
+    }
+    let path = PathBuf::from(value);
+    if !path.is_absolute() {
+        bail!("The {label} path must be absolute: {}", path.display());
+    }
+    if path
+        .components()
+        .any(|component| component == Component::ParentDir)
+    {
+        bail!("The {label} path cannot contain parent-directory traversal.");
+    }
+    if let Some(extension) = extension {
+        let selected_extension = path.extension().and_then(OsStr::to_str).unwrap_or_default();
+        if !selected_extension.eq_ignore_ascii_case(extension) {
+            bail!("The {label} must be a .{extension} file.");
+        }
+    }
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => bail!(
+            "The selected {label} path is not a file: {}",
+            path.display()
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot inspect {label} path {}", path.display()))
+        }
+    }
+    if path.file_name().is_none() {
+        bail!("The {label} path must include a file name.");
+    }
+    Ok(path)
+}
+
+fn gguf_status(id: &str, label: &str, path: &Path, optional: bool) -> DependencyStatusDto {
+    let mut status = file_status(id, label, path, optional, Some("gguf"));
+    if status.installed == Some(true) {
+        let mut header = [0_u8; 4];
+        match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)) {
+            Ok(()) if &header == b"GGUF" => {
+                status.ready = Some(true);
+                status.state = DependencyState::Installed;
+                status.detail = Some(
+                    "GGUF header confirmed; the file is not loaded by this status check.".into(),
+                );
+            }
+            Ok(()) => {
+                status.ready = Some(false);
+                status.state = DependencyState::Failed;
+                status.detail = Some("File exists but does not have a GGUF header.".into());
+            }
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                    status.ready = Some(false);
+                    status.state = DependencyState::Failed;
+                    status.detail = Some("File is too short to contain a GGUF header.".into());
+                } else {
+                    status.ready = None;
+                    status.state = DependencyState::Unknown;
+                    status.detail = Some(format!(
+                        "File exists, but its header could not be read: {error}"
+                    ));
+                }
+            }
+        }
+    }
+    status
+}
+
+fn file_status(
+    id: &str,
+    label: &str,
+    path: &Path,
+    optional: bool,
+    expected_extension: Option<&str>,
+) -> DependencyStatusDto {
+    let path_text = path.to_string_lossy().into_owned();
+    let extension_ok = expected_extension.is_none_or(|extension| {
+        path.extension()
+            .and_then(OsStr::to_str)
+            .is_some_and(|actual| actual.eq_ignore_ascii_case(extension))
+    });
+    if !extension_ok {
+        return dependency(DependencyInput {
+            id,
+            label,
+            state: DependencyState::Failed,
+            configured: true,
+            configured_path: Some(&path_text),
+            installed: Some(false),
+            running: None,
+            ready: Some(false),
+            optional,
+            detail: Some(&format!(
+                "Configured path does not have the required .{} extension.",
+                expected_extension.unwrap_or_default()
+            )),
+        });
+    }
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => dependency(DependencyInput {
+            id,
+            label,
+            state: DependencyState::Installed,
+            configured: true,
+            configured_path: Some(&path_text),
+            installed: Some(true),
+            running: None,
+            ready: None,
+            optional,
+            detail: Some("File is present; runtime readiness is checked separately."),
+        }),
+        Ok(_) => dependency(DependencyInput {
+            id,
+            label,
+            state: DependencyState::Failed,
+            configured: true,
+            configured_path: Some(&path_text),
+            installed: Some(false),
+            running: None,
+            ready: Some(false),
+            optional,
+            detail: Some("Configured path points to a directory, not a file."),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => dependency(DependencyInput {
+            id,
+            label,
+            state: DependencyState::Missing,
+            configured: true,
+            configured_path: Some(&path_text),
+            installed: Some(false),
+            running: None,
+            ready: Some(false),
+            optional,
+            detail: Some("Configured file was not found. Choose an installed file or provide its expected full path."),
+        }),
+        Err(error) => dependency(DependencyInput {
+            id,
+            label,
+            state: DependencyState::Unknown,
+            configured: true,
+            configured_path: Some(&path_text),
+            installed: None,
+            running: None,
+            ready: None,
+            optional,
+            detail: Some(&format!("Could not inspect configured file: {error}")),
+        }),
+    }
+}
+
+struct DependencyInput<'a> {
+    id: &'a str,
+    label: &'a str,
+    state: DependencyState,
+    configured: bool,
+    configured_path: Option<&'a str>,
+    installed: Option<bool>,
+    running: Option<bool>,
+    ready: Option<bool>,
+    optional: bool,
+    detail: Option<&'a str>,
+}
+
+fn dependency(input: DependencyInput<'_>) -> DependencyStatusDto {
+    DependencyStatusDto {
+        id: input.id.to_string(),
+        label: input.label.to_string(),
+        state: input.state,
+        configured: input.configured,
+        configured_path: input.configured_path.map(str::to_string),
+        installed: input.installed,
+        running: input.running,
+        ready: input.ready,
+        optional: input.optional,
+        detail: input.detail.map(str::to_string),
+    }
+}
+
+fn loopback_authority(host: &str) -> Option<String> {
+    if host.eq_ignore_ascii_case("localhost") {
+        return Some("localhost".into());
+    }
+    let address: IpAddr = host.parse().ok()?;
+    if !address.is_loopback() {
+        return None;
+    }
+    Some(match address {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => format!("[{address}]"),
+    })
+}
+
+#[cfg(test)]
+#[path = "setup/tests.rs"]
+mod tests;

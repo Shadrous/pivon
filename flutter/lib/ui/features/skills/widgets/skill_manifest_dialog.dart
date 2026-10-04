@@ -7,16 +7,24 @@ import 'package:piertanova/ui/core/theme/app_typography.dart';
 class SkillManifestDialog extends StatelessWidget {
   final SkillManifest skill;
   final VoidCallback onInstall;
+  final VoidCallback? onRemove;
 
   const SkillManifestDialog({
     super.key,
     required this.skill,
     required this.onInstall,
+    this.onRemove,
   });
 
   @override
   Widget build(BuildContext context) {
+    final isTrusted = skill.verified && skill.provenanceStatus == 'trusted';
     final isHighRisk = skill.isDangerous;
+    final isUnknownRisk = skill.riskLevel == 'unknown';
+    final riskColor = isHighRisk
+        ? AppColors.danger
+        : (isUnknownRisk || !isTrusted ? AppColors.warning : AppColors.success);
+    final sourceLabel = _sourceLabel(skill.source);
 
     return Dialog(
       backgroundColor: AppColors.surface,
@@ -46,11 +54,7 @@ class SkillManifestDialog extends StatelessWidget {
                       isHighRisk
                           ? Icons.warning_amber_rounded
                           : Icons.verified_user_outlined,
-                      color: isHighRisk
-                          ? AppColors.danger
-                          : (skill.verified
-                              ? AppColors.success
-                              : AppColors.warning),
+                      color: isHighRisk ? AppColors.danger : riskColor,
                       size: 22,
                     ),
                     const SizedBox(width: 10),
@@ -66,20 +70,14 @@ class SkillManifestDialog extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: isHighRisk
                         ? AppColors.danger.withValues(alpha: 0.15)
-                        : (skill.verified
-                            ? AppColors.success.withValues(alpha: 0.15)
-                            : AppColors.warning.withValues(alpha: 0.15)),
+                        : riskColor.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    'RISK: ${skill.riskLevel.toUpperCase()}',
+                    'ASSESSED RISK: ${skill.riskLevel.toUpperCase()}',
                     style: AppTypography.monoSmall.copyWith(
                       fontWeight: FontWeight.bold,
-                      color: isHighRisk
-                          ? AppColors.danger
-                          : (skill.verified
-                              ? AppColors.success
-                              : AppColors.warning),
+                      color: isHighRisk ? AppColors.danger : riskColor,
                     ),
                   ),
                 ),
@@ -97,6 +95,20 @@ class SkillManifestDialog extends StatelessWidget {
               'Author: ${skill.author ?? "Unknown"} • Version: v${skill.version}',
               style: AppTypography.caption,
             ),
+            const SizedBox(height: 4),
+            Text(
+              'Provenance: ${skill.provenanceStatus}',
+              style: AppTypography.caption.copyWith(
+                color: isTrusted ? AppColors.success : AppColors.warning,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text('Source: $sourceLabel', style: AppTypography.caption),
+            if (skill.contentHash != null) ...[
+              const SizedBox(height: 4),
+              Text('SHA-256: ${skill.contentHash}',
+                  style: AppTypography.monoSmall),
+            ],
             const SizedBox(height: 16),
             const Divider(color: AppColors.divider),
             const SizedBox(height: 12),
@@ -146,6 +158,35 @@ class SkillManifestDialog extends StatelessWidget {
             ),
             const SizedBox(height: 14),
 
+            Text('DECLARED PERMISSIONS', style: AppTypography.monoSmall),
+            const SizedBox(height: 6),
+            if (skill.permissions.isEmpty)
+              Text('Unknown — this skill declares no permission metadata.',
+                  style: AppTypography.caption.copyWith(
+                    color: AppColors.warning,
+                  ))
+            else
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: skill.permissions.map((perm) {
+                  return Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppColors.primaryGlow,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.3)),
+                    ),
+                    child: Text(perm,
+                        style: AppTypography.monoSmall
+                            .copyWith(color: AppColors.primary)),
+                  );
+                }).toList(),
+              ),
+            const SizedBox(height: 16),
+            /*
             if (skill.permissions.isNotEmpty) ...[
               Text('REQUIRED PERMISSIONS', style: AppTypography.monoSmall),
               const SizedBox(height: 6),
@@ -170,25 +211,41 @@ class SkillManifestDialog extends StatelessWidget {
               ),
               const SizedBox(height: 16),
             ],
+            */
 
             // Actions
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 8,
+              runSpacing: 8,
               children: [
                 TextButton(
                   onPressed: () => Navigator.of(context).pop(),
                   child: const Text('Cancel',
                       style: TextStyle(color: AppColors.textMuted)),
                 ),
-                const SizedBox(width: 8),
+                if (skill.isInstalled && skill.canRemove && onRemove != null)
+                  TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      onRemove!();
+                    },
+                    icon: const Icon(Icons.delete_outline, size: 16),
+                    label: const Text('Remove'),
+                    style:
+                        TextButton.styleFrom(foregroundColor: AppColors.danger),
+                  ),
                 ElevatedButton.icon(
-                  onPressed: () {
-                    Navigator.of(context).pop();
-                    onInstall();
-                  },
+                  onPressed: skill.isInstalled && !skill.canUpdate
+                      ? null
+                      : () {
+                          Navigator.of(context).pop();
+                          onInstall();
+                        },
                   icon: const Icon(Icons.download_rounded, size: 16),
-                  label:
-                      Text(skill.isInstalled ? 'Reinstall' : '1-Click Install'),
+                  label: Text(skill.isInstalled
+                      ? (skill.canUpdate ? 'Update' : 'Inspect Only')
+                      : '1-Click Install'),
                   style: ElevatedButton.styleFrom(
                     backgroundColor:
                         isHighRisk ? AppColors.danger : AppColors.primary,
@@ -201,5 +258,23 @@ class SkillManifestDialog extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String _sourceLabel(Map<String, dynamic>? source) {
+    if (source == null) return 'Local file • unverified';
+    switch (source['kind']) {
+      case 'repository':
+        final repository = source['repository'] ?? 'unknown repository';
+        final reference = source['reference'];
+        return reference == null || reference.toString().isEmpty
+            ? 'Repository: $repository (default ref)'
+            : 'Repository: $repository @ $reference';
+      case 'url':
+        return 'URL: ${source['url'] ?? 'unknown'}';
+      case 'local':
+        return 'Local: ${source['path'] ?? 'unknown'} • unverified';
+      default:
+        return 'Unknown source • unverified';
+    }
   }
 }

@@ -191,7 +191,7 @@ mod tests {
         let text =
             "Hello world! This is a simple test function: fn add(a: i32, b: i32) -> i32 { a + b }";
         let tokens = counter.estimate_text(text);
-        assert!(tokens >= 20 && tokens <= 40, "Estimated {} tokens", tokens);
+        assert!((20..=40).contains(&tokens), "Estimated {} tokens", tokens);
     }
 
     #[test]
@@ -201,7 +201,7 @@ mod tests {
         let text = "你好，世界！这是一个多语言测试。";
         let tokens = counter.estimate_text(text);
         assert!(
-            tokens >= 12 && tokens <= 25,
+            (12..=25).contains(&tokens),
             "Estimated {} tokens for Chinese text",
             tokens
         );
@@ -221,6 +221,6 @@ mod tests {
         }]);
 
         let tokens = counter.estimate_message(&msg);
-        assert!(tokens >= 25 && tokens <= 55, "Estimated {} tokens", tokens);
+        assert!((25..=55).contains(&tokens), "Estimated {} tokens", tokens);
     }
 }

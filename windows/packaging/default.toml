@@ -1,0 +1,42 @@
+# Piertanova packaged first-run defaults.
+# Keep paths relative to the portable application or the writable user profile.
+# Do not add machine-specific paths, credentials, local MCP commands, or captured prompts.
+
+model_path = "data/models"
+model_file = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
+server_path = "bin/llama/llama-server.exe"
+server_host = "127.0.0.1"
+server_port = 8080
+gpu_layers = 99
+disable_thinking = true
+context_length = 16384
+active_vram_budget_mb = 3500
+temperature = 0.7
+system_prompt = "You are Piertanova, a helpful local AI assistant. Use available tools directly when current information or an action is needed. Do not describe tool planning before using a tool."
+data_dir = "data"
+max_tokens = 4096
+explicit_memory_token_cap = 512
+conversation_memory_learning_enabled = false
+max_tool_turns = 8
+require_tool_confirmation = true
+safe_mode = false
+rag_enabled = true
+embedding_server_port = 8081
+embedding_model_file = "nomic-embed-text-v2-moe.Q4_K_M.gguf"
+chunk_size_chars = 1500
+chunk_overlap_chars = 200
+internet_enabled = true
+debug_mode = false
+trust_weight = 0.35
+scheduled_task_vram_retry_minutes = 15
+thinking_level = 2
+allow_experimental_override = false
+latch_position = "right"
+hotkey_summon = "Ctrl + Shift + Space"
+hotkey_dock = "Ctrl + D"
+auto_sleep_enabled = true
+sleep_inactivity_minutes = 5
+heavy_load_sleep_enabled = true
+heavy_load_vram_threshold_mb = 4000
+start_with_windows = false
+start_minimized = false
