@@ -8,6 +8,7 @@ import 'package:piertanova/bridge/generated/bridge.dart' as rust_bridge;
 import 'package:piertanova/bridge/generated/frb_generated.dart';
 
 import '../models/config_model.dart';
+import '../models/engine_setup_model.dart';
 import '../models/hardware_model.dart';
 import '../models/knowledge_embedding_status_model.dart';
 import '../models/knowledge_ingestion_stats_model.dart';
@@ -223,6 +224,53 @@ class RustBridgeService {
       selectionJson: jsonEncode(selection.toJson()),
     );
     return SetupStatusModel.fromJson(_decodeObject(json));
+  }
+
+  Future<EngineSetup> getEngineSetup() async {
+    _requireRust();
+    return EngineSetup.fromJson(
+        _decodeObject(rust_bridge.getBridgeEngineSetupJson()));
+  }
+
+  Future<List<EngineCompatibilityIssue>> checkEngineSelection(
+      EngineSelection selection) async {
+    _requireRust();
+    final json = rust_bridge.checkBridgeEngineSelectionJson(
+      selectionJson: jsonEncode(selection.toJson()),
+    );
+    return _decodeList(json)
+        .map((item) => EngineCompatibilityIssue.fromJson(
+            Map<String, dynamic>.from(item as Map)))
+        .toList(growable: false);
+  }
+
+  Future<EngineSaveResult> saveEngineSelection(
+      EngineSelection selection) async {
+    _requireRust();
+    final json = rust_bridge.saveBridgeEngineSelectionJson(
+      selectionJson: jsonEncode(selection.toJson()),
+    );
+    return EngineSaveResult.fromJson(_decodeObject(json));
+  }
+
+  Future<EngineInstallStatus> startEngineInstall(String engine) async {
+    _requireRust();
+    final json = await rust_bridge.startBridgeEngineInstallJson(engine: engine);
+    return EngineInstallStatus.fromJson(_decodeObject(json));
+  }
+
+  Future<EngineInstallStatus> getEngineInstallStatus(int operationId) async {
+    _requireRust();
+    final json =
+        rust_bridge.getBridgeEngineInstallStatusJson(operationId: operationId);
+    return EngineInstallStatus.fromJson(_decodeObject(json));
+  }
+
+  Future<EngineInstallStatus> cancelEngineInstall(int operationId) async {
+    _requireRust();
+    final json =
+        rust_bridge.cancelBridgeEngineInstallJson(operationId: operationId);
+    return EngineInstallStatus.fromJson(_decodeObject(json));
   }
 
   Future<List<SetupModelPreset>> listModelPresets() async {

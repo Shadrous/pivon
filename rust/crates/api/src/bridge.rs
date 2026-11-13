@@ -517,6 +517,47 @@ pub fn cancel_bridge_model_download_json(operation_id: u64) -> Result<String> {
     to_json(&crate::setup::cancel_model_download(operation_id)?)
 }
 
+/// Engines available here, their install state, and the saved selection.
+#[frb(sync)]
+pub fn get_bridge_engine_setup_json() -> Result<String> {
+    to_json(&crate::engine_setup::get_engine_setup()?)
+}
+
+/// Check an engine/model selection without saving it.
+#[frb(sync)]
+pub fn check_bridge_engine_selection_json(selection_json: String) -> Result<String> {
+    let selection: crate::engine_setup::EngineSelectionDto = serde_json::from_str(&selection_json)?;
+    to_json(&crate::engine_setup::check_engine_selection(&selection))
+}
+
+/// Save an engine/model selection; incompatible selections return issues unsaved.
+#[frb(sync)]
+pub fn save_bridge_engine_selection_json(selection_json: String) -> Result<String> {
+    let selection: crate::engine_setup::EngineSelectionDto = serde_json::from_str(&selection_json)?;
+    to_json(&crate::engine_setup::save_engine_selection(selection)?)
+}
+
+/// Start a consented engine installation (oMLX through Homebrew).
+pub async fn start_bridge_engine_install_json(engine: String) -> Result<String> {
+    let kind: piertanova_core::engines::EngineKind =
+        serde_json::from_value(serde_json::Value::String(engine))?;
+    to_json(&crate::engine_setup::start_engine_install(kind)?)
+}
+
+/// Read progress or the terminal result of an engine installation.
+#[frb(sync)]
+pub fn get_bridge_engine_install_status_json(operation_id: u64) -> Result<String> {
+    to_json(&crate::engine_setup::get_engine_install_status(
+        operation_id,
+    )?)
+}
+
+/// Request cancellation of an engine installation.
+#[frb(sync)]
+pub fn cancel_bridge_engine_install_json(operation_id: u64) -> Result<String> {
+    to_json(&crate::engine_setup::cancel_engine_install(operation_id)?)
+}
+
 fn to_json<T: Serialize>(value: &T) -> Result<String> {
     Ok(serde_json::to_string(value)?)
 }

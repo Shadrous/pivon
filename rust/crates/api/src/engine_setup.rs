@@ -1,0 +1,711 @@
+//! Engine and model selection for Setup and Settings.
+//!
+//! Flutter renders these DTOs; Rust owns the engine catalog, compatibility
+//! decisions and the consented oMLX installation. Reading options never starts
+//! an engine. Saving refuses an incompatible selection and returns the issues
+//! so the UI can prompt with their reasons and resolutions.
+
+use anyhow::{Context, Result};
+use piertanova_core::config::PiertanovaConfig;
+use piertanova_core::engines::{
+    check_selection, find_omlx_executable, CompatibilityIssue, EngineKind, ModelRole, Resolution,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
+
+const OMLX_TAP: &str = "jundot/omlx";
+const OMLX_TAP_URL: &str = "https://github.com/jundot/omlx";
+const OMLX_FORMULA: &str = "jundot/omlx/omlx";
+const INSTALL_LOG_LINES: usize = 40;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineInstallInfoDto {
+    /// Exact commands shown to the user before they consent.
+    pub commands: Vec<String>,
+    /// Whether the installer prerequisites (e.g. Homebrew) were found.
+    pub prerequisites_met: bool,
+    pub prerequisite_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineOptionDto {
+    pub kind: EngineKind,
+    pub display_name: String,
+    pub managed: bool,
+    /// Whether the engine can run on this computer at all.
+    pub available: bool,
+    /// `None` when installation does not apply (external servers).
+    pub installed: Option<bool>,
+    pub installed_path: Option<String>,
+    /// Local model formats this engine serves (empty for external servers).
+    pub formats: Vec<String>,
+    /// Whether model selection is a folder (MLX) or a file (GGUF).
+    pub model_selection: String,
+    pub install: Option<EngineInstallInfoDto>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineSelectionDto {
+    pub kind: EngineKind,
+    pub embedding_kind: EngineKind,
+    /// Full path to the chat model file (GGUF) or folder (MLX).
+    pub chat_model_path: String,
+    /// Full path to the embedding model; empty leaves RAG unconfigured.
+    #[serde(default)]
+    pub embedding_model_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolutionDto {
+    #[serde(flatten)]
+    pub resolution: Resolution,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompatibilityIssueDto {
+    pub role: ModelRole,
+    pub engine: EngineKind,
+    pub model_path: String,
+    pub reason: String,
+    pub resolutions: Vec<ResolutionDto>,
+}
+
+impl From<CompatibilityIssue> for CompatibilityIssueDto {
+    fn from(issue: CompatibilityIssue) -> Self {
+        Self {
+            role: issue.role,
+            engine: issue.engine,
+            model_path: issue.model_path.display().to_string(),
+            reason: issue.reason,
+            resolutions: issue
+                .resolutions
+                .into_iter()
+                .map(|resolution| ResolutionDto {
+                    description: resolution.describe(),
+                    resolution,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineSetupDto {
+    pub options: Vec<EngineOptionDto>,
+    pub selection: EngineSelectionDto,
+    /// Issues with the saved selection, so Settings can prompt on open.
+    pub issues: Vec<CompatibilityIssueDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineSaveResultDto {
+    pub saved: bool,
+    pub issues: Vec<CompatibilityIssueDto>,
+    pub selection: EngineSelectionDto,
+}
+
+/// Engines, their install state here, and the saved selection.
+pub fn get_engine_setup() -> Result<EngineSetupDto> {
+    let config = crate::settings::get_config();
+    let selection = saved_selection(&config);
+    let issues = issues_for(&selection);
+    Ok(EngineSetupDto {
+        options: engine_options(&config),
+        selection,
+        issues,
+    })
+}
+
+/// Check a proposed selection without saving it.
+pub fn check_engine_selection(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
+    issues_for(selection)
+}
+
+/// Save a selection. An incompatible selection is not saved; its issues are
+/// returned for the UI to prompt with.
+pub fn save_engine_selection(selection: EngineSelectionDto) -> Result<EngineSaveResultDto> {
+    let issues = issues_for(&selection);
+    if !issues.is_empty() {
+        return Ok(EngineSaveResultDto {
+            saved: false,
+            issues,
+            selection,
+        });
+    }
+    let config = crate::settings::update_config(|config| apply_selection(config, &selection))?;
+    Ok(EngineSaveResultDto {
+        saved: true,
+        issues: Vec::new(),
+        selection: saved_selection(&config),
+    })
+}
+
+fn issues_for(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
+    let mut settings = crate::settings::get_config().engine;
+    settings.kind = selection.kind;
+    settings.embedding_kind = selection.embedding_kind;
+    let chat = PathBuf::from(selection.chat_model_path.trim());
+    let embedding = selection.embedding_model_path.trim();
+    let embedding = (!embedding.is_empty()).then(|| PathBuf::from(embedding));
+    let mut issues: Vec<CompatibilityIssueDto> =
+        check_selection(&settings, &chat, embedding.as_deref())
+            .into_iter()
+            .map(CompatibilityIssueDto::from)
+            .collect();
+    if !chat.is_absolute() && selection.kind.is_managed() {
+        issues.insert(0, path_issue(selection.kind, ModelRole::Chat, &chat));
+    }
+    if let Some(embedding) = embedding.as_deref() {
+        if !embedding.is_absolute() && selection.embedding_kind.is_managed() {
+            issues.push(path_issue(
+                selection.embedding_kind,
+                ModelRole::Embedding,
+                embedding,
+            ));
+        }
+    }
+    issues
+}
+
+fn path_issue(engine: EngineKind, role: ModelRole, path: &Path) -> CompatibilityIssueDto {
+    CompatibilityIssueDto {
+        role,
+        engine,
+        model_path: path.display().to_string(),
+        reason: format!("Select the full path of the {} model.", role.display_name()),
+        resolutions: vec![ResolutionDto {
+            resolution: Resolution::ChooseAnotherModel { role },
+            description: Resolution::ChooseAnotherModel { role }.describe(),
+        }],
+    }
+}
+
+fn apply_selection(config: &mut PiertanovaConfig, selection: &EngineSelectionDto) -> Result<()> {
+    let chat = PathBuf::from(selection.chat_model_path.trim());
+    config.engine.kind = selection.kind;
+    config.engine.embedding_kind = selection.embedding_kind;
+    if selection.kind.is_managed() || !selection.chat_model_path.trim().is_empty() {
+        let parent = chat
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .context("chat model path must include a parent folder")?;
+        let name = chat
+            .file_name()
+            .context("chat model path must include a file or folder name")?;
+        config.model_path = parent.to_path_buf();
+        config.model_file = name.to_string_lossy().into_owned();
+    }
+    let embedding = selection.embedding_model_path.trim();
+    if !embedding.is_empty() {
+        let embedding = PathBuf::from(embedding);
+        // A model beside the chat model is stored by name (oMLX requires one
+        // models folder); anything else keeps its absolute path.
+        config.embedding_model_file = if embedding.parent() == chat.parent() {
+            embedding
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            embedding.to_string_lossy().into_owned()
+        };
+    }
+    Ok(())
+}
+
+fn saved_selection(config: &PiertanovaConfig) -> EngineSelectionDto {
+    EngineSelectionDto {
+        kind: config.engine.kind,
+        embedding_kind: config.engine.embedding_kind,
+        chat_model_path: config.resolve_model_path().display().to_string(),
+        embedding_model_path: config.resolve_embedding_model_path().display().to_string(),
+    }
+}
+
+fn engine_options(config: &PiertanovaConfig) -> Vec<EngineOptionDto> {
+    EngineKind::ALL
+        .into_iter()
+        .map(|kind| engine_option(config, kind))
+        .collect()
+}
+
+fn engine_option(config: &PiertanovaConfig, kind: EngineKind) -> EngineOptionDto {
+    let available = kind.available_on_this_platform();
+    match kind {
+        EngineKind::LlamaCpp => {
+            let path = config.resolve_server_path();
+            let installed = path.is_file();
+            EngineOptionDto {
+                kind,
+                display_name: kind.display_name().to_string(),
+                managed: true,
+                available,
+                installed: Some(installed),
+                installed_path: installed.then(|| path.display().to_string()),
+                formats: vec!["gguf".to_string()],
+                model_selection: "file".to_string(),
+                install: None,
+                detail: if installed {
+                    "Runs GGUF models with a managed llama-server.".to_string()
+                } else {
+                    format!(
+                        "llama-server was not found at {}. Select it in the paths section below.",
+                        path.display()
+                    )
+                },
+            }
+        }
+        EngineKind::Omlx => {
+            let found = find_omlx_executable(config.engine.omlx_executable.as_deref());
+            let brew = find_brew();
+            EngineOptionDto {
+                kind,
+                display_name: kind.display_name().to_string(),
+                managed: true,
+                available,
+                installed: Some(found.is_some()),
+                installed_path: found.as_ref().map(|path| path.display().to_string()),
+                formats: vec!["mlx".to_string()],
+                model_selection: "folder".to_string(),
+                install: (available && found.is_none()).then(|| EngineInstallInfoDto {
+                    commands: omlx_install_commands(),
+                    prerequisites_met: brew.is_some(),
+                    prerequisite_detail: brew
+                        .is_none()
+                        .then(|| "Homebrew is required (https://brew.sh).".to_string()),
+                }),
+                detail: if !available {
+                    "oMLX needs an Apple Silicon Mac.".to_string()
+                } else if found.is_some() {
+                    "Runs MLX models on Apple Silicon with a managed oMLX server.".to_string()
+                } else {
+                    "Not installed. Piertanova can install it with Homebrew after you confirm."
+                        .to_string()
+                },
+            }
+        }
+        EngineKind::OpenaiCompatible => EngineOptionDto {
+            kind,
+            display_name: kind.display_name().to_string(),
+            managed: false,
+            available,
+            installed: None,
+            installed_path: None,
+            formats: Vec::new(),
+            model_selection: "name".to_string(),
+            install: None,
+            detail: format!(
+                "Uses a server you run yourself at {}:{}. Piertanova never starts or stops it.",
+                config.server_host, config.server_port
+            ),
+        },
+    }
+}
+
+fn omlx_install_commands() -> Vec<String> {
+    vec![
+        format!("brew tap {OMLX_TAP} {OMLX_TAP_URL}"),
+        format!("brew install {OMLX_FORMULA}"),
+    ]
+}
+
+fn find_brew() -> Option<PathBuf> {
+    std::env::var_os("PATH")
+        .and_then(|paths| {
+            std::env::split_paths(&paths)
+                .map(|dir| dir.join("brew"))
+                .find(|candidate| candidate.is_file())
+        })
+        .or_else(|| {
+            ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+                .into_iter()
+                .map(PathBuf::from)
+                .find(|candidate| candidate.is_file())
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Consented engine installation (oMLX through Homebrew)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineInstallPhase {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EngineInstallStatusDto {
+    pub operation_id: u64,
+    pub engine: EngineKind,
+    pub phase: EngineInstallPhase,
+    /// Command currently running (or last run).
+    pub current_command: Option<String>,
+    /// Bounded tail of installer output.
+    pub log_tail: Vec<String>,
+    pub error: Option<String>,
+    pub installed_path: Option<String>,
+}
+
+struct InstallOperation {
+    status: Arc<Mutex<EngineInstallStatusDto>>,
+    cancel: CancellationToken,
+}
+
+static NEXT_INSTALL_ID: AtomicU64 = AtomicU64::new(1);
+static INSTALLS: OnceLock<Mutex<HashMap<u64, InstallOperation>>> = OnceLock::new();
+
+fn installs() -> &'static Mutex<HashMap<u64, InstallOperation>> {
+    INSTALLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Start installing an engine. The UI calls this only after the user
+/// confirmed the exact commands from `EngineOptionDto::install`.
+pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> {
+    if kind != EngineKind::Omlx {
+        anyhow::bail!("{kind} cannot be installed by Piertanova");
+    }
+    if !kind.available_on_this_platform() {
+        anyhow::bail!("{kind} is not available on this computer");
+    }
+    let config = crate::settings::get_config();
+    if !config.internet_enabled {
+        anyhow::bail!("Offline mode is on; installing {kind} needs internet access");
+    }
+    if find_omlx_executable(config.engine.omlx_executable.as_deref()).is_some() {
+        anyhow::bail!("{kind} is already installed");
+    }
+    let brew = find_brew().context("Homebrew is required to install oMLX (https://brew.sh)")?;
+    {
+        let guard = installs()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?;
+        if guard.values().any(|operation| {
+            operation
+                .status
+                .lock()
+                .is_ok_and(|status| status.phase == EngineInstallPhase::Running)
+        }) {
+            anyhow::bail!("an engine installation is already running");
+        }
+    }
+
+    let operation_id = NEXT_INSTALL_ID.fetch_add(1, Ordering::SeqCst);
+    let status = Arc::new(Mutex::new(EngineInstallStatusDto {
+        operation_id,
+        engine: kind,
+        phase: EngineInstallPhase::Running,
+        current_command: None,
+        log_tail: Vec::new(),
+        error: None,
+        installed_path: None,
+    }));
+    let cancel = CancellationToken::new();
+    installs()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?
+        .insert(
+            operation_id,
+            InstallOperation {
+                status: status.clone(),
+                cancel: cancel.clone(),
+            },
+        );
+
+    let steps: Vec<Vec<String>> = vec![
+        vec!["tap".into(), OMLX_TAP.into(), OMLX_TAP_URL.into()],
+        vec!["install".into(), OMLX_FORMULA.into()],
+    ];
+    let task_status = status.clone();
+    tokio::spawn(async move {
+        let outcome = run_install_steps(&brew, &steps, &task_status, &cancel).await;
+        let installed = find_omlx_executable(None);
+        if let Ok(mut status) = task_status.lock() {
+            match outcome {
+                Ok(()) if installed.is_some() => {
+                    status.phase = EngineInstallPhase::Completed;
+                    status.installed_path = installed.map(|path| path.display().to_string());
+                }
+                Ok(()) => {
+                    status.phase = EngineInstallPhase::Failed;
+                    status.error =
+                        Some("Homebrew finished but the omlx command was not found".to_string());
+                }
+                Err(InstallError::Cancelled) => status.phase = EngineInstallPhase::Cancelled,
+                Err(InstallError::Failed(error)) => {
+                    status.phase = EngineInstallPhase::Failed;
+                    status.error = Some(error);
+                }
+            }
+        }
+    });
+
+    snapshot(&status)
+}
+
+pub fn get_engine_install_status(operation_id: u64) -> Result<EngineInstallStatusDto> {
+    let guard = installs()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?;
+    let operation = guard
+        .get(&operation_id)
+        .with_context(|| format!("unknown engine install operation {operation_id}"))?;
+    snapshot(&operation.status)
+}
+
+pub fn cancel_engine_install(operation_id: u64) -> Result<EngineInstallStatusDto> {
+    let guard = installs()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?;
+    let operation = guard
+        .get(&operation_id)
+        .with_context(|| format!("unknown engine install operation {operation_id}"))?;
+    operation.cancel.cancel();
+    snapshot(&operation.status)
+}
+
+fn snapshot(status: &Arc<Mutex<EngineInstallStatusDto>>) -> Result<EngineInstallStatusDto> {
+    status
+        .lock()
+        .map(|status| status.clone())
+        .map_err(|_| anyhow::anyhow!("install status lock poisoned"))
+}
+
+enum InstallError {
+    Cancelled,
+    Failed(String),
+}
+
+async fn run_install_steps(
+    brew: &Path,
+    steps: &[Vec<String>],
+    status: &Arc<Mutex<EngineInstallStatusDto>>,
+    cancel: &CancellationToken,
+) -> std::result::Result<(), InstallError> {
+    for args in steps {
+        let display = format!("brew {}", args.join(" "));
+        if let Ok(mut status) = status.lock() {
+            status.current_command = Some(display.clone());
+        }
+        let mut command = Command::new(brew);
+        command
+            .args(args)
+            .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+            .env("HOMEBREW_NO_ENV_HINTS", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command
+            .spawn()
+            .map_err(|error| InstallError::Failed(format!("{display}: {error}")))?;
+        let log = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        let mut readers = Vec::new();
+        if let Some(stdout) = child.stdout.take() {
+            readers.push(spawn_log_reader(stdout, log.clone(), status.clone()));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            readers.push(spawn_log_reader(stderr, log.clone(), status.clone()));
+        }
+        let exit = tokio::select! {
+            exit = child.wait() => exit,
+            _ = cancel.cancelled() => {
+                #[cfg(unix)]
+                if let Some(group) = child.id().and_then(libc_pid) {
+                    // SAFETY: plain syscall addressing the owned installer group.
+                    unsafe { libc::kill(-group, libc::SIGTERM) };
+                }
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                for reader in readers {
+                    let _ = reader.await;
+                }
+                return Err(InstallError::Cancelled);
+            }
+        };
+        for reader in readers {
+            let _ = reader.await;
+        }
+        let exit = exit.map_err(|error| InstallError::Failed(format!("{display}: {error}")))?;
+        if !exit.success() {
+            return Err(InstallError::Failed(format!(
+                "{display} exited with {exit}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn libc_pid(pid: u32) -> Option<libc::pid_t> {
+    libc::pid_t::try_from(pid).ok().filter(|group| *group > 1)
+}
+
+fn spawn_log_reader<R>(
+    reader: R,
+    log: Arc<Mutex<VecDeque<String>>>,
+    status: Arc<Mutex<EngineInstallStatusDto>>,
+) -> tokio::task::JoinHandle<()>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let tail = {
+                let Ok(mut log) = log.lock() else { return };
+                log.push_back(line.chars().take(300).collect());
+                while log.len() > INSTALL_LOG_LINES {
+                    log.pop_front();
+                }
+                log.iter().cloned().collect::<Vec<_>>()
+            };
+            if let Ok(mut status) = status.lock() {
+                status.log_tail = tail;
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-engine-setup-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn mlx(root: &Path, name: &str) -> PathBuf {
+        let path = root.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("config.json"), b"{}").unwrap();
+        std::fs::write(path.join("model.safetensors"), b"").unwrap();
+        path
+    }
+
+    #[test]
+    fn issue_dto_carries_reason_and_described_resolutions() {
+        let root = temp_root("dto");
+        let chat = mlx(&root, "LFM3-Omni-2B-MLX-8bit");
+        let selection = EngineSelectionDto {
+            kind: EngineKind::LlamaCpp,
+            embedding_kind: EngineKind::LlamaCpp,
+            chat_model_path: chat.display().to_string(),
+            embedding_model_path: String::new(),
+        };
+        let issues = check_engine_selection(&selection);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(
+            issues[0].reason,
+            "LFM3-Omni-2B-MLX-8bit is an MLX chat model; llama.cpp can't run it."
+        );
+        let last = issues[0].resolutions.last().unwrap();
+        assert_eq!(last.description, "choose a different chat model");
+        let json = serde_json::to_value(&issues[0]).unwrap();
+        assert_eq!(json["role"], "chat");
+        assert_eq!(json["engine"], "llama_cpp");
+        let last_json = json["resolutions"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(last_json["kind"], "choose_another_model");
+        assert_eq!(last_json["role"], "chat");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn relative_paths_are_rejected_before_saving() {
+        let selection = EngineSelectionDto {
+            kind: EngineKind::LlamaCpp,
+            embedding_kind: EngineKind::LlamaCpp,
+            chat_model_path: "models/chat.gguf".to_string(),
+            embedding_model_path: String::new(),
+        };
+        let issues = check_engine_selection(&selection);
+        assert_eq!(issues[0].reason, "Select the full path of the chat model.");
+    }
+
+    #[test]
+    fn applying_a_selection_stores_folder_names_beside_the_chat_model() {
+        let root = temp_root("apply");
+        let chat = mlx(&root, "LFM3-Omni-2B-MLX-8bit");
+        let embedding = mlx(&root, "embeddinggemma-2-oQ8e");
+        let mut config = PiertanovaConfig::default();
+        let selection = EngineSelectionDto {
+            kind: EngineKind::Omlx,
+            embedding_kind: EngineKind::Omlx,
+            chat_model_path: chat.display().to_string(),
+            embedding_model_path: embedding.display().to_string(),
+        };
+        apply_selection(&mut config, &selection).unwrap();
+        assert_eq!(config.engine.kind, EngineKind::Omlx);
+        assert_eq!(config.engine.embedding_kind, EngineKind::Omlx);
+        assert_eq!(config.model_path, root);
+        assert_eq!(config.model_file, "LFM3-Omni-2B-MLX-8bit");
+        assert_eq!(config.embedding_model_file, "embeddinggemma-2-oQ8e");
+
+        let other = temp_root("apply-other");
+        let far = other.join("nomic.gguf");
+        std::fs::write(&far, b"GGUF").unwrap();
+        let selection = EngineSelectionDto {
+            embedding_kind: EngineKind::LlamaCpp,
+            embedding_model_path: far.display().to_string(),
+            ..selection
+        };
+        apply_selection(&mut config, &selection).unwrap();
+        assert_eq!(config.embedding_model_file, far.display().to_string());
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn engine_options_describe_platform_availability_and_install_commands() {
+        let config = PiertanovaConfig::default();
+        let options = engine_options(&config);
+        assert_eq!(options.len(), 3);
+        let omlx = options
+            .iter()
+            .find(|option| option.kind == EngineKind::Omlx)
+            .unwrap();
+        assert_eq!(omlx.model_selection, "folder");
+        assert_eq!(
+            omlx.available,
+            cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        );
+        if let Some(install) = &omlx.install {
+            assert_eq!(install.commands, omlx_install_commands());
+        }
+        let external = options
+            .iter()
+            .find(|option| option.kind == EngineKind::OpenaiCompatible)
+            .unwrap();
+        assert!(!external.managed);
+        assert_eq!(external.installed, None);
+    }
+
+    #[test]
+    fn non_installable_engines_are_refused() {
+        let error = start_engine_install(EngineKind::LlamaCpp).unwrap_err();
+        assert!(error.to_string().contains("cannot be installed"), "{error}");
+    }
+}

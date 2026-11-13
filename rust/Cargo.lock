@@ -1496,6 +1496,7 @@ dependencies = [
  "chrono",
  "dirs 5.0.1",
  "flutter_rust_bridge",
+ "libc",
  "piertanova-core",
  "piertanova-daemon",
  "piertanova-mcp-client",

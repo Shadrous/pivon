@@ -1,3 +1,4 @@
+import '../widgets/engine_selection_card.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
@@ -34,6 +35,9 @@ class SetupScreen extends StatefulWidget {
   final Future<SetupModelDownloadStatus> Function(int operationId)?
       onCancelModelDownload;
   final ValueListenable<int>? statusRefreshSignal;
+
+  /// Engine and model selection; omitted in tests that cover only paths.
+  final EngineSetupCallbacks? engineCallbacks;
   final SetupStatusModel? initialStatus;
   final Object? initialError;
 
@@ -47,6 +51,7 @@ class SetupScreen extends StatefulWidget {
     this.onPollModelDownload,
     this.onCancelModelDownload,
     this.statusRefreshSignal,
+    this.engineCallbacks,
     this.initialStatus,
     this.initialError,
   });
@@ -516,6 +521,13 @@ class _SetupScreenState extends State<SetupScreen> {
             const SizedBox(height: 12),
             _errorBanner('$_error'),
           ],
+          if (widget.engineCallbacks != null) ...[
+            const SizedBox(height: 12),
+            EngineSelectionCard(
+              callbacks: widget.engineCallbacks!,
+              onSaved: (_) => _refresh(showLoading: false),
+            ),
+          ],
           const SizedBox(height: 12),
           _section('Local inference', [
             _dependencyCard(status.inferenceRuntime),
@@ -528,46 +540,61 @@ class _SetupScreenState extends State<SetupScreen> {
             _dependencyCard(status.mcpConfig),
             ...status.mcpPrograms.map(_dependencyCard),
           ]),
-          if (_modelDownloadEnabled)
+          if (_modelDownloadEnabled && status.engineKind == 'llama_cpp')
             _section('Preselected model downloads', _modelDownloadWidgets()),
-          _section('Model file paths', [
-            const Text(
-              'Enter full file paths. The embedding model can be stored in a different directory; this field displays the full path even though the saved config key has a legacy filename label.',
-              style: AppTypography.bodyRegular,
-            ),
-            const SizedBox(height: 12),
-            _pathField('llama-server executable', _runtimeController,
-                key: const Key('setup_runtime_path')),
-            _pathField('Inference model file (.gguf)', _modelController,
-                key: const Key('setup_inference_model_path')),
-            _pathField(
-                'CPU embedding model full path (.gguf)', _embeddingController,
-                key: const Key('setup_embedding_model_path')),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 12,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  key: const Key('setup_save_paths'),
-                  onPressed: _saving ? null : _savePaths,
-                  icon: _saving
-                      ? const SizedBox.square(
-                          dimension: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.save_outlined),
-                  label: Text(_saving ? 'Saving…' : 'Save paths and recheck'),
-                ),
-                OutlinedButton.icon(
-                  key: const Key('setup_retry'),
-                  onPressed: _loading ? null : () => _refresh(),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Retry status check'),
-                ),
-              ],
-            ),
-          ]),
+          if (status.engineKind != 'llama_cpp')
+            _section('Status', [
+              const Text(
+                'Models for this engine are chosen in the Engine & models section above.',
+                style: AppTypography.bodyRegular,
+              ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                key: const Key('setup_retry'),
+                onPressed: _loading ? null : () => _refresh(),
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry status check'),
+              ),
+            ])
+          else
+            _section('Model file paths', [
+              const Text(
+                'Enter full file paths. The embedding model can be stored in a different directory; this field displays the full path even though the saved config key has a legacy filename label.',
+                style: AppTypography.bodyRegular,
+              ),
+              const SizedBox(height: 12),
+              _pathField('llama-server executable', _runtimeController,
+                  key: const Key('setup_runtime_path')),
+              _pathField('Inference model file (.gguf)', _modelController,
+                  key: const Key('setup_inference_model_path')),
+              _pathField(
+                  'CPU embedding model full path (.gguf)', _embeddingController,
+                  key: const Key('setup_embedding_model_path')),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  FilledButton.icon(
+                    key: const Key('setup_save_paths'),
+                    onPressed: _saving ? null : _savePaths,
+                    icon: _saving
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: Text(_saving ? 'Saving…' : 'Save paths and recheck'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('setup_retry'),
+                    onPressed: _loading ? null : () => _refresh(),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Retry status check'),
+                  ),
+                ],
+              ),
+            ]),
           _section('Setup resources', [
             const Text(
               'Piertanova targets systems with at least 6 GB VRAM and reserves an active budget of up to 3.5 GB. Model and context choices affect fit. These checks inspect files and local endpoints; they do not load a model or measure performance.',

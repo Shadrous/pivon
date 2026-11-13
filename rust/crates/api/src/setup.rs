@@ -153,6 +153,11 @@ pub struct DependencyStatusDto {
 /// or MCP process.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SetupStatusDto {
+    /// Engine serving the chat model; older clients may omit it.
+    #[serde(default)]
+    pub engine_kind: piertanova_core::engines::EngineKind,
+    #[serde(default)]
+    pub embedding_engine_kind: piertanova_core::engines::EngineKind,
     pub offline_mode: bool,
     pub local_chat_ready: bool,
     pub rag_dependencies_ready: bool,
@@ -984,8 +989,14 @@ async fn get_setup_status_for(config: &PiertanovaConfig) -> Result<SetupStatusDt
         .build()
         .context("could not create bounded setup status client")?;
 
+    use piertanova_core::engines::EngineKind;
     let inference_model_path = config.resolve_model_path();
     let embedding_model_path = config.resolve_embedding_model_path();
+    if config.engine.kind != EngineKind::LlamaCpp
+        || config.engine.embedding_kind != EngineKind::LlamaCpp
+    {
+        return engine_setup_status_for(config, &client).await;
+    }
     let inference_model = gguf_status(
         "inference_model",
         "Inference model file",
@@ -1058,6 +1069,8 @@ async fn get_setup_status_for(config: &PiertanovaConfig) -> Result<SetupStatusDt
         && (embedding_probe.running != Some(true) || embedding_probe.ready);
 
     Ok(SetupStatusDto {
+        engine_kind: config.engine.kind,
+        embedding_engine_kind: config.engine.embedding_kind,
         offline_mode,
         local_chat_ready,
         rag_dependencies_ready,
@@ -1069,6 +1082,319 @@ async fn get_setup_status_for(config: &PiertanovaConfig) -> Result<SetupStatusDt
         mcp_config,
         mcp_programs,
     })
+}
+
+/// Setup status when either role uses an engine other than llama.cpp.
+/// Like the llama path, this never starts an engine.
+async fn engine_setup_status_for(
+    config: &PiertanovaConfig,
+    client: &Client,
+) -> Result<SetupStatusDto> {
+    use piertanova_core::engines::{
+        check_embedding_sharing, check_model, find_omlx_executable, EngineKind, ModelRole,
+    };
+    let engine = config.engine.kind;
+    let embedding_engine = config.engine.embedding_kind;
+    let chat_path = config.resolve_model_path();
+    let embedding_path = config.resolve_embedding_model_path();
+    let host = loopback_authority(&config.server_host);
+    let base_url = host
+        .as_deref()
+        .map(|host| format!("http://{host}:{}", config.server_port));
+
+    // Chat runtime
+    let mut inference_runtime = match engine {
+        EngineKind::Omlx => match find_omlx_executable(config.engine.omlx_executable.as_deref()) {
+            Some(path) => file_status("inference_runtime", "oMLX engine", &path, false, None),
+            None => owned_status(OwnedStatus {
+                id: "inference_runtime",
+                label: "oMLX engine",
+                state: DependencyState::Missing,
+                configured: true,
+                configured_path: None,
+                installed: Some(false),
+                running: None,
+                ready: Some(false),
+                optional: false,
+                detail: Some("oMLX is not installed. Install it from the engine section.".into()),
+            }),
+        },
+        EngineKind::OpenaiCompatible => owned_status(OwnedStatus {
+            id: "inference_runtime",
+            label: "External OpenAI-compatible server",
+            state: DependencyState::Unknown,
+            configured: true,
+            configured_path: base_url.clone(),
+            installed: None,
+            running: None,
+            ready: None,
+            optional: false,
+            detail: Some("Piertanova never starts or stops this server.".into()),
+        }),
+        EngineKind::LlamaCpp => file_status(
+            "inference_runtime",
+            "llama-server executable",
+            &config.resolve_server_path(),
+            false,
+            None,
+        ),
+    };
+    let runtime_available = match engine {
+        EngineKind::OpenaiCompatible => true,
+        _ => inference_runtime.installed == Some(true),
+    };
+
+    // Chat model
+    let chat_issue = check_model(ModelRole::Chat, engine, embedding_engine, &chat_path);
+    let mut inference_model = model_selection_status(
+        "inference_model",
+        "Chat model",
+        &chat_path,
+        false,
+        chat_issue.as_ref().map(ToString::to_string),
+        engine,
+    );
+
+    // Live probe of the chat server (never starts it).
+    let mut chat_running = None;
+    if let Some(base_url) = &base_url {
+        let expected = (engine != EngineKind::LlamaCpp).then(|| config.model_file.clone());
+        let probe = probe_engine_server(client, base_url, engine, expected.as_deref()).await;
+        chat_running = probe.running;
+        inference_runtime = runtime_status(inference_runtime, probe.clone());
+        inference_model = apply_model_probe(inference_model, &probe);
+    }
+    let chat_ready = chat_issue.is_none()
+        && runtime_available
+        && (engine == EngineKind::OpenaiCompatible || inference_model.ready == Some(true))
+        && chat_running.is_none_or(|running| !running || inference_runtime.ready == Some(true));
+
+    // Embeddings
+    let embedding_issue = check_model(
+        ModelRole::Embedding,
+        embedding_engine,
+        engine,
+        &embedding_path,
+    )
+    .or_else(|| check_embedding_sharing(&config.engine, &chat_path, &embedding_path));
+    let cpu_embedding_model = model_selection_status(
+        "cpu_embedding_model",
+        "Embedding model",
+        &embedding_path,
+        true,
+        embedding_issue.as_ref().map(ToString::to_string),
+        embedding_engine,
+    );
+    let cpu_embedding_backend = if embedding_engine == EngineKind::LlamaCpp {
+        let runtime_path = config.resolve_server_path();
+        let mut backend = file_status(
+            "cpu_embedding_backend",
+            "CPU embedding backend",
+            &runtime_path,
+            true,
+            None,
+        );
+        backend.detail = Some(
+            "Embeddings run on a managed CPU llama-server that starts when indexing or searching."
+                .into(),
+        );
+        backend
+    } else {
+        owned_status(OwnedStatus {
+            id: "cpu_embedding_backend",
+            label: "Embedding backend",
+            state: if embedding_issue.is_some() {
+                DependencyState::Failed
+            } else {
+                DependencyState::Stopped
+            },
+            configured: true,
+            configured_path: base_url.clone(),
+            installed: None,
+            running: chat_running,
+            ready: Some(embedding_issue.is_none()),
+            optional: true,
+            detail: Some(match &embedding_issue {
+                Some(issue) => issue.to_string(),
+                None => format!(
+                    "Embeddings share the {} chat server and start with it.",
+                    embedding_engine.display_name()
+                ),
+            }),
+        })
+    };
+    let rag_dependencies_ready = embedding_issue.is_none()
+        && cpu_embedding_model.ready == Some(true)
+        && cpu_embedding_backend.ready != Some(false)
+        && (embedding_engine != EngineKind::LlamaCpp
+            || cpu_embedding_backend.installed == Some(true));
+
+    let offline_mode = !config.internet_enabled;
+    let searxng = managed_searxng_dependency(crate::searxng::status().await, offline_mode);
+    let (mcp_config, mcp_programs) = inspect_mcp(config, offline_mode);
+    Ok(SetupStatusDto {
+        engine_kind: engine,
+        embedding_engine_kind: embedding_engine,
+        offline_mode,
+        local_chat_ready: chat_ready,
+        rag_dependencies_ready,
+        inference_runtime,
+        inference_model,
+        cpu_embedding_model,
+        cpu_embedding_backend,
+        searxng,
+        mcp_config,
+        mcp_programs,
+    })
+}
+
+/// Status of a selected model file or folder for its engine.
+fn model_selection_status(
+    id: &str,
+    label: &str,
+    path: &Path,
+    optional: bool,
+    issue: Option<String>,
+    engine: piertanova_core::engines::EngineKind,
+) -> DependencyStatusDto {
+    use piertanova_core::engines::{detect_model_format, EngineKind, ModelFormat};
+    if engine == EngineKind::OpenaiCompatible {
+        return owned_status(OwnedStatus {
+            id,
+            label,
+            state: DependencyState::Unknown,
+            configured: true,
+            configured_path: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned()),
+            installed: None,
+            running: None,
+            ready: None,
+            optional,
+            detail: Some("The external server provides this model.".into()),
+        });
+    }
+    if engine == EngineKind::LlamaCpp && issue.is_none() {
+        return gguf_status(id, label, path, optional);
+    }
+    let format = detect_model_format(path);
+    let installed = path.exists();
+    let ready = issue.is_none() && matches!(format, Ok(ModelFormat::Mlx | ModelFormat::Gguf));
+    owned_status(OwnedStatus {
+        id,
+        label,
+        state: if ready {
+            DependencyState::Installed
+        } else if installed {
+            DependencyState::Failed
+        } else {
+            DependencyState::Missing
+        },
+        configured: true,
+        configured_path: Some(path.display().to_string()),
+        installed: Some(installed),
+        running: None,
+        ready: Some(ready),
+        optional,
+        detail: Some(match (issue, format) {
+            (Some(issue), _) => issue,
+            (None, Ok(format)) => format!(
+                "{} model found; it is not loaded by this status check.",
+                format.display_name()
+            ),
+            (None, Err(error)) => error.to_string(),
+        }),
+    })
+}
+
+/// Probe a running engine without starting it. llama.cpp keeps the
+/// path-identity check; other engines are matched by model ID, with the
+/// managed API key for oMLX.
+async fn probe_engine_server(
+    client: &Client,
+    base_url: &str,
+    engine: piertanova_core::engines::EngineKind,
+    expected_model_id: Option<&str>,
+) -> RuntimeProbe {
+    use piertanova_core::engines::EngineKind;
+    let request = |path: &str| {
+        let builder = client.get(format!("{base_url}{path}"));
+        if engine == EngineKind::Omlx {
+            builder.bearer_auth(piertanova_core::process::managed_engine_api_key())
+        } else {
+            builder
+        }
+    };
+    let healthy = matches!(
+        request(engine.health_path()).send().await,
+        Ok(response) if response.status().is_success()
+    );
+    if !healthy {
+        return RuntimeProbe {
+            running: Some(false),
+            ready: false,
+            state: DependencyState::Stopped,
+            detail: Some(format!(
+                "{} is not running; it starts when chat needs it.",
+                engine.display_name()
+            )),
+            model_match: None,
+        };
+    }
+    let Some(expected) = expected_model_id else {
+        return RuntimeProbe {
+            running: Some(true),
+            ready: true,
+            state: DependencyState::Ready,
+            detail: None,
+            model_match: None,
+        };
+    };
+    let mut response = match request("/v1/models").send().await {
+        Ok(response) if response.status().is_success() => response,
+        Ok(response) => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Failed,
+                detail: Some(format!(
+                    "The server is running, but /v1/models returned HTTP {}. It may be another program on this port.",
+                    response.status()
+                )),
+                model_match: Some(false),
+            }
+        }
+        Err(error) => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Failed,
+                detail: Some(format!("/v1/models failed: {error}")),
+                model_match: Some(false),
+            }
+        }
+    };
+    let matches = read_bounded_body(&mut response, MODEL_RESPONSE_LIMIT)
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+        .and_then(|value| value.get("data").and_then(|data| data.as_array()).cloned())
+        .is_some_and(|models| {
+            models
+                .iter()
+                .any(|model| model.get("id").and_then(|id| id.as_str()) == Some(expected))
+        });
+    RuntimeProbe {
+        running: Some(true),
+        ready: matches,
+        state: if matches {
+            DependencyState::Ready
+        } else {
+            DependencyState::Failed
+        },
+        detail: (!matches).then(|| format!("The running server does not list model '{expected}'.")),
+        model_match: Some(matches),
+    }
 }
 
 fn managed_searxng_dependency(
@@ -1697,6 +2023,35 @@ fn file_status(
             detail: Some(&format!("Could not inspect configured file: {error}")),
         }),
     }
+}
+
+/// Owned-string variant of [`DependencyInput`] for computed details.
+struct OwnedStatus<'a> {
+    id: &'a str,
+    label: &'a str,
+    state: DependencyState,
+    configured: bool,
+    configured_path: Option<String>,
+    installed: Option<bool>,
+    running: Option<bool>,
+    ready: Option<bool>,
+    optional: bool,
+    detail: Option<String>,
+}
+
+fn owned_status(input: OwnedStatus<'_>) -> DependencyStatusDto {
+    dependency(DependencyInput {
+        id: input.id,
+        label: input.label,
+        state: input.state,
+        configured: input.configured,
+        configured_path: input.configured_path.as_deref(),
+        installed: input.installed,
+        running: input.running,
+        ready: input.ready,
+        optional: input.optional,
+        detail: input.detail.as_deref(),
+    })
 }
 
 struct DependencyInput<'a> {

@@ -96,6 +96,14 @@ Remaining open items, not caused by the start marker:
 10. **Window shell:** implement the same `piertanova/window_control` channel natively per platform, keeping the Dart side unchanged. macOS: Swift `MainFlutterWindow` + `NSStatusItem` tray + global hotkey via Carbon `RegisterEventHotKey` (needs no Accessibility permission for a plain hotkey; event taps would). Linux: GTK runner + `libayatana-appindicator` tray. On Wayland, use the GlobalShortcuts portal (`org.freedesktop.portal.GlobalShortcuts`); where unavailable, report the hotkey as unsupported and keep tray/launcher summon working.
 11. **Build tooling:** add a Rust `xtask` crate (`cargo xtask build|test|package|prepare-runtimes`) as the cross-platform entry point. Keep the PowerShell scripts for Windows-only packaging (MSIX, service install) and call them from `xtask` on Windows.
 
+## Planned UI replacement: GPUI
+
+Decided 2026-11-13, **not started**; to be done by a separate agent after the current engine work, not as part of these cards.
+
+- Flutter and the flutter_rust_bridge layer will be replaced by a native Rust UI built on GPUI. The UI will call the Rust core directly, so there is no bridge, no generated bindings, and the UI owns no backend functionality (no inference, storage, policy, process or compatibility logic in UI code).
+- Until it lands, Flutter stays the shipped UI and AGENTS.md bridge rules apply. Avoid large new Flutter investments; keep UI-facing contracts in Rust as plain types and JSON-shaped DTOs (as `api/src/engine_setup.rs` does) so a GPUI frontend can reuse them unchanged.
+- This supersedes the Flutter platform cards: **P5** (Flutter macOS target) and **P7** (GTK Flutter runner) become GPUI window/tray/hotkey work, and the native `window_control` channel design in decision 10 applies to GPUI instead of a Flutter method channel. Packaging cards (P6, P8, P9) stay deferred and will package the GPUI binary.
+
 ## Work cards (in dependency order)
 
 > **Priority (2026-11-13):** the app is a base system, not a release candidate. Development focus is SLM capability and output-quality work on the `port` branch. Port only what is needed to develop and test on macOS (P2, P3, P4, P5 as needed). **Packaging and release cards (P6, P8, P9) are deferred** until the product has features worth shipping. CI is a batch check (PRs to `master` or manual dispatch; Windows required, Linux informational), not a per-commit gate; macOS is tested locally.
@@ -126,7 +134,7 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 - Fix the README build section to be per platform. Note: on Windows, the pinned commit `2664e50` lives only in `Shadrous/searxng-windows`.
 - Done when: the CLI (`cargo run -p piertanova-core --bin piertanova-cli`) chats against a Metal `llama-server` and searches through the bundled SearXNG on macOS, with the managed children started and stopped cleanly.
 
-### P5: Flutter macOS target
+### P5: Flutter macOS target (superseded by GPUI, see above)
 - `flutter create --platforms=macos .` inside `flutter/`; wire the Rust library build (equivalent of `build_rust_bridge.cmake`) through a Cargokit/Xcode build phase.
 - Implement the `window_control` channel, tray and hotkey natively (decision 10). Single-instance via `NSRunningApplication`/a lock file.
 - Needs full Xcode (the 26.x release from developer.apple.com runs on macOS 15).
@@ -136,7 +144,7 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 - `cargo xtask package --target macos`: `.app` with `llama-server` and the SearXNG runtime under `Contents/Resources`, hardened runtime, `.dmg`. Code signing and notarization need an Apple Developer ID. Until then, ship ad-hoc signed builds for local use.
 - Done when: a fresh user account can open the `.dmg`, run setup and chat.
 
-### P7: Linux build
+### P7: Linux build (superseded by GPUI, see above)
 - `flutter create --platforms=linux .`; GTK implementation of `window_control`, tray and the GlobalShortcuts portal (decision 10).
 - Linux runtimes via `prepare-runtimes` (Vulkan llama.cpp, upstream SearXNG).
 - Done when: the GUI runs on a mainstream distro under X11 and Wayland outside Flatpak.

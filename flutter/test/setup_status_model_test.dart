@@ -4,6 +4,8 @@ import 'package:piertanova/data/models/setup_status_model.dart';
 void main() {
   test('setup status JSON preserves independent observations and unknowns', () {
     final source = <String, dynamic>{
+      'engine_kind': 'omlx',
+      'embedding_engine_kind': 'llama_cpp',
       'offline_mode': true,
       'local_chat_ready': true,
       'rag_dependencies_ready': false,
@@ -69,6 +71,16 @@ void main() {
     expect(model.searxng.state, SetupDependencyState.blockedOffline);
     expect(model.mcpPrograms, isEmpty);
     expect(model.toJson(), source);
+    expect(model.engineKind, 'omlx');
+    expect(model.embeddingEngineKind, 'llama_cpp');
+
+    // Status JSON from older builds has no engine fields: llama.cpp.
+    final legacy = Map<String, dynamic>.from(source)
+      ..remove('engine_kind')
+      ..remove('embedding_engine_kind');
+    final legacyModel = SetupStatusModel.fromJson(legacy);
+    expect(legacyModel.engineKind, 'llama_cpp');
+    expect(legacyModel.embeddingEngineKind, 'llama_cpp');
   });
 
   test('setup path selection uses the Rust snake_case contract', () {

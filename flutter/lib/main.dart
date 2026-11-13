@@ -26,6 +26,7 @@ import 'ui/features/overlay/views/working_view.dart';
 import 'ui/features/overlay/widgets/quit_task_warning_dialog.dart';
 import 'ui/features/settings/views/settings_dialog.dart';
 import 'ui/features/setup/views/setup_screen.dart';
+import 'ui/features/setup/widgets/engine_selection_card.dart';
 
 void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
@@ -755,6 +756,14 @@ class _PiertanovaOverlayContainerState
   Future<List<SetupModelPreset>> _listModelPresets() async =>
       RustBridgeService().listModelPresets();
 
+  static final _engineSetupCallbacks = EngineSetupCallbacks(
+    load: () => RustBridgeService().getEngineSetup(),
+    save: (selection) => RustBridgeService().saveEngineSelection(selection),
+    startInstall: (engine) => RustBridgeService().startEngineInstall(engine),
+    pollInstall: (id) => RustBridgeService().getEngineInstallStatus(id),
+    cancelInstall: (id) => RustBridgeService().cancelEngineInstall(id),
+  );
+
   Future<SetupModelDownloadStatus> _startModelDownload(String presetId) =>
       RustBridgeService().startModelDownload(presetId);
 
@@ -834,6 +843,8 @@ class _PiertanovaOverlayContainerState
         onCancelModelDownload:
             widget.chatRepository == null ? _cancelModelDownload : null,
         onOpenOfficialLink: _openOfficialSetupLink,
+        engineCallbacks:
+            widget.chatRepository == null ? _engineSetupCallbacks : null,
         initialStatus: firstRun ? _initialSetupStatus : null,
         initialError: firstRun ? _initialSetupError : null,
       );

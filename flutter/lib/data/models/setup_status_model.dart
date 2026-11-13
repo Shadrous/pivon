@@ -74,6 +74,9 @@ class SetupDependencyModel {
 }
 
 class SetupStatusModel {
+  /// Engine serving the chat model (`llama_cpp`, `omlx`, `openai_compatible`).
+  final String engineKind;
+  final String embeddingEngineKind;
   final bool offlineMode;
   final bool localChatReady;
   final bool ragDependenciesReady;
@@ -86,6 +89,8 @@ class SetupStatusModel {
   final List<SetupDependencyModel> mcpPrograms;
 
   const SetupStatusModel({
+    this.engineKind = 'llama_cpp',
+    this.embeddingEngineKind = 'llama_cpp',
     required this.offlineMode,
     required this.localChatReady,
     required this.ragDependenciesReady,
@@ -110,6 +115,9 @@ class SetupStatusModel {
     }
 
     return SetupStatusModel(
+      engineKind: _optional<String>(json, 'engine_kind') ?? 'llama_cpp',
+      embeddingEngineKind:
+          _optional<String>(json, 'embedding_engine_kind') ?? 'llama_cpp',
       offlineMode: _required<bool>(json, 'offline_mode'),
       localChatReady: _required<bool>(json, 'local_chat_ready'),
       ragDependenciesReady: _required<bool>(json, 'rag_dependencies_ready'),
@@ -130,6 +138,8 @@ class SetupStatusModel {
   }
 
   Map<String, dynamic> toJson() => {
+        'engine_kind': engineKind,
+        'embedding_engine_kind': embeddingEngineKind,
         'offline_mode': offlineMode,
         'local_chat_ready': localChatReady,
         'rag_dependencies_ready': ragDependenciesReady,
