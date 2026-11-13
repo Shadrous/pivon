@@ -1611,6 +1611,7 @@ dependencies = [
  "croner",
  "dirs 6.0.0",
  "iana-time-zone",
+ "libc",
  "piertanova-memory",
  "regex",
  "reqwest",

@@ -87,7 +87,7 @@ pub struct ProcessContainment {
 #[cfg(not(windows))]
 #[derive(Debug)]
 pub struct ProcessContainment {
-    process_group: u32,
+    process_group: libc::pid_t,
 }
 
 impl ProcessContainment {
@@ -129,11 +129,30 @@ impl ProcessContainment {
 
     #[cfg(not(windows))]
     fn attach(child: &tokio::process::Child) -> anyhow::Result<Self> {
-        Ok(Self {
-            process_group: child
-                .id()
-                .ok_or_else(|| anyhow::anyhow!("shell child exited before containment"))?,
-        })
+        let pid = child
+            .id()
+            .ok_or_else(|| anyhow::anyhow!("shell child exited before containment"))?;
+        // The child leads its own group (`process_group(0)`), so its PID is the
+        // group ID. Never accept 0 or 1: kill(0) targets our own group and
+        // kill(-1) targets every process we may signal.
+        let process_group = libc::pid_t::try_from(pid)
+            .ok()
+            .filter(|group| *group > 1)
+            .ok_or_else(|| anyhow::anyhow!("invalid shell process group {pid}"))?;
+        Ok(Self { process_group })
+    }
+
+    /// Signal the whole contained group via kill(2); never shells out to
+    /// `/bin/kill`, whose negative-PID parsing differs between implementations.
+    #[cfg(not(windows))]
+    fn signal_group(&self, signal: libc::c_int) -> std::io::Result<()> {
+        debug_assert!(self.process_group > 1);
+        // SAFETY: plain syscall; a negative argument addresses one process group.
+        if unsafe { libc::kill(-self.process_group, signal) } == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
     }
 
     #[cfg(windows)]
@@ -156,13 +175,28 @@ impl ProcessContainment {
         }
     }
 
+    /// Callers reap the group leader first: an unreaped zombie still counts
+    /// as a group member, so the group would never report empty.
     #[cfg(not(windows))]
-    async fn all_processes_exited(&self, _timeout: Duration) -> anyhow::Result<bool> {
-        let status = Command::new("kill")
-            .args(["-0", &format!("-{}", self.process_group)])
-            .status()
-            .await?;
-        Ok(!status.success())
+    async fn all_processes_exited(&self, timeout: Duration) -> anyhow::Result<bool> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.signal_group(0) {
+                Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(true),
+                // Success or EPERM: a member still exists.
+                Ok(()) => {}
+                Err(error) if error.raw_os_error() == Some(libc::EPERM) => {}
+                Err(error) => {
+                    return Err(anyhow::anyhow!(
+                        "could not observe shell process group: {error}"
+                    ))
+                }
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     #[cfg(windows)]
@@ -178,14 +212,12 @@ impl ProcessContainment {
 
     #[cfg(not(windows))]
     async fn terminate(&self) -> anyhow::Result<()> {
-        let status = Command::new("kill")
-            .args(["-KILL", &format!("-{}", self.process_group)])
-            .status()
-            .await?;
-        if !status.success() {
-            anyhow::bail!("kill could not terminate shell process group");
+        match self.signal_group(libc::SIGKILL) {
+            Ok(()) => Ok(()),
+            // The group is already gone; cleanup is observed by the caller.
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+            Err(error) => anyhow::bail!("could not terminate shell process group: {error}"),
         }
-        Ok(())
     }
 }
 
@@ -242,6 +274,10 @@ async fn cleanup_process(
     reason: &'static str,
 ) -> ShellCleanupError {
     let terminate_error = containment.terminate().await.err();
+    // On Unix the shell leads its process group and stays a zombie member until
+    // reaped, so reap it before observing the group.
+    #[cfg(not(windows))]
+    let child_exited = wait_child_for_cleanup(child).await;
     let (tree_exited, tree_error) = if terminate_error.is_none() {
         match containment.all_processes_exited(CLEANUP_TIMEOUT).await {
             Ok(exited) => (exited, None),
@@ -250,11 +286,8 @@ async fn cleanup_process(
     } else {
         (false, None)
     };
-    let child_exited = tokio::time::timeout(CLEANUP_TIMEOUT, child.wait())
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .is_some();
+    #[cfg(windows)]
+    let child_exited = wait_child_for_cleanup(child).await;
 
     if terminate_error.is_none() && tree_exited && child_exited {
         ShellCleanupError {
@@ -279,6 +312,14 @@ async fn cleanup_process(
             detail,
         }
     }
+}
+
+async fn wait_child_for_cleanup(child: &mut tokio::process::Child) -> bool {
+    tokio::time::timeout(CLEANUP_TIMEOUT, child.wait())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .is_some()
 }
 
 type ReaderTask = JoinHandle<io::Result<Vec<u8>>>;
@@ -448,10 +489,7 @@ impl Tool for ShellExecTool {
         cmd.creation_flags(CREATE_SUSPENDED);
 
         #[cfg(not(windows))]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        cmd.process_group(0);
 
         if let Some(cwd_str) = args["cwd"].as_str() {
             let cwd = Path::new(cwd_str);

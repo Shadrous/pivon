@@ -22,5 +22,8 @@ croner = "4.0"
 iana-time-zone = "0.1"
 piertanova-memory = { path = "../memory" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.189"
+
 [dev-dependencies]
 piertanova-memory = { path = "../memory", features = ["test-helpers"] }
