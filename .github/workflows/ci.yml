@@ -1,12 +1,13 @@
-# Rust checks on all three porting targets (docs/PORTING_PLAN.md, card P1).
-# Windows must stay green. macOS and Linux are allowed to fail until P2 lands;
-# their results are still reported per step.
+# Rust checks for Windows (required) and Linux (allowed to fail until P2).
+# macOS is checked locally on the development Mac, not in CI.
 name: CI
 
+# Batch check, not per commit: day-to-day testing runs locally. Start it by
+# hand (Actions > CI > Run workflow, or `gh workflow run ci.yml --ref <branch>`)
+# or open a PR to master.
 on:
-  push:
-    branches: [master, port]
   pull_request:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -34,9 +35,6 @@ jobs:
           - os: windows-latest
             required: true
             lang: ""
-          - os: macos-15
-            required: false
-            lang: en_US.UTF-8
           - os: ubuntu-24.04
             required: false
             lang: C.UTF-8

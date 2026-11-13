@@ -1,6 +1,6 @@
 # Cross-platform porting plan: macOS and Linux (Flatpak)
 
-Status: **P1 in progress** (start-marker fix landed and re-measured 2026-11-13; CI workflow written, first GitHub run pending). Written 2026-11-13 from a read-only survey of `master` at `a540c2e`. Development now continues on `master` from a macOS (Apple Silicon M1, 16 GB) machine. Windows stays a supported target; nothing here removes or degrades it.
+Status: **P1 nearly done** (start-marker fix, CI matrix; Windows green, Linux confirmation pending). Packaging cards deferred; see Priority note below. Written 2026-11-13 from a read-only survey of `master` at `a540c2e`. Development now continues on `master` from a macOS (Apple Silicon M1, 16 GB) machine. Windows stays a supported target; nothing here removes or degrades it.
 
 ## Goal
 
@@ -98,6 +98,8 @@ Remaining open items, not caused by the start marker:
 
 ## Work cards (in dependency order)
 
+> **Priority (2026-11-13):** the app is a base system, not a release candidate. Development focus is SLM capability and output-quality work on the `port` branch. Port only what is needed to develop and test on macOS (P2, P3, P4, P5 as needed). **Packaging and release cards (P6, P8, P9) are deferred** until the product has features worth shipping. CI is a batch check (PRs to `master` or manual dispatch; Windows required, Linux informational), not a per-commit gate; macOS is tested locally.
+
 Each card ends with its checks passing on macOS **and** the existing Windows checks still passing (run on a Windows machine or CI). Do not mark a card done on macOS evidence alone if it touched Windows code.
 
 ### P1: Baseline on macOS
@@ -105,7 +107,8 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 - Add a CI matrix (GitHub Actions: `windows-latest`, `macos-15`, `ubuntu-24.04`) running fmt, clippy `-D warnings` and tests. Windows must stay green from here on.
   - ⏳ Workflow written at `.github/workflows/ci.yml` (2026-11-13), not yet run on GitHub. Each runner installs Flutter 3.50.0 and `flutter_rust_bridge_codegen` 2.13.0 and generates the bridge (the generated Rust file is gitignored), then runs fmt, clippy and `cargo test --workspace --no-fail-fast` with a 40-minute test bound. Windows is required; macOS and Linux use `continue-on-error`, and later steps still run after a clippy failure so test results are always reported. Expected first-run failures: macOS/Linux clippy (`unused_mut` above), macOS flaky r06 test. Linux has not been run anywhere yet.
   - First run on `port` (run 43446842153, 2026-11-13): fmt passed on all three. Tests: Windows 527 passed / 1 ignored, macOS 15 514 passed / 1 ignored (the flaky r06 test passed this time). Clippy failed everywhere; on Windows only `unneeded_wildcard_pattern` in `api/src/chat.rs` (new in Rust 1.100, now fixed). Linux: the hosted runner lost communication 46 minutes into `cargo test` and no log survived, so tests now run as one bounded step per crate.
-- Done when: the failure list is recorded in this file and CI runs on all three runners (failures allowed on macOS/Linux at this stage).
+- Done when: the failure list is recorded in this file and CI runs on Windows and Linux (Linux failures allowed at this stage). macOS is covered by local runs.
+  - Run 43455796581: Windows fully green (fmt, clippy, all crate tests). Linux runner lost during daemon tests; suspected `/bin/kill` negative-PID handling, replaced by `kill(2)` in `ca7cbd1` (confirmation pending in run 43465272355).
 
 ### P2: Platform layer for the Rust core
 - Create the `platform` modules (decision 1). Move `process.rs`, `shell.rs`, `windows.rs` (autostart), `searxng.rs`, `config.rs` registry reads, and the `memory` file-system calls behind them.
@@ -128,7 +131,7 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 - Needs full Xcode (the 26.x release from developer.apple.com runs on macOS 15).
 - Done when: the GUI runs on macOS with the same setup flow, overlay, tray, hotkey and clean quit as Windows.
 
-### P6: macOS packaging
+### P6: macOS packaging (deferred)
 - `cargo xtask package --target macos`: `.app` with `llama-server` and the SearXNG runtime under `Contents/Resources`, hardened runtime, `.dmg`. Code signing and notarization need an Apple Developer ID. Until then, ship ad-hoc signed builds for local use.
 - Done when: a fresh user account can open the `.dmg`, run setup and chat.
 
@@ -137,12 +140,12 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 - Linux runtimes via `prepare-runtimes` (Vulkan llama.cpp, upstream SearXNG).
 - Done when: the GUI runs on a mainstream distro under X11 and Wayland outside Flatpak.
 
-### P8: Flatpak
+### P8: Flatpak (deferred)
 - `packaging/flatpak/` manifest on the `org.freedesktop.Platform` (or GNOME) runtime. Permissions: network (gated in-app by the existing offline policy), `--device=dri` for Vulkan, model folders through the file-chooser portal or a documented `--filesystem` path, background/autostart and global-shortcut portals.
 - Bundled `llama-server` and SearXNG run as owned children inside the sandbox; no host-spawn.
 - Done when: `flatpak-builder` produces an installable bundle that passes the P7 checks.
 
-### P9: Windows parity confirmation
+### P9: Windows parity confirmation (deferred)
 - Run the full existing Windows release flow (`build_release.ps1`, MSIX) after the refactor; compare bundle contents and the startup contract with the last Windows release.
 - Done when: the Windows bundle is functionally identical to before, apart from intended changes.
 
