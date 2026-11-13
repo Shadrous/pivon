@@ -1,0 +1,95 @@
+# Rust checks on all three porting targets (docs/PORTING_PLAN.md, card P1).
+# Windows must stay green. macOS and Linux are allowed to fail until P2 lands;
+# their results are still reported per step.
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  FLUTTER_VERSION: "3.50.0"
+  FRB_CODEGEN_VERSION: "2.13.0"
+
+jobs:
+  rust:
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.required == false }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            required: true
+            lang: ""
+          - os: macos-14
+            required: false
+            lang: en_US.UTF-8
+          - os: ubuntu-24.04
+            required: false
+            lang: C.UTF-8
+    env:
+      # Flutter tooling crashes under the plain C locale.
+      LANG: ${{ matrix.lang }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libssl-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      # rust/crates/api/src/frb_generated.rs is gitignored, so the bridge must be
+      # generated before the workspace compiles.
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: flutter_rust_bridge_codegen@${{ env.FRB_CODEGEN_VERSION }}
+
+      - name: Generate Rust/Dart bridge
+        id: codegen
+        run: |
+          (cd flutter && flutter pub get)
+          flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
+
+      - name: cargo fmt
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+
+      - name: cargo clippy
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+      # Daemon scheduler tests hung for hours on macOS before the start-marker
+      # fix; keep a hard bound until Unix process ownership (P2) lands.
+      - name: cargo test
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        timeout-minutes: 40
+        run: cargo test --manifest-path rust/Cargo.toml --workspace --locked --no-fail-fast
