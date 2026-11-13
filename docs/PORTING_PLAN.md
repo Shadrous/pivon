@@ -102,7 +102,7 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 
 ### P1: Baseline on macOS
 - macOS baseline is recorded above. ✅ macOS `process_start_marker` fixed and re-measured (2026-11-13). ⏳ Flaky WAL init race and macOS clippy cleanup recorded above.
-- Add a CI matrix (GitHub Actions: `windows-latest`, `macos-14`, `ubuntu-24.04`) running fmt, clippy `-D warnings` and tests. Windows must stay green from here on.
+- Add a CI matrix (GitHub Actions: `windows-latest`, `macos-15`, `ubuntu-24.04`) running fmt, clippy `-D warnings` and tests. Windows must stay green from here on.
   - ⏳ Workflow written at `.github/workflows/ci.yml` (2026-11-13), not yet run on GitHub. Each runner installs Flutter 3.50.0 and `flutter_rust_bridge_codegen` 2.13.0 and generates the bridge (the generated Rust file is gitignored), then runs fmt, clippy and `cargo test --workspace --no-fail-fast` with a 40-minute test bound. Windows is required; macOS and Linux use `continue-on-error`, and later steps still run after a clippy failure so test results are always reported. Expected first-run failures: macOS/Linux clippy (`unused_mut` above), macOS flaky r06 test. Linux has not been run anywhere yet.
 - Done when: the failure list is recorded in this file and CI runs on all three runners (failures allowed on macOS/Linux at this stage).
 

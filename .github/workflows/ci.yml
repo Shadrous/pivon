@@ -34,7 +34,7 @@ jobs:
           - os: windows-latest
             required: true
             lang: ""
-          - os: macos-14
+          - os: macos-15
             required: false
             lang: en_US.UTF-8
           - os: ubuntu-24.04
