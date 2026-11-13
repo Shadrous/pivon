@@ -9,7 +9,8 @@ pub mod vector_store;
 pub use embedder::DeterministicTestEmbedder;
 pub use embedder::{
     CpuEmbedder, EmbedderConfig, EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity,
-    EmbeddingProvider, ManagedEmbeddingServerConfig, DEFAULT_EMBEDDING_DIMENSION,
+    EmbeddingProfile, EmbeddingProvider, ManagedEmbeddingServerConfig, SharedEngineAccess,
+    DEFAULT_EMBEDDING_DIMENSION,
 };
 pub use metadata::explicit_memory::{
     MemoryFilter, MemoryProvenance, MemoryRecord, MemoryRevision, MemoryScope, MemoryState,

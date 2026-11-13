@@ -104,6 +104,10 @@ pub struct EngineSettings {
     /// Optional explicit `omlx` executable. When unset, `PATH` and the
     /// Homebrew prefix are searched.
     pub omlx_executable: Option<PathBuf>,
+    /// Overrides for embedding models whose family is not recognized.
+    pub embedding_dimension: Option<usize>,
+    pub embedding_query_prefix: Option<String>,
+    pub embedding_document_prefix: Option<String>,
 }
 
 impl Default for EngineSettings {
@@ -112,6 +116,9 @@ impl Default for EngineSettings {
             kind: EngineKind::LlamaCpp,
             embedding_kind: EngineKind::LlamaCpp,
             omlx_executable: None,
+            embedding_dimension: None,
+            embedding_query_prefix: None,
+            embedding_document_prefix: None,
         }
     }
 }
@@ -235,6 +242,8 @@ pub enum Resolution {
     AddEngineForRole { engine: EngineKind, role: ModelRole },
     /// Pick a different model for this role.
     ChooseAnotherModel { role: ModelRole },
+    /// Serve both chat and embeddings from `engine`.
+    UseEngineForBoth { engine: EngineKind },
 }
 
 impl Resolution {
@@ -247,6 +256,9 @@ impl Resolution {
             ),
             Resolution::ChooseAnotherModel { role } => {
                 format!("choose a different {} model", role.display_name())
+            }
+            Resolution::UseEngineForBoth { engine } => {
+                format!("use {engine} for both chat and embeddings")
             }
         }
     }
@@ -377,6 +389,60 @@ pub fn check_model(
     })
 }
 
+/// oMLX and external servers serve embeddings from the same server as chat.
+/// That requires the chat role to use the same engine, and for oMLX the
+/// embedding folder must sit in the chat model's folder (one `--model-dir`).
+pub fn check_embedding_sharing(
+    settings: &EngineSettings,
+    chat_model: &Path,
+    embedding_model: &Path,
+) -> Option<CompatibilityIssue> {
+    let engine = settings.embedding_kind;
+    if engine == EngineKind::LlamaCpp {
+        return None;
+    }
+    let issue = |reason: String, resolutions: Vec<Resolution>| CompatibilityIssue {
+        role: ModelRole::Embedding,
+        engine,
+        model_path: embedding_model.to_path_buf(),
+        format: detect_model_format(embedding_model).ok(),
+        reason,
+        resolutions,
+    };
+    if settings.kind != engine {
+        return Some(issue(
+            format!(
+                "{engine} embeddings run on the same {engine} server as chat, but chat uses {}.",
+                settings.kind
+            ),
+            vec![
+                Resolution::UseEngineForBoth { engine },
+                Resolution::SwitchEngine {
+                    engine: EngineKind::LlamaCpp,
+                },
+                Resolution::ChooseAnotherModel {
+                    role: ModelRole::Embedding,
+                },
+            ],
+        ));
+    }
+    if engine == EngineKind::Omlx && chat_model.parent() != embedding_model.parent() {
+        let folder = chat_model
+            .parent()
+            .map(|parent| parent.display().to_string())
+            .unwrap_or_default();
+        return Some(issue(
+            format!(
+                "oMLX serves one models folder; put the embedding model in {folder} next to the chat model."
+            ),
+            vec![Resolution::ChooseAnotherModel {
+                role: ModelRole::Embedding,
+            }],
+        ));
+    }
+    None
+}
+
 /// Check the chat and embedding selections separately.
 pub fn check_selection(
     settings: &EngineSettings,
@@ -398,7 +464,9 @@ pub fn check_selection(
             settings.embedding_kind,
             settings.kind,
             embedding_model,
-        ) {
+        )
+        .or_else(|| check_embedding_sharing(settings, chat_model, embedding_model))
+        {
             issues.push(issue);
         }
     }
@@ -541,7 +609,7 @@ mod tests {
         let settings = EngineSettings {
             kind: EngineKind::Omlx,
             embedding_kind: EngineKind::LlamaCpp,
-            omlx_executable: None,
+            ..EngineSettings::default()
         };
 
         let issues = check_selection(&settings, &chat, Some(&embedding));
@@ -556,7 +624,7 @@ mod tests {
         // selection is untouched.
         let both_omlx = EngineSettings {
             embedding_kind: EngineKind::Omlx,
-            ..settings
+            ..settings.clone()
         };
         let issues = check_selection(&both_omlx, &chat, Some(&embedding));
         let embedding_issue = issues
@@ -607,6 +675,51 @@ mod tests {
                 EngineKind::LlamaCpp,
                 &missing
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn shared_embeddings_require_the_same_engine_and_models_folder() {
+        let models = TempModels::new("sharing");
+        let chat = models.mlx("LFM3-Omni-2B-MLX-8bit");
+        let embedding = models.mlx("embeddinggemma-2-oQ8e");
+
+        let mixed = EngineSettings {
+            kind: EngineKind::LlamaCpp,
+            embedding_kind: EngineKind::Omlx,
+            ..EngineSettings::default()
+        };
+        let issue = check_embedding_sharing(&mixed, &chat, &embedding).expect("mixed engines");
+        assert_eq!(
+            issue.reason,
+            "oMLX embeddings run on the same oMLX server as chat, but chat uses llama.cpp."
+        );
+        assert_eq!(
+            issue.resolutions[0],
+            Resolution::UseEngineForBoth {
+                engine: EngineKind::Omlx
+            }
+        );
+
+        let both = EngineSettings {
+            kind: EngineKind::Omlx,
+            embedding_kind: EngineKind::Omlx,
+            ..EngineSettings::default()
+        };
+        assert_eq!(check_embedding_sharing(&both, &chat, &embedding), None);
+
+        let elsewhere = TempModels::new("sharing-other");
+        let far = elsewhere.mlx("embeddinggemma-2-oQ8e");
+        let issue = check_embedding_sharing(&both, &chat, &far).expect("different folder");
+        assert!(
+            issue.reason.starts_with("oMLX serves one models folder"),
+            "{}",
+            issue.reason
+        );
+
+        assert_eq!(
+            check_embedding_sharing(&EngineSettings::default(), &chat, &far),
             None
         );
     }

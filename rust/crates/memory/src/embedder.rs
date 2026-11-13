@@ -87,6 +87,44 @@ pub trait EmbeddingProvider: Send + Sync {
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>>;
 }
 
+/// Access to an inference engine that is owned elsewhere (the chat engine) and
+/// also serves embeddings. `acquire` starts it if needed and returns a guard
+/// that keeps it from being unloaded until dropped.
+#[async_trait]
+pub trait SharedEngineAccess: Send + Sync {
+    async fn acquire(&self) -> Result<Box<dyn std::any::Any + Send>>;
+    /// Human-readable owner name for status messages (e.g. "oMLX").
+    fn engine_name(&self) -> String;
+}
+
+/// Vector-space properties of an embedding model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddingProfile {
+    pub dimension: usize,
+    pub query_prefix: String,
+    pub document_prefix: String,
+}
+
+impl EmbeddingProfile {
+    /// Known model families by name. The nomic profile is exactly the
+    /// historical default so existing index identities are unchanged.
+    pub fn for_model_name(model_name: &str) -> Self {
+        let lower = model_name.to_ascii_lowercase();
+        if lower.contains("embeddinggemma") {
+            return Self {
+                dimension: 768,
+                query_prefix: "task: search result | query: ".to_string(),
+                document_prefix: "title: none | text: ".to_string(),
+            };
+        }
+        Self {
+            dimension: DEFAULT_EMBEDDING_DIMENSION,
+            query_prefix: default_query_prefix(),
+            document_prefix: default_document_prefix(),
+        }
+    }
+}
+
 /// Configuration for the CPU embedding engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbedderConfig {
@@ -610,6 +648,10 @@ pub struct CpuEmbedder {
     client: reqwest::Client,
     config: EmbedderConfig,
     managed_server: Option<Arc<ManagedEmbeddingServer>>,
+    shared_engine: Option<Arc<dyn SharedEngineAccess>>,
+    /// Set when the configured embedding selection cannot run; every request
+    /// fails with this reason and status reports it without starting anything.
+    unavailable_reason: Option<String>,
     model_fingerprint: String,
 }
 
@@ -626,8 +668,50 @@ impl CpuEmbedder {
             client,
             config,
             managed_server: None,
+            shared_engine: None,
+            unavailable_reason: None,
             model_fingerprint: "unmanaged-endpoint".to_string(),
         }
+    }
+
+    /// Embeddings served by an engine owned elsewhere (e.g. the oMLX chat
+    /// server). `bearer` is sent on every request to that loopback endpoint.
+    pub fn with_shared_engine(
+        config: EmbedderConfig,
+        access: Arc<dyn SharedEngineAccess>,
+        bearer: Option<&str>,
+        model_path: &Path,
+    ) -> Result<Self> {
+        validate_loopback_endpoint(&config.endpoint_url)?;
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Some(bearer) = bearer {
+            let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {bearer}"))
+                .context("invalid embedding API key")?;
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(config.timeout_secs))
+            .default_headers(headers)
+            .build()
+            .context("failed to construct embedding client")?;
+        Ok(Self {
+            client,
+            config,
+            managed_server: None,
+            shared_engine: Some(access),
+            unavailable_reason: None,
+            model_fingerprint: fingerprint_model(model_path),
+        })
+    }
+
+    /// An embedder for a selection that cannot run. Chat is unaffected; RAG
+    /// reports `reason` until the selection is fixed.
+    pub fn unavailable(config: EmbedderConfig, reason: impl Into<String>) -> Self {
+        let mut embedder = Self::new(config);
+        embedder.unavailable_reason = Some(reason.into());
+        embedder.model_fingerprint = "unavailable".to_string();
+        embedder
     }
 
     /// Create a client whose server is started lazily on the first request.
@@ -661,6 +745,8 @@ impl CpuEmbedder {
             client,
             config,
             managed_server: Some(Arc::new(managed_server)),
+            shared_engine: None,
+            unavailable_reason: None,
             model_fingerprint,
         })
     }
@@ -677,6 +763,33 @@ impl CpuEmbedder {
 
     /// Return the configured backend state without starting a process.
     pub async fn backend_status(&self) -> EmbeddingBackendStatus {
+        if let Some(reason) = &self.unavailable_reason {
+            return EmbeddingBackendStatus::Failed(reason.clone());
+        }
+        if let Some(shared) = &self.shared_engine {
+            let readiness = health_url(&self.config.endpoint_url).and_then(|health| {
+                models_url(&self.config.endpoint_url).map(|models| (health, models))
+            });
+            return match readiness {
+                Ok((health, models)) => validate_backend_readiness(
+                    &self.client,
+                    &health,
+                    &models,
+                    &self.config.model_name,
+                )
+                .await
+                .map_or_else(
+                    |_| {
+                        EmbeddingBackendStatus::Missing(format!(
+                            "embeddings start with the {} server",
+                            shared.engine_name()
+                        ))
+                    },
+                    |_| EmbeddingBackendStatus::Ready,
+                ),
+                Err(error) => EmbeddingBackendStatus::Failed(error.to_string()),
+            };
+        }
         let Some(server) = &self.managed_server else {
             let readiness = health_url(&self.config.endpoint_url).and_then(|health| {
                 models_url(&self.config.endpoint_url).map(|models| (health, models))
@@ -787,6 +900,16 @@ impl CpuEmbedder {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(reason) = &self.unavailable_reason {
+            return Err(EmbeddingError::Unavailable(reason.clone()).into());
+        }
+        // Holding the guard keeps a shared engine loaded for this request.
+        let _engine_guard = match &self.shared_engine {
+            Some(shared) => Some(shared.acquire().await.map_err(|error| {
+                anyhow::Error::new(EmbeddingError::Unavailable(format!("{error:#}")))
+            })?),
+            None => None,
+        };
         self.ensure_ready()
             .await
             .map_err(|error| anyhow::Error::new(EmbeddingError::Unavailable(error.to_string())))?;
@@ -1044,6 +1167,9 @@ async fn validate_backend_readiness(
 }
 
 fn fingerprint_model(path: &Path) -> String {
+    if path.is_dir() {
+        return fingerprint_model_dir(path);
+    }
     let Ok(mut file) = File::open(path) else {
         return "unavailable".to_string();
     };
@@ -1056,6 +1182,39 @@ fn fingerprint_model(path: &Path) -> String {
             Err(_) => return "unavailable".to_string(),
         }
     }
+}
+
+/// Fingerprint a model folder from its file names, sizes and JSON metadata.
+/// Weight files are identified by name and size rather than hashed in full.
+fn fingerprint_model_dir(path: &Path) -> String {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return "unavailable".to_string();
+    };
+    let mut files = entries
+        .flatten()
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok()?;
+            metadata.is_file().then(|| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    metadata.len(),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    let mut hasher = Sha256::new();
+    for (name, size) in &files {
+        hasher.update(name.as_bytes());
+        hasher.update(size.to_le_bytes());
+        if name.ends_with(".json") {
+            match std::fs::read(path.join(name)) {
+                Ok(bytes) => hasher.update(&bytes),
+                Err(_) => return "unavailable".to_string(),
+            }
+        }
+    }
+    format!("sha256-dir:{:x}", hasher.finalize())
 }
 
 fn validate_loopback_endpoint(endpoint_url: &str) -> Result<()> {
@@ -1142,6 +1301,68 @@ impl EmbeddingProvider for DeterministicTestEmbedder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedding_profiles_keep_nomic_identity_and_know_embeddinggemma() {
+        let nomic = EmbeddingProfile::for_model_name("nomic-embed-text-v2-moe.Q4_K_M.gguf");
+        let default = EmbedderConfig::default();
+        assert_eq!(nomic.dimension, default.dimension);
+        assert_eq!(nomic.query_prefix, default.query_prefix);
+        assert_eq!(nomic.document_prefix, default.document_prefix);
+
+        let gemma = EmbeddingProfile::for_model_name("embeddinggemma-2-oQ8e");
+        assert_eq!(gemma.dimension, 768);
+        assert_eq!(gemma.query_prefix, "task: search result | query: ");
+        assert_eq!(gemma.document_prefix, "title: none | text: ");
+    }
+
+    #[tokio::test]
+    async fn unavailable_embedder_fails_closed_without_network() {
+        let embedder = CpuEmbedder::unavailable(
+            EmbedderConfig {
+                endpoint_url: "http://127.0.0.1:1/v1/embeddings".to_string(),
+                ..EmbedderConfig::default()
+            },
+            "x is an MLX embedding model; llama.cpp can't run it.",
+        );
+        assert_eq!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Failed(
+                "x is an MLX embedding model; llama.cpp can't run it.".to_string()
+            )
+        );
+        let error = embedder.embed_query("hello").await.unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<EmbeddingError>(),
+            Some(EmbeddingError::Unavailable(reason)) if reason.contains("can't run it")
+        ));
+        assert_eq!(embedder.identity().model_fingerprint, "unavailable");
+    }
+
+    #[test]
+    fn model_folder_fingerprint_tracks_metadata_and_weight_sizes() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-embed-fp-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("config.json"), b"{\"a\":1}").unwrap();
+        std::fs::write(root.join("model.safetensors"), vec![0_u8; 16]).unwrap();
+        let first = fingerprint_model(&root);
+        assert!(first.starts_with("sha256-dir:"), "{first}");
+        assert_eq!(first, fingerprint_model(&root));
+
+        std::fs::write(root.join("config.json"), b"{\"a\":2}").unwrap();
+        let changed_config = fingerprint_model(&root);
+        assert_ne!(first, changed_config);
+        std::fs::write(root.join("model.safetensors"), vec![0_u8; 17]).unwrap();
+        assert_ne!(changed_config, fingerprint_model(&root));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 

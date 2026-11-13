@@ -2,7 +2,7 @@ use crate::config::PiertanovaConfig;
 use anyhow::{bail, Context, Result};
 use piertanova_memory::{
     ChunkerConfig, CpuEmbedder, EmbedderConfig, ManagedEmbeddingServerConfig, MetadataStore,
-    RagPipeline, TrustStore, DEFAULT_EMBEDDING_DIMENSION,
+    RagPipeline, TrustStore,
 };
 use piertanova_tools::{
     native_tools_with_context, HardwareDiagnostics, HardwareDiagnosticsReader, NativeToolContext,
@@ -59,6 +59,121 @@ pub struct RuntimeConfigStatus {
     pub pending_reason: Option<String>,
 }
 
+/// Build the embedder for the configured embedding engine.
+///
+/// An incompatible embedding selection never blocks chat: RAG reports the
+/// compatibility issue (reason and choices) until the user fixes it.
+fn build_embedder(config: &PiertanovaConfig) -> Result<CpuEmbedder> {
+    use crate::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
+
+    let settings = &config.engine;
+    let embedding_model_path = config.resolve_embedding_model_path();
+    let model_name = config.embedding_model_file.clone();
+    let profile = piertanova_memory::EmbeddingProfile::for_model_name(&model_name);
+    let mut embedding_config = EmbedderConfig {
+        endpoint_url: String::new(),
+        model_name,
+        dimension: settings.embedding_dimension.unwrap_or(profile.dimension),
+        timeout_secs: 30,
+        query_prefix: settings
+            .embedding_query_prefix
+            .clone()
+            .unwrap_or(profile.query_prefix),
+        document_prefix: settings
+            .embedding_document_prefix
+            .clone()
+            .unwrap_or(profile.document_prefix),
+        ..EmbedderConfig::default()
+    };
+
+    if settings.embedding_kind == EngineKind::LlamaCpp {
+        let embedding_port = config.embedding_server_port;
+        embedding_config.endpoint_url = format!("http://127.0.0.1:{embedding_port}/v1/embeddings");
+        // A present model in the wrong format is refused up front; a missing
+        // model keeps the historical lazy "missing" status.
+        if embedding_model_path.exists() {
+            if let Some(issue) = check_model(
+                ModelRole::Embedding,
+                EngineKind::LlamaCpp,
+                settings.kind,
+                &embedding_model_path,
+            ) {
+                return Ok(CpuEmbedder::unavailable(
+                    embedding_config,
+                    issue.to_string(),
+                ));
+            }
+        }
+        return CpuEmbedder::with_managed_server(
+            embedding_config,
+            ManagedEmbeddingServerConfig {
+                executable_path: config.resolve_server_path(),
+                model_path: embedding_model_path,
+                host: "127.0.0.1".to_string(),
+                port: embedding_port,
+                readiness_timeout: Duration::from_secs(10),
+            },
+        );
+    }
+
+    // oMLX and external servers share the chat server.
+    embedding_config.endpoint_url = format!(
+        "http://{}:{}/v1/embeddings",
+        config.server_host, config.server_port
+    );
+    let chat_model_path = config.resolve_model_path();
+    let issue = check_model(
+        ModelRole::Embedding,
+        settings.embedding_kind,
+        settings.kind,
+        &embedding_model_path,
+    )
+    .or_else(|| check_embedding_sharing(settings, &chat_model_path, &embedding_model_path));
+    if let Some(issue) = issue {
+        return Ok(CpuEmbedder::unavailable(
+            embedding_config,
+            issue.to_string(),
+        ));
+    }
+    if !crate::engine::is_loopback_host(&config.server_host) {
+        return Ok(CpuEmbedder::unavailable(
+            embedding_config,
+            "embeddings require a loopback inference server",
+        ));
+    }
+    let bearer =
+        (settings.embedding_kind == EngineKind::Omlx).then(crate::process::managed_engine_api_key);
+    CpuEmbedder::with_shared_engine(
+        embedding_config,
+        Arc::new(ChatEngineEmbeddingAccess {
+            config: config.clone(),
+        }),
+        bearer,
+        &embedding_model_path,
+    )
+}
+
+/// Starts (or reuses) the configured chat engine and holds an inference lease
+/// for the duration of one embedding request.
+struct ChatEngineEmbeddingAccess {
+    config: PiertanovaConfig,
+}
+
+#[async_trait::async_trait]
+impl piertanova_memory::SharedEngineAccess for ChatEngineEmbeddingAccess {
+    async fn acquire(&self) -> Result<Box<dyn std::any::Any + Send>> {
+        let registry = crate::process::ProcessRegistry::global();
+        let client = crate::engine::inference_client(Duration::from_secs(120))?;
+        registry.ensure_server_ready(&self.config, &client).await?;
+        let lease = registry.acquire_inference_lease().await?;
+        Ok(Box::new(lease))
+    }
+
+    fn engine_name(&self) -> String {
+        self.config.engine.embedding_kind.display_name().to_string()
+    }
+}
+
 /// One configured owner for SQLite metadata and the active RAG index.
 #[derive(Clone)]
 pub struct RuntimeServices {
@@ -80,25 +195,7 @@ impl RuntimeServices {
             .context("failed to initialize source-trust storage for runtime")?;
         let data_dir = config.resolve_data_dir();
         let vector_path = data_dir.join("vectors").join("index.tvec");
-        let embedding_port = config.embedding_server_port;
-        let embedding_config = EmbedderConfig {
-            endpoint_url: format!("http://127.0.0.1:{embedding_port}/v1/embeddings"),
-            model_name: config.embedding_model_file.clone(),
-            dimension: DEFAULT_EMBEDDING_DIMENSION,
-            timeout_secs: 30,
-            ..EmbedderConfig::default()
-        };
-        let embedding_model_path = config.resolve_embedding_model_path();
-        let embedder = CpuEmbedder::with_managed_server(
-            embedding_config,
-            ManagedEmbeddingServerConfig {
-                executable_path: config.resolve_server_path(),
-                model_path: embedding_model_path,
-                host: "127.0.0.1".to_string(),
-                port: embedding_port,
-                readiness_timeout: Duration::from_secs(10),
-            },
-        )?;
+        let embedder = build_embedder(config)?;
         let rag_pipeline = Arc::new(RagPipeline::with_metadata_store(
             Some(&vector_path),
             metadata_store.clone(),

@@ -1063,7 +1063,7 @@ impl ProcessRegistry {
     /// Acquire one inference lease. The lifecycle mutex makes the state check
     /// and lease increment one admission operation, so unload cannot race it.
     pub async fn acquire_inference_lease(&self) -> Result<InferenceLease> {
-        {
+        let external = {
             let inner = self.lifecycle.lock().await;
             if inner.state != LifecycleState::Ready {
                 anyhow::bail!(
@@ -1071,8 +1071,14 @@ impl ProcessRegistry {
                     inner.state.as_str()
                 );
             }
-        }
-        if !self.has_live_process().await {
+            inner
+                .active_config
+                .as_ref()
+                .is_some_and(|identity| !identity.engine.is_managed())
+        };
+        // An external server has no owned process; readiness was established
+        // by its health check.
+        if !external && !self.has_live_process().await {
             let mut inner = self.lifecycle.lock().await;
             if inner.state == LifecycleState::Ready {
                 inner.state = LifecycleState::Failed;
@@ -1359,7 +1365,9 @@ impl ProcessRegistry {
     pub async fn ensure_server_registered(&self, config: &PiertanovaConfig) -> Result<bool> {
         if !config.engine.kind.is_managed() {
             // An external server is ready when it answers; there is no owned
-            // process to register.
+            // process to register. Record it so leases know not to require one.
+            let mut inner = self.lifecycle.lock().await;
+            inner.active_config = Some(ServerConfigIdentity::from_config(config));
             return Ok(true);
         }
         let desired_identity = ServerConfigIdentity::from_config(config);

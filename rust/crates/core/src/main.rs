@@ -1420,7 +1420,21 @@ fn save_cli_config(path: &std::path::Path, config: &PiertanovaConfig) -> Result<
 fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> {
     use piertanova_core::engines::{EngineCompatibilityError, EngineKind, ModelRole};
     match config.engine.kind {
-        EngineKind::LlamaCpp => {}
+        EngineKind::LlamaCpp => {
+            // A present model in the wrong format is the actionable problem,
+            // whatever else is missing.
+            let model_path = config.resolve_model_path();
+            if model_path.exists() {
+                if let Some(issue) = piertanova_core::engines::check_model(
+                    ModelRole::Chat,
+                    EngineKind::LlamaCpp,
+                    config.engine.embedding_kind,
+                    &model_path,
+                ) {
+                    return Err(anyhow::Error::new(EngineCompatibilityError(issue)));
+                }
+            }
+        }
         EngineKind::OpenaiCompatible => return Ok(()),
         EngineKind::Omlx => {
             if piertanova_core::engines::find_omlx_executable(
@@ -1476,9 +1490,29 @@ fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> {
 }
 
 fn optional_cli_setup_warnings(config: &PiertanovaConfig) -> Vec<String> {
+    use piertanova_core::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
     let mut warnings = Vec::new();
     let embedding_path = config.resolve_embedding_model_path();
-    if !embedding_path.is_file() {
+    if config.engine.embedding_kind != EngineKind::LlamaCpp {
+        let issue = check_model(
+            ModelRole::Embedding,
+            config.engine.embedding_kind,
+            config.engine.kind,
+            &embedding_path,
+        )
+        .or_else(|| {
+            check_embedding_sharing(
+                &config.engine,
+                &config.resolve_model_path(),
+                &embedding_path,
+            )
+        });
+        if let Some(issue) = issue {
+            warnings.push(format!(
+                "RAG is unavailable: {issue} Local chat remains available."
+            ));
+        }
+    } else if !embedding_path.is_file() {
         warnings.push(format!(
             "RAG is unavailable because the optional CPU embedding model is missing at '{}'. Set the full embedding model path in Setup; model files: https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF. Local chat remains available.",
             embedding_path.display()
