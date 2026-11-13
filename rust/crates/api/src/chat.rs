@@ -857,7 +857,6 @@ pub(crate) async fn send_message_stream_to_emitter(
                         call_id,
                         name,
                         output,
-                        success: _,
                         ..
                     } => {
                         record_debug_tool(stream_id, call_id, name, &Value::Null, Some(output));

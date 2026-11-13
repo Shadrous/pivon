@@ -87,9 +87,34 @@ jobs:
         if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
         run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked -- -D warnings
 
-      # Daemon scheduler tests hung for hours on macOS before the start-marker
-      # fix; keep a hard bound until Unix process ownership (P2) lands.
-      - name: cargo test
+      # One step per crate with its own bound: a finished step keeps its log
+      # even if a later crate hangs or the runner is lost (seen on Linux).
+      - name: cargo test (api)
         if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
-        timeout-minutes: 40
-        run: cargo test --manifest-path rust/Cargo.toml --workspace --locked --no-fail-fast
+        timeout-minutes: 15
+        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-api --locked --no-fail-fast
+
+      - name: cargo test (core)
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        timeout-minutes: 20
+        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-core --locked --no-fail-fast
+
+      - name: cargo test (memory)
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        timeout-minutes: 15
+        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-memory --locked --no-fail-fast
+
+      - name: cargo test (tools)
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        timeout-minutes: 10
+        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-tools --locked --no-fail-fast
+
+      - name: cargo test (mcp-client)
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        timeout-minutes: 10
+        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-mcp-client --locked --no-fail-fast
+
+      - name: cargo test (daemon)
+        if: ${{ !cancelled() && steps.codegen.outcome == 'success' }}
+        timeout-minutes: 15
+        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-daemon --locked --no-fail-fast
