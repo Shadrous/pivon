@@ -1,4 +1,5 @@
 use crate::config::PiertanovaConfig;
+use crate::engines::{EngineCompatibilityError, EngineKind, ModelRole};
 use crate::native_diagnostics::{
     drain_output, runtime_diagnostic, DiagnosticPhase, NativeDiagnostic,
 };
@@ -18,6 +19,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// Managed llama-server child process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ServerConfigIdentity {
+    engine: EngineKind,
     model_path: std::path::PathBuf,
     server_path: std::path::PathBuf,
     server_host: String,
@@ -29,6 +31,7 @@ struct ServerConfigIdentity {
 impl ServerConfigIdentity {
     fn from_config(config: &PiertanovaConfig) -> Self {
         Self {
+            engine: config.engine.kind,
             model_path: config.resolve_model_path(),
             server_path: config.resolve_server_path(),
             server_host: config.server_host.clone(),
@@ -37,6 +40,147 @@ impl ServerConfigIdentity {
             context_length: config.context_length,
         }
     }
+}
+
+/// How to start one managed engine: program, arguments and extra environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EngineLaunch {
+    program: std::path::PathBuf,
+    args: Vec<std::ffi::OsString>,
+    env: Vec<(String, String)>,
+    /// Argument values that must never reach logs.
+    secret_values: Vec<String>,
+}
+
+impl EngineLaunch {
+    fn for_config(config: &PiertanovaConfig, model_path: &std::path::Path) -> Result<Self> {
+        match config.engine.kind {
+            EngineKind::LlamaCpp => {
+                let program = config.resolve_server_path();
+                if !program.exists() {
+                    anyhow::bail!(
+                        "llama-server executable not found at: {}",
+                        program.display()
+                    );
+                }
+                Ok(Self::llama_cpp(config, program, model_path))
+            }
+            EngineKind::Omlx => {
+                let program = crate::engines::find_omlx_executable(
+                    config.engine.omlx_executable.as_deref(),
+                )
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "oMLX is not installed. Install it (brew install jundot/omlx/omlx) or choose another engine."
+                    )
+                })?;
+                let model_dir = model_path.parent().ok_or_else(|| {
+                    anyhow::anyhow!("MLX model folder {} has no parent", model_path.display())
+                })?;
+                let base_path = config.resolve_data_dir().join("engines").join("omlx");
+                std::fs::create_dir_all(&base_path).with_context(|| {
+                    format!("failed to create oMLX state folder {}", base_path.display())
+                })?;
+                Ok(Self::omlx(
+                    config,
+                    program,
+                    model_dir,
+                    &base_path,
+                    managed_engine_api_key(),
+                ))
+            }
+            EngineKind::OpenaiCompatible => {
+                anyhow::bail!("external servers are not launched by Piertanova")
+            }
+        }
+    }
+
+    /// Exactly the historical llama-server arguments.
+    fn llama_cpp(
+        config: &PiertanovaConfig,
+        program: std::path::PathBuf,
+        model_path: &std::path::Path,
+    ) -> Self {
+        let args = vec![
+            "-m".into(),
+            model_path.as_os_str().to_owned(),
+            "-ngl".into(),
+            config.gpu_layers.to_string().into(),
+            "-c".into(),
+            config.context_length.to_string().into(),
+            "--host".into(),
+            config.server_host.clone().into(),
+            "--port".into(),
+            config.server_port.to_string().into(),
+            "--no-warmup".into(),
+        ];
+        Self {
+            program,
+            args,
+            env: Vec::new(),
+            secret_values: Vec::new(),
+        }
+    }
+
+    /// Headless oMLX with private state, a per-process API key (its HTTP
+    /// layer allows any web origin) and loopback binding from config.
+    fn omlx(
+        config: &PiertanovaConfig,
+        program: std::path::PathBuf,
+        model_dir: &std::path::Path,
+        base_path: &std::path::Path,
+        api_key: &str,
+    ) -> Self {
+        let args = vec![
+            "serve".into(),
+            "--model-dir".into(),
+            model_dir.as_os_str().to_owned(),
+            "--host".into(),
+            config.server_host.clone().into(),
+            "--port".into(),
+            config.server_port.to_string().into(),
+            "--base-path".into(),
+            base_path.as_os_str().to_owned(),
+            "--api-key".into(),
+            api_key.into(),
+            "--headless".into(),
+            "--log-level".into(),
+            "warning".into(),
+        ];
+        Self {
+            program,
+            args,
+            // Model downloads happen through Piertanova's own consented flow.
+            env: vec![("HF_HUB_OFFLINE".to_string(), "1".to_string())],
+            secret_values: vec![api_key.to_string()],
+        }
+    }
+
+    fn redacted_args(&self) -> String {
+        self.args
+            .iter()
+            .map(|arg| {
+                let arg = arg.to_string_lossy();
+                if self
+                    .secret_values
+                    .iter()
+                    .any(|secret| secret == arg.as_ref())
+                {
+                    "<redacted>".to_string()
+                } else {
+                    arg.into_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Per-app-process API key for managed engines that accept one. Requests to
+/// the managed engine send it as a bearer token.
+pub fn managed_engine_api_key() -> &'static str {
+    static KEY: OnceLock<String> = OnceLock::new();
+    KEY.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
 }
 
 pub struct LlamaServerProcess {
@@ -59,19 +203,25 @@ impl LlamaServerProcess {
     /// Launch llama-server.exe as a managed background child process.
     pub async fn spawn(config: &PiertanovaConfig) -> Result<Self> {
         let model_full_path = config.resolve_model_path();
+        let engine = config.engine.kind;
+        if !engine.is_managed() {
+            anyhow::bail!("{engine} is not started by Piertanova; start it yourself and retry");
+        }
 
-        if !model_full_path.exists() {
+        if engine == EngineKind::LlamaCpp && !model_full_path.exists() {
             anyhow::bail!("Model file not found at: {}", model_full_path.display());
         }
-
-        let server_exe = config.resolve_server_path();
-
-        if !server_exe.exists() {
-            anyhow::bail!(
-                "llama-server executable not found at: {}",
-                server_exe.display()
-            );
+        if let Some(issue) = crate::engines::check_model(
+            ModelRole::Chat,
+            engine,
+            config.engine.embedding_kind,
+            &model_full_path,
+        ) {
+            return Err(anyhow::Error::new(EngineCompatibilityError(issue)));
         }
+
+        let launch = EngineLaunch::for_config(config, &model_full_path)?;
+        let server_exe = launch.program.clone();
 
         let diagnostic = runtime_diagnostic()?;
         if let Some(diagnostic) = &diagnostic {
@@ -87,7 +237,12 @@ impl LlamaServerProcess {
                 config.server_port,
             )?;
         }
-        if let Err(error) = config.validate_gpu_admission() {
+        let admission = if engine == EngineKind::LlamaCpp {
+            config.validate_gpu_admission()
+        } else {
+            Ok(())
+        };
+        if let Err(error) = admission {
             if let Some(diagnostic) = &diagnostic {
                 diagnostic.record_phase(DiagnosticPhase::AdmissionFailed)?;
             }
@@ -98,27 +253,15 @@ impl LlamaServerProcess {
         }
 
         info!(
-            "Spawning llama-server: {} -m {} -ngl {} -c {} --host {} --port {}",
+            "Spawning {}: {} {}",
+            engine,
             server_exe.display(),
-            model_full_path.display(),
-            config.gpu_layers,
-            config.context_length,
-            config.server_host,
-            config.server_port
+            launch.redacted_args()
         );
 
         let mut cmd = Command::new(&server_exe);
-        cmd.arg("-m")
-            .arg(&model_full_path)
-            .arg("-ngl")
-            .arg(config.gpu_layers.to_string())
-            .arg("-c")
-            .arg(config.context_length.to_string())
-            .arg("--host")
-            .arg(&config.server_host)
-            .arg("--port")
-            .arg(config.server_port.to_string())
-            .arg("--no-warmup")
+        cmd.args(&launch.args)
+            .envs(launch.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .stdout(if diagnostic.is_some() {
                 Stdio::piped()
@@ -132,6 +275,11 @@ impl LlamaServerProcess {
             })
             .kill_on_drop(diagnostic.is_some());
 
+        // Own the whole child tree on Unix: the engine leads its own process
+        // group so termination reaches any helpers it starts.
+        #[cfg(unix)]
+        cmd.process_group(0);
+
         // llama-server is a console executable. Prevent Windows from opening
         // a console window when the GUI or daemon starts it in the background.
         #[cfg(windows)]
@@ -144,7 +292,7 @@ impl LlamaServerProcess {
                     let _ = diagnostic.record_error("spawn");
                 }
                 return Err(error).with_context(|| {
-                    format!("Failed to spawn llama-server: {}", server_exe.display())
+                    format!("Failed to spawn {engine}: {}", server_exe.display())
                 });
             }
         };
@@ -200,6 +348,11 @@ impl LlamaServerProcess {
     /// Adopt an already-running configured llama-server process so the
     /// supervisor can control its lifecycle after a previous owner exited.
     pub async fn adopt_existing(config: &PiertanovaConfig) -> Result<Option<Self>> {
+        // Only llama.cpp has a verified identity check; other engines are
+        // owned children only and a foreign listener is never adopted.
+        if config.engine.kind != EngineKind::LlamaCpp {
+            return Ok(None);
+        }
         let Some(pid) = find_configured_server_pid(config).await? else {
             return Ok(None);
         };
@@ -310,11 +463,23 @@ impl LlamaServerProcess {
         }
         if self.child.is_some() && self.is_alive() {
             info!(
-                "Stopping llama-server process (PID {:?}) to free VRAM...",
+                "Stopping {} process (PID {:?}) to free memory...",
+                self.identity
+                    .as_ref()
+                    .map_or(EngineKind::LlamaCpp, |identity| identity.engine),
                 self.pid
             );
             let status = {
                 let child = self.child.as_mut().expect("child presence was checked");
+                #[cfg(unix)]
+                if let Some(group) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
+                    // The child leads its own group (see `spawn`); never signal
+                    // groups 0 or 1. ESRCH means the group already exited.
+                    if group > 1 {
+                        // SAFETY: plain syscall addressing one owned process group.
+                        let _ = unsafe { libc::kill(-group, libc::SIGKILL) };
+                    }
+                }
                 child
                     .kill()
                     .await
@@ -332,7 +497,7 @@ impl LlamaServerProcess {
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
             let duration_ms = start.elapsed().as_millis() as u64;
-            info!("llama-server stopped in {} ms.", duration_ms);
+            info!("Inference server stopped in {} ms.", duration_ms);
             Ok(duration_ms)
         } else if self.adopted {
             let pid = self
@@ -732,8 +897,10 @@ async fn process_exists(_pid: u32) -> Result<bool> {
 async fn is_healthy(client: &reqwest::Client, config: &PiertanovaConfig) -> bool {
     client
         .get(format!(
-            "http://{}:{}/health",
-            config.server_host, config.server_port
+            "http://{}:{}{}",
+            config.server_host,
+            config.server_port,
+            config.engine.kind.health_path()
         ))
         .send()
         .await
@@ -1039,6 +1206,15 @@ impl ProcessRegistry {
             return Ok(());
         }
 
+        let engine = config.engine.kind;
+        if !engine.is_managed() {
+            anyhow::bail!(
+                "{engine} at {}:{} is not responding; start it and retry",
+                config.server_host,
+                config.server_port
+            );
+        }
+
         if let Some(mut stale) = self.take_server_process().await {
             if let Err(error) = stale.kill().await {
                 if stale.is_alive() {
@@ -1060,10 +1236,19 @@ impl ProcessRegistry {
         {
             let mut process = process;
             let _ = process.kill().await;
-            anyhow::bail!("llama-server failed to become ready within timeout");
+            if engine == EngineKind::LlamaCpp {
+                anyhow::bail!("llama-server failed to become ready within timeout");
+            }
+            anyhow::bail!("{engine} failed to become ready within timeout");
         }
-        if !process.is_alive() {
-            anyhow::bail!("llama-server exited before becoming ready");
+        // Health may have been answered by a foreign listener on the port if
+        // our child failed to bind; require that our child is still running.
+        let mut process = process;
+        if !process.refresh_alive().await {
+            if engine == EngineKind::LlamaCpp {
+                anyhow::bail!("llama-server exited before becoming ready");
+            }
+            anyhow::bail!("{engine} exited before becoming ready");
         }
         if let Some(diagnostic) = process.diagnostic() {
             if let Err(error) = diagnostic.record_phase(DiagnosticPhase::ServerReady) {
@@ -1172,6 +1357,11 @@ impl ProcessRegistry {
     /// this call. A healthy HTTP endpoint alone is not sufficient because the
     /// sleep path must be able to terminate the backing process.
     pub async fn ensure_server_registered(&self, config: &PiertanovaConfig) -> Result<bool> {
+        if !config.engine.kind.is_managed() {
+            // An external server is ready when it answers; there is no owned
+            // process to register.
+            return Ok(true);
+        }
         let desired_identity = ServerConfigIdentity::from_config(config);
         {
             let mut guard = self.server_process.lock().await;
@@ -1374,6 +1564,122 @@ impl Default for ProcessRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn llama_cpp_launch_keeps_the_historical_arguments() {
+        let config = PiertanovaConfig::default();
+        let model = std::path::Path::new("models/chat.gguf");
+        let launch = EngineLaunch::llama_cpp(&config, "llama-server".into(), model);
+        let args: Vec<String> = launch
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            [
+                "-m".to_string(),
+                "models/chat.gguf".to_string(),
+                "-ngl".to_string(),
+                config.gpu_layers.to_string(),
+                "-c".to_string(),
+                config.context_length.to_string(),
+                "--host".to_string(),
+                config.server_host.clone(),
+                "--port".to_string(),
+                config.server_port.to_string(),
+                "--no-warmup".to_string(),
+            ]
+        );
+        assert!(launch.env.is_empty());
+    }
+
+    #[test]
+    fn omlx_launch_is_headless_private_and_redacts_its_key() {
+        let config = PiertanovaConfig::default();
+        let launch = EngineLaunch::omlx(
+            &config,
+            "omlx".into(),
+            std::path::Path::new("data/models/mlx"),
+            std::path::Path::new("data/engines/omlx"),
+            "secret-key",
+        );
+        let args: Vec<String> = launch
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let value_after = |flag: &str| {
+            args.iter()
+                .position(|arg| arg == flag)
+                .and_then(|index| args.get(index + 1))
+                .cloned()
+        };
+        assert_eq!(args[0], "serve");
+        assert!(args.contains(&"--headless".to_string()));
+        assert_eq!(
+            value_after("--model-dir").as_deref(),
+            Some("data/models/mlx")
+        );
+        assert_eq!(
+            value_after("--base-path").as_deref(),
+            Some("data/engines/omlx")
+        );
+        assert_eq!(value_after("--host"), Some(config.server_host.clone()));
+        assert_eq!(value_after("--api-key").as_deref(), Some("secret-key"));
+        assert_eq!(launch.env, vec![("HF_HUB_OFFLINE".into(), "1".into())]);
+        let logged = launch.redacted_args();
+        assert!(!logged.contains("secret-key"), "{logged}");
+        assert!(logged.contains("--api-key <redacted>"), "{logged}");
+    }
+
+    #[tokio::test]
+    async fn incompatible_model_is_refused_before_any_launch() {
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-engine-refusal-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mlx = root.join("LFM3-MLX");
+        std::fs::create_dir_all(&mlx).unwrap();
+        std::fs::write(mlx.join("config.json"), b"{}").unwrap();
+        std::fs::write(mlx.join("model.safetensors"), b"").unwrap();
+        let config = PiertanovaConfig {
+            model_path: root.clone(),
+            model_file: "LFM3-MLX".into(),
+            server_path: root.join("no-llama-server"),
+            ..PiertanovaConfig::default()
+        };
+
+        let error = match LlamaServerProcess::spawn(&config).await {
+            Ok(_) => panic!("an MLX model must not start on llama.cpp"),
+            Err(error) => error,
+        };
+        let issue = error
+            .downcast_ref::<EngineCompatibilityError>()
+            .expect("typed compatibility error");
+        assert_eq!(issue.0.role, ModelRole::Chat);
+        assert!(
+            issue.0.reason.contains("can't run it"),
+            "{}",
+            issue.0.reason
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn external_engine_is_never_spawned() {
+        let mut config = PiertanovaConfig::default();
+        config.engine.kind = EngineKind::OpenaiCompatible;
+        let error = match LlamaServerProcess::spawn(&config).await {
+            Ok(_) => panic!("external servers are not spawned"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("not started by Piertanova"));
+        assert!(LlamaServerProcess::adopt_existing(&config)
+            .await
+            .unwrap()
+            .is_none());
+    }
 
     #[tokio::test]
     async fn test_process_registry_lifecycle() {

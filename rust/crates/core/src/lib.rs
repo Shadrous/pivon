@@ -2,6 +2,7 @@ pub mod config;
 pub mod context;
 pub mod debug;
 pub mod engine;
+pub mod engines;
 pub mod hardware;
 pub mod mcp;
 pub mod memory_candidates;

@@ -1525,6 +1525,7 @@ dependencies = [
  "eventsource-stream",
  "futures-core",
  "futures-util",
+ "libc",
  "nvml-wrapper",
  "piertanova-mcp-client",
  "piertanova-memory",

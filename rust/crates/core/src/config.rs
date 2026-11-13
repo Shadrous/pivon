@@ -273,6 +273,11 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_server_path")]
     pub server_path: PathBuf,
 
+    /// Inference engine selection for the chat and embedding models.
+    /// Absent in older profiles, which keep llama.cpp for both roles.
+    #[serde(default)]
+    pub engine: crate::engines::EngineSettings,
+
     /// Host IP for llama-server.
     #[serde(default = "default_server_host")]
     pub server_host: String,
@@ -523,6 +528,7 @@ impl Default for PiertanovaConfig {
             model_path: PathBuf::from("data/models"),
             model_file: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf".to_string(),
             server_path: default_server_path(),
+            engine: crate::engines::EngineSettings::default(),
             server_host: default_server_host(),
             server_port: default_server_port(),
             gpu_layers: default_gpu_layers(),

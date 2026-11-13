@@ -65,10 +65,13 @@ pub(crate) async fn send_inference_request(
     server_host: &str,
 ) -> Result<reqwest::Response> {
     if is_loopback_host(server_host) {
+        // Managed engines that accept an API key (oMLX) are started with this
+        // per-process key; llama-server ignores the header. Never sent off-host.
         request
+            .bearer_auth(crate::process::managed_engine_api_key())
             .send()
             .await
-            .context("Failed to send chat completion request to llama-server")
+            .context("Failed to send chat completion request to the inference server")
     } else {
         piertanova_tools::run_with_public_policy(
             async move { request.send().await.map_err(anyhow::Error::from) },
@@ -544,8 +547,8 @@ impl InferenceEngine {
         let global_registry = ProcessRegistry::global();
         let startup_ms = global_registry.ensure_server_ready(config, &client).await?;
         info!(
-            "llama-server is ready for inference (startup {} ms).",
-            startup_ms
+            "{} is ready for inference (startup {} ms).",
+            config.engine.kind, startup_ms
         );
 
         Ok(Self {

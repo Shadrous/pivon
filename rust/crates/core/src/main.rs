@@ -1418,6 +1418,31 @@ fn save_cli_config(path: &std::path::Path, config: &PiertanovaConfig) -> Result<
 }
 
 fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> {
+    use piertanova_core::engines::{EngineCompatibilityError, EngineKind, ModelRole};
+    match config.engine.kind {
+        EngineKind::LlamaCpp => {}
+        EngineKind::OpenaiCompatible => return Ok(()),
+        EngineKind::Omlx => {
+            if piertanova_core::engines::find_omlx_executable(
+                config.engine.omlx_executable.as_deref(),
+            )
+            .is_none()
+            {
+                anyhow::bail!(
+                    "The selected engine oMLX is not installed. Install it with `brew install jundot/omlx/omlx` (or set `engine.omlx_executable`), or choose another engine."
+                );
+            }
+            if let Some(issue) = piertanova_core::engines::check_model(
+                ModelRole::Chat,
+                config.engine.kind,
+                config.engine.embedding_kind,
+                &config.resolve_model_path(),
+            ) {
+                return Err(anyhow::Error::new(EngineCompatibilityError(issue)));
+            }
+            return Ok(());
+        }
+    }
     let runtime_path = config.resolve_server_path();
     if !runtime_path.is_file() {
         anyhow::bail!(
