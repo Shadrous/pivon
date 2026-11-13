@@ -791,7 +791,7 @@ fn bound_scheduled_text(value: Option<&str>) -> (Option<String>, bool) {
     (Some(format!("{}{}", &value[..end], marker)), true)
 }
 
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn process_start_marker(pid: u32) -> ProcessStartQuery {
     let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
         Ok(stat) => stat,
@@ -881,7 +881,58 @@ fn process_start_marker(pid: u32) -> ProcessStartQuery {
     ProcessStartQuery::Running(((creation.high as u64) << 32) | creation.low as u64)
 }
 
-#[cfg(not(any(unix, windows)))]
+/// macOS has no `/proc`; the kernel's BSD process info carries the start time.
+/// The marker is microseconds since the Unix epoch, stable for the process lifetime.
+#[cfg(target_os = "macos")]
+fn process_start_marker(pid: u32) -> ProcessStartQuery {
+    // `pid_t` is a positive `c_int`; larger values cannot name a live process.
+    let Ok(raw_pid) = libc::c_int::try_from(pid) else {
+        return ProcessStartQuery::Absent;
+    };
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let expected = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: `info` is a writable buffer of exactly `expected` bytes and the
+    // kernel writes at most `buffersize` bytes into it.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            raw_pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            expected,
+        )
+    };
+    if written != expected {
+        // Zombies and exited processes report ESRCH; permission or other
+        // failures stay unknown so live claims are preserved.
+        let errno = std::io::Error::last_os_error().raw_os_error();
+        return if written <= 0 && errno == Some(libc::ESRCH) {
+            ProcessStartQuery::Absent
+        } else {
+            ProcessStartQuery::Unknown
+        };
+    }
+    // SAFETY: the kernel filled all `expected` bytes.
+    let info = unsafe { info.assume_init() };
+    if info.pbi_pid != pid {
+        return ProcessStartQuery::Unknown;
+    }
+    match info
+        .pbi_start_tvsec
+        .checked_mul(1_000_000)
+        .and_then(|micros| micros.checked_add(info.pbi_start_tvusec))
+    {
+        Some(start) => ProcessStartQuery::Running(start),
+        None => ProcessStartQuery::Unknown,
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    windows
+)))]
 fn process_start_marker(pid: u32) -> ProcessStartQuery {
     if pid == std::process::id() {
         ProcessStartQuery::Running(0)
@@ -3351,6 +3402,44 @@ fn escape_like_pattern(value: &str) -> String {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    #[test]
+    fn process_start_marker_identifies_live_and_exited_processes() {
+        let own = process_start_marker(std::process::id());
+        assert!(matches!(own, ProcessStartQuery::Running(_)), "{own:?}");
+        assert_eq!(own, process_start_marker(std::process::id()));
+        let owner = current_process_owner_id().expect("current process identity");
+        assert_eq!(
+            process_instance_state(&owner, false),
+            ProcessInstanceState::Alive
+        );
+
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .spawn()
+        } else {
+            std::process::Command::new("true").spawn()
+        }
+        .expect("spawn short-lived child");
+        let child_pid = child.id();
+        let child_marker = process_start_marker(child_pid);
+        child.wait().expect("reap child");
+        if let ProcessStartQuery::Running(start) = child_marker {
+            let stale_owner = format!("{child_pid}:{start}");
+            assert_eq!(
+                process_instance_state(&stale_owner, false),
+                ProcessInstanceState::Dead
+            );
+        }
+        assert_eq!(process_start_marker(child_pid), ProcessStartQuery::Absent);
+    }
 
     fn scheduled_test_task(id: &str, max_runs: Option<usize>) -> ScheduledTaskRecord {
         ScheduledTaskRecord {

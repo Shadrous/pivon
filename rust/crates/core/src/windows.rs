@@ -299,6 +299,9 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    // Run-value ownership parses Windows paths (`C:\...`), which `Path` on
+    // other platforms does not split; the registration itself is Windows-only.
+    #[cfg(windows)]
     #[test]
     fn foreign_run_value_survives_enable_and_disable() {
         let registry = MemoryRunValueOperations::default();

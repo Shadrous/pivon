@@ -1585,6 +1585,7 @@ dependencies = [
  "byteorder",
  "dirs 5.0.1",
  "fs2",
+ "libc",
  "regex",
  "reqwest",
  "rusqlite",

@@ -1,6 +1,6 @@
 # Cross-platform porting plan: macOS and Linux (Flatpak)
 
-Status: **planned, not started.** Written 2026-11-13 from a read-only survey of `master` at `a540c2e`. Development now continues on `master` from a macOS (Apple Silicon M1, 16 GB) machine. Windows stays a supported target; nothing here removes or degrades it.
+Status: **P1 in progress** (start-marker fix landed and re-measured 2026-11-13; CI matrix pending). Written 2026-11-13 from a read-only survey of `master` at `a540c2e`. Development now continues on `master` from a macOS (Apple Silicon M1, 16 GB) machine. Windows stays a supported target; nothing here removes or degrades it.
 
 ## Goal
 
@@ -57,6 +57,27 @@ Numbers are from `master` at `a540c2e`; re-measure before starting.
 
 **Root cause of nearly all failures:** `memory/src/metadata.rs` `process_start_marker` under `#[cfg(unix)]` reads `/proc/<pid>/stat`. `/proc` exists on Linux only, so on macOS every claim/ownership check returns "unable to establish the current process identity". This covers the 8 memory failures, the 12 `core::context::summarizer` claim failures and the daemon scheduler failures. The remaining core failure, `windows::tests::foreign_run_value_survives_enable_and_disable`, is a Windows-registry test that should be `cfg(windows)`. Fix the start marker first (macOS: `proc_pidinfo(PROC_PIDTBSDINFO)` start time, or `sysctl KERN_PROC_PID` `p_starttime`), then re-run. Treat the hanging daemon tests separately if they still hang: they spawn system commands and wait on observed cleanup, which depends on the Unix process-group work in P2.
 
+### Re-measure after the start-marker fix (2026-11-13, same machine)
+
+Fix: `memory/src/metadata.rs` `process_start_marker` is now split by OS. Linux/Android keep the `/proc/<pid>/stat` read; macOS uses `proc_pidinfo(PROC_PIDTBSDINFO)` (`libc`, macOS-only dependency) and returns start time in microseconds since the epoch. `ESRCH` and PIDs outside `pid_t` range report Absent; other errors stay Unknown so live claims are preserved. Windows code is unchanged. New test `process_start_marker_identifies_live_and_exited_processes` covers self, a reaped child and the owner-state mapping. `core/src/windows.rs` `foreign_run_value_survives_enable_and_disable` is now `cfg(windows)` (it relies on Windows `C:\` path parsing; logic under test is Windows-only).
+
+| Crate | Before | After |
+|---|---|---|
+| api | 84 passed | 84 passed |
+| core (lib) | 143 passed, 13 failed, 1 ignored | 155 passed, 0 failed, 1 ignored |
+| core (CLI) | 10 passed | 10 passed |
+| memory | 132 passed, 8 failed | 140 passed, **1 flaky** (see below) |
+| tools | 66 passed | 66 passed |
+| mcp-client | 10 passed | 10 passed |
+| daemon | 9 failed, 4 hang | 24 + 1 passed, no hangs, no leftover test binaries |
+
+Remaining open items, not caused by the start marker:
+
+- **Flaky:** `memory::retriever::tests::r06_private_subprocess_harness_preserves_shared_root_updates` fails about 2 in 3 runs on macOS with `database is locked` from `MetadataStore::init_schema` when two processes create the same new database at once (likely the `PRAGMA journal_mode = WAL` switch, which can return busy without invoking the busy handler). The code path is shared with Windows; fix with Windows evidence.
+- **Clippy `-D warnings` fails on macOS** before reaching the changed code: `unused_mut` in `memory/src/metadata/explicit_memory.rs`, `metadata/restore.rs`, `retriever.rs` (mutated only in `cfg(windows)` branches), plus the warnings listed above. Belongs to the P2 platform-module cleanup.
+- The daemon "observed cleanup" tests now pass on macOS, but this is not evidence of Unix process-group ownership; that remains P2.
+- Not yet verified on Windows: the only Windows-visible changes are the `cfg(windows)` test gate (still runs on Windows) and the new test, which also runs there.
+
 **Always run tests with a timeout on macOS** until P2 lands (e.g. `perl -e 'alarm 300; exec @ARGV' cargo test ...`, and kill leftover `piertanova_daemon-*` test binaries afterwards); a full `cargo test --workspace` run hung for hours on the daemon tests.
 
 **Tooling note:** Flutter crashes with `FormatException: Unexpected extension byte` when the shell locale is `C` (no `LANG`). Use a UTF-8 locale, e.g. `export LANG=en_US.UTF-8`. `flutter pub get` and the codegen also rewrite `flutter/pubspec.lock` and add analyzer excludes to `flutter/analysis_options.yaml`; review those diffs before committing.
@@ -80,7 +101,7 @@ Numbers are from `master` at `a540c2e`; re-measure before starting.
 Each card ends with its checks passing on macOS **and** the existing Windows checks still passing (run on a Windows machine or CI). Do not mark a card done on macOS evidence alone if it touched Windows code.
 
 ### P1: Baseline on macOS
-- macOS baseline is recorded above. First fix: the macOS `process_start_marker`, then re-measure.
+- macOS baseline is recorded above. ✅ macOS `process_start_marker` fixed and re-measured (2026-11-13). ⏳ Flaky WAL init race and macOS clippy cleanup recorded above.
 - Add a CI matrix (GitHub Actions: `windows-latest`, `macos-14`, `ubuntu-24.04`) running fmt, clippy `-D warnings` and tests. Windows must stay green from here on.
 - Done when: the failure list is recorded in this file and CI runs on all three runners (failures allowed on macOS/Linux at this stage).
 
