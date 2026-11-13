@@ -133,6 +133,8 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 - Per-platform lock files (decisions 8, 9). Add `cargo xtask prepare-runtimes` that downloads and verifies (SHA-256) the pinned llama.cpp asset and builds the relocatable SearXNG runtime for the current platform.
 - Fix the README build section to be per platform. Note: on Windows, the pinned commit `2664e50` lives only in `Shadrous/searxng-windows`.
 - Done when: the CLI (`cargo run -p piertanova-core --bin piertanova-cli`) chats against a Metal `llama-server` and searches through the bundled SearXNG on macOS, with the managed children started and stopped cleanly.
+- Progress (2026-11-13): engines are pluggable (llama.cpp, oMLX, external). llama.cpp macOS arm64 b12365 runs locally from `bin/llama-macos-arm64-b12365/` (SHA-256 verified); b10615 cannot load `lfm3`, so the single cross-platform llama.cpp pin must move past it. Benchmark in `docs/benchmarks/ENGINES_2026-11-13.md`. Lock files and `xtask prepare-runtimes` are still to do.
+
 
 ### P5: Flutter macOS target (superseded by GPUI, see above)
 - `flutter create --platforms=macos .` inside `flutter/`; wire the Rust library build (equivalent of `build_rust_bridge.cmake`) through a Cargokit/Xcode build phase.

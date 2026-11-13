@@ -237,7 +237,10 @@ impl LlamaServerProcess {
                 config.server_port,
             )?;
         }
-        let admission = if engine == EngineKind::LlamaCpp {
+        // NVML VRAM admission applies to llama.cpp on discrete NVIDIA GPUs.
+        // On macOS llama.cpp uses Metal with unified memory, where NVML does
+        // not exist; memory-pressure admission for macOS is porting card P3.
+        let admission = if engine == EngineKind::LlamaCpp && !cfg!(target_os = "macos") {
             config.validate_gpu_admission()
         } else {
             Ok(())
@@ -907,21 +910,30 @@ async fn is_healthy(client: &reqwest::Client, config: &PiertanovaConfig) -> bool
         .is_ok_and(|response| response.status().is_success())
 }
 
-async fn wait_for_health(
+/// Wait for health while watching the owned child. Returns `Ok(false)` on
+/// timeout and an error as soon as the child exits (for example, a model the
+/// engine cannot load), instead of waiting out the full timeout.
+async fn wait_for_owned_health(
+    process: &mut LlamaServerProcess,
     client: &reqwest::Client,
     config: &PiertanovaConfig,
     timeout: Duration,
-    interval: Duration,
-) -> bool {
+) -> Result<bool> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
         if is_healthy(client, config).await {
-            return true;
+            return Ok(true);
+        }
+        if !process.refresh_alive().await {
+            let engine = config.engine.kind;
+            anyhow::bail!(
+                "{engine} exited during startup; the model may be unsupported by this {engine} build or the port may be in use"
+            );
         }
         if tokio::time::Instant::now() >= deadline {
-            return false;
+            return Ok(false);
         }
-        tokio::time::sleep(interval).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
@@ -1231,16 +1243,8 @@ impl ProcessRegistry {
             }
         }
 
-        let process = LlamaServerProcess::spawn(config).await?;
-        if !wait_for_health(
-            client,
-            config,
-            Duration::from_secs(45),
-            Duration::from_millis(500),
-        )
-        .await
-        {
-            let mut process = process;
+        let mut process = LlamaServerProcess::spawn(config).await?;
+        if !wait_for_owned_health(&mut process, client, config, Duration::from_secs(45)).await? {
             let _ = process.kill().await;
             if engine == EngineKind::LlamaCpp {
                 anyhow::bail!("llama-server failed to become ready within timeout");
@@ -1249,7 +1253,6 @@ impl ProcessRegistry {
         }
         // Health may have been answered by a foreign listener on the port if
         // our child failed to bind; require that our child is still running.
-        let mut process = process;
         if !process.refresh_alive().await {
             if engine == EngineKind::LlamaCpp {
                 anyhow::bail!("llama-server exited before becoming ready");
