@@ -1,6 +1,6 @@
 # Cross-platform porting plan: macOS and Linux (Flatpak)
 
-Status: **P1 nearly done** (start-marker fix, CI matrix; Windows green, Linux confirmation pending). Packaging cards deferred; see Priority note below. Written 2026-11-13 from a read-only survey of `master` at `a540c2e`. Development now continues on `master` from a macOS (Apple Silicon M1, 16 GB) machine. Windows stays a supported target; nothing here removes or degrades it.
+Status: **P1 done** (start-marker fix, CI matrix; all tests pass on Windows, Linux and macOS; non-Windows clippy cleanup is P2). Packaging cards deferred; see Priority note below. Written 2026-11-13 from a read-only survey of `master` at `a540c2e`. Development now continues on `master` from a macOS (Apple Silicon M1, 16 GB) machine. Windows stays a supported target; nothing here removes or degrades it.
 
 ## Goal
 
@@ -108,7 +108,8 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
   - ⏳ Workflow written at `.github/workflows/ci.yml` (2026-11-13), not yet run on GitHub. Each runner installs Flutter 3.50.0 and `flutter_rust_bridge_codegen` 2.13.0 and generates the bridge (the generated Rust file is gitignored), then runs fmt, clippy and `cargo test --workspace --no-fail-fast` with a 40-minute test bound. Windows is required; macOS and Linux use `continue-on-error`, and later steps still run after a clippy failure so test results are always reported. Expected first-run failures: macOS/Linux clippy (`unused_mut` above), macOS flaky r06 test. Linux has not been run anywhere yet.
   - First run on `port` (run 43446842153, 2026-11-13): fmt passed on all three. Tests: Windows 527 passed / 1 ignored, macOS 15 514 passed / 1 ignored (the flaky r06 test passed this time). Clippy failed everywhere; on Windows only `unneeded_wildcard_pattern` in `api/src/chat.rs` (new in Rust 1.100, now fixed). Linux: the hosted runner lost communication 46 minutes into `cargo test` and no log survived, so tests now run as one bounded step per crate.
 - Done when: the failure list is recorded in this file and CI runs on Windows and Linux (Linux failures allowed at this stage). macOS is covered by local runs.
-  - Run 43455796581: Windows fully green (fmt, clippy, all crate tests). Linux runner lost during daemon tests; suspected `/bin/kill` negative-PID handling, replaced by `kill(2)` in `ca7cbd1` (confirmation pending in run 43465272355).
+  - Run 43455796581: Windows fully green (fmt, clippy, all crate tests). Linux runner lost during daemon tests; suspected `/bin/kill` negative-PID handling, replaced by `kill(2)` in `ca7cbd1`.
+  - Run 43465272355: confirmed. All crate tests pass on Windows, Linux and macOS 15; Windows clippy passes; Linux/macOS clippy fails only on the Windows-only leftovers (P2).
 
 ### P2: Platform layer for the Rust core
 - Create the `platform` modules (decision 1). Move `process.rs`, `shell.rs`, `windows.rs` (autostart), `searxng.rs`, `config.rs` registry reads, and the `memory` file-system calls behind them.
