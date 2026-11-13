@@ -27,14 +27,14 @@ Clone the verified repository, prepare the pinned SearXNG build inputs, and buil
 ```powershell
 git clone https://github.com/Shadrous/piertanova.git
 Set-Location piertanova
-git clone https://github.com/searxng/searxng.git bin\searxng
+git clone https://github.com/Shadrous/searxng-windows.git bin\searxng
 git -C bin\searxng checkout --detach 2664e5018252a114cb6f0717e974b57ec1f9408d
 & C:\Python314\python.exe -m venv bin\searxng\.venv
 & bin\searxng\.venv\Scripts\python.exe -m pip install --requirement scripts\searxng_runtime_requirements.txt
 powershell -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version "0.5.0" -OutputDir "dist/release-0.5.0"
 ```
 
-The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; the release script validates them and bundles a relocatable runtime that does not need a system Python installation. The release bundle also depends on the Rust and Flutter Windows toolchains. On Windows, enable Developer Mode if Flutter reports that it cannot create plugin symlinks. Launch `piertanova.exe` from its assembled bundle and keep the adjacent DLLs, `data/app.so`, and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
+The pinned commit comes from [searxng-windows](https://github.com/Shadrous/searxng-windows), a native Windows port of SearXNG; it is not in upstream `searxng/searxng`. The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; the release script validates them and bundles a relocatable runtime that does not need a system Python installation. The release bundle also depends on the Rust and Flutter Windows toolchains. On Windows, enable Developer Mode if Flutter reports that it cannot create plugin symlinks. Launch `piertanova.exe` from its assembled bundle and keep the adjacent DLLs, `data/app.so`, and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
 
 For a GUI development build without repackaging, run `flutter build windows --debug` from `flutter/`, then run `scripts/prepare_searxng_runtime.ps1 -StageFlutterDebug` from the repository root. Launch the Debug `piertanova.exe` beside the staged `bin/searxng` tree.
 
