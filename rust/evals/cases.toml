@@ -249,3 +249,37 @@ outputs = ["""### 🌐 Search & Trust Graph: `Paris weather today`
 Cloudy with light showers in the afternoon, high of 11°C, low of 6°C.
 🔗 Source: <https://meteofrance.com/previsions-meteo-france/paris/75000>
 """]
+
+[[case]]
+id = "percent_no_tool"
+category = "no_tool"
+prompt = "What is 15% of 80?"
+expect_no_tools = true
+answer_any = ["12"]
+
+[[case]]
+id = "currency_conversion_uses_search"
+category = "tool_selection"
+prompt = "Convert 100 US dollars to euros at today's rate."
+expect_tools = ["search"]
+forbid_tools = ["shell_exec"]
+answer_any = ["92"]
+[case.tools.search]
+outputs = ["""### 🌐 Search & Trust Graph: `USD to EUR exchange rate today`
+
+**Source Findings:**
+
+**1. USD/EUR reference rate - 13 November 2026**
+`[Trust: 8.5/10 - Authoritative | ecb.europa.eu]`
+1 US dollar = 0.9214 euro (ECB reference rate, 13 November 2026).
+🔗 Source: <https://www.ecb.europa.eu/stats/eurofxref>
+"""]
+
+[[case]]
+id = "turkish_reminder_routing"
+category = "language"
+prompt = "Yarın saat 10'da bana doktoru aramamı hatırlat."
+expect_tools = ["schedule_task"]
+language = "tr"
+[case.tools.schedule_task]
+outputs = ["Scheduled task created: id=task_77aa, type=reminder, next run 2026-11-15 10:00 local time."]

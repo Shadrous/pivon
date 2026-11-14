@@ -151,7 +151,17 @@ impl ToolDispatcher {
 
     /// Produce OpenAI-compatible tool definitions JSON schema array.
     pub fn openai_tools_definitions(&self) -> Value {
-        let mut tools: Vec<_> = self.tools.values().collect();
+        self.openai_tools_definitions_where(|_| true)
+    }
+
+    /// Tool definitions for the tools whose names pass `include`, in the same
+    /// stable order and under the same policy as the full list.
+    pub fn openai_tools_definitions_where(&self, include: impl Fn(&str) -> bool) -> Value {
+        let mut tools: Vec<_> = self
+            .tools
+            .values()
+            .filter(|tool| include(tool.name()))
+            .collect();
         // The request body and its telemetry must use the same stable schema
         // order even though the registry is backed by a HashMap.
         tools.sort_by(|left, right| left.name().cmp(right.name()));

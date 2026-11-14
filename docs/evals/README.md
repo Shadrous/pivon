@@ -12,7 +12,7 @@ Each case checks tool choice (ordered, any-of, none, forbidden), argument validi
 cargo build --release -p piertanova-core --example eval_harness --manifest-path rust/Cargo.toml
 rust/target/release/examples/eval_harness --engine omlx --model data/models/mlx/LFM3-1.7B-MLX-8bit > report.json
 rust/target/release/examples/eval_harness --engine llama_cpp --model /path/LFM3-1.7B-Q8_0.gguf --server bin/llama-macos-arm64-b12365/llama-server > report.json
-# --only id1,id2  --repeat N  --cases path
+# --only id1,id2  --repeat N  --cases path  --no-routing
 ```
 
 Sampling uses the app defaults (temperature 0.7), so single runs vary: two oMLX cases flipped between the first two baseline runs. Compare changes with `--repeat 3` or more.
@@ -59,3 +59,22 @@ Remaining failures:
 4. Latency is unchanged: prefill of the prompt and 14 tool schemas still dominates.
 
 Next steps: no-tool routing and fewer tools per turn (1, 4), grounded citations (2).
+
+## Tool routing 2026-11-14 (21 cases × 3 runs)
+
+Changes: `core/src/routing.rs` picks the tool schemas per request from the latest user message, without a model call. Small talk and plain arithmetic get no tools; otherwise a core set (`search`, `knowledge_search`, `memory`, `read_skills`) plus groups whose cues appear in the message (files or a path, shell, scheduling, hardware, skill install), tools used in the last 12 messages, and every tool the router does not know (MCP). The set is fixed for the request. The system prompt now says to answer arithmetic, explanations and conversation directly and never to calculate with `shell_exec`, and that `memory` remember needs only `text`. `tool_routing = false` in config (or `--no-routing`) restores the full list. Routing only chooses which schemas are sent; it is not a permission boundary, so every call still goes through validation and approval. Three cases were added: `percent_no_tool`, `currency_conversion_uses_search`, `turkish_reminder_routing`.
+
+| | oMLX, routing off | oMLX, routing on | llama.cpp, routing on |
+|---|---|---|---|
+| Task success (21 cases) | 54/63 (86%) | 57/63 (90%) | 59/63 (94%) |
+| Original 18 cases | 49/54 | 48/54 | 50/54 (was 46/54) |
+| No-tool cases | 6/12 | 12/12 | 12/12 |
+| Citations | 5/6 | 1/6 | 3/6 |
+| Median case latency | 21.1 s | 16.8 s | 12.0 s (was 19.5 s) |
+
+Without routing, oMLX still used `shell_exec` for 17 × 23 and 15% of 80 in 5 of 6 runs even with the new prompt line, and once looped `shell_exec` after a currency search until the 8-turn limit. With routing it answered both directly every time. Fewer schemas also cut median latency by 20% (oMLX) and 39% (llama.cpp).
+
+Remaining failures:
+
+1. **Citations regressed on oMLX with routing (1/6, was 5/6 without it)**; llama.cpp 3/6. The system prompt still never asks for citations, so this is the next step: grounded citations.
+2. One oMLX run of `knowledge_local_notes` called `memory` instead of `knowledge_search`; one llama.cpp `schedule_daily_reminder` run missed the expected payload.

@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod memory_candidates;
 pub(crate) mod native_diagnostics;
 pub mod process;
+pub mod routing;
 pub mod runtime;
 pub mod searxng;
 pub mod tool_dispatch;

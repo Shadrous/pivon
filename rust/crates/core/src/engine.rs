@@ -1115,10 +1115,23 @@ impl InferenceEngine {
             self.config.server_host, self.config.server_port
         );
 
-        let tools_schema = if !dispatcher.is_empty() {
-            Some(dispatcher.openai_tools_definitions())
-        } else {
+        let tools_schema = if dispatcher.is_empty() {
             None
+        } else if self.config.tool_routing {
+            let route = crate::routing::route_tools(messages, &dispatcher.list_tools());
+            info!(
+                "Tool routing ({}): offering {} of {} tools",
+                route.reason,
+                route.tools.len(),
+                dispatcher.len()
+            );
+            let definitions = dispatcher.openai_tools_definitions_where(|name| route.allows(name));
+            definitions
+                .as_array()
+                .is_some_and(|definitions| !definitions.is_empty())
+                .then_some(definitions)
+        } else {
+            Some(dispatcher.openai_tools_definitions())
         };
         let token_counter = TokenCounter::new(&self.config.server_host, self.config.server_port);
         let mut semantic_accounting = initial_accounting.unwrap_or_default();

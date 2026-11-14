@@ -9,7 +9,7 @@
 //! ```text
 //! cargo run --release -p piertanova-core --example eval_harness -- \
 //!   --engine omlx --model /abs/data/models/mlx/LFM3-1.7B-MLX-8bit \
-//!   --cases rust/evals/cases.toml [--only id1,id2] [--repeat 1]
+//!   --cases rust/evals/cases.toml [--only id1,id2] [--repeat 1] [--no-routing]
 //! ```
 //! Prints a JSON report on stdout and a summary table on stderr.
 
@@ -380,6 +380,7 @@ struct Args {
     only: Option<Vec<String>>,
     port: u16,
     repeat: usize,
+    routing: bool,
 }
 
 fn parse_args() -> Result<Args> {
@@ -390,6 +391,7 @@ fn parse_args() -> Result<Args> {
     let mut only = None;
     let mut port = 8096;
     let mut repeat = 1;
+    let mut routing = true;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().context(format!("{flag} needs a value"));
@@ -401,6 +403,7 @@ fn parse_args() -> Result<Args> {
             "--only" => only = Some(value()?.split(',').map(str::to_string).collect()),
             "--port" => port = value()?.parse()?,
             "--repeat" => repeat = value()?.parse()?,
+            "--no-routing" => routing = false,
             other => bail!("unknown argument {other}"),
         }
     }
@@ -412,6 +415,7 @@ fn parse_args() -> Result<Args> {
         only,
         port,
         repeat,
+        routing,
     })
 }
 
@@ -555,6 +559,7 @@ async fn main() -> Result<()> {
     config.context_length = 16384;
     config.gpu_layers = 99;
     config.data_dir = data_dir.clone();
+    config.tool_routing = args.routing;
 
     // Production tool schemas, from the same runtime owner the app uses.
     let store = MetadataStore::open(&data_dir.join("db").join("eval.db"))?;
