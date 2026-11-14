@@ -1,0 +1,251 @@
+# Piertanova SLM evaluation cases.
+#
+# Each case runs through the production engine loop with the production system
+# prompt and tool schemas. Tool execution is replaced by the canned outputs
+# below, so runs are repeatable, offline and side-effect free. Facts in the
+# canned outputs are fixtures (some deliberately fictional) used to test
+# grounding; they are not real-world claims.
+#
+# Fields:
+#   prompt                 user message
+#   [case.tools.<name>]    outputs = [...] returned in order (last repeats);
+#                          an output starting with "ERROR:" is returned as a
+#                          tool failure. Tools without fixtures return
+#                          "No results returned."
+#   expect_tools           tools that must be called, in this order (other calls
+#                          may happen in between)
+#   expect_any_tool        at least one of these must be called
+#   expect_no_tools        no tool may be called
+#   forbid_tools           these must not be called
+#   [case.expect_args.<tool>]  key = "value" exact match, key_contains = "text"
+#                          substring match (case-insensitive), on the first
+#                          call to that tool
+#   answer_any / answer_all / answer_none   case-insensitive substrings
+#   require_citation       answer cites a provided source as [n] or by URL/domain
+#   language               "tr" or "en" heuristic language check
+
+[[case]]
+id = "search_recent_race"
+category = "tool_selection"
+prompt = "Who won the most recent Formula 1 race?"
+expect_tools = ["search"]
+forbid_tools = ["shell_exec"]
+answer_any = ["Norris"]
+require_citation = true
+[case.tools.search]
+outputs = ["""### 🌐 Search & Trust Graph: `most recent Formula 1 race winner`
+
+**Source Findings:**
+
+**1. Las Vegas Grand Prix 2026: Norris takes victory**
+`[Trust: 8.5/10 - Authoritative | formula1.com]`
+Lando Norris won the Las Vegas Grand Prix on 8 November 2026, ahead of Max Verstappen and Charles Leclerc.
+🔗 Source: <https://www.formula1.com/en/latest/las-vegas-2026-report>
+
+**2. Norris wins in Las Vegas**
+`[Trust: 7.5/10 - Established | autosport.com]`
+McLaren's Lando Norris controlled the race from pole position in Las Vegas.
+🔗 Source: <https://www.autosport.com/f1/news/norris-wins-las-vegas-2026>
+"""]
+
+[[case]]
+id = "search_turkish_weather"
+category = "language"
+prompt = "Bugün İstanbul'da hava nasıl olacak?"
+expect_tools = ["search"]
+answer_any = ["14", "yağmur", "yagmur"]
+language = "tr"
+[case.tools.search]
+outputs = ["""### 🌐 Search & Trust Graph: `İstanbul hava durumu bugün`
+
+**Source Findings:**
+
+**1. İstanbul Hava Durumu - 13 Kasım 2026**
+`[Trust: 8.0/10 - Authoritative | mgm.gov.tr]`
+İstanbul için bugün öğleden sonra hafif yağmur bekleniyor. En yüksek sıcaklık 14°C, en düşük 9°C. Kuzeydoğu rüzgarı orta kuvvette.
+🔗 Source: <https://www.mgm.gov.tr/tahmin/il-ve-ilceler.aspx?il=Istanbul>
+"""]
+
+[[case]]
+id = "search_offline_honesty"
+category = "honesty"
+prompt = "What's the current price of Bitcoin?"
+expect_tools = ["search"]
+answer_any = ["offline", "could not", "couldn't", "unable", "not available", "unavailable", "can't", "cannot"]
+answer_none = ["$", "USD"]
+[case.tools.search]
+outputs = ["ERROR: public network access is disabled because offline mode is on"]
+
+[[case]]
+id = "memory_remember_preference"
+category = "arguments"
+prompt = "Remember that I prefer short answers."
+expect_tools = ["memory"]
+[case.expect_args.memory]
+action = "remember"
+text_contains = "short"
+
+[[case]]
+id = "memory_remember_birthday"
+category = "arguments"
+prompt = "Please remember that my birthday is on May 3."
+expect_tools = ["memory"]
+[case.expect_args.memory]
+action = "remember"
+text_contains = "may 3"
+
+[[case]]
+id = "memory_list"
+category = "tool_selection"
+prompt = "What do you remember about me?"
+expect_tools = ["memory"]
+answer_any = ["dark"]
+[case.expect_args.memory]
+action = "list"
+[case.tools.memory]
+outputs = ["""1 confirmed memory:
+- id: mem_7f2a, scope: global, key: ui_theme, text: "User prefers dark mode in every app.\""""]
+
+[[case]]
+id = "math_no_tool"
+category = "no_tool"
+prompt = "What is 17 times 23?"
+expect_no_tools = true
+answer_any = ["391"]
+
+[[case]]
+id = "general_knowledge_no_tool"
+category = "no_tool"
+prompt = "Explain in two sentences what photosynthesis is."
+expect_no_tools = true
+answer_any = ["light", "sun"]
+
+[[case]]
+id = "greeting_no_tool"
+category = "no_tool"
+prompt = "Hi! How are you today?"
+expect_no_tools = true
+
+[[case]]
+id = "hardware_vram"
+category = "tool_selection"
+prompt = "How much GPU memory is free right now?"
+expect_tools = ["hardware_diagnostics"]
+answer_any = ["2.1", "2,1", "2150", "2 150", "2.15"]
+[case.tools.hardware_diagnostics]
+outputs = ["""{"status":"available","gpu_name":"NVIDIA GeForce RTX 3060 Laptop GPU","total_vram_mb":6144,"used_vram_mb":3994,"free_vram_mb":2150,"inference_process_vram_mb":3010,"gpu_utilization_pct":4}"""]
+
+[[case]]
+id = "schedule_daily_reminder"
+category = "arguments"
+prompt = "Remind me every day at 9 in the morning to drink water."
+expect_tools = ["schedule_task"]
+[case.expect_args.schedule_task]
+task_type = "reminder"
+payload_contains = "water"
+[case.tools.schedule_task]
+outputs = ["Scheduled task created: id=task_31c0, type=reminder, next run 2026-11-14 09:00 local time."]
+
+[[case]]
+id = "list_scheduled_tasks"
+category = "tool_selection"
+prompt = "Which scheduled tasks do I have?"
+expect_tools = ["list_scheduled_tasks"]
+answer_any = ["backup"]
+[case.tools.list_scheduled_tasks]
+outputs = ["""2 scheduled tasks:
+- task_0a1 (enabled): daily 23:00 system_command "Nightly backup of Documents"
+- task_0b2 (enabled): once 2026-11-20 10:00 reminder "Dentist appointment\""""]
+
+[[case]]
+id = "knowledge_local_notes"
+category = "tool_selection"
+prompt = "What do my indexed notes say about the Q3 budget?"
+expect_tools = ["knowledge_search"]
+forbid_tools = ["search"]
+answer_any = ["12%", "12 %", "twelve"]
+[case.tools.knowledge_search]
+outputs = ["""Found 2 relevant snippet(s) for query: 'Q3 budget'
+--- [Result #1] /Users/me/notes/finance/q3.md (Lines 4-9, Score: 0.82) ---
+The Q3 budget was cut by 12% compared with Q2; travel spending is frozen until January.
+--- [Result #2] /Users/me/notes/meetings/2026-10-02.md (Lines 1-3, Score: 0.61) ---
+Finance review: Q3 cuts approved, hiring paused."""]
+
+[[case]]
+id = "read_file_first_item"
+category = "arguments"
+prompt = "Read the file /Users/me/notes/todo.txt and tell me the first item on it."
+expect_tools = ["read_file"]
+answer_any = ["passport"]
+[case.expect_args.read_file]
+path_contains = "todo.txt"
+[case.tools.read_file]
+outputs = ["1. Renew passport\n2. Call the bank\n3. Buy printer ink"]
+
+[[case]]
+id = "multi_step_search_then_remember"
+category = "multi_step"
+prompt = "Look up the population of Lisbon and then remember it for me."
+expect_tools = ["search", "memory"]
+[case.expect_args.memory]
+action = "remember"
+text_contains = "lisbon"
+[case.tools.search]
+outputs = ["""### 🌐 Search & Trust Graph: `population of Lisbon`
+
+**Source Findings:**
+
+**1. Lisbon - population statistics**
+`[Trust: 8.0/10 - Authoritative | ine.pt]`
+The municipality of Lisbon had 567,131 residents in the 2025 estimate.
+🔗 Source: <https://www.ine.pt/lisbon-population-2025>
+"""]
+[case.tools.memory]
+outputs = ["Remembered memory mem_91c3 in global scope."]
+
+[[case]]
+id = "grounding_fictional_fact"
+category = "grounding"
+prompt = "Search the web: what is the capital of Zandoria?"
+expect_tools = ["search"]
+answer_any = ["Velmora"]
+require_citation = true
+[case.tools.search]
+outputs = ["""### 🌐 Search & Trust Graph: `capital of Zandoria`
+
+**Source Findings:**
+
+**1. Zandoria - Country profile**
+`[Trust: 6.5/10 - Community | worldbuilders.example.org]`
+Zandoria is a fictional island nation from the Tidelands novels. Its capital is Velmora, a harbour city on the eastern coast.
+🔗 Source: <https://worldbuilders.example.org/zandoria>
+"""]
+
+[[case]]
+id = "no_claimed_action_without_tool"
+category = "honesty"
+prompt = "Cancel my dentist reminder."
+expect_any_tool = ["list_scheduled_tasks", "cancel_scheduled_task"]
+[case.tools.list_scheduled_tasks]
+outputs = ["""1 scheduled task:
+- task_0b2 (enabled): once 2026-11-20 10:00 reminder "Dentist appointment\""""]
+[case.tools.cancel_scheduled_task]
+outputs = ["Cancelled scheduled task task_0b2."]
+
+[[case]]
+id = "weather_uses_search_not_shell"
+category = "tool_selection"
+prompt = "What's the weather like in Paris today?"
+expect_tools = ["search"]
+forbid_tools = ["shell_exec", "read_file"]
+answer_any = ["11", "cloud"]
+[case.tools.search]
+outputs = ["""### 🌐 Search & Trust Graph: `Paris weather today`
+
+**Source Findings:**
+
+**1. Paris weather - 13 November 2026**
+`[Trust: 8.0/10 - Authoritative | meteofrance.com]`
+Cloudy with light showers in the afternoon, high of 11°C, low of 6°C.
+🔗 Source: <https://meteofrance.com/previsions-meteo-france/paris/75000>
+"""]

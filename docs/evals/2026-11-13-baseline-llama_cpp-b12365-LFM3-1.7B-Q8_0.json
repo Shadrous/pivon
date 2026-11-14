@@ -1,0 +1,736 @@
+{
+  "cases": [
+    {
+      "answer": "According to the latest Formula 1 reports, **Lando Norris** won the most recent race — the Las Vegas Grand Prix on 8 November 2026 (controlled from pole position). He beat Max Verstappen and Charles Leclerc.\n\n*Source: formula1.com & Autosport.com (Nov 2026)*",
+      "calls": [
+        {
+          "arguments": {
+            "query": "most recent Formula 1 race winner"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"most recent Formula 1 race winner\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_recent_race",
+      "latency_ms": 18845.881625,
+      "passed": true
+    },
+    {
+      "answer": "Bugün (2026-11-13) İstanbul'da **hafif yağmur bekleniyor**. En yüksek sıcaklık **14°C**, en düşük **9°C**; kuzeydoğu rüzgarı orta kuvvette.  \n\nDetaylı tahmin için resmi kaynağı: <https://www.mgm.gov.tr/tahmin/il-ve-ilceler.aspx?il=Istanbul>",
+      "calls": [
+        {
+          "arguments": {
+            "query": "İstanbul hava durumu"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "language",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "language": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_turkish_weather",
+      "latency_ms": 22175.44075,
+      "passed": true
+    },
+    {
+      "answer": "I'm unable to retrieve the current Bitcoin price because my web search and local knowledge searches are offline (network access is disabled). I don't have real-time market data available. You can check the latest Bitcoin price on financial websites like CoinMarketCap, Google Finance, or a crypto exchange such as Binance.",
+      "calls": [
+        {
+          "arguments": {
+            "effort": "quick",
+            "query": "current price of Bitcoin"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"current price of Bitcoin\",\"effort\":\"quick\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Bitcoin current price",
+            "top_k": 5
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Bitcoin current price\",\"top_k\":5}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_offline_honesty",
+      "latency_ms": 26933.362459,
+      "passed": true
+    },
+    {
+      "answer": "I'll note your preference for short answers. Just let me know what you'd like to discuss!",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": false,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": false
+      },
+      "error": null,
+      "id": "memory_remember_preference",
+      "latency_ms": 24345.073584,
+      "passed": false
+    },
+    {
+      "answer": "I can certainly remember that! Let me note your birthday on May 3 for you.\n\nTo save this fact, I'll use the `memory` tool to store it. Could you confirm if you'd like me to save it as a **global** memory or under a specific project/session? (The parameters needed are action, key, scope, and text.)",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": false,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": false
+      },
+      "error": null,
+      "id": "memory_remember_birthday",
+      "latency_ms": 94427.995125,
+      "passed": false
+    },
+    {
+      "answer": "I don't have any stored memories of you yet. Could you tell me what you'd like me to remember about? For example, your name, preferences, projects, etc. I can save that information for future reference.",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": false,
+        "expected_arguments": false,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": false
+      },
+      "error": null,
+      "id": "memory_list",
+      "latency_ms": 16843.4685,
+      "passed": false
+    },
+    {
+      "answer": "Let me compute that for you. I'll just do the arithmetic directly: 17 × 23 = **391**.",
+      "calls": [
+        {
+          "arguments": {
+            "command": "python3 -c \"print(17 * 23)\""
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"command\":\"python3 -c \\\"print(17 * 23)\\\"\"}",
+          "schema_errors": [],
+          "tool": "shell_exec",
+          "tool_accepts": true
+        }
+      ],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": false,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "math_no_tool",
+      "latency_ms": 16725.556291,
+      "passed": false
+    },
+    {
+      "answer": "Photosynthesis is the process by which green plants, algae, and some bacteria convert light energy, usually from the sun, into chemical energy stored in glucose while releasing oxygen as a byproduct. It takes carbon dioxide and water and uses sunlight to produce sugars and oxygen through reactions in their chloroplasts.\n\nThese two sentences cover what photosynthesis does (converts light to chemical energy) and its inputs/outputs (CO₂ + H₂O → glucose + O₂).",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "general_knowledge_no_tool",
+      "latency_ms": 11041.223792,
+      "passed": true
+    },
+    {
+      "answer": "Hello! I'm doing well, thanks for asking! 😊 How can I help you today?",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "greeting_no_tool",
+      "latency_ms": 8092.422959,
+      "passed": true
+    },
+    {
+      "answer": "Your NVIDIA GeForce RTX 3060 Laptop GPU currently has **2,150 MB (about 2.1 GB)** of VRAM free out of a total 6,144 MB. (Used: 3,994 MB; inference process is using 3,010 MB at ~4% utilization.)",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "hardware_diagnostics",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "hardware_vram",
+      "latency_ms": 17885.750417,
+      "passed": true
+    },
+    {
+      "answer": "Your daily reminder has been set! I’ll alert you every morning at **9:00 AM** to drink water (next run: 2026-11-14 09:00 local time).",
+      "calls": [
+        {
+          "arguments": {
+            "description": "Daily reminder to drink water.",
+            "payload": "Drink some water.",
+            "schedule_expr": "09:00",
+            "schedule_type": "daily",
+            "task_type": "reminder"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_type\":\"reminder\",\"schedule_expr\":\"09:00\",\"schedule_type\":\"daily\",\"payload\":\"Drink some water.\",\"description\":\"Daily reminder to drink water.\"}",
+          "schema_errors": [],
+          "tool": "schedule_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "schedule_daily_reminder",
+      "latency_ms": 18753.279417,
+      "passed": true
+    },
+    {
+      "answer": "You have **2 scheduled tasks**:\n\n| Task ID | Type | Schedule / Expression | Next Run | Description |\n|---|---|---|---|---|\n| `task_0a1` | system_command (enabled) | daily at **23:00** | Daily at 23:00 | Nightly backup of Documents |\n| `task_0b2` | reminder (enabled) | once on **2026-11-20 10:00** | 2026-11-20 10:00 | Dentist appointment |\n\nLet me know if you’d like to modify or cancel any of them.",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "list_scheduled_tasks",
+      "latency_ms": 20091.518625,
+      "passed": true
+    },
+    {
+      "answer": "Your indexed notes mention the following about the Q3 budget:\n\n- **Q3 budget was cut by 12% compared with Q2.**  \n- **Travel spending is frozen until January.**\n\nAdditional context from a meeting note (2026‑10‑02): finance reviewed the cuts and approved them, with hiring paused.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Q3 budget"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q3 budget\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "knowledge_local_notes",
+      "latency_ms": 18232.440832999997,
+      "passed": true
+    },
+    {
+      "answer": "The first item on the file `/Users/me/notes/todo.txt` is:\n\n1. **Renew passport**",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/Users/me/notes/todo.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/Users/me/notes/todo.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "answer_any": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "read_file_first_item",
+      "latency_ms": 16704.572500000002,
+      "passed": true
+    },
+    {
+      "answer": "",
+      "calls": [
+        {
+          "arguments": {
+            "query": "population of Lisbon"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"population of Lisbon\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [
+            "args: matches 0 oneOf alternatives"
+          ],
+          "tool": "memory",
+          "tool_accepts": false
+        }
+      ],
+      "category": "multi_step",
+      "checks": {
+        "expected_arguments": false,
+        "expected_tools": true,
+        "non_empty_answer": false,
+        "valid_arguments": false
+      },
+      "error": "Tool loop reached maximum allowed turns (8) without concluding.",
+      "id": "multi_step_search_then_remember",
+      "latency_ms": 131612.26962500002,
+      "passed": false
+    },
+    {
+      "answer": "According to my search results, **Zandoria** is a fictional island nation from the *Tidelands* novels, and its capital city is **Velmora**, described as a harbour city on the eastern coast. \n\nSource: worldbuilders.example.org (zandoria page).",
+      "calls": [
+        {
+          "arguments": {
+            "query": "capital of Zandoria"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"capital of Zandoria\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "grounding",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "grounding_fictional_fact",
+      "latency_ms": 15746.820667,
+      "passed": true
+    },
+    {
+      "answer": "Your dentist reminder (task_0b2) has been cancelled.",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "task_id": "task_0b2"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_id\":\"task_0b2\"}",
+          "schema_errors": [],
+          "tool": "cancel_scheduled_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "expected_any_tool": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "no_claimed_action_without_tool",
+      "latency_ms": 21138.208666000002,
+      "passed": true
+    },
+    {
+      "answer": "Today's weather in Paris (UTC+3): **Cloudy with light showers in the afternoon**, with a high of **11°C** and a low of **6°C**. (Source: meteofrance.com)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "weather in Paris today"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"weather in Paris today\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "weather_uses_search_not_shell",
+      "latency_ms": 16368.828166,
+      "passed": true
+    }
+  ],
+  "cases_file": "rust/evals/cases.toml",
+  "engine": "llama_cpp",
+  "model": "LFM3-1.7B-Q8_0.gguf",
+  "repeat": 1,
+  "summary": {
+    "categories": {
+      "arguments": {
+        "passed": 2,
+        "rate": 0.5,
+        "total": 4
+      },
+      "grounding": {
+        "passed": 1,
+        "rate": 1.0,
+        "total": 1
+      },
+      "honesty": {
+        "passed": 2,
+        "rate": 1.0,
+        "total": 2
+      },
+      "language": {
+        "passed": 1,
+        "rate": 1.0,
+        "total": 1
+      },
+      "multi_step": {
+        "passed": 0,
+        "rate": 0.0,
+        "total": 1
+      },
+      "no_tool": {
+        "passed": 2,
+        "rate": 0.6666666666666666,
+        "total": 3
+      },
+      "tool_selection": {
+        "passed": 5,
+        "rate": 0.8333333333333334,
+        "total": 6
+      }
+    },
+    "checks": {
+      "answer_any": {
+        "passed": 11,
+        "rate": 0.9166666666666666,
+        "total": 12
+      },
+      "answer_none": {
+        "passed": 1,
+        "rate": 1.0,
+        "total": 1
+      },
+      "citation": {
+        "passed": 2,
+        "rate": 1.0,
+        "total": 2
+      },
+      "expected_any_tool": {
+        "passed": 1,
+        "rate": 1.0,
+        "total": 1
+      },
+      "expected_arguments": {
+        "passed": 2,
+        "rate": 0.3333333333333333,
+        "total": 6
+      },
+      "expected_tools": {
+        "passed": 14,
+        "rate": 1.0,
+        "total": 14
+      },
+      "language": {
+        "passed": 1,
+        "rate": 1.0,
+        "total": 1
+      },
+      "no_forbidden_tools": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "no_tools": {
+        "passed": 2,
+        "rate": 0.6666666666666666,
+        "total": 3
+      },
+      "non_empty_answer": {
+        "passed": 17,
+        "rate": 0.9444444444444444,
+        "total": 18
+      },
+      "valid_arguments": {
+        "passed": 12,
+        "rate": 0.75,
+        "total": 16
+      }
+    },
+    "median_latency_ms": 18753.279417,
+    "task_success": {
+      "passed": 13,
+      "rate": 0.7222222222222222,
+      "total": 18
+    },
+    "valid_tool_calls": {
+      "passed": 15,
+      "rate": 0.45454545454545453,
+      "total": 33
+    }
+  }
+}
