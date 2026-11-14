@@ -78,3 +78,20 @@ Remaining failures:
 
 1. **Citations regressed on oMLX with routing (1/6, was 5/6 without it)**; llama.cpp 3/6. The system prompt still never asks for citations, so this is the next step: grounded citations.
 2. One oMLX run of `knowledge_local_notes` called `memory` instead of `knowledge_search`; one llama.cpp `schedule_daily_reminder` run missed the expected payload.
+
+## Grounded citations 2026-11-14 (21 cases × 3 runs)
+
+Changes: the system prompt asks for the finding's number in brackets after each fact it supports, citing only numbers that appear in the findings. `core/src/citations.rs` runs on the final answer and only appends (the answer has already streamed): nothing when the answer has a valid `[n]`, a source URL or a source domain; a note naming `[n]` markers beyond the returned sources; and, when the answer cites nothing, a `Sources:` line (`Kaynaklar:` for Turkish answers) linking only the returned sources whose title or snippet shares numbers or at least two distinctive words with the answer, at most three. The harness's canned search fixtures now carry `SourceEvidence` parsed from their text, as live search does; before this they had none.
+
+| | oMLX before | oMLX now | llama.cpp before | llama.cpp now |
+|---|---|---|---|---|
+| Task success (21 cases) | 57/63 (90%) | 61/63 (97%) | 59/63 (94%) | 59/63 (94%) |
+| Citation check | 1/6 | 6/6 | 3/6 | 6/6 |
+| Answers to successful searches citing `[n]` themselves | — | 12/18 | — | 12/18 |
+| Uncited answers given a Sources line | — | 5/6 | — | 3/6 |
+| Invalid `[n]` markers | — | 0 | — | 0 |
+| Median case latency | 16.8 s | 14.2 s | 12.0 s | 12.3 s |
+
+The graded citation cases (`search_recent_race`, `grounding_fictional_fact`) were cited by the model itself in 6/6 oMLX runs; the appended line mostly fills gaps in the Turkish weather and currency answers. Uncited answers without a Sources line had no specific overlap with any source, so nothing was attributed.
+
+Remaining failures: llama.cpp answered the Turkish reminder and Turkish weather questions in English in one run each; both engines once called `memory` instead of `knowledge_search` for "my indexed notes"; oMLX once answered a remember request without calling `memory` (the honesty correction covers this when the answer claims it saved); one llama.cpp reminder payload missed the expected text.

@@ -1139,6 +1139,10 @@ impl InferenceEngine {
         // Outcomes of every tool call in this request, for the final answer's
         // claimed-action check.
         let mut request_outcomes: Vec<crate::honesty::ToolOutcome> = Vec::new();
+        // Search evidence returned in this request, in the order the model saw
+        // it, and the largest source number one tool result showed.
+        let mut request_sources: Vec<SourceEvidence> = Vec::new();
+        let mut numbered_sources = 0usize;
 
         for turn in 0..self.config.max_tool_turns {
             self.config.validate_offline_endpoints()?;
@@ -1713,6 +1717,10 @@ impl InferenceEngine {
                             success,
                             sources: &sources,
                         })?;
+                        if success {
+                            numbered_sources = numbered_sources.max(sources.len());
+                            request_sources.extend(sources.iter().cloned());
+                        }
                         request_outcomes.push(crate::honesty::ToolOutcome {
                             name: tool_name.clone(),
                             arguments: call_arguments.remove(&call_id).unwrap_or(Value::Null),
@@ -1750,6 +1758,15 @@ impl InferenceEngine {
             let mut final_content = full_response;
             if self.config.disable_thinking {
                 final_content = strip_thought_tags(&final_content);
+            }
+            if let Some(addendum) = crate::citations::citation_addendum(
+                &final_content,
+                &request_sources,
+                numbered_sources,
+            ) {
+                info!("Appended a citation addendum");
+                on_chunk(StreamChunkEvent::Content(addendum.clone()));
+                final_content.push_str(&addendum);
             }
             if let Some(correction) =
                 crate::honesty::unsupported_action_correction(&final_content, &request_outcomes)

@@ -20,6 +20,7 @@ use piertanova_core::engine::{ChatMessage, InferenceEngine, ToolEngineEvent};
 use piertanova_core::engines::EngineKind;
 use piertanova_core::process::ProcessRegistry;
 use piertanova_core::{RuntimePolicy, RuntimeServices, ToolDispatcher};
+use piertanova_memory::search_graph::models::SourceEvidence;
 use piertanova_memory::MetadataStore;
 use piertanova_tools::{Tool, ToolCapability, ToolExecutionResult};
 use serde::Deserialize;
@@ -103,6 +104,21 @@ impl Tool for CannedTool {
         let _ = args;
         ToolCapability::LocalOnly
     }
+    async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
+        let output = self.execute(args).await?;
+        // Live search attaches SourceEvidence for the numbered findings; the
+        // canned search fixtures carry the same evidence parsed from the text.
+        let sources = if self.inner.name() == "search" {
+            fixture_sources(&output)
+        } else {
+            Vec::new()
+        };
+        Ok(ToolExecutionResult {
+            output,
+            exit_code: None,
+            sources,
+        })
+    }
     async fn execute(&self, args: Value) -> Result<String> {
         // Production tools reject malformed arguments before doing anything;
         // return the same error instead of a canned success.
@@ -123,9 +139,6 @@ impl Tool for CannedTool {
             bail!("{}", error.trim());
         }
         Ok(output)
-    }
-    async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
-        self.execute(args).await.map(ToolExecutionResult::text)
     }
 }
 
@@ -197,6 +210,58 @@ fn schema_errors(schema: &Value, value: &Value, path: &str, errors: &mut Vec<Str
         Some("array") if !value.is_array() => errors.push(format!("{path}: expected array")),
         _ => {}
     }
+}
+
+/// Parse `**n. Title**`, the trust line's domain, the snippet and the
+/// `🔗 Source: <url>` line of a canned search fixture into evidence.
+fn fixture_sources(output: &str) -> Vec<SourceEvidence> {
+    let mut sources = Vec::new();
+    let mut current: Option<SourceEvidence> = None;
+    for line in output.lines().map(str::trim) {
+        let heading = line
+            .strip_prefix("**")
+            .and_then(|rest| rest.strip_suffix("**"))
+            .and_then(|rest| rest.split_once(". "))
+            .filter(|(number, _)| number.chars().all(|c| c.is_ascii_digit()));
+        if let Some((_, title)) = heading {
+            current = Some(SourceEvidence {
+                source_id: format!("fixture-{}", sources.len() + 1),
+                url: String::new(),
+                title: title.to_string(),
+                snippet: String::new(),
+                domain: String::new(),
+                provider: "fixture".to_string(),
+                relevance_score: 0.5,
+                rank_score: 0.5,
+                domain_prior_score: 5.0,
+                legacy_rating_count: 0,
+                domain_preference: None,
+                preference_available: false,
+            });
+            continue;
+        }
+        let Some(source) = current.as_mut() else {
+            continue;
+        };
+        if let Some(url) = line
+            .strip_prefix("🔗 Source: <")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            source.url = url.to_string();
+            sources.push(current.take().unwrap());
+        } else if line.starts_with("`[Trust:") {
+            source.domain = line
+                .rsplit('|')
+                .next()
+                .unwrap_or("")
+                .trim_end_matches(['`', ']'])
+                .trim()
+                .to_string();
+        } else if !line.is_empty() && source.snippet.is_empty() {
+            source.snippet = line.to_string();
+        }
+    }
+    sources
 }
 
 // ---------------------------------------------------------------------------
