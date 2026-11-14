@@ -110,29 +110,15 @@ try {
     Copy-Item -LiteralPath (Join-Path $repoRoot 'windows\packaging\default.toml') -Destination $windowsPackagingDirectory
 
     $fixtureTemplate = Join-Path $windowsPackagingDirectory 'default.toml'
-    $releaseDirectory = Join-Path $projectRoot 'flutter\build\windows\x64\runner\Release'
-    $flutterAssets = Join-Path $releaseDirectory 'data\flutter_assets'
     $llamaDirectory = Join-Path $projectRoot 'bin\llama'
     $rustRelease = Join-Path $projectRoot 'rust\target\release'
-    $appIcon = Join-Path $projectRoot 'flutter\assets\icon\app_icon.png'
+    $releaseDirectory = $rustRelease
+    $appIcon = Join-Path $projectRoot 'rust\crates\app\assets\app_icon.png'
     Write-FixtureFile -Path (Join-Path $projectRoot 'LICENSE-APACHE') -Contents 'fixture application license text'
     Write-FixtureFile -Path (Join-Path $llamaDirectory 'LICENSE-LLVM-OpenMP') -Contents 'fixture OpenMP license text'
 
-    foreach ($name in @('piertanova.exe', 'flutter_windows.dll', 'file_selector_windows_plugin.dll', 'native_assets.json')) {
-        Write-FixtureFile -Path (Join-Path $releaseDirectory $name) -Contents "fixture-$name"
-    }
-    Write-FixtureFile -Path (Join-Path $releaseDirectory 'piertanova_api.dll') -Contents 'identical fixture api dll'
-    Write-FixtureFile -Path (Join-Path $rustRelease 'piertanova_api.dll') -Contents 'identical fixture api dll'
+    Write-FixtureFile -Path (Join-Path $rustRelease 'piertanova.exe') -Contents 'fixture desktop app'
     Write-FixtureFile -Path (Join-Path $rustRelease 'piertanova-cli.exe') -Contents 'fixture CLI'
-    Write-FixtureFile -Path (Join-Path $releaseDirectory 'data\app.so') -Contents 'fixture Flutter AOT library'
-    Write-FixtureFile -Path (Join-Path $releaseDirectory 'data\icudtl.dat') -Contents 'fixture ICU data'
-    foreach ($relative in @(
-        'AssetManifest.bin', 'FontManifest.json', 'NativeAssetsManifest.json', 'NOTICES.Z',
-        'fonts\MaterialIcons-Regular.otf', 'shaders\ink_sparkle.frag', 'shaders\stretch_effect.frag'
-    )) {
-        $contents = if ($relative -eq 'NativeAssetsManifest.json') { '{"format-version":[1,0,0],"native-assets":{}}' } else { "fixture asset $relative" }
-        Write-FixtureFile -Path (Join-Path $flutterAssets $relative) -Contents $contents
-    }
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'config\default.toml') -Contents "system_prompt = 'LOCAL DEVELOPER PROMPT'; data_dir = 'C:\Users\secret\runtime'"
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'developer.pdb') -Contents 'developer debug symbols'
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'data\logs\protected-runtime.log') -Contents 'captured private log'
@@ -161,12 +147,9 @@ try {
     $builder = Join-Path $scriptsDirectory 'build_release.ps1'
     $packager = Join-Path $scriptsDirectory 'package_msix.ps1'
     $missingCases = @(
-        @{ RelativePath = 'flutter\build\windows\x64\runner\Release\file_selector_windows_plugin.dll'; Output = 'missing-plugin'; Expected = 'file_selector_windows_plugin.dll' },
+        @{ RelativePath = 'rust\target\release\piertanova.exe'; Output = 'missing-app'; Expected = 'piertanova.exe' },
         @{ RelativePath = 'rust\target\release\piertanova-cli.exe'; Output = 'missing-cli'; Expected = 'piertanova-cli.exe' },
-        @{ RelativePath = 'flutter\build\windows\x64\runner\Release\piertanova_api.dll'; Output = 'missing-api'; Expected = 'piertanova_api.dll' },
-        @{ RelativePath = 'flutter\build\windows\x64\runner\Release\data\app.so'; Output = 'missing-flutter-aot'; Expected = 'data\app.so' },
         @{ RelativePath = 'bin\llama\llama-server-impl.dll'; Output = 'missing-server-runtime'; Expected = 'llama-server-impl.dll' },
-        @{ RelativePath = 'flutter\build\windows\x64\runner\Release\data\flutter_assets\shaders\stretch_effect.frag'; Output = 'missing-flutter-asset'; Expected = 'stretch_effect.frag' },
         @{ RelativePath = 'bin\llama\ggml-cpu-zen4.dll'; Output = 'missing-cpu-backend'; Expected = 'ggml-cpu-zen4.dll' },
         @{ RelativePath = 'windows\packaging\default.toml'; Output = 'missing-config'; Expected = 'sanitized default configuration template' }
     )
@@ -176,7 +159,7 @@ try {
         Remove-Item -LiteralPath $source -Force
         try {
             [void](Invoke-ExpectFailure -ExpectedText $case.Expected -Action {
-                & $builder -SkipRust -SkipFlutter -OutputDir $case.Output
+                & $builder -SkipRust -OutputDir $case.Output
             })
             Assert-True (-not (Test-Path -LiteralPath (Join-Path $projectRoot $case.Output))) "Missing $($case.Expected) must fail before output or ZIP creation."
         } finally {
@@ -185,13 +168,13 @@ try {
     }
 
     [void](Invoke-ExpectFailure -ExpectedText 'Version must contain' -Action {
-        & $builder -SkipRust -SkipFlutter -Version '..\escape'
+        & $builder -SkipRust -Version '..\escape'
     })
     [void](Invoke-ExpectFailure -ExpectedText 'OutputDir' -Action {
-        & $builder -SkipRust -SkipFlutter -OutputDir ([System.IO.Path]::GetFullPath((Join-Path $outsideRoot 'absolute-output')))
+        & $builder -SkipRust -OutputDir ([System.IO.Path]::GetFullPath((Join-Path $outsideRoot 'absolute-output')))
     })
     [void](Invoke-ExpectFailure -ExpectedText 'traversal' -Action {
-        & $builder -SkipRust -SkipFlutter -OutputDir '..\escaped-output'
+        & $builder -SkipRust -OutputDir '..\escaped-output'
     })
 
     $escapedOutput = Join-Path $outsideRoot 'release-output'
@@ -199,7 +182,7 @@ try {
     New-Item -ItemType Junction -Path $junctionPath -Target $outsideRoot | Out-Null
     $junctionCreated = $true
     [void](Invoke-ExpectFailure -ExpectedText 'reparse point' -Action {
-        & $builder -SkipRust -SkipFlutter -OutputDir 'linked-output'
+        & $builder -SkipRust -OutputDir 'linked-output'
     })
     Assert-True (-not (Test-Path -LiteralPath $escapedOutput)) 'Junction output attack must not create a bundle outside the fixture project.'
     Assert-Equal 'outside target must stay intact' (Get-Content -LiteralPath (Join-Path $outsideRoot 'guard.txt') -Raw).Trim() 'Junction target contents must remain untouched'
@@ -216,15 +199,14 @@ try {
             -OutputDir ([System.IO.Path]::GetFullPath((Join-Path $outsideRoot 'absolute-output')))
     })
 
-    & $builder -SkipRust -SkipFlutter -Version '0.5.0' -OutputDir 'package-out' `
+    & $builder -SkipRust -Version '0.5.0' -OutputDir 'package-out' `
         -SearxngSourcePath (Join-Path $repoRoot 'bin\searxng') `
         -SearxngVenvPath (Join-Path $repoRoot 'bin\searxng\.venv')
     $bundle = Join-Path $projectRoot 'package-out\Piertanova-v0.5.0-win-x64'
     $fixtureManifestHash = (Get-FileHash -LiteralPath (Join-Path $bundle 'SHA256SUMS.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Piertanova.exe')) 'GUI executable must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'piertanova-cli.exe')) 'CLI executable must be packaged.'
-    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'piertanova_api.dll')) 'API DLL must be packaged next to the GUI.'
-    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'data\app.so')) 'Flutter release AOT library must be packaged.'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $bundle 'data'))) 'The native app bundle has no data directory.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\llama-server-impl.dll')) 'The llama launcher implementation DLL must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\cublasLt64_13.dll')) 'The selected CUDA runtime libraries must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Assets\Piertanova.png')) 'The MSIX logo source must be packaged.'
@@ -393,8 +375,6 @@ $global:LASTEXITCODE = 19
             @{ RelativePath = '.env'; Output = 'reject-dotenv' },
             @{ RelativePath = 'credentials.txt'; Output = 'reject-credentials' },
             @{ RelativePath = 'unlisted-extra.bin'; Output = 'reject-extra' },
-            @{ RelativePath = 'data\flutter_assets\assets\system_prompt.txt'; Output = 'reject-asset-prompt' },
-            @{ RelativePath = 'data\flutter_assets\assets\settings.json'; Output = 'reject-asset-settings' },
             @{ RelativePath = 'bin\llama\ggml-cpu-evil.dll'; Output = 'reject-cpu-backend' },
             @{ RelativePath = 'bin\searxng\app\unexpected.txt'; Output = 'reject-searx-extra'; Expected = 'extra or missing files outside its internal manifest' }
         )

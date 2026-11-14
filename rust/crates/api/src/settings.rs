@@ -1,6 +1,5 @@
 use anyhow::{bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::ContextBudget;
 use piertanova_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
@@ -8,7 +7,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use tracing::info;
-#[cfg(all(not(test), not(feature = "bridge-test-support")))]
+#[cfg(not(test))]
 use tracing::warn;
 
 static CURRENT_CONFIG: OnceLock<Mutex<PiertanovaConfig>> = OnceLock::new();
@@ -24,53 +23,6 @@ fn test_config_root() -> PathBuf {
 #[cfg(test)]
 fn test_data_dir() -> PathBuf {
     test_config_root().join("data")
-}
-
-#[cfg(feature = "bridge-test-support")]
-fn resolve_bridge_test_roots(
-    root: &std::path::Path,
-    data_dir: &std::path::Path,
-    temp_dir: &std::path::Path,
-) -> Result<(PathBuf, PathBuf)> {
-    let root = std::fs::canonicalize(root).context("resolve bridge-test root")?;
-    let data_dir = std::fs::canonicalize(data_dir).context("resolve bridge-test data root")?;
-    let temp_dir = std::fs::canonicalize(temp_dir).context("resolve temporary directory")?;
-
-    if !root.is_dir() || root.parent() != Some(temp_dir.as_path()) {
-        bail!("bridge-test root must be a direct child of the temporary directory");
-    }
-    if !root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with("piertanova-flutter-tests-"))
-    {
-        bail!("bridge-test root does not have the isolated test-root name");
-    }
-
-    let expected_data_dir = std::fs::canonicalize(root.join("data"))
-        .context("resolve expected bridge-test data root")?;
-    if !expected_data_dir.is_dir()
-        || expected_data_dir.parent() != Some(root.as_path())
-        || data_dir != expected_data_dir
-    {
-        bail!("bridge-test data root must be exactly <test-root>/data");
-    }
-
-    Ok((root, expected_data_dir))
-}
-
-#[cfg(all(not(test), feature = "bridge-test-support"))]
-fn bridge_test_roots() -> Result<(PathBuf, PathBuf)> {
-    let root = std::env::var_os("PIERTANOVA_BRIDGE_TEST_ROOT")
-        .context("bridge-test DLL requires PIERTANOVA_BRIDGE_TEST_ROOT")?;
-    let data_dir = std::env::var_os("PIERTANOVA_TEST_DATA_DIR")
-        .context("bridge-test DLL requires PIERTANOVA_TEST_DATA_DIR")?;
-
-    resolve_bridge_test_roots(
-        std::path::Path::new(&root),
-        std::path::Path::new(&data_dir),
-        &std::env::temp_dir(),
-    )
 }
 
 /// Global configuration access.
@@ -89,27 +41,15 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
         {
             // Isolated API test children receive their private storage root as
             // an explicit child-process environment override. Keep the
-            // override confined to test builds; ordinary runtime and the
-            // bridge-test profile use their separate validated paths below.
+            // override confined to test builds; ordinary runtime uses the
+            // user configuration path below.
             config.data_dir = std::env::var_os("PIERTANOVA_TEST_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(test_data_dir);
             config.model_path = test_config_root().join("nonexistent-models");
             config.server_path = test_config_root().join("nonexistent-server.exe");
         }
-        #[cfg(all(not(test), feature = "bridge-test-support"))]
-        let config = {
-            let (root, data_dir) = bridge_test_roots()
-                .expect("bridge-test DLL must use a validated private test root");
-            let config = PiertanovaConfig {
-                data_dir,
-                model_path: root.join("models"),
-                server_path: root.join("llama-server.exe"),
-                ..PiertanovaConfig::default()
-            };
-            config
-        };
-        #[cfg(all(not(test), not(feature = "bridge-test-support")))]
+        #[cfg(not(test))]
         let config = {
             let config_path = get_default_config_path();
             PiertanovaConfig::load_or_default(&config_path)
@@ -124,12 +64,7 @@ pub fn get_default_config_path() -> PathBuf {
     #[cfg(test)]
     return test_config_root().join("config.toml");
 
-    #[cfg(all(not(test), feature = "bridge-test-support"))]
-    return bridge_test_roots()
-        .map(|(root, _)| root.join("config.toml"))
-        .expect("bridge-test DLL must use a validated private test root");
-
-    #[cfg(all(not(test), not(feature = "bridge-test-support")))]
+    #[cfg(not(test))]
     {
         piertanova_core::config::ensure_user_config_file().unwrap_or_else(|error| {
             let path = piertanova_core::config::user_config_path();
@@ -155,22 +90,26 @@ pub struct HardwareProfile {
     pub can_override: bool,
 }
 
-/// Retrieve the active hardware profile with VRAM-aware context bounds.
+/// Retrieve the active hardware profile with memory-aware context bounds.
+/// Context sizes are "safe" when the tuning planner can keep the whole
+/// model and its conversation memory on the graphics card.
 pub fn get_hardware_profile() -> HardwareProfile {
     let config = get_config();
-    let snapshot = crate::system::get_vram_snapshot().ok();
-    let telemetry_available = snapshot.is_some();
-    let vram_total_mb = snapshot
-        .as_ref()
-        .map(|snapshot| snapshot.total_mb as usize)
-        .unwrap_or(0);
-    // A running-process allocation includes model weights, KV cache and
-    // runtime overhead. It is telemetry, never a model-weight estimate.
-    let model_weight_mb = config.estimated_gpu_model_weight_mb().unwrap_or(0) as usize;
-    let safe_limit = calculate_safe_context_limit(&config, snapshot.as_ref());
+    let machine = piertanova_core::hardware::machine_facts_recent();
+    let telemetry_available = machine.gpu.is_some();
+    let vram_total_mb = machine.gpu.as_ref().map_or(0, |gpu| gpu.total_mb as usize);
+    let model = (config.engine.kind == piertanova_core::engines::EngineKind::LlamaCpp)
+        .then(|| {
+            piertanova_core::model_info::inspect_model_cached(&config.resolve_model_path()).ok()
+        })
+        .flatten();
+    let model_weight_mb = model.as_ref().map_or(0, |model| {
+        model.weights.device_total().div_ceil(1024 * 1024) as usize
+    });
+    let safe_limit = calculate_safe_context_limit(&config, &machine, model.is_some());
 
     // Build stepped safe options: powers of 2 up to safe_limit (min 4096)
-    let all_steps = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+    let all_steps = SAFE_CONTEXT_STEPS;
     let safe_context_steps: Vec<usize> = if safe_limit > 0 {
         all_steps
             .into_iter()
@@ -185,7 +124,11 @@ pub fn get_hardware_profile() -> HardwareProfile {
         .saturating_div(2)
         .max(if safe_limit > 0 { 4096 } else { 0 });
 
-    let gpu_name = piertanova_daemon::resource::ResourceMonitor::detect_gpu_name();
+    let gpu_name = machine
+        .gpu
+        .as_ref()
+        .and_then(|gpu| gpu.name.clone())
+        .unwrap_or_else(piertanova_daemon::resource::ResourceMonitor::detect_gpu_name);
 
     HardwareProfile {
         gpu_name,
@@ -195,62 +138,48 @@ pub fn get_hardware_profile() -> HardwareProfile {
         safe_context_steps,
         safe_limit,
         default_context,
-        can_override: telemetry_available
-            && model_weight_mb > 0
-            && config.supported_model_vram_profile().is_some(),
+        can_override: telemetry_available && model.is_some(),
     }
 }
 
+const SAFE_CONTEXT_STEPS: [usize; 7] = [2048, 4096, 8192, 16384, 32768, 65536, 131072];
+
+/// Largest context step the planner keeps fully on the graphics card.
 fn calculate_safe_context_limit(
     config: &PiertanovaConfig,
-    snapshot: Option<&piertanova_daemon::resource::VramSnapshot>,
+    machine: &piertanova_core::hardware::MachineFacts,
+    model_readable: bool,
 ) -> usize {
-    let Some(snapshot) = snapshot else {
+    if !model_readable || machine.gpu.is_none() {
         return 0;
-    };
-    let Some(profile) = config.supported_model_vram_profile() else {
-        return 0;
-    };
-    let Some(model_weight_mb) = config.estimated_gpu_model_weight_mb() else {
-        return 0;
-    };
-    let available_for_app_mb = snapshot
-        .external_used_mb
-        .map(|external| snapshot.total_mb.saturating_sub(external))
-        .or_else(|| {
-            snapshot.llama_server_used_mb.map(|own| {
-                snapshot
-                    .total_mb
-                    .saturating_sub(snapshot.used_mb)
-                    .saturating_add(own)
-            })
+    }
+    SAFE_CONTEXT_STEPS
+        .into_iter()
+        .take_while(|&step| {
+            piertanova_core::tuning::plan_for_config_with(config, machine, step as u64).is_ok_and(
+                |plan| {
+                    plan.strategy == piertanova_core::tuning::Strategy::FullGpu
+                        && plan.context >= step as u64
+                },
+            )
         })
-        // Free capacity is directly observed even when per-process attribution
-        // is unavailable; it must not be relabeled external.
-        .unwrap_or(snapshot.free_mb);
-    let budget_mb = available_for_app_mb.min(config.active_vram_budget_mb);
-    ContextBudget::calculate_safe_vram_context_limit_with_profile(
-        budget_mb.saturating_mul(1024 * 1024),
-        model_weight_mb.saturating_mul(1024 * 1024),
-        profile.overhead_mb.saturating_mul(1024 * 1024),
-        profile.kv_bytes_per_token,
-    )
+        .last()
+        .unwrap_or(0)
 }
 
-/// Estimate static VRAM footprint for a given context length and KV quantization.
+/// Estimated graphics memory, in MB, for the configured model at
+/// `context_length` with conversation memory stored as `kv_quant`
+/// (`f16`/`fp16`, `q8_0`/`q8`, `q4_0`/`q4`). 0 when it cannot be estimated.
 pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
-    let config = get_config();
-    let Some(estimated_vram_mb) = config.estimated_inference_vram_mb_for_context(context_length)
-    else {
-        return 0;
+    let mut config = get_config();
+    config.engine.kv_cache = match kv_quant.to_ascii_lowercase().as_str() {
+        "f16" | "fp16" => piertanova_core::tuning::KvCacheType::F16,
+        "q4" | "q4_0" => piertanova_core::tuning::KvCacheType::Q4_0,
+        _ => piertanova_core::tuning::KvCacheType::Q8_0,
     };
-    if !kv_quant.eq_ignore_ascii_case("fp16") {
-        tracing::debug!(
-            requested = kv_quant,
-            "using calibrated default cache estimate; server arguments do not select q4/q8"
-        );
-    }
-    estimated_vram_mb as usize
+    let machine = piertanova_core::hardware::machine_facts_recent();
+    piertanova_core::tuning::plan_for_config_with(&config, &machine, context_length as u64)
+        .map_or(0, |plan| plan.device_mb as usize)
 }
 
 /// Validate that a requested context length is safe, unless experimental override is allowed.
@@ -346,43 +275,6 @@ mod tests {
         let persisted =
             piertanova_core::config::PiertanovaConfig::load(&get_default_config_path()).unwrap();
         assert!(persisted.require_tool_confirmation);
-        assert!(crate::bridge::get_bridge_config().require_tool_confirmation);
-    }
-
-    #[cfg(feature = "bridge-test-support")]
-    #[test]
-    fn bridge_test_profile_requires_its_exact_private_temp_root() {
-        struct TestRoot(PathBuf);
-        impl Drop for TestRoot {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let temp_dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
-        let root = temp_dir.join(format!(
-            "piertanova-flutter-tests-p01-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        let _root = TestRoot(root.clone());
-        let data_dir = root.join("data");
-        std::fs::create_dir(&data_dir).unwrap();
-
-        let (resolved_root, resolved_data) =
-            resolve_bridge_test_roots(&root, &data_dir, &temp_dir).unwrap();
-        assert_eq!(resolved_root, std::fs::canonicalize(&root).unwrap());
-        assert_eq!(resolved_data, std::fs::canonicalize(&data_dir).unwrap());
-
-        let mismatched_data = root.join("other-data");
-        std::fs::create_dir_all(&mismatched_data).unwrap();
-        assert!(resolve_bridge_test_roots(&root, &mismatched_data, &temp_dir).is_err());
-
-        assert!(resolve_bridge_test_roots(&root, &data_dir, &root).is_err());
     }
 
     #[test]
@@ -403,56 +295,30 @@ mod tests {
     }
 
     #[test]
-    fn test_estimate_vram_usage() {
-        let vram_16k_fp16 = estimate_vram_usage(16384, "fp16");
-        let vram_32k_fp16 = estimate_vram_usage(32768, "fp16");
-        let vram_32k_q4 = estimate_vram_usage(32768, "q4_0");
-
-        assert!(vram_16k_fp16 < vram_32k_fp16);
-        assert_eq!(vram_32k_q4, vram_32k_fp16);
-        // q4/q8 are not claimed unless the server arguments select those modes.
-        assert!(vram_16k_fp16 < 4000);
-    }
-
-    #[test]
-    fn safe_context_does_not_treat_running_allocation_as_model_weights() {
-        let config = PiertanovaConfig::default();
-        let mut snapshot = piertanova_daemon::resource::VramSnapshot {
-            total_mb: 6144,
-            used_mb: 5000,
-            free_mb: 1144,
-            external_used_mb: Some(1500),
-            llama_server_used_mb: Some(2600),
-            gpu_utilization_pct: Some(50),
-            sampled_at_unix_ms: 1,
+    fn safe_context_is_unavailable_without_a_readable_model_or_graphics_memory() {
+        let config = PiertanovaConfig {
+            model_path: std::env::temp_dir().join("piertanova-no-such-model-dir"),
+            model_file: "unknown.gguf".to_string(),
+            ..PiertanovaConfig::default()
         };
-        let first = calculate_safe_context_limit(&config, Some(&snapshot));
-        snapshot.llama_server_used_mb = Some(3300);
+        let with_gpu = piertanova_core::hardware::MachineFacts {
+            gpu: Some(piertanova_core::hardware::GpuFacts {
+                name: None,
+                total_mb: 6144,
+                free_mb: 5144,
+            }),
+            ram_available_mb: Some(12_000),
+            ..Default::default()
+        };
+        // The planner needs the model's own header; a missing file has none.
+        assert_eq!(calculate_safe_context_limit(&config, &with_gpu, false), 0);
         assert_eq!(
-            first,
-            calculate_safe_context_limit(&config, Some(&snapshot)),
-            "measured process allocation must not be re-used as model weights"
+            calculate_safe_context_limit(&config, &with_gpu, true),
+            0,
+            "an unreadable model plans nothing"
         );
-    }
-
-    #[test]
-    fn safe_context_is_unavailable_for_unknown_model_or_zero_budget() {
-        let mut config = PiertanovaConfig::default();
-        let snapshot = piertanova_daemon::resource::VramSnapshot {
-            total_mb: 6144,
-            used_mb: 1000,
-            free_mb: 5144,
-            external_used_mb: None,
-            llama_server_used_mb: None,
-            gpu_utilization_pct: None,
-            sampled_at_unix_ms: 1,
-        };
-        config.model_file = "unknown.gguf".to_string();
-        assert_eq!(calculate_safe_context_limit(&config, Some(&snapshot)), 0);
-
-        config.model_file = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf".to_string();
-        config.active_vram_budget_mb = 0;
-        assert_eq!(calculate_safe_context_limit(&config, Some(&snapshot)), 0);
+        let no_gpu = piertanova_core::hardware::MachineFacts::default();
+        assert_eq!(calculate_safe_context_limit(&config, &no_gpu, true), 0);
     }
 
     #[test]

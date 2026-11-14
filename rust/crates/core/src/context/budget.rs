@@ -103,39 +103,6 @@ impl ContextBudget {
             self.compaction_threshold(system_tokens, tool_tokens, summary_tokens, injected_tokens);
         current_branch_tokens >= threshold
     }
-
-    /// Algorithm to compute a safe out-of-the-box context limit based on hardware VRAM and model weights.
-    pub fn calculate_safe_vram_context_limit(vram_bytes: u64, model_weight_bytes: u64) -> usize {
-        // Reserve 800 MB for CUDA context, Windows DWM compositor, and inference scratchpad.
-        Self::calculate_safe_vram_context_limit_with_profile(
-            vram_bytes,
-            model_weight_bytes,
-            800 * 1024 * 1024,
-            80 * 1024,
-        )
-    }
-
-    /// Calculate a stepped limit using the actual model's cache and overhead
-    /// inputs. Model weight is an estimate; running process allocation must not
-    /// be passed here as if it were weights.
-    pub fn calculate_safe_vram_context_limit_with_profile(
-        vram_bytes: u64,
-        model_weight_bytes: u64,
-        overhead_bytes: u64,
-        kv_bytes_per_token: u64,
-    ) -> usize {
-        if kv_bytes_per_token == 0 {
-            return 0;
-        }
-        let available_for_kv =
-            vram_bytes.saturating_sub(model_weight_bytes.saturating_add(overhead_bytes));
-        let estimated_tokens = available_for_kv / kv_bytes_per_token;
-        [4096, 8192, 16384, 32768, 65536, 131072]
-            .into_iter()
-            .filter(|step| *step as u64 <= estimated_tokens)
-            .max()
-            .unwrap_or(0)
-    }
 }
 
 #[cfg(test)]
@@ -170,46 +137,5 @@ mod tests {
         assert_eq!(budget.total_context, 32768);
         assert_eq!(budget.generation_reserve, 4096);
         assert_eq!(budget.summary_reserve, 2048); // Clamped at 2048
-    }
-
-    #[test]
-    fn test_calculate_safe_vram_context_limit() {
-        // 6 GB VRAM GPU, 2.62 GB model weights
-        let vram = 6 * 1024 * 1024 * 1024;
-        let model = (2.62 * 1024.0 * 1024.0 * 1024.0) as u64;
-
-        let safe_limit = ContextBudget::calculate_safe_vram_context_limit(vram, model);
-        assert_eq!(safe_limit, 32768);
-    }
-
-    #[test]
-    fn infeasible_vram_budget_is_unavailable_not_four_k() {
-        let one_gb = 1024 * 1024 * 1024;
-        let two_gb_model = 2 * 1024 * 1024 * 1024;
-        assert_eq!(
-            ContextBudget::calculate_safe_vram_context_limit(one_gb, two_gb_model),
-            0
-        );
-    }
-
-    #[test]
-    fn profile_budget_limits_are_table_driven_at_feasible_boundaries() {
-        let model: u64 = 2_620 * 1024 * 1024;
-        let overhead: u64 = 250 * 1024 * 1024;
-        let kv: u64 = 32 * 1024;
-        let required_for_16k = model + overhead + 16 * 1024 * kv;
-        let cases = [
-            (required_for_16k.saturating_sub(1), 8192),
-            (required_for_16k, 16384),
-            (required_for_16k + 16 * 1024 * kv, 32768),
-        ];
-        for (vram, expected) in cases {
-            assert_eq!(
-                ContextBudget::calculate_safe_vram_context_limit_with_profile(
-                    vram, model, overhead, kv
-                ),
-                expected
-            );
-        }
     }
 }

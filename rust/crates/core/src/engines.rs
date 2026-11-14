@@ -108,6 +108,11 @@ pub struct EngineSettings {
     pub embedding_dimension: Option<usize>,
     pub embedding_query_prefix: Option<String>,
     pub embedding_document_prefix: Option<String>,
+    /// How llama.cpp stores conversation memory (KV cache).
+    pub kv_cache: crate::tuning::KvCacheType,
+    /// Use a multi-token-prediction companion (`mtp-*.gguf`) beside the chat
+    /// model for speculative decoding, when the llama.cpp build supports it.
+    pub speculative: bool,
 }
 
 impl Default for EngineSettings {
@@ -119,6 +124,8 @@ impl Default for EngineSettings {
             embedding_dimension: None,
             embedding_query_prefix: None,
             embedding_document_prefix: None,
+            kv_cache: crate::tuning::KvCacheType::default(),
+            speculative: false,
         }
     }
 }

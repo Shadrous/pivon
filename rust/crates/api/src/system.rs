@@ -501,9 +501,9 @@ mod tests {
     }
 
     #[test]
-    fn bridge_storage_error_can_retry_after_correcting_the_data_root() {
+    fn storage_error_can_retry_after_correcting_the_data_root() {
         let Some(root) = prepare_isolated_storage_root(
-            "system::tests::bridge_storage_error_can_retry_after_correcting_the_data_root",
+            "system::tests::storage_error_can_retry_after_correcting_the_data_root",
         ) else {
             return;
         };
@@ -513,19 +513,15 @@ mod tests {
 
         let mut invalid = crate::settings::get_config();
         invalid.data_dir = blocked_root;
-        let error = crate::bridge::save_bridge_config_json(
-            serde_json::to_string(&invalid).expect("serialize invalid config"),
-        )
-        .expect_err("invalid storage must reach the bridge caller");
+        let error = crate::desktop::save_config_and_apply(invalid.clone())
+            .expect_err("invalid storage must reach the frontend caller");
         assert!(error.to_string().contains("storage"));
 
         let valid_root = root.join("valid-data");
         let mut valid = invalid;
         valid.data_dir = valid_root;
-        crate::bridge::save_bridge_config_json(
-            serde_json::to_string(&valid).expect("serialize corrected config"),
-        )
-        .expect("corrected storage root should initialize the shared owner");
+        crate::desktop::save_config_and_apply(valid)
+            .expect("corrected storage root should initialize the shared owner");
         assert!(get_global_daemon().is_ok());
     }
 
@@ -543,7 +539,7 @@ mod tests {
         lock.execute_batch("BEGIN EXCLUSIVE")
             .expect("lock fixture database");
 
-        let status = crate::bridge::get_bridge_system_status().await;
+        let status = crate::desktop::status_overview().await;
 
         assert!(status
             .storage_error

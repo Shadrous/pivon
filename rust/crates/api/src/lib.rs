@@ -1,10 +1,7 @@
-#![allow(unexpected_cfgs)]
-
-pub mod bridge;
 pub mod chat;
+pub mod desktop;
 pub mod engine_setup;
 pub mod export;
-mod frb_generated; /* AUTO INJECTED BY flutter_rust_bridge. This line may not be accurate, and you can change it according to your needs. */
 pub mod memory;
 pub mod search;
 pub mod searxng;

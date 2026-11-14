@@ -1,6 +1,6 @@
 # Piertanova
 
-Piertanova is a Windows desktop assistant with local model inference and local data storage. Its Flutter interface calls a Rust application runtime through `flutter_rust_bridge`. Web search, networked MCP servers, and online skill sources are optional and controlled by **Settings → GENERAL → Internet / Web Search Tools**.
+Piertanova is a Windows desktop assistant with local model inference and local data storage. It is written entirely in Rust: the desktop app (`rust/crates/app`, built on GPUI) calls the application runtime directly, with no bridge layer. Web search, networked MCP servers, and online skill sources are optional and controlled by **Settings → General → Web search and online tools**.
 
 The checked-in product version is **0.5.0**. A full backup is a separate data format: current exports use **JSON format 0.6.0**. These numbers describe different things.
 
@@ -34,9 +34,15 @@ git -C bin\searxng checkout --detach 2664e5018252a114cb6f0717e974b57ec1f9408d
 powershell -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version "0.5.0" -OutputDir "dist/release-0.5.0"
 ```
 
-The pinned commit comes from [searxng-windows](https://github.com/Shadrous/searxng-windows), a native Windows port of SearXNG; it is not in upstream `searxng/searxng`. The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; the release script validates them and bundles a relocatable runtime that does not need a system Python installation. The release bundle also depends on the Rust and Flutter Windows toolchains. On Windows, enable Developer Mode if Flutter reports that it cannot create plugin symlinks. Launch `piertanova.exe` from its assembled bundle and keep the adjacent DLLs, `data/app.so`, and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
+The pinned commit comes from [searxng-windows](https://github.com/Shadrous/searxng-windows), a native Windows port of SearXNG; it is not in upstream `searxng/searxng`. The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; the release script validates them and bundles a relocatable runtime that does not need a system Python installation. The release bundle also depends on the Rust toolchain. Launch `piertanova.exe` from its assembled bundle and keep `bin/llama` and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
 
-For a GUI development build without repackaging, run `flutter build windows --debug` from `flutter/`, then run `scripts/prepare_searxng_runtime.ps1 -StageFlutterDebug` from the repository root. Launch the Debug `piertanova.exe` beside the staged `bin/searxng` tree.
+For a GUI development build without repackaging, run `scripts/prepare_searxng_runtime.ps1 -StageDebug` from the repository root, then start the app from `rust/`:
+
+```powershell
+cargo run -p piertanova-app
+```
+
+The debug `piertanova.exe` lands in `rust/target/debug`, beside the staged `bin/searxng` tree. The app also builds on macOS and Linux for development.
 
 To build and run the Rust CLI separately:
 
@@ -50,48 +56,52 @@ The CLI accepts `--config <path.toml>` for a specific configuration file and `--
 
 ## First run
 
-On a new or incomplete profile, Piertanova opens **Set up Piertanova**. Local chat needs a compatible `llama-server` executable and an inference `.gguf` model. Enter their full paths in **llama-server executable** and **Inference model file (.gguf)**, then choose **Save paths and recheck**. Use **Retry status check** after correcting a file or service. Setup probes inspect files and configured local endpoints; they do not load a model or benchmark it.
+On a new or incomplete profile, Piertanova opens **Set up Piertanova**. Local chat needs a compatible `llama-server` executable and an inference `.gguf` model. Enter their full paths, then choose **Save paths and check**. The engine card at the top of setup chooses the inference engine (llama.cpp, oMLX on Apple Silicon, or an OpenAI-compatible server you run yourself). Setup probes inspect files and configured local endpoints; they do not load a model or benchmark it.
 
-The **Preselected model downloads** section can download and select the default Gemma 4 E2B QAT model and the Nomic v2 CPU embedding model. It shows transfer progress, verifies each file against its publisher SHA-256, and preserves an existing file if verification fails. An installed preset can be verified and selected without downloading it. The default model is published in the [Gemma 4 E2B QAT GGUF repository](https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF). The setup screen links to the [llama.cpp Windows releases](https://github.com/ggml-org/llama.cpp/releases), but a binary’s presence alone does not establish runtime or driver compatibility.
+The **Recommended models** section can download and select the default Gemma 4 E2B QAT model and the Nomic v2 CPU embedding model. It shows transfer progress, verifies each file against its publisher SHA-256, and preserves an existing file if verification fails. An installed preset can be verified and selected without downloading it. The default model is published in the [Gemma 4 E2B QAT GGUF repository](https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF). The setup screen links to the [llama.cpp Windows releases](https://github.com/ggml-org/llama.cpp/releases), but a binary’s presence alone does not establish runtime or driver compatibility.
 
-For retrieval, provide a CPU embedding model in **CPU embedding model full path (.gguf)**. The configured default filename is `nomic-embed-text-v2-moe.Q4_K_M.gguf`; setup links to the [Nomic embedding model repository](https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF). A configured CPU embedding backend is needed as well. Failure or absence here leaves local chat available while semantic retrieval is unavailable.
+For retrieval, provide a CPU embedding model path. The configured default filename is `nomic-embed-text-v2-moe.Q4_K_M.gguf`; setup links to the [Nomic embedding model repository](https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF). A configured CPU embedding backend is needed as well. Failure or absence here leaves local chat available while semantic retrieval is unavailable.
 
-Search needs internet tools enabled. The portable Windows bundle starts its included SearXNG service at `http://127.0.0.1:8888` when the app opens, stops its owned child when the app closes or internet tools are disabled, and reports startup or port conflicts in Setup. Local chat remains available when search is offline or unavailable. Interactive CLI uses the same managed service. MCP tools require a valid app-managed MCP configuration and any configured programs; their status appears separately in setup. The **SETUP** tab in **Settings** can recheck paths and service state. Setup also provides the [SearXNG documentation](https://docs.searxng.org/admin/installation.html) and [MCP server guide](https://ts.sdk.modelcontextprotocol.io/v2/get-started/first-server).
+Search needs internet tools enabled. The portable Windows bundle starts its included SearXNG service at `http://127.0.0.1:8888` when the app opens, stops its owned child when the app closes or internet tools are disabled, and reports startup or port conflicts in Setup. Local chat remains available when search is offline or unavailable. Interactive CLI uses the same managed service. MCP tools require a valid app-managed MCP configuration and any configured programs; their status appears separately in setup. The **Setup and dependencies** section in **Settings** can recheck paths and service state. Setup also provides the [SearXNG documentation](https://docs.searxng.org/admin/installation.html) and [MCP server guide](https://ts.sdk.modelcontextprotocol.io/v2/get-started/first-server).
 
 The first-run screen also lists each dependency’s configured, installed, running, and ready observations. `Unknown`, `Blocked offline`, or `Unavailable` is not a successful readiness check. If local chat is ready while an optional service is missing, local chat can still be used.
 
 ## Settings and controls
 
-Open **Settings** from the desktop title bar. The current tabs are **GENERAL**, **HARDWARE & MODEL**, **DAEMON & SLEEP**, **SEARCH & TRUST**, **DATA & PRIVACY**, **ADVANCED**, **EXPERIMENTAL**, **DEBUG**, and **SETUP**.
+Piertanova lives in the tray. The summon hotkey (Ctrl+Shift+Space by default) opens a floating input bar; a running answer expands into a side panel, and the dock shortcut opens the full window with sessions, Knowledge, Memory, Skills and Schedule. Closing a window hides it to the tray; quitting asks first when scheduled tasks are running.
 
-- **HARDWARE & MODEL** lists detected hardware, available models, and the configured context. **DAEMON & SLEEP** controls sleep behavior and scheduled tasks. GPU readings may be unavailable on unsupported or inaccessible hardware.
-- **SEARCH & TRUST** manages explicit domain preferences. Up/down/clear replaces one current preference and synchronizes Sources cards for that domain. Curated priors and legacy aggregate ratings of unknown origin remain distinct; none verifies a claim. Sources starts collapsed beside reasoning in live and reopened turns, with safe links and short evidence previews.
-- Model tools use `search` with quick/deep effort, `memory` with validated actions, separate `knowledge_search`, and read-only `hardware_diagnostics`. Indexing remains an explicit app/CLI action. Interactive model mutations always require approval; a legacy confirmation-off configuration cannot disable it.
-- **GENERAL** contains **Internet / Web Search Tools**. Turning this off blocks app-managed web search, online skills, and external MCP services; local inference and local storage remain separate.
-- **DATA & PRIVACY** shows storage counts, saved memories, backup and restore controls, cache and trust resets, and conversation deletion. **Forget** removes the selected memory from future recall; it does not erase the source conversation. The forget confirmation asks for `FORGET`; conversation deletion asks for `DELETE`. The **Suggest memories from completed conversations** setting is in the **CONVERSATION SUGGESTIONS** section and is off by default; suggestions remain unused until accepted.
-- **EXPERIMENTAL** contains context overrides and the user-editable system prompt. **DEBUG** controls diagnostic capture and export.
+Open **Settings** from the gear button. Its sections are **General**, **Model and engine**, **Resources and sleep**, **Search and sources**, **Memory**, **Data and backup**, **Shortcuts**, **Advanced**, and **Setup and dependencies**.
+
+- **Model and engine** lists available models, the context size (with an estimated VRAM figure) and the engine choice. **Resources and sleep** shows VRAM readings, loads or unloads the model, and controls sleep and scheduled-task timing. GPU readings may be unavailable on unsupported or inaccessible hardware.
+- **Search and sources** manages explicit domain preferences and trusted domains. Up/down/clear replaces one current preference and synchronizes the Sources panels for that domain. Curated priors and legacy aggregate ratings of unknown origin remain distinct; none verifies a claim. Sources start collapsed beside reasoning in live and reopened turns.
+- Model tools use `search` with quick/deep effort, `memory` with validated actions, separate `knowledge_search`, and read-only `hardware_diagnostics`. Indexing remains an explicit app/CLI action (**Knowledge → Index folder**). Interactive model mutations always require approval; a legacy confirmation-off configuration cannot disable it.
+- **General** contains **Web search and online tools**. Turning this off blocks app-managed web search, online skills, and external MCP services; local inference and local storage remain separate.
+- **Data and backup** shows storage counts, backup and restore, vector and trust resets, and conversation deletion. Conversation deletion and restore ask for `DELETE`. Saved memories are managed in **Memory**: **Forget** removes the selected memory from future recall, does not erase the source conversation, and asks for `FORGET`. Conversation-derived memory suggestions are off by default and remain unused until accepted.
+- **Advanced** contains tool routing, safe mode, context overrides, the user-editable system prompt, and diagnostic capture and export.
 
 Context token counts in the meter are estimates from Rust’s request accounting. The displayed context limit is the configured limit; the usage estimate is not an observation of a model’s private tokenizer state.
 
 ## Data, backups, and upgrades
 
-By default, mutable configuration and app data are stored under `%LOCALAPPDATA%\Piertanova\`. The configuration file is `config\default.toml`; the SQLite database and vector cache are beneath `data\`. The GUI’s **Open App Data Folder** button reveals the active data location. An explicitly configured absolute data directory takes precedence.
+By default, mutable configuration and app data are stored under `%LOCALAPPDATA%\Piertanova\`. The configuration file is `config\default.toml`; the SQLite database and vector cache are beneath `data\`. **Settings → Data and backup → Open data folder** reveals the active data location. An explicitly configured absolute data directory takes precedence.
 
-Before an upgrade, use **DATA & PRIVACY → Export Full Backup (JSON)** and keep the resulting file outside the app data folder. The export is a consistent SQLite snapshot in full-backup format **0.6.0** containing conversation sessions and branches, messages, summaries, explicit memories and their scope/revision records, trust statistics, explicit domain preferences, structured source evidence on tool messages, scheduled tasks, and task run history. The restore screen validates a selected JSON file before import and displays counts. **Restore Backup** replaces those backed-up records after you type `DELETE` exactly. Imported scheduled tasks are disabled until reviewed.
+Before an upgrade, use **Settings → Data and backup → Export backup** and keep the resulting file outside the app data folder. The export is a consistent SQLite snapshot in full-backup format **0.6.0** containing conversation sessions and branches, messages, summaries, explicit memories and their scope/revision records, trust statistics, explicit domain preferences, structured source evidence on tool messages, scheduled tasks, and task run history. The restore screen validates a selected JSON file before import and displays counts. **Restore Backup** replaces those backed-up records after you type `DELETE` exactly. Imported scheduled tasks are disabled until reviewed.
 
 The snapshot does not contain the model files, application configuration, external source documents, indexed document/chunk records, or TurboVec vector cache. Source files are not modified by restore. Reconfigure any missing paths after an upgrade and re-index sources if retrieval is needed. Format **0.5.0** backups are accepted as a legacy input and migrated during restore; new exports use **0.6.0**. Product version **0.5.0** is independent of both backup-format numbers.
 
 The CLI also provides `/backup`, `/restore validate <backup.json>`, and `/restore <backup.json>`. Restore requires the same exact `DELETE` confirmation. If the app reports that restore committed but runtime refresh did not finish, close and reopen the app before using memory or vector search; do not repeat the import.
 
-## Flutter checks
+## Checks
 
-Run the bridge-boundary and Flutter test script from the repository root:
+From `rust/`:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\test_flutter.ps1
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-This script checks the handwritten Dart/Rust bridge boundary, regenerates supported bindings, builds the test-only native bridge, and runs Flutter tests. It uses private test data paths. For the current implementation status and exact Rust, Flutter, and Windows build results, see [AGENTS.md](AGENTS.md) and [docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md](docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md).
+Tests use private temporary data paths. For the current implementation status, see [AGENTS.md](AGENTS.md) and [docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md](docs/CURRENT_STATUS_IMPLEMENTATION_PLAN.md).
 
 ## License
 

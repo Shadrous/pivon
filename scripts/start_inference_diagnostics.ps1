@@ -39,7 +39,6 @@ try {
         started_utc = $startTime.ToUniversalTime().ToString('o')
         executable = $exePath
         executable_sha256 = (Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash
-        api_sha256 = (Get-FileHash -LiteralPath (Join-Path (Split-Path $exePath) 'piertanova_api.dll') -Algorithm SHA256).Hash
         capture_directory = $runDirectory
         model_settings_changed = $false
     }

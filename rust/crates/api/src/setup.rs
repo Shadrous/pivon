@@ -2,6 +2,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use piertanova_core::config::PiertanovaConfig;
+use piertanova_core::engines::EngineKind;
 use piertanova_mcp_client::McpServersConfig;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -22,40 +23,276 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(450);
 const MODEL_RESPONSE_LIMIT: usize = 64 * 1024;
 const MAX_MODEL_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
+const GEMMA_E2B_MLX: &[FolderFile] = &[
+    FolderFile {
+        path: "chat_template.jinja",
+        bytes: 17_336,
+        sha256: "2f1b4d75d067bae3fe44e676721c7f077d243bc007156cb9c2f8b5836613d082",
+    },
+    FolderFile {
+        path: "config.json",
+        bytes: 6_395,
+        sha256: "6397cb6eca41b911d1dcab74e17941351057bd759284052a2331918ff6f9246c",
+    },
+    FolderFile {
+        path: "generation_config.json",
+        bytes: 208,
+        sha256: "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de",
+    },
+    FolderFile {
+        path: "model.safetensors.index.json",
+        bytes: 218_323,
+        sha256: "edb157dbf495e23f37377af4a628a9ad13c4ee7937f93ccb36ec9e9a19940f16",
+    },
+    FolderFile {
+        path: "processor_config.json",
+        bytes: 1_316,
+        sha256: "de3e580aebdc98272d4c4547daffe6525fcbae18a83a0e0bcf0d7444d4ee6f37",
+    },
+    FolderFile {
+        path: "tokenizer.json",
+        bytes: 32_169_626,
+        sha256: "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+    },
+    FolderFile {
+        path: "tokenizer_config.json",
+        bytes: 2_740,
+        sha256: "080d9e1aff284e2f6043889cd05367966f7c7b80e025fbc0b06745e218158656",
+    },
+    // Weights last: a folder without them is visibly incomplete to the engine.
+    FolderFile {
+        path: "model.safetensors",
+        bytes: 3_550_670_554,
+        sha256: "038e39a37a7667373d2c3991375446b10c96ae1d717a68674870343db376b76e",
+    },
+];
+
+const GEMMA_E4B_MLX: &[FolderFile] = &[
+    FolderFile {
+        path: "chat_template.jinja",
+        bytes: 17_336,
+        sha256: "2f1b4d75d067bae3fe44e676721c7f077d243bc007156cb9c2f8b5836613d082",
+    },
+    FolderFile {
+        path: "config.json",
+        bytes: 6_628,
+        sha256: "780ccb3a514a5f1ced161d383f948fc22eca9b84b752ca19494f625bd9bad7a6",
+    },
+    FolderFile {
+        path: "generation_config.json",
+        bytes: 208,
+        sha256: "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de",
+    },
+    FolderFile {
+        path: "model.safetensors.index.json",
+        bytes: 240_961,
+        sha256: "f8accac59ee7efe87e0c298c854610b262c3cadd477407503147c71209ff0093",
+    },
+    FolderFile {
+        path: "processor_config.json",
+        bytes: 1_316,
+        sha256: "de3e580aebdc98272d4c4547daffe6525fcbae18a83a0e0bcf0d7444d4ee6f37",
+    },
+    FolderFile {
+        path: "tokenizer.json",
+        bytes: 32_169_626,
+        sha256: "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+    },
+    FolderFile {
+        path: "tokenizer_config.json",
+        bytes: 2_740,
+        sha256: "080d9e1aff284e2f6043889cd05367966f7c7b80e025fbc0b06745e218158656",
+    },
+    FolderFile {
+        path: "model.safetensors",
+        bytes: 5_146_800_534,
+        sha256: "932b8271fc3fe65adcc78b96c10c6268bbfb13e8f67d1358727c0d6ee97e1eff",
+    },
+];
+
+const EMBEDDINGGEMMA_MLX: &[FolderFile] = &[
+    FolderFile {
+        path: "added_tokens.json",
+        bytes: 35,
+        sha256: "50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946",
+    },
+    FolderFile {
+        path: "config.json",
+        bytes: 1_726,
+        sha256: "8f7e856558357fea02487ff368eac6dd899fcc557290e34efa70ffd4d6ea78e8",
+    },
+    FolderFile {
+        path: "config_sentence_transformers.json",
+        bytes: 997,
+        sha256: "8eadac15526f83d8950aa8d962a7f4f6e3d678bea71689960194561f33a5f64f",
+    },
+    FolderFile {
+        path: "generation_config.json",
+        bytes: 133,
+        sha256: "1fb1efd221c1ca88a736d1b36cb47d754c177677e222acb3b1e5424c5d664870",
+    },
+    FolderFile {
+        path: "model.safetensors.index.json",
+        bytes: 46_809,
+        sha256: "98a2ae36bcda747cb785d60ed521bd5a31c36406fc23117ad8435bc4cb32735b",
+    },
+    FolderFile {
+        path: "modules.json",
+        bytes: 573,
+        sha256: "5b5649645fb756dad1a8e2efe7872d3bb32bc00b93c95f276dd17f474eedccdc",
+    },
+    FolderFile {
+        path: "sentence_bert_config.json",
+        bytes: 58,
+        sha256: "5ea26221ce733ace29a3897360e7c6ac8816b2ca0f7306657d69e594fece7325",
+    },
+    FolderFile {
+        path: "special_tokens_map.json",
+        bytes: 662,
+        sha256: "2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397",
+    },
+    FolderFile {
+        path: "tokenizer.json",
+        bytes: 33_385_008,
+        sha256: "6852f8d561078cc0cebe70ca03c5bfdd0d60a45f9d2e0e1e4cc05b68e9ec329e",
+    },
+    FolderFile {
+        path: "tokenizer.model",
+        bytes: 4_689_074,
+        sha256: "1299c11d7cf632ef3b4e11937501358ada021bbdf7c47638d13c0ee982f2e79c",
+    },
+    FolderFile {
+        path: "tokenizer_config.json",
+        bytes: 1_155_346,
+        sha256: "9076840490613047bc9115963ee96b7702018b0d26ba644240bf856efda93118",
+    },
+    FolderFile {
+        path: "model.safetensors",
+        bytes: 173_210_751,
+        sha256: "f2366c4c0dfdac15b30548ee44c9e06d7e7c0eb0bd13d26279f953fe2c9b278a",
+    },
+];
+
+/// Curated, SHA-256-pinned models. GGUF entries are one file; MLX entries
+/// are a pinned file list downloaded into a folder named `filename`, from a
+/// fixed repository commit so upstream edits cannot change what is installed.
 const MODEL_PRESETS: &[ModelPreset] = &[
     ModelPreset {
         id: "gemma4_e2b_q4_k_xl",
         label: "Gemma 4 E2B QAT · Q4_K_XL",
         purpose: ModelPurpose::Inference,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Recommended,
+        summary: "The default. Small, fast and good at tools; fits a 6 GB graphics card with room for a long conversation.",
         filename: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
         source_url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
         expected_bytes: 2_620_370_976,
         sha256: "e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889",
+        folder: &[],
+    },
+    ModelPreset {
+        id: "gemma4_e2b_q2_k_xl",
+        label: "Gemma 4 E2B QAT · Q2_K_XL",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Lighter,
+        summary: "The same model compressed harder. About 430 MB smaller for tight memory, at a noticeable cost in accuracy.",
+        filename: "gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        source_url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/66a399f68ddd113b06dff02fca9523e55465d11d/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        expected_bytes: 2_186_186_784,
+        sha256: "0a5bbc20f91f92da96ab4870fa71b356c45b8500a7b8b9c3e0eb48359b72da28",
+        folder: &[],
     },
     ModelPreset {
         id: "nomic_embed_v2_q4_k_m",
         label: "Nomic Embed Text v2 · Q4_K_M",
         purpose: ModelPurpose::Embedding,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Recommended,
+        summary: "Turns your documents into searchable vectors on the processor, leaving the graphics card for chat.",
         filename: "nomic-embed-text-v2-moe.Q4_K_M.gguf",
         source_url: "https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF/resolve/main/nomic-embed-text-v2-moe.Q4_K_M.gguf",
         expected_bytes: 344_120_288,
         sha256: "b5fb2811647b8ef461519a68a3bf67014a84a66a130c8a2af9413ff9f06d3f22",
+        folder: &[],
+    },
+    ModelPreset {
+        id: "gemma4_e2b_mlx_4bit",
+        label: "Gemma 4 E2B · MLX 4-bit",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::Omlx,
+        tier: ModelTier::Recommended,
+        summary: "The default model in Apple's MLX format. Comfortable on any Apple Silicon Mac with 8 GB or more.",
+        filename: "gemma-4-e2b-it-4bit",
+        source_url: "https://huggingface.co/mlx-community/gemma-4-e2b-it-4bit/resolve/238767527555cb75a05732a84dff5d6ba0dd6809",
+        expected_bytes: 3_583_086_498,
+        sha256: "",
+        folder: GEMMA_E2B_MLX,
+    },
+    ModelPreset {
+        id: "gemma4_e4b_mlx_4bit",
+        label: "Gemma 4 E4B · MLX 4-bit",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::Omlx,
+        tier: ModelTier::Stronger,
+        summary: "About twice the size and noticeably smarter. Best on Macs with 16 GB or more.",
+        filename: "gemma-4-e4b-it-4bit",
+        source_url: "https://huggingface.co/mlx-community/gemma-4-e4b-it-4bit/resolve/475b9088d29754a3379866cf5aeb6b41acd313c2",
+        expected_bytes: 5_179_239_349,
+        sha256: "",
+        folder: GEMMA_E4B_MLX,
+    },
+    ModelPreset {
+        id: "embeddinggemma_300m_mlx_4bit",
+        label: "EmbeddingGemma 300M · MLX 4-bit",
+        purpose: ModelPurpose::Embedding,
+        engine: EngineKind::Omlx,
+        tier: ModelTier::Recommended,
+        summary: "Small document-search model for oMLX. It is saved next to the chat model, which oMLX requires.",
+        filename: "embeddinggemma-300m-4bit",
+        source_url: "https://huggingface.co/mlx-community/embeddinggemma-300m-4bit/resolve/5d9ef074df3957afc5c77127f208fddbc3c54187",
+        expected_bytes: 212_491_172,
+        sha256: "",
+        folder: EMBEDDINGGEMMA_MLX,
     },
 ];
 
-#[derive(Debug, Clone, Copy, Serialize)]
-#[serde(rename_all = "camelCase")]
+/// One pinned file of a folder (MLX) preset.
+#[derive(Debug, Clone, Copy)]
+struct FolderFile {
+    path: &'static str,
+    bytes: u64,
+    sha256: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
 struct ModelPreset {
     id: &'static str,
     label: &'static str,
     purpose: ModelPurpose,
+    engine: EngineKind,
+    tier: ModelTier,
+    summary: &'static str,
+    /// File name (GGUF) or folder name (MLX) inside the model store.
     filename: &'static str,
+    /// File URL, or the pinned commit's `resolve` base for a folder.
     source_url: &'static str,
     expected_bytes: u64,
+    /// Empty for folders; each folder file carries its own digest.
     sha256: &'static str,
+    folder: &'static [FolderFile],
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+/// How a preset relates to the default, in words a newcomer can use.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ModelTier {
+    Recommended,
+    Lighter,
+    Stronger,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ModelPurpose {
     Inference,
@@ -94,6 +331,11 @@ pub struct ModelPresetDto {
     pub id: String,
     pub label: String,
     pub purpose: ModelPurpose,
+    pub engine: EngineKind,
+    pub tier: ModelTier,
+    pub summary: String,
+    /// True for MLX presets, which install as a folder of files.
+    pub is_folder: bool,
     pub filename: String,
     pub source_url: String,
     pub expected_bytes: u64,
@@ -170,15 +412,6 @@ pub struct SetupStatusDto {
     pub mcp_programs: Vec<DependencyStatusDto>,
 }
 
-/// Full paths selected by the user. A missing file path may be saved so the
-/// status view can explain the problem and let the user correct it later.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SetupPathSelectionDto {
-    pub inference_runtime_path: String,
-    pub inference_model_path: String,
-    pub cpu_embedding_model_path: String,
-}
-
 /// Read current setup status without initializing runtime services or starting
 /// their lazy child processes.
 pub async fn get_setup_status() -> Result<SetupStatusDto> {
@@ -186,14 +419,16 @@ pub async fn get_setup_status() -> Result<SetupStatusDto> {
     get_setup_status_for(&config).await
 }
 
-/// Validate and persist the three setup paths, preserving every other setting.
-pub async fn save_setup_paths(selection: SetupPathSelectionDto) -> Result<SetupStatusDto> {
-    let config = crate::settings::update_config(|config| apply_setup_paths(config, selection))?;
+/// Validate and persist the llama-server path, preserving every other setting.
+/// Model paths are saved through `engine_setup`, which checks compatibility.
+/// A missing file may be saved so the status view can explain the problem.
+pub async fn save_inference_runtime_path(path: String) -> Result<SetupStatusDto> {
+    let config = crate::settings::update_config(|config| apply_runtime_path(config, &path))?;
     get_setup_status_for(&config).await
 }
 
-/// Return the two curated, SHA-256-pinned model choices and whether their
-/// destination filenames are already present in the configured model store.
+/// Return the curated, SHA-256-pinned model choices for every engine and
+/// whether they are already present in the configured model store.
 pub fn list_model_presets() -> Result<Vec<ModelPresetDto>> {
     let config = crate::settings::get_config();
     let model_dir = configured_model_storage_dir(&config);
@@ -202,7 +437,14 @@ pub fn list_model_presets() -> Result<Vec<ModelPresetDto>> {
         .map(|preset| {
             let path = model_dir.join(preset.filename);
             let installed = match std::fs::metadata(&path) {
-                Ok(metadata) => metadata.is_file(),
+                Ok(metadata) if preset.folder.is_empty() => metadata.is_file(),
+                Ok(metadata) => {
+                    metadata.is_dir()
+                        && preset
+                            .folder
+                            .iter()
+                            .all(|file| path.join(file.path).is_file())
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
                 Err(error) => {
                     return Err(error).with_context(|| {
@@ -217,6 +459,10 @@ pub fn list_model_presets() -> Result<Vec<ModelPresetDto>> {
                 id: preset.id.to_string(),
                 label: preset.label.to_string(),
                 purpose: preset.purpose,
+                engine: preset.engine,
+                tier: preset.tier,
+                summary: preset.summary.to_string(),
+                is_folder: !preset.folder.is_empty(),
                 filename: preset.filename.to_string(),
                 source_url: preset.source_url.to_string(),
                 expected_bytes: preset.expected_bytes,
@@ -506,16 +752,22 @@ async fn run_model_download(
         let model_dir = destination
             .parent()
             .context("model destination has no parent directory")?;
-        let verified_path = download_or_verify_with_client(
-            preset,
-            preset.source_url,
-            model_dir,
-            &client,
-            &status,
-            &cancellation,
-            || crate::settings::get_config().require_public_network("Model download"),
-        )
-        .await?;
+        let network = || crate::settings::get_config().require_public_network("Model download");
+        let verified_path = if preset.folder.is_empty() {
+            download_or_verify_with_client(
+                preset,
+                preset.source_url,
+                model_dir,
+                &client,
+                &status,
+                &cancellation,
+                network,
+            )
+            .await?
+        } else {
+            download_or_verify_folder(preset, model_dir, &client, &status, &cancellation, network)
+                .await?
+        };
         persist_selected_preset(preset, &verified_path, &selection_baseline)?;
         set_download_completed(&status, &verified_path)?;
         Ok::<(), anyhow::Error>(())
@@ -542,6 +794,66 @@ async fn run_model_download(
     }
 }
 
+/// Install a folder preset one pinned file at a time. Each file is verified
+/// and atomically published on its own, so an interrupted download resumes by
+/// re-verifying finished files. Selection begins only after the last file.
+async fn download_or_verify_folder(
+    preset: &ModelPreset,
+    model_dir: &Path,
+    client: &Client,
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    cancellation: &CancellationToken,
+    network_allowed: impl Fn() -> Result<()>,
+) -> Result<PathBuf> {
+    let folder = model_dir.join(preset.filename);
+    match tokio::fs::symlink_metadata(&folder).await {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => bail!(
+            "A non-folder entry already exists at the curated model destination; it was preserved."
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("cannot inspect model destination {}", folder.display()))
+        }
+    }
+    let count = preset.folder.len();
+    for (index, file) in preset.folder.iter().enumerate() {
+        if cancellation.is_cancelled() {
+            bail!("model download canceled");
+        }
+        {
+            let mut current = status
+                .lock()
+                .map_err(|_| anyhow!("model download status is unavailable"))?;
+            current.label = format!("{} · file {} of {count}", preset.label, index + 1);
+        }
+        let part = ModelPreset {
+            filename: file.path,
+            expected_bytes: file.bytes,
+            sha256: file.sha256,
+            folder: &[],
+            ..*preset
+        };
+        let url = format!("{}/{}", preset.source_url, file.path);
+        download_or_verify_file(
+            &part,
+            &url,
+            &folder,
+            client,
+            status,
+            cancellation,
+            &network_allowed,
+            index + 1 == count,
+        )
+        .await?;
+    }
+    if let Ok(mut current) = status.lock() {
+        current.label = preset.label.to_string();
+    }
+    Ok(folder)
+}
+
 async fn download_or_verify_with_client(
     preset: &ModelPreset,
     source_url: &str,
@@ -550,6 +862,32 @@ async fn download_or_verify_with_client(
     status: &Arc<Mutex<ModelDownloadStatusDto>>,
     cancellation: &CancellationToken,
     network_allowed: impl Fn() -> Result<()>,
+) -> Result<PathBuf> {
+    download_or_verify_file(
+        preset,
+        source_url,
+        model_dir,
+        client,
+        status,
+        cancellation,
+        &network_allowed,
+        true,
+    )
+    .await
+}
+
+/// Verify or download one pinned file. `finish` moves the operation to its
+/// selection phase afterwards; folder downloads pass it only for the last file.
+#[allow(clippy::too_many_arguments)]
+async fn download_or_verify_file(
+    preset: &ModelPreset,
+    source_url: &str,
+    model_dir: &Path,
+    client: &Client,
+    status: &Arc<Mutex<ModelDownloadStatusDto>>,
+    cancellation: &CancellationToken,
+    network_allowed: &impl Fn() -> Result<()>,
+    finish: bool,
 ) -> Result<PathBuf> {
     let destination = model_dir.join(preset.filename);
     match tokio::fs::symlink_metadata(&destination).await {
@@ -560,7 +898,9 @@ async fn download_or_verify_with_client(
                 bail!("A file with this preset filename already exists, but its SHA-256 does not match. It was preserved and not overwritten.");
             }
             set_received_bytes(status, bytes, Some(bytes))?;
-            begin_model_selection(status, cancellation)?;
+            if finish {
+                begin_model_selection(status, cancellation)?;
+            }
             return Ok(destination);
         }
         Ok(_) => bail!(
@@ -696,7 +1036,9 @@ async fn download_or_verify_with_client(
             bail!("model download canceled");
         }
         set_total_bytes(status, Some(received))?;
-        begin_model_selection(status, cancellation)?;
+        if finish {
+            begin_model_selection(status, cancellation)?;
+        }
         Ok::<(), anyhow::Error>(())
     }
     .await;
@@ -945,40 +1287,8 @@ fn set_total_bytes(status: &Arc<Mutex<ModelDownloadStatusDto>>, total: Option<u6
         .map_err(|_| anyhow!("model download status is unavailable"))
 }
 
-fn apply_setup_paths(
-    config: &mut PiertanovaConfig,
-    selection: SetupPathSelectionDto,
-) -> Result<()> {
-    let runtime = validate_selected_path(
-        &selection.inference_runtime_path,
-        "llama-server executable",
-        None,
-    )?;
-    let model = validate_selected_path(
-        &selection.inference_model_path,
-        "inference model",
-        Some("gguf"),
-    )?;
-    let embedding_model = validate_selected_path(
-        &selection.cpu_embedding_model_path,
-        "CPU embedding model",
-        Some("gguf"),
-    )?;
-    let model_dir = model
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .context("inference model path must include a parent directory")?;
-    let model_file = model
-        .file_name()
-        .context("inference model path must include a file name")?;
-
-    config.server_path = runtime;
-    config.model_path = model_dir.to_path_buf();
-    config.model_file = model_file.to_string_lossy().into_owned();
-    // The existing Rust config stores this as a file-name string. Its path
-    // resolution accepts an absolute value, which allows users to keep the
-    // CPU-only embedding model in a separate directory.
-    config.embedding_model_file = embedding_model.to_string_lossy().into_owned();
+fn apply_runtime_path(config: &mut PiertanovaConfig, path: &str) -> Result<()> {
+    config.server_path = validate_selected_path(path, "llama-server executable", None)?;
     Ok(())
 }
 

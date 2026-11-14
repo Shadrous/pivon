@@ -1,0 +1,1017 @@
+//! Typed operations for the native desktop frontend.
+//!
+//! The GPUI frontend calls these functions directly; there is no FFI bridge.
+//! Everything here is orchestration over the Rust-owned services (inference,
+//! storage, policy, lifecycle). The UI crate only renders state and forwards
+//! user intent, so any rule that decides *what happens* lives in this module.
+
+use crate::chat::{self, EventEmitter, StreamEvent};
+use anyhow::{bail, Result};
+use piertanova_core::config::PiertanovaConfig;
+use piertanova_memory::metadata::ScheduledTaskRunRecord;
+use piertanova_memory::ScheduledTaskRecord;
+use piertanova_tools::ToolExecutionPolicy;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+// ---------------------------------------------------------------------------
+// Runtime status
+// ---------------------------------------------------------------------------
+
+/// Model, context and daemon state shown by the frontend.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusOverview {
+    pub is_model_loaded: bool,
+    pub is_sleeping: bool,
+    pub active_streams: usize,
+    pub vram_allocated_mb: Option<usize>,
+    pub context_tokens_used: usize,
+    pub safe_limit_tokens: usize,
+    pub is_summarizing: bool,
+    pub lifecycle_state: String,
+    pub lifecycle_error: Option<String>,
+    pub active_inference_leases: usize,
+    pub storage_error: Option<String>,
+}
+
+/// Read runtime status. A previous instance may have exited without reaping its
+/// server, so a healthy configured server is registered first; the frontend then
+/// sees a controllable runtime rather than only HTTP health.
+pub async fn status_overview() -> StatusOverview {
+    let _ = crate::system::ensure_server_registered().await;
+    let status = crate::system::get_system_status();
+    StatusOverview {
+        is_model_loaded: status.is_model_loaded,
+        is_sleeping: crate::system::is_daemon_sleeping(),
+        active_streams: status.active_streams_count,
+        vram_allocated_mb: status.vram_allocated_mb,
+        context_tokens_used: status.context_tokens_used,
+        safe_limit_tokens: status.safe_limit_tokens,
+        is_summarizing: status.is_summarizing,
+        lifecycle_state: status.lifecycle_state,
+        lifecycle_error: status.lifecycle_error,
+        active_inference_leases: status.active_inference_leases,
+        storage_error: status.storage_error,
+    }
+}
+
+/// Outcome of a sleep/wake toggle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SleepToggle {
+    pub elapsed_ms: u64,
+    pub sleeping: bool,
+}
+
+impl SleepToggle {
+    /// User-facing summary; shutdown time is not a VRAM-release claim.
+    pub fn message(&self) -> String {
+        if self.sleeping {
+            format!(
+                "Model unloaded in {} ms (VRAM telemetry is sampled separately)",
+                self.elapsed_ms
+            )
+        } else {
+            format!("Model resumed in {} ms", self.elapsed_ms)
+        }
+    }
+}
+
+/// Unload the model when awake, load it when sleeping, then report the
+/// observed state.
+pub async fn toggle_sleep() -> Result<SleepToggle> {
+    let elapsed_ms = if crate::system::is_daemon_sleeping() {
+        crate::system::trigger_wake().await?
+    } else {
+        crate::system::trigger_sleep().await?
+    };
+    Ok(SleepToggle {
+        elapsed_ms,
+        sleeping: status_overview().await.is_sleeping,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------------
+
+/// Per-request overrides chosen in the frontend's quick toggles.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChatOptions {
+    pub enable_thinking: Option<bool>,
+    pub thinking_level: Option<u8>,
+    pub enable_internet: Option<bool>,
+}
+
+impl ChatOptions {
+    /// Options that mirror the saved quick settings.
+    pub fn from_config(config: &PiertanovaConfig) -> Self {
+        Self {
+            enable_thinking: Some(!config.disable_thinking),
+            thinking_level: Some(config.thinking_level),
+            enable_internet: Some(config.internet_enabled),
+        }
+    }
+}
+
+/// Saved configuration with the request overrides applied. Changing the
+/// internet switch also updates the shared network policy immediately.
+pub fn effective_config(options: &ChatOptions) -> PiertanovaConfig {
+    let mut config = crate::settings::get_config();
+    if let Some(enable_thinking) = options.enable_thinking {
+        config.disable_thinking = !enable_thinking;
+    }
+    if let Some(thinking_level) = options.thinking_level {
+        config.thinking_level = thinking_level.clamp(1, 3);
+    }
+    if let Some(enable_internet) = options.enable_internet {
+        config.internet_enabled = enable_internet;
+        ToolExecutionPolicy::set_current_internet_enabled(enable_internet);
+    }
+    config
+}
+
+/// Run one chat request and deliver structured events. Allocate `stream_id`
+/// with [`chat::allocate_stream_id`] first so cancellation targets exactly
+/// this request.
+pub async fn start_chat<F>(
+    stream_id: u64,
+    message: String,
+    session_id: Option<String>,
+    options: ChatOptions,
+    on_event: F,
+) -> Result<String>
+where
+    F: FnMut(StreamEvent) + Send + 'static,
+{
+    let emitter: EventEmitter = Arc::new(Mutex::new(Box::new(on_event)));
+    chat::send_message_stream_to_emitter(
+        stream_id,
+        message,
+        session_id,
+        Some(effective_config(&options)),
+        emitter,
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+/// Save configuration and apply the daemon-owned parts (sleep, scheduling).
+pub fn save_config_and_apply(config: PiertanovaConfig) -> Result<()> {
+    crate::settings::save_config(config.clone())?;
+    crate::system::apply_daemon_config(&config)
+}
+
+/// Save configuration, apply it, and reconcile the managed search service when
+/// the internet switch changed. Search failures never undo a saved policy.
+pub async fn save_config_reconciling(config: PiertanovaConfig) -> Result<()> {
+    let internet_was_enabled = crate::settings::get_config().internet_enabled;
+    let internet_now = config.internet_enabled;
+    save_config_and_apply(config)?;
+    if internet_was_enabled != internet_now {
+        let status = crate::searxng::reconcile(&crate::settings::get_config()).await;
+        if status.state.as_str() == "failed" {
+            tracing::warn!(detail = ?status.detail, "managed SearXNG reconciliation failed");
+        }
+    }
+    Ok(())
+}
+
+/// Merge a quick-setting change made from `baseline` onto the latest saved
+/// configuration, so concurrent edits to other fields are not overwritten.
+pub fn merge_config_changes(
+    baseline: &PiertanovaConfig,
+    requested: &PiertanovaConfig,
+    latest: &PiertanovaConfig,
+) -> Result<PiertanovaConfig> {
+    let base = serde_json::to_value(baseline)?;
+    let req = serde_json::to_value(requested)?;
+    let mut merged = serde_json::to_value(latest)?;
+    merge_value_changes(&base, &req, &mut merged);
+    Ok(serde_json::from_value(merged)?)
+}
+
+fn merge_value_changes(base: &Value, requested: &Value, merged: &mut Value) {
+    match (base, requested) {
+        (Value::Object(base), Value::Object(requested)) => {
+            let Value::Object(target) = merged else {
+                *merged = Value::Object(requested.clone());
+                return;
+            };
+            for (key, requested_value) in requested {
+                match base.get(key) {
+                    Some(base_value) if base_value == requested_value => {}
+                    Some(base_value) => {
+                        let slot = target.entry(key.clone()).or_insert(Value::Null);
+                        merge_value_changes(base_value, requested_value, slot);
+                    }
+                    None => {
+                        target.insert(key.clone(), requested_value.clone());
+                    }
+                }
+            }
+        }
+        _ if base != requested => *merged = requested.clone(),
+        _ => {}
+    }
+}
+
+/// Apply a quick-setting change (input bar or composer toggle).
+pub async fn save_quick_config(
+    baseline: &PiertanovaConfig,
+    requested: &PiertanovaConfig,
+) -> Result<PiertanovaConfig> {
+    let latest = crate::settings::get_config();
+    let candidate = merge_config_changes(baseline, requested, &latest)?;
+    save_config_reconciling(candidate.clone()).await?;
+    Ok(candidate)
+}
+
+/// What a full settings save changed outside the config file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SettingsSaveEffects {
+    pub summon_hotkey_changed: bool,
+    pub autostart_changed: bool,
+}
+
+/// Save the full settings form. The OS start-up registration is updated
+/// before the config file and rolled back if the save fails; the caller
+/// rebinds the summon hotkey (a window-shell concern) when told it changed.
+pub async fn save_settings(candidate: PiertanovaConfig) -> Result<SettingsSaveEffects> {
+    let previous = crate::settings::get_config();
+    let previous_autostart = crate::system::is_autostart_enabled();
+    let requested_autostart = candidate.start_with_windows;
+    let autostart_changed = requested_autostart != previous_autostart
+        || candidate.start_minimized != previous.start_minimized;
+    if autostart_changed {
+        crate::system::set_autostart(requested_autostart, candidate.start_minimized)?;
+    }
+    if let Err(error) = save_config_reconciling(candidate.clone()).await {
+        let persisted = crate::settings::get_config();
+        let saved = serde_json::to_value(&persisted).ok() == serde_json::to_value(&candidate).ok();
+        if saved {
+            bail!("Settings were saved, but a runtime apply step did not finish: {error:#}");
+        }
+        if autostart_changed {
+            if let Err(rollback) =
+                crate::system::set_autostart(previous_autostart, previous.start_minimized)
+            {
+                bail!(
+                    "Settings were not saved: {error:#}. Start-up registration rollback failed: {rollback:#}"
+                );
+            }
+        }
+        bail!("Settings were not saved: {error:#}");
+    }
+    Ok(SettingsSaveEffects {
+        summon_hotkey_changed: candidate.hotkey_summon != previous.hotkey_summon,
+        autostart_changed,
+    })
+}
+
+/// Context sizes offered when experimental limits are unlocked.
+pub const EXPERIMENTAL_CONTEXT_STEPS: [usize; 6] = [4096, 8192, 16384, 32768, 65536, 131072];
+
+/// Context sizes the user may pick: the hardware-safe steps, or every step
+/// when experimental limits are unlocked. Empty means safety is unknown.
+pub fn context_choices(
+    hardware: &crate::settings::HardwareProfile,
+    allow_experimental: bool,
+) -> Vec<usize> {
+    if allow_experimental {
+        EXPERIMENTAL_CONTEXT_STEPS.to_vec()
+    } else if hardware.telemetry_available {
+        hardware.safe_context_steps.clone()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Estimated graphics memory for the configured llama.cpp model at
+/// `context_length`, from its file header and the tuning planner.
+pub fn estimated_vram_mb(config: &PiertanovaConfig, context_length: usize) -> Option<u64> {
+    if config.engine.kind != piertanova_core::engines::EngineKind::LlamaCpp {
+        return None;
+    }
+    let machine = piertanova_core::hardware::machine_facts_recent();
+    piertanova_core::tuning::plan_for_config_with(config, &machine, context_length as u64)
+        .ok()
+        .map(|plan| plan.device_mb)
+}
+
+pub use piertanova_core::hardware::MachineFacts;
+pub use piertanova_core::tuning::{FitClass, KvCacheType, LaunchPlan, Strategy};
+
+/// What this computer offers a model, for the setup summary.
+pub fn machine_facts() -> MachineFacts {
+    piertanova_core::hardware::machine_facts_recent()
+}
+
+/// How the configured chat model would run right now. `None` for engines
+/// Piertanova does not tune (oMLX, external servers).
+pub fn launch_plan(
+    config: &PiertanovaConfig,
+    machine: &MachineFacts,
+) -> Option<Result<LaunchPlan, String>> {
+    (config.engine.kind == piertanova_core::engines::EngineKind::LlamaCpp).then(|| {
+        piertanova_core::tuning::plan_for_config_with(config, machine, config.context_length as u64)
+    })
+}
+
+/// One-line description of the configured chat model from its own header.
+pub fn model_summary(config: &PiertanovaConfig) -> Option<String> {
+    piertanova_core::model_info::inspect_model_cached(&config.resolve_model_path())
+        .ok()
+        .map(|model| model.summary())
+}
+
+/// GGUF files in the configured model folder, sorted by name.
+pub fn scan_models() -> Result<Vec<String>> {
+    let config = crate::settings::get_config();
+    let model_dir = config.resolve_path(&config.model_path);
+    let mut models = Vec::new();
+    if model_dir.exists() {
+        for entry in std::fs::read_dir(model_dir)? {
+            let path = entry?.path();
+            if !path.is_file() {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                if name.to_ascii_lowercase().ends_with(".gguf") {
+                    models.push(name.to_string());
+                }
+            }
+        }
+    }
+    models.sort();
+    Ok(models)
+}
+
+// ---------------------------------------------------------------------------
+// Boot and quit
+// ---------------------------------------------------------------------------
+
+/// Start optional managed search in the background. Local chat never waits on it.
+pub async fn start_managed_search() {
+    let status = crate::searxng::start(&crate::settings::get_config()).await;
+    if status.state.as_str() == "failed" {
+        tracing::warn!(detail = ?status.detail, "managed SearXNG did not start");
+    }
+}
+
+/// Stop every Rust-owned service: downloads, search, daemon, runtime.
+pub async fn shutdown_runtime() -> Result<()> {
+    crate::setup::cancel_active_model_downloads().await;
+    let searxng_shutdown = crate::searxng::shutdown().await;
+    crate::system::stop_daemon()?;
+    chat::shutdown_runtime().await?;
+    searxng_shutdown?;
+    Ok(())
+}
+
+/// Unload a loaded model, verify it left memory, then stop all services.
+/// On error the app must stay open so the user is not left with a stray server.
+pub async fn shutdown_for_quit() -> Result<()> {
+    if status_overview().await.is_model_loaded {
+        crate::system::trigger_sleep().await?;
+        let after = status_overview().await;
+        if after.is_model_loaded && !after.is_sleeping {
+            bail!("the model is still loaded after the unload request");
+        }
+    }
+    shutdown_runtime().await
+}
+
+// ---------------------------------------------------------------------------
+// Scheduled tasks
+// ---------------------------------------------------------------------------
+
+/// A scheduled task with its latest run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledTaskView {
+    pub task: ScheduledTaskRecord,
+    pub last_run: Option<ScheduledTaskRunRecord>,
+}
+
+/// What a scheduled task is doing now, for display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduledTaskState {
+    CancellationRequested,
+    Cancelled,
+    Removed,
+    NeedsAttention,
+    Completed,
+    Enabled,
+    Paused,
+}
+
+impl ScheduledTaskState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CancellationRequested => "Cancellation requested",
+            Self::Cancelled => "Cancelled",
+            Self::Removed => "Removed",
+            Self::NeedsAttention => "Needs attention",
+            Self::Completed => "Completed",
+            Self::Enabled => "Enabled",
+            Self::Paused => "Paused",
+        }
+    }
+}
+
+impl ScheduledTaskView {
+    pub fn needs_attention(&self) -> bool {
+        self.last_run
+            .as_ref()
+            .is_some_and(|run| run.status == "needs-review" || run.error.is_some())
+    }
+
+    pub fn state(&self) -> ScheduledTaskState {
+        let status = self
+            .task
+            .last_status
+            .as_deref()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match status.as_str() {
+            "cancellation-requested" => return ScheduledTaskState::CancellationRequested,
+            "cancelled" => return ScheduledTaskState::Cancelled,
+            "removed" => return ScheduledTaskState::Removed,
+            _ => {}
+        }
+        if status == "needs-review"
+            || status.starts_with("needs-attention")
+            || self.needs_attention()
+        {
+            return ScheduledTaskState::NeedsAttention;
+        }
+        if !self.task.enabled
+            && self
+                .task
+                .max_runs
+                .is_some_and(|max| self.task.run_count >= max)
+        {
+            return ScheduledTaskState::Completed;
+        }
+        if self.task.enabled {
+            ScheduledTaskState::Enabled
+        } else {
+            ScheduledTaskState::Paused
+        }
+    }
+
+    /// Human task kind.
+    pub fn kind_label(&self) -> &str {
+        match self.task.task_type.as_str() {
+            "agent_prompt" => "Agent task",
+            "system_command" => "System task",
+            "reminder" => "Reminder",
+            other => other,
+        }
+    }
+
+    /// Schedule text with a `TZ=<zone>;` prefix moved to the end.
+    pub fn schedule_label(&self) -> String {
+        let expr = &self.task.schedule_expr;
+        match expr
+            .strip_prefix("TZ=")
+            .and_then(|rest| rest.split_once(';'))
+        {
+            Some((zone, schedule)) => format!("{} {schedule} · {zone}", self.task.schedule_type),
+            None => format!("{} {expr}", self.task.schedule_type),
+        }
+    }
+}
+
+fn with_scheduler_store<T>(
+    f: impl FnOnce(&piertanova_memory::MetadataStore) -> Result<T>,
+) -> Result<T> {
+    let daemon = crate::system::get_global_daemon()?;
+    let daemon = daemon
+        .lock()
+        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+    f(daemon.task_scheduler().store())
+}
+
+pub fn list_scheduled_tasks(enabled_only: bool) -> Result<Vec<ScheduledTaskView>> {
+    let tasks = crate::system::list_scheduled_tasks(enabled_only)?;
+    with_scheduler_store(|store| {
+        tasks
+            .into_iter()
+            .map(|task| {
+                let last_run = store.get_latest_scheduled_task_run(&task.id)?;
+                Ok(ScheduledTaskView { task, last_run })
+            })
+            .collect()
+    })
+}
+
+/// Bounded run history, oldest first.
+pub fn list_scheduled_task_runs(task_id: &str) -> Result<Vec<ScheduledTaskRunRecord>> {
+    if task_id.trim().is_empty() {
+        bail!("task ID must not be empty");
+    }
+    with_scheduler_store(|store| store.list_scheduled_task_runs(task_id))
+}
+
+// ---------------------------------------------------------------------------
+// Links
+// ---------------------------------------------------------------------------
+
+const OFFICIAL_SETUP_LINKS: &[(&str, &str, &str)] = &[
+    (
+        "llama.cpp releases",
+        "github.com",
+        "/ggml-org/llama.cpp/releases",
+    ),
+    (
+        "Nomic CPU embedding model",
+        "huggingface.co",
+        "/nomic-ai/nomic-embed-text-v2-moe-GGUF",
+    ),
+    (
+        "SearXNG installation",
+        "docs.searxng.org",
+        "/admin/installation.html",
+    ),
+    (
+        "MCP server guide",
+        "ts.sdk.modelcontextprotocol.io",
+        "/v2/get-started/first-server",
+    ),
+];
+
+/// Setup help links the app is allowed to open, as (label, URL).
+pub fn official_setup_links() -> Vec<(&'static str, String)> {
+    OFFICIAL_SETUP_LINKS
+        .iter()
+        .map(|(label, host, path)| (*label, format!("https://{host}{path}")))
+        .collect()
+}
+
+fn is_official_setup_link(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && OFFICIAL_SETUP_LINKS
+            .iter()
+            .any(|(_, host, path)| url.host_str() == Some(host) && url.path() == *path)
+}
+
+fn validated_source_url(input: &str) -> Result<reqwest::Url> {
+    if input.chars().any(char::is_control) {
+        bail!("Source links cannot contain control characters");
+    }
+    let url = reqwest::Url::parse(input)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!("Source links must be HTTP(S) URLs without credentials");
+    }
+    Ok(url)
+}
+
+fn open_with_os(url: &reqwest::Url) -> Result<()> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("rundll32.exe");
+        command
+            .arg("url.dll,FileProtocolHandler")
+            .arg(url.as_str())
+            .creation_flags(0x08000000);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg(url.as_str());
+        command
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(url.as_str());
+        command
+    };
+    let status = command.status()?;
+    anyhow::ensure!(
+        status.success(),
+        "The operating system could not open the link"
+    );
+    Ok(())
+}
+
+/// Open a cited source in the default browser after validating it.
+pub fn open_source_url(url: &str) -> Result<()> {
+    open_with_os(&validated_source_url(url)?)
+}
+
+/// Open an allow-listed setup help link.
+pub fn open_setup_link(url: &str) -> Result<()> {
+    let parsed = reqwest::Url::parse(url)?;
+    if !is_official_setup_link(&parsed) {
+        bail!("This setup link is not on the official list.");
+    }
+    open_with_os(&parsed)
+}
+
+/// App folders the user may open in the system file manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppFolder {
+    Models,
+    Data,
+}
+
+/// Resolve an app folder from the saved configuration.
+pub fn app_folder(folder: AppFolder) -> PathBuf {
+    let config = crate::settings::get_config();
+    match folder {
+        AppFolder::Models => config.resolve_path(&config.model_path),
+        AppFolder::Data => config.resolve_path(&config.data_dir),
+    }
+}
+
+/// Open an app folder in the system file manager.
+pub fn open_app_folder(folder: AppFolder) -> Result<PathBuf> {
+    let path = app_folder(folder);
+    anyhow::ensure!(
+        path.is_dir(),
+        "The folder {} does not exist.",
+        path.display()
+    );
+    let url = reqwest::Url::from_directory_path(&path)
+        .map_err(|_| anyhow::anyhow!("Could not open {}.", path.display()))?;
+    open_with_os(&url)?;
+    Ok(path)
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics and backups
+// ---------------------------------------------------------------------------
+
+/// Export a session's diagnostic log (desktop folder unless `target` is given).
+/// A successful export clears only the exported diagnostic generation.
+pub fn export_session_debug_log(session_id: &str, target: Option<&Path>) -> Result<String> {
+    if session_id.trim().is_empty() {
+        bail!("A session ID is required for a session debug export.");
+    }
+    let diagnostics = match chat::active_debug_snapshot(session_id) {
+        piertanova_core::debug::DebugSnapshotLookup::Available(snapshot) => Some(snapshot),
+        piertanova_core::debug::DebugSnapshotLookup::Evicted { reason, .. } => {
+            bail!("Diagnostics for session '{session_id}' are unavailable: {reason}")
+        }
+        piertanova_core::debug::DebugSnapshotLookup::Unavailable { .. } => None,
+    };
+    let result = match target {
+        Some(path) => {
+            crate::export::export_debug_log_to_path(session_id, diagnostics.as_ref(), path)
+        }
+        None => crate::export::export_debug_log_to_desktop(Some(session_id), diagnostics.as_ref()),
+    };
+    if result.is_ok() {
+        if let Some(snapshot) = diagnostics.as_ref() {
+            chat::clear_active_debug_snapshot(snapshot);
+        }
+    }
+    result
+}
+
+/// Begin validating a backup file in the background; poll the returned id
+/// with [`crate::export::get_full_backup_operation_status`].
+pub fn begin_backup_validation(path: PathBuf) -> Result<u64> {
+    let operation =
+        crate::export::begin_backup_operation(crate::export::BackupOperationKind::Validate)?;
+    let id = operation.operation_id();
+    std::thread::spawn(move || crate::export::run_full_backup_validation(path, operation));
+    Ok(id)
+}
+
+/// Begin a destructive restore in the background after exact confirmation.
+pub fn begin_backup_restore(path: PathBuf, destructive_confirmation: String) -> Result<u64> {
+    let operation =
+        crate::export::begin_backup_operation(crate::export::BackupOperationKind::Restore)?;
+    let id = operation.operation_id();
+    std::thread::spawn(move || {
+        crate::export::run_full_backup_restore(path, destructive_confirmation, operation)
+    });
+    Ok(id)
+}
+
+/// Embedding backend availability; never starts embeddings.
+pub async fn embedding_status() -> Result<piertanova_memory::embedder::EmbeddingBackendStatus> {
+    let runtime = chat::get_runtime_services()?;
+    Ok(runtime.rag_pipeline().embedding_backend_status().await)
+}
+
+// ---------------------------------------------------------------------------
+// Skills
+// ---------------------------------------------------------------------------
+
+/// Resolve what the user typed (a path, URL or `owner/repo`) to a skill source.
+pub fn resolve_skill_source(source: &str) -> (piertanova_tools::skills::SkillSource, String) {
+    use piertanova_tools::skills::SkillSource;
+    if let Ok(identity) = serde_json::from_str::<SkillSource>(source) {
+        let name = match &identity {
+            SkillSource::Local { path } => path
+                .file_stem()
+                .or_else(|| path.file_name())
+                .map(|value| value.to_string_lossy().to_string()),
+            SkillSource::Repository { repository, .. } => {
+                repository.rsplit('/').next().map(str::to_string)
+            }
+            SkillSource::Url { url } => url
+                .rsplit('/')
+                .next()
+                .map(|value| value.trim_end_matches(".md").to_string()),
+        };
+        return (identity, name.unwrap_or_else(|| "installed-skill".into()));
+    }
+    let source_path = PathBuf::from(source);
+    if source_path.exists() {
+        let name = source_path
+            .file_stem()
+            .or_else(|| source_path.file_name())
+            .map(|value| value.to_string_lossy().to_string())
+            .unwrap_or_else(|| "installed-skill".into());
+        return (SkillSource::Local { path: source_path }, name);
+    }
+    let tail = source.rsplit('/').next().unwrap_or("installed-skill");
+    if source.starts_with("http://") || source.starts_with("https://") {
+        return (
+            SkillSource::Url {
+                url: source.to_string(),
+            },
+            tail.trim_end_matches(".md").to_string(),
+        );
+    }
+    (
+        SkillSource::Repository {
+            repository: source.to_string(),
+            reference: None,
+        },
+        tail.trim_end_matches(".git").to_string(),
+    )
+}
+
+/// Install a skill into an app-managed root (default root when `None`).
+pub async fn install_skill(
+    source: &str,
+    display_name: Option<String>,
+    installation_root: Option<PathBuf>,
+) -> Result<String> {
+    use piertanova_tools::Tool;
+    let (identity, default_name) = resolve_skill_source(source);
+    let target_dir = installation_root
+        .map(|root| validate_skill_installation_root(&root))
+        .transpose()?;
+    let tool = piertanova_tools::SkillInstallTool {
+        target_dir,
+        client: None,
+    };
+    tool.execute(serde_json::json!({
+        "source": serde_json::to_value(identity)?,
+        "display_name": display_name.unwrap_or(default_name),
+    }))
+    .await
+}
+
+/// Install (or update) a skill listed by the catalog from its recorded source.
+pub async fn install_catalog_skill(skill: &crate::skills::SkillManifest) -> Result<String> {
+    let source = match &skill.source {
+        Some(source) => serde_json::to_string(source)?,
+        None => skill
+            .install_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| skill.name.clone()),
+    };
+    install_skill(
+        &source,
+        Some(
+            skill
+                .display_name
+                .clone()
+                .unwrap_or_else(|| skill.name.clone()),
+        ),
+        skill.installation_root.clone(),
+    )
+    .await
+}
+
+fn validate_skill_installation_root(root: &Path) -> Result<PathBuf> {
+    let candidate = root
+        .canonicalize()
+        .map_err(|error| anyhow::anyhow!("skill installation root is unavailable: {error}"))?;
+    if !candidate.is_dir() {
+        bail!("skill installation root is not a directory");
+    }
+    let mut allowed = vec![PathBuf::from(".agents").join("skills")];
+    if let Some(global) = crate::skills::SkillCatalog::global_skills_dir() {
+        allowed.push(global);
+    }
+    allowed.push(PathBuf::from(".skills"));
+    let allowed = allowed
+        .into_iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|path| path == candidate);
+    if !allowed {
+        bail!(
+            "skill installation root is outside app-managed skill roots: {}",
+            candidate.display()
+        );
+    }
+    Ok(candidate)
+}
+
+/// Remove an installed skill folder.
+pub fn remove_skill(install_path: &Path) -> Result<bool> {
+    piertanova_tools::skills::remove_installed_skill(install_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_options_apply_thinking_level_and_internet_policy() {
+        let previous_policy = ToolExecutionPolicy::current().internet_enabled();
+        let config = effective_config(&ChatOptions {
+            enable_thinking: Some(true),
+            thinking_level: Some(3),
+            enable_internet: Some(false),
+        });
+        assert!(!config.disable_thinking);
+        assert_eq!(config.thinking_level, 3);
+        assert!(!config.internet_enabled);
+        assert_eq!(config.effective_max_tokens(), config.max_tokens);
+        ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
+    }
+
+    #[test]
+    fn chat_options_clamp_invalid_thinking_levels() {
+        let config = effective_config(&ChatOptions {
+            enable_thinking: Some(true),
+            thinking_level: Some(255),
+            enable_internet: None,
+        });
+        assert_eq!(config.thinking_level, 3);
+    }
+
+    #[test]
+    fn quick_config_merge_keeps_concurrent_changes() {
+        let baseline = PiertanovaConfig::default();
+        let mut requested = baseline.clone();
+        requested.internet_enabled = !baseline.internet_enabled;
+        let mut latest = baseline.clone();
+        latest.temperature = baseline.temperature + 0.3;
+        let merged = merge_config_changes(&baseline, &requested, &latest).unwrap();
+        assert_eq!(merged.internet_enabled, requested.internet_enabled);
+        assert_eq!(merged.temperature, latest.temperature);
+    }
+
+    #[test]
+    fn quick_config_merge_without_changes_returns_latest() {
+        let baseline = PiertanovaConfig::default();
+        let mut latest = baseline.clone();
+        latest.thinking_level = 1;
+        let merged = merge_config_changes(&baseline, &baseline, &latest).unwrap();
+        assert_eq!(merged.thinking_level, 1);
+    }
+
+    #[test]
+    fn source_links_reject_credentials_and_other_schemes() {
+        assert!(validated_source_url("https://example.org/a").is_ok());
+        assert!(validated_source_url("file:///etc/passwd").is_err());
+        assert!(validated_source_url("https://user:pw@example.org").is_err());
+        assert!(validated_source_url("https://example.org/\u{7}").is_err());
+    }
+
+    fn task(
+        status: Option<&str>,
+        enabled: bool,
+        runs: usize,
+        max: Option<usize>,
+    ) -> ScheduledTaskView {
+        ScheduledTaskView {
+            task: ScheduledTaskRecord {
+                id: "t".into(),
+                task_type: "agent_prompt".into(),
+                schedule_type: "daily".into(),
+                schedule_expr: "TZ=Europe/Amsterdam;09:00".into(),
+                next_run_at: 0,
+                payload: String::new(),
+                description: String::new(),
+                enabled,
+                created_at: 0,
+                last_run_at: None,
+                last_status: status.map(str::to_string),
+                run_count: runs,
+                max_runs: max,
+                permission_policy: String::new(),
+            },
+            last_run: None,
+        }
+    }
+
+    #[test]
+    fn task_states_and_labels() {
+        assert_eq!(
+            task(Some("cancelled"), true, 0, None).state(),
+            ScheduledTaskState::Cancelled
+        );
+        assert_eq!(
+            task(Some("needs-attention: gpu"), true, 0, None).state(),
+            ScheduledTaskState::NeedsAttention
+        );
+        assert_eq!(
+            task(None, false, 1, Some(1)).state(),
+            ScheduledTaskState::Completed
+        );
+        assert_eq!(
+            task(None, false, 0, Some(1)).state(),
+            ScheduledTaskState::Paused
+        );
+        assert_eq!(
+            task(None, true, 0, None).state(),
+            ScheduledTaskState::Enabled
+        );
+        assert_eq!(
+            task(None, true, 0, None).schedule_label(),
+            "daily 09:00 · Europe/Amsterdam"
+        );
+        assert_eq!(task(None, true, 0, None).kind_label(), "Agent task");
+    }
+
+    #[test]
+    fn setup_links_are_allow_listed_exactly() {
+        for (_, link) in official_setup_links() {
+            assert!(is_official_setup_link(&reqwest::Url::parse(&link).unwrap()));
+        }
+        for link in [
+            "https://github.com/ggml-org/llama.cpp/releases?x=1",
+            "http://github.com/ggml-org/llama.cpp/releases",
+            "https://github.com/other/repo",
+            "https://github.com:8443/ggml-org/llama.cpp/releases",
+        ] {
+            assert!(!is_official_setup_link(&reqwest::Url::parse(link).unwrap()));
+        }
+    }
+
+    #[test]
+    fn skill_sources_resolve_by_shape() {
+        use piertanova_tools::skills::SkillSource;
+        let (source, name) = resolve_skill_source("https://example.org/skills/notes.md");
+        assert!(matches!(source, SkillSource::Url { .. }));
+        assert_eq!(name, "notes");
+        let (source, name) = resolve_skill_source("owner/writing-skill.git");
+        assert!(matches!(source, SkillSource::Repository { .. }));
+        assert_eq!(name, "writing-skill");
+    }
+}
+
+/// Everything the setup screen shows about how the chat model will run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TuningOverview {
+    pub machine: MachineFacts,
+    pub engine: piertanova_core::engines::EngineKind,
+    /// `None` for engines Piertanova does not tune.
+    pub plan: Option<Result<LaunchPlan, String>>,
+    pub model_summary: Option<String>,
+    pub kv_cache: KvCacheType,
+    pub speculative: bool,
+}
+
+/// Sample the machine and plan the saved chat model. Reads the model header
+/// and may run `llama-server --help` once, so call it off the UI thread.
+pub fn tuning_overview() -> TuningOverview {
+    let config = crate::settings::get_config();
+    let machine = piertanova_core::hardware::machine_facts(None);
+    TuningOverview {
+        plan: launch_plan(&config, &machine),
+        model_summary: model_summary(&config),
+        engine: config.engine.kind,
+        kv_cache: config.engine.kv_cache,
+        speculative: config.engine.speculative,
+        machine,
+    }
+}
+
+/// Save how llama.cpp stores conversation memory. A running engine picks the
+/// change up on its next start.
+pub fn save_kv_cache(kind: KvCacheType) -> anyhow::Result<()> {
+    crate::settings::update_config(|config| {
+        config.engine.kv_cache = kind;
+        Ok(())
+    })
+    .map(|_| ())
+}

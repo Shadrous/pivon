@@ -286,7 +286,8 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_server_port")]
     pub server_port: u16,
 
-    /// Number of GPU layers to offload (-ngl). 99 offloads all layers.
+    /// 0 runs llama.cpp on the processor only; any positive value lets the
+    /// tuning planner (`crate::tuning`) decide how many layers fit the GPU.
     #[serde(default = "default_gpu_layers")]
     pub gpu_layers: i32,
 
@@ -458,25 +459,6 @@ fn default_active_vram_budget_mb() -> u64 {
     3500
 }
 
-/// Calibrated metadata for models whose runtime footprint is understood by the
-/// application. Unknown GGUFs must not inherit these estimates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModelVramProfile {
-    pub model_weight_mb_fallback: u64,
-    pub kv_bytes_per_token: u64,
-    pub overhead_mb: u64,
-    pub total_layers: u32,
-}
-
-const GEMMA_4_E2B_PROFILE: ModelVramProfile = ModelVramProfile {
-    model_weight_mb_fallback: 2620,
-    // This is the calibrated default runtime mode; no q4/q8 cache mode is
-    // assumed because the server arguments do not select one.
-    kv_bytes_per_token: 32 * 1024,
-    overhead_mb: 250,
-    total_layers: 26,
-};
-
 fn default_server_path() -> PathBuf {
     PathBuf::from("bin/llama/llama-server.exe")
 }
@@ -594,108 +576,12 @@ impl PiertanovaConfig {
         Ok(())
     }
 
-    pub fn supported_model_vram_profile(&self) -> Option<ModelVramProfile> {
-        (self.model_file == "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf").then_some(GEMMA_4_E2B_PROFILE)
-    }
-
-    pub fn estimated_model_weight_mb(&self) -> Option<u64> {
-        let profile = self.supported_model_vram_profile()?;
-        Some(
-            std::fs::metadata(self.resolve_model_path())
-                .map(|metadata| metadata.len().saturating_add(1024 * 1024 - 1) / (1024 * 1024))
-                .unwrap_or(profile.model_weight_mb_fallback),
-        )
-    }
-
-    /// Estimate only the model-weight portion assigned to the GPU by `-ngl`.
-    /// This is an estimate, not measured runtime allocation; KV cache and
-    /// runtime overhead are accounted for separately below.
-    pub fn estimated_gpu_model_weight_mb(&self) -> Option<u64> {
-        if self.gpu_layers < 0 {
-            return None;
-        }
-        let profile = self.supported_model_vram_profile()?;
-        let model_mb = self.estimated_model_weight_mb()?;
-        if self.gpu_layers == 0 {
-            return Some(0);
-        }
-        let offloaded_layers = (self.gpu_layers as u32).min(profile.total_layers);
-        Some(
-            model_mb
-                .saturating_mul(offloaded_layers as u64)
-                .saturating_add(profile.total_layers as u64 - 1)
-                / profile.total_layers as u64,
-        )
-    }
-
-    pub fn estimated_inference_vram_mb_for_context(&self, context_length: usize) -> Option<u64> {
-        let profile = self.supported_model_vram_profile()?;
-        let model_mb = self.estimated_gpu_model_weight_mb()?;
-        if self.gpu_layers == 0 {
-            return Some(0);
-        }
-        let kv_mb = (context_length as u64)
-            .saturating_mul(profile.kv_bytes_per_token)
-            .div_ceil(1024 * 1024);
-        Some(
-            model_mb
-                .saturating_add(kv_mb)
-                .saturating_add(profile.overhead_mb),
-        )
-    }
-
-    pub fn estimated_inference_vram_mb(&self) -> Option<u64> {
-        self.estimated_inference_vram_mb_for_context(self.context_length)
-    }
-
     /// Validate the `-ngl` value before it reaches llama-server.
     pub fn validate_gpu_layers(&self) -> anyhow::Result<()> {
         if self.gpu_layers < 0 {
             anyhow::bail!(
                 "invalid GPU layer count {}; use 0 for CPU mode or a positive -ngl value",
                 self.gpu_layers
-            );
-        }
-        Ok(())
-    }
-
-    /// Admit only known model/runtime combinations with enough observed GPU
-    /// capacity. CPU mode (`gpu_layers == 0`) remains available when GPU
-    /// telemetry or model calibration is unavailable.
-    pub fn validate_gpu_admission(&self) -> anyhow::Result<()> {
-        self.validate_gpu_layers()?;
-        if self.gpu_layers == 0 {
-            return Ok(());
-        }
-        let required_mb = self.estimated_inference_vram_mb().ok_or_else(|| {
-            anyhow::anyhow!(
-                "GPU admission is unavailable for unsupported model '{}'; set gpu_layers=0 for CPU mode",
-                self.model_file
-            )
-        })?;
-        if self.active_vram_budget_mb == 0 || required_mb > self.active_vram_budget_mb {
-            anyhow::bail!(
-                "GPU admission rejected: estimated {} MB exceeds configured active budget of {} MB",
-                required_mb,
-                self.active_vram_budget_mb
-            );
-        }
-
-        let nvml = nvml_wrapper::Nvml::init()
-            .map_err(|error| anyhow::anyhow!("GPU admission telemetry unavailable: {error}"))?;
-        let device = nvml
-            .device_by_index(0)
-            .map_err(|error| anyhow::anyhow!("GPU admission device unavailable: {error}"))?;
-        let free_mb = device
-            .memory_info()
-            .map_err(|error| anyhow::anyhow!("GPU admission memory unavailable: {error}"))?
-            .free
-            / (1024 * 1024);
-        if free_mb < required_mb {
-            anyhow::bail!(
-                "GPU admission rejected: {} MB is required but only {} MB is free",
-                required_mb,
-                free_mb
             );
         }
         Ok(())
@@ -1321,41 +1207,19 @@ mod tests {
     }
 
     #[test]
-    fn gpu_admission_rejects_unknown_or_over_budget_gpu_models() {
-        let mut config = PiertanovaConfig {
-            model_file: "unknown-model.gguf".to_string(),
-            ..PiertanovaConfig::default()
-        };
-        assert!(config.validate_gpu_admission().is_err());
-
-        config.model_file = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf".to_string();
-        config.active_vram_budget_mb = 1;
-        assert!(config.validate_gpu_admission().is_err());
-
-        config.gpu_layers = 0;
-        assert!(config.validate_gpu_admission().is_ok());
-    }
-
-    #[test]
-    fn gpu_layer_validation_distinguishes_cpu_partial_and_invalid_modes() {
+    fn gpu_layer_validation_rejects_negative_values_and_defaults_quantize_memory() {
         let mut config = PiertanovaConfig::default();
-        let full = config
-            .estimated_inference_vram_mb()
-            .expect("supported model has an estimate");
-
-        config.gpu_layers = 1;
-        let partial = config
-            .estimated_inference_vram_mb()
-            .expect("partial GPU offload remains estimable");
-        assert!(partial < full);
-
+        assert!(config.validate_gpu_layers().is_ok());
+        assert_eq!(
+            config.engine.kv_cache,
+            crate::tuning::KvCacheType::Q8_0,
+            "conversation memory is stored at 8 bits unless the user changes it"
+        );
         config.gpu_layers = 0;
-        assert_eq!(config.estimated_inference_vram_mb(), Some(0));
-        assert!(config.validate_gpu_admission().is_ok());
-
+        assert!(config.validate_gpu_layers().is_ok());
         config.gpu_layers = -1;
         let error = config
-            .validate_gpu_admission()
+            .validate_gpu_layers()
             .expect_err("negative -ngl must not be treated as CPU mode");
         assert!(error.to_string().contains("invalid GPU layer count"));
     }

@@ -3,13 +3,6 @@ name = "piertanova-api"
 version.workspace = true
 edition.workspace = true
 
-[lib]
-crate-type = ["cdylib", "lib"]
-
-[features]
-default = []
-bridge-test-support = []
-
 [dependencies]
 piertanova-core = { path = "../core" }
 piertanova-memory = { path = "../memory" }
@@ -28,7 +21,6 @@ sha2 = "0.10"
 tracing = "0.1"
 uuid = { version = "1.0", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-flutter_rust_bridge = "=2.13.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"

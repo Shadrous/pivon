@@ -200,10 +200,14 @@ async fn curated_model_download_verifies_atomically_and_selects_embedding_path()
         id: "private-fixture",
         label: "Private fixture",
         purpose: ModelPurpose::Embedding,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Recommended,
+        summary: "fixture",
         filename: "private-fixture.gguf",
         source_url: "https://example.invalid/private-fixture.gguf",
         expected_bytes: body.len() as u64,
         sha256: digest,
+        folder: &[],
     };
     let (url, server) = fixture_model_response(body.clone()).await;
     let client = Client::builder()
@@ -271,10 +275,14 @@ async fn offline_allows_verified_existing_preset_but_blocks_a_missing_preset() {
         id: "private-fixture-offline",
         label: "Private fixture offline",
         purpose: ModelPurpose::Embedding,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Recommended,
+        summary: "fixture",
         filename: "offline-fixture.gguf",
         source_url: "https://example.invalid/offline-fixture.gguf",
         expected_bytes: body.len() as u64,
         sha256: digest,
+        folder: &[],
     };
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -344,10 +352,14 @@ async fn checksum_failure_removes_only_the_partial_and_existing_destination_is_p
         id: "private-fixture-bad-hash",
         label: "Private fixture bad hash",
         purpose: ModelPurpose::Embedding,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Recommended,
+        summary: "fixture",
         filename: "private-fixture.gguf",
         source_url: "https://example.invalid/private-fixture.gguf",
         expected_bytes: body.len() as u64,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        folder: &[],
     };
     let (url, server) = fixture_model_response(body).await;
     let client = Client::builder()
@@ -405,10 +417,14 @@ async fn canceling_a_private_http_transfer_closes_and_removes_its_partial_file()
         id: "private-fixture-cancel",
         label: "Private fixture cancellation",
         purpose: ModelPurpose::Embedding,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Recommended,
+        summary: "fixture",
         filename: "private-cancel.gguf",
         source_url: "https://example.invalid/private-cancel.gguf",
         expected_bytes: expected_size,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        folder: &[],
     };
     let (url, started, release, server) =
         fixture_stalling_model_response(expected_size as usize, initial_body.clone()).await;
@@ -470,10 +486,14 @@ async fn revoking_network_policy_during_a_stalled_transfer_removes_the_partial()
         id: "private-fixture-policy-revocation",
         label: "Private fixture policy revocation",
         purpose: ModelPurpose::Embedding,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Recommended,
+        summary: "fixture",
         filename: "private-policy.gguf",
         source_url: "https://example.invalid/private-policy.gguf",
         expected_bytes: expected_size,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        folder: &[],
     };
     let (url, started, release, server) =
         fixture_stalling_model_response(expected_size as usize, initial_body.clone()).await;
@@ -565,40 +585,29 @@ async fn partial_cleanup_failure_is_reported_as_failed_without_claiming_removal(
 }
 
 #[test]
-fn full_model_paths_are_validated_and_embedding_can_use_a_separate_directory() {
+fn runtime_path_is_validated_and_other_settings_are_preserved() {
     let root = test_root("paths");
     let runtime = root.join("runtime").join("llama-server.exe");
-    let model = root.join("models").join("chat.gguf");
-    let embedding = root.join("embeddings").join("nomic.gguf");
     fs::create_dir_all(runtime.parent().unwrap()).unwrap();
     fs::write(&runtime, b"fixture").unwrap();
-    write_gguf(&model);
-    write_gguf(&embedding);
 
-    let selection = SetupPathSelectionDto {
-        inference_runtime_path: runtime.to_string_lossy().into_owned(),
-        inference_model_path: model.to_string_lossy().into_owned(),
-        cpu_embedding_model_path: embedding.to_string_lossy().into_owned(),
-    };
     let mut config = PiertanovaConfig {
         internet_enabled: false,
         system_prompt: "preserve this prompt".into(),
         active_vram_budget_mb: 3210,
+        model_file: "chat.gguf".into(),
         ..PiertanovaConfig::default()
     };
-    apply_setup_paths(&mut config, selection).unwrap();
+    apply_runtime_path(&mut config, &runtime.to_string_lossy()).unwrap();
 
     assert_eq!(config.server_path, runtime);
-    assert_eq!(config.model_path, model.parent().unwrap());
     assert_eq!(config.model_file, "chat.gguf");
-    assert_eq!(config.embedding_model_file, embedding.to_string_lossy());
     assert!(!config.internet_enabled);
     assert_eq!(config.system_prompt, "preserve this prompt");
     assert_eq!(config.active_vram_budget_mb, 3210);
-    assert_eq!(
-        config.resolve_path(&config.model_path.join(&config.embedding_model_file)),
-        embedding
-    );
+    assert!(apply_runtime_path(&mut config, "relative/llama-server").is_err());
+    assert!(apply_runtime_path(&mut config, "").is_err());
+    assert_eq!(config.server_path, runtime);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -785,4 +794,126 @@ async fn fixture_stalled_http() -> (
         release_sender,
         server,
     )
+}
+
+#[test]
+fn curated_catalog_is_pinned_and_covers_each_managed_engine() {
+    let mut ids = std::collections::HashSet::new();
+    let hex = |value: &str| value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit());
+    for preset in MODEL_PRESETS {
+        assert!(ids.insert(preset.id), "duplicate preset id {}", preset.id);
+        assert!(preset.source_url.starts_with("https://huggingface.co/"));
+        if preset.folder.is_empty() {
+            assert!(hex(preset.sha256), "{} needs a SHA-256", preset.id);
+            assert!(preset.filename.ends_with(".gguf"));
+        } else {
+            assert!(preset.sha256.is_empty());
+            let total: u64 = preset.folder.iter().map(|file| file.bytes).sum();
+            assert_eq!(total, preset.expected_bytes, "{} size total", preset.id);
+            for file in preset.folder {
+                assert!(
+                    hex(file.sha256),
+                    "{}/{} needs a SHA-256",
+                    preset.id,
+                    file.path
+                );
+                assert!(!file.path.contains('/') && !file.path.contains(".."));
+                assert!(file.bytes <= MAX_MODEL_DOWNLOAD_BYTES);
+            }
+            assert_eq!(preset.folder.last().unwrap().path, "model.safetensors");
+        }
+    }
+    for engine in [EngineKind::LlamaCpp, EngineKind::Omlx] {
+        for purpose in [ModelPurpose::Inference, ModelPurpose::Embedding] {
+            assert!(
+                MODEL_PRESETS.iter().any(|preset| preset.engine == engine
+                    && preset.purpose == purpose
+                    && preset.tier == ModelTier::Recommended),
+                "{engine:?} lacks a recommended {purpose:?} model"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn folder_preset_resumes_from_verified_files_and_selects_after_the_last() {
+    let root = test_root("curated-folder");
+    let first = b"{\"config\":true}".to_vec();
+    let weights = b"MLX private fixture weights".to_vec();
+    let digest = |bytes: &[u8]| -> &'static str {
+        Box::leak(format!("{:x}", Sha256::digest(bytes)).into_boxed_str())
+    };
+    let files: &'static [FolderFile] = Box::leak(
+        vec![
+            FolderFile {
+                path: "config.json",
+                bytes: first.len() as u64,
+                sha256: digest(&first),
+            },
+            FolderFile {
+                path: "fixture.gguf",
+                bytes: weights.len() as u64,
+                sha256: digest(&weights),
+            },
+        ]
+        .into_boxed_slice(),
+    );
+    let (url, server) = fixture_model_response(weights.clone()).await;
+    let base: &'static str = Box::leak(
+        url.trim_end_matches("/fixture.gguf")
+            .to_string()
+            .into_boxed_str(),
+    );
+    let preset = ModelPreset {
+        id: "private-folder",
+        label: "Private folder",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::Omlx,
+        tier: ModelTier::Recommended,
+        summary: "fixture",
+        filename: "private-folder",
+        source_url: base,
+        expected_bytes: (first.len() + weights.len()) as u64,
+        sha256: "",
+        folder: files,
+    };
+    // A file left by an earlier, interrupted run is verified, not refetched.
+    let folder = root.join("private-folder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("config.json"), &first).unwrap();
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let status = download_status(&preset);
+    let cancellation = CancellationToken::new();
+    let installed =
+        download_or_verify_folder(&preset, &root, &client, &status, &cancellation, || Ok(()))
+            .await
+            .unwrap();
+    server.await.unwrap();
+    assert_eq!(installed, folder);
+    assert_eq!(fs::read(folder.join("fixture.gguf")).unwrap(), weights);
+    let snapshot = snapshot_status(&status).unwrap();
+    assert_eq!(snapshot.phase, ModelDownloadPhase::Selecting);
+    assert_eq!(snapshot.label, "Private folder");
+
+    // Fully present: verified again without any network access.
+    let again = download_status(&preset);
+    download_or_verify_folder(&preset, &root, &client, &again, &cancellation, || {
+        bail!("network must not be used")
+    })
+    .await
+    .unwrap();
+
+    // A tampered file is preserved and the install is refused.
+    fs::write(folder.join("config.json"), b"tampered").unwrap();
+    let tampered = download_status(&preset);
+    let error =
+        download_or_verify_folder(&preset, &root, &client, &tampered, &cancellation, || Ok(()))
+            .await
+            .unwrap_err();
+    assert!(error.to_string().contains("does not match"));
+    assert_eq!(fs::read(folder.join("config.json")).unwrap(), b"tampered");
+    fs::remove_dir_all(root).unwrap();
 }

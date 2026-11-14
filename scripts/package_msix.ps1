@@ -331,15 +331,8 @@ function Assert-ReleaseBundleAllowlist {
     param([string]$DirectoryPath)
     $searxngInventory = Get-ValidatedSearxngRuntimeInventory -BundleRoot $DirectoryPath
     $expectedFiles = @(
-        'piertanova.exe', 'piertanova-cli.exe', 'piertanova_api.dll', 'flutter_windows.dll',
-        'file_selector_windows_plugin.dll', 'native_assets.json', 'LICENSE-APACHE',
+        'piertanova.exe', 'piertanova-cli.exe', 'LICENSE-APACHE',
         'PIERTANOVA_RELEASE_BUNDLE.txt', 'FIRST_RUN.txt', 'SHA256SUMS.txt', 'bin\searxng\RUNTIME_MANIFEST.json',
-        'data\app.so', 'data\icudtl.dat',
-        'data\flutter_assets\AssetManifest.bin', 'data\flutter_assets\FontManifest.json',
-        'data\flutter_assets\NativeAssetsManifest.json', 'data\flutter_assets\NOTICES.Z',
-        'data\flutter_assets\fonts\MaterialIcons-Regular.otf',
-        'data\flutter_assets\shaders\ink_sparkle.frag',
-        'data\flutter_assets\shaders\stretch_effect.frag',
         'config\default.toml', 'Assets\Piertanova.png', 'scripts\install_service.ps1',
         'scripts\uninstall_service.ps1', 'scripts\startup_contract.ps1',
         'bin\llama\llama-server.exe', 'bin\llama\llama-server-impl.dll',
@@ -363,8 +356,7 @@ function Assert-ReleaseBundleAllowlist {
 
     $allowedDirectories = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($relative in @(
-        'Assets', 'bin', 'bin\llama', 'config', 'data', 'data\flutter_assets',
-        'data\flutter_assets\fonts', 'data\flutter_assets\shaders', 'scripts', 'bin\searxng'
+        'Assets', 'bin', 'bin\llama', 'config', 'scripts', 'bin\searxng'
     )) {
         [void]$allowedDirectories.Add($relative)
     }
@@ -423,7 +415,7 @@ $projectRoot = (Resolve-Path -LiteralPath (Join-Path $scriptDirectory '..')).Pro
 $physicalProjectRoot = Resolve-ReleasePhysicalPath -Path $projectRoot
 $outputRoot = Resolve-ReleaseRelativePath -BasePath $physicalProjectRoot -RelativePath $OutputDir -Label 'OutputDir'
 $outputSegments = $OutputDir.Replace('/', '\').Split([char]'\')
-if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', 'flutter', '.git', 'windows', 'scripts')) {
+if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', '.git', 'windows', 'scripts')) {
     throw "OutputDir cannot be placed under a protected project directory: '$OutputDir'"
 }
 $bundleName = "Piertanova-v$Version-win-x64"
@@ -443,15 +435,13 @@ if ($actualBundleManifestHash -cne $ExpectedBundleManifestHash.Trim().ToLowerInv
 Write-Host " [Piertanova MSIX] Trusted builder checksum manifest matched: $actualBundleManifestHash" -ForegroundColor Cyan
 
 $requiredBundleFiles = @(
-    'piertanova.exe', 'piertanova-cli.exe', 'piertanova_api.dll', 'flutter_windows.dll',
-    'file_selector_windows_plugin.dll', 'native_assets.json', 'data\app.so', 'data\icudtl.dat',
+    'piertanova.exe', 'piertanova-cli.exe',
     'config\default.toml', 'bin\llama\llama-server.exe', 'FIRST_RUN.txt',
     'PIERTANOVA_RELEASE_BUNDLE.txt'
 )
 foreach ($relative in $requiredBundleFiles) {
     Assert-RequiredLeaf -Path (Join-Path $bundlePhysical $relative) -Label $relative
 }
-Assert-RequiredLeaf -Path (Join-Path $bundlePhysical 'data\flutter_assets\NativeAssetsManifest.json') -Label 'Flutter native asset manifest'
 $marker = (Get-Content -LiteralPath (Join-Path $bundlePhysical 'PIERTANOVA_RELEASE_BUNDLE.txt') -Raw).Trim()
 if ($marker -cne "Piertanova release bundle v$Version") { throw 'Release bundle version marker does not match the requested MSIX version.' }
 if (-not (Select-String -LiteralPath (Join-Path $bundlePhysical 'FIRST_RUN.txt') -SimpleMatch 'gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf' -Quiet) -or

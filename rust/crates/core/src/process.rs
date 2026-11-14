@@ -26,6 +26,9 @@ struct ServerConfigIdentity {
     server_port: u16,
     gpu_layers: i32,
     context_length: usize,
+    kv_cache: crate::tuning::KvCacheType,
+    speculative: bool,
+    budget_mb: u64,
 }
 
 impl ServerConfigIdentity {
@@ -38,6 +41,9 @@ impl ServerConfigIdentity {
             server_port: config.server_port,
             gpu_layers: config.gpu_layers,
             context_length: config.context_length,
+            kv_cache: config.engine.kv_cache,
+            speculative: config.engine.speculative,
+            budget_mb: config.active_vram_budget_mb,
         }
     }
 }
@@ -53,7 +59,11 @@ struct EngineLaunch {
 }
 
 impl EngineLaunch {
-    fn for_config(config: &PiertanovaConfig, model_path: &std::path::Path) -> Result<Self> {
+    fn for_config(
+        config: &PiertanovaConfig,
+        model_path: &std::path::Path,
+        plan: Option<&crate::tuning::LaunchPlan>,
+    ) -> Result<Self> {
         match config.engine.kind {
             EngineKind::LlamaCpp => {
                 let program = config.resolve_server_path();
@@ -63,7 +73,8 @@ impl EngineLaunch {
                         program.display()
                     );
                 }
-                Ok(Self::llama_cpp(config, program, model_path))
+                let plan = plan.ok_or_else(|| anyhow::anyhow!("llama.cpp needs a launch plan"))?;
+                Ok(Self::llama_cpp(config, program, model_path, &plan.args))
             }
             EngineKind::Omlx => {
                 let program = crate::engines::find_omlx_executable(
@@ -95,25 +106,22 @@ impl EngineLaunch {
         }
     }
 
-    /// Exactly the historical llama-server arguments.
+    /// The model, the tuning plan's arguments, then the listen address.
     fn llama_cpp(
         config: &PiertanovaConfig,
         program: std::path::PathBuf,
         model_path: &std::path::Path,
+        plan_args: &[String],
     ) -> Self {
-        let args = vec![
-            "-m".into(),
-            model_path.as_os_str().to_owned(),
-            "-ngl".into(),
-            config.gpu_layers.to_string().into(),
-            "-c".into(),
-            config.context_length.to_string().into(),
+        let mut args: Vec<std::ffi::OsString> =
+            vec!["-m".into(), model_path.as_os_str().to_owned()];
+        args.extend(plan_args.iter().map(Into::into));
+        args.extend([
             "--host".into(),
             config.server_host.clone().into(),
             "--port".into(),
             config.server_port.to_string().into(),
-            "--no-warmup".into(),
-        ];
+        ]);
         Self {
             program,
             args,
@@ -220,7 +228,18 @@ impl LlamaServerProcess {
             return Err(anyhow::Error::new(EngineCompatibilityError(issue)));
         }
 
-        let launch = EngineLaunch::for_config(config, &model_full_path)?;
+        // llama.cpp settings come from the tuning planner: model facts from
+        // the file header, machine facts and the binary's own flag list.
+        let plan = if engine == EngineKind::LlamaCpp {
+            Some(
+                crate::tuning::plan_for_config(config, None).map_err(|error| {
+                    anyhow::anyhow!("Could not plan {}: {error}", model_full_path.display())
+                })?,
+            )
+        } else {
+            None
+        };
+        let launch = EngineLaunch::for_config(config, &model_full_path, plan.as_ref())?;
         let server_exe = launch.program.clone();
 
         let diagnostic = runtime_diagnostic()?;
@@ -231,20 +250,32 @@ impl LlamaServerProcess {
                 None,
                 &server_exe,
                 &model_full_path,
-                config.gpu_layers,
-                config.context_length,
+                plan.as_ref()
+                    .map_or(config.gpu_layers, |plan| plan.gpu_layers as i32),
+                plan.as_ref()
+                    .map_or(config.context_length, |plan| plan.context as usize),
                 &config.server_host,
                 config.server_port,
             )?;
         }
-        // NVML VRAM admission applies to llama.cpp on discrete NVIDIA GPUs.
-        // On macOS llama.cpp uses Metal with unified memory, where NVML does
-        // not exist; memory-pressure admission for macOS is porting card P3.
-        let admission = if engine == EngineKind::LlamaCpp && !cfg!(target_os = "macos") {
-            config.validate_gpu_admission()
-        } else {
-            Ok(())
-        };
+        // Admission: the plan already sized itself to free graphics memory
+        // (NVML), the active budget and available RAM (unified on macOS); a
+        // model that fits nowhere is refused with the planner's reasons.
+        let admission =
+            match &plan {
+                Some(plan) if plan.strategy == crate::tuning::Strategy::TooBig => Err(
+                    anyhow::anyhow!("{} {}", plan.headline(), plan.reasons.join(" ")),
+                ),
+                Some(_) => config.validate_gpu_layers(),
+                None => Ok(()),
+            };
+        if let Some(plan) = &plan {
+            info!(
+                "Launch plan: {} {}",
+                plan.headline(),
+                plan.reasons.join(" ")
+            );
+        }
         if let Err(error) = admission {
             if let Some(diagnostic) = &diagnostic {
                 diagnostic.record_phase(DiagnosticPhase::AdmissionFailed)?;
@@ -332,8 +363,10 @@ impl LlamaServerProcess {
                 pid,
                 &server_exe,
                 &model_full_path,
-                config.gpu_layers,
-                config.context_length,
+                plan.as_ref()
+                    .map_or(config.gpu_layers, |plan| plan.gpu_layers as i32),
+                plan.as_ref()
+                    .map_or(config.context_length, |plan| plan.context as usize),
                 &config.server_host,
                 config.server_port,
             ) {
@@ -844,7 +877,6 @@ fn command_line_matches_identity(command_line: &str, identity: &ServerConfigIden
             .and_then(|index| lower_args.get(index + 1))
     };
     value_after("-m").is_some_and(|value| same_path_text(value, &identity.model_path))
-        && value_after("-ngl").is_some_and(|value| value == &identity.gpu_layers.to_string())
         && value_after("-c").is_some_and(|value| value == &identity.context_length.to_string())
         && value_after("--host")
             .is_some_and(|value| value == &identity.server_host.to_ascii_lowercase())
@@ -1577,10 +1609,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn llama_cpp_launch_keeps_the_historical_arguments() {
+    fn llama_cpp_launch_places_plan_arguments_between_model_and_address() {
         let config = PiertanovaConfig::default();
         let model = std::path::Path::new("models/chat.gguf");
-        let launch = EngineLaunch::llama_cpp(&config, "llama-server".into(), model);
+        let plan_args: Vec<String> = ["-ngl", "99", "-c", "16384", "--no-warmup"]
+            .map(String::from)
+            .to_vec();
+        let launch = EngineLaunch::llama_cpp(&config, "llama-server".into(), model, &plan_args);
         let args: Vec<String> = launch
             .args
             .iter()
@@ -1592,14 +1627,14 @@ mod tests {
                 "-m".to_string(),
                 "models/chat.gguf".to_string(),
                 "-ngl".to_string(),
-                config.gpu_layers.to_string(),
+                "99".to_string(),
                 "-c".to_string(),
-                config.context_length.to_string(),
+                "16384".to_string(),
+                "--no-warmup".to_string(),
                 "--host".to_string(),
                 config.server_host.clone(),
                 "--port".to_string(),
                 config.server_port.to_string(),
-                "--no-warmup".to_string(),
             ]
         );
         assert!(launch.env.is_empty());

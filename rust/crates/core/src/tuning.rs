@@ -1,0 +1,519 @@
+//! Launch planning: model facts + machine facts + binary capabilities →
+//! llama-server settings, each with a plain-language reason.
+//!
+//! The planner is a pure function so every decision is testable. It tries,
+//! in order: everything on the graphics card; mixture-of-experts expert
+//! weights in system memory; some layers on the processor; processor only;
+//! and finally reports that the model is too big for this computer.
+
+use crate::engine_caps::LlamaCapabilities;
+use crate::hardware::MachineFacts;
+use crate::model_info::ModelInfo;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+const MIB: u64 = 1024 * 1024;
+/// System memory kept free for the OS and the app itself.
+const RAM_RESERVE_MB: u64 = 1536;
+/// llama-server's physical batch, which sizes the compute buffers.
+const UBATCH: u64 = 512;
+
+/// How conversation memory (the KV cache) is stored.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvCacheType {
+    /// Full precision (16-bit); the llama.cpp default.
+    F16,
+    /// 8-bit: about half the memory, quality loss is hard to notice.
+    #[default]
+    Q8_0,
+    /// 4-bit: about a quarter of the memory, noticeable on long recall.
+    Q4_0,
+}
+
+impl KvCacheType {
+    pub const ALL: [KvCacheType; 3] = [Self::F16, Self::Q8_0, Self::Q4_0];
+
+    pub fn llama_arg(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::Q8_0 => "q8_0",
+            Self::Q4_0 => "q4_0",
+        }
+    }
+
+    /// Bytes per stored element, including quantization block scales.
+    pub fn bytes_per_element(self) -> f64 {
+        match self {
+            Self::F16 => 2.0,
+            Self::Q8_0 => 34.0 / 32.0,
+            Self::Q4_0 => 18.0 / 32.0,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::F16 => "Off (full precision)",
+            Self::Q8_0 => "8-bit (recommended)",
+            Self::Q4_0 => "4-bit (smallest)",
+        }
+    }
+
+    pub fn explanation(self) -> &'static str {
+        match self {
+            Self::F16 => "Stores the conversation at full precision. Uses the most memory.",
+            Self::Q8_0 => {
+                "Stores the conversation at 8 bits: about half the memory, with a difference that is hard to notice."
+            }
+            Self::Q4_0 => {
+                "Stores the conversation at 4 bits: about a quarter of the memory. Long conversations may lose some detail."
+            }
+        }
+    }
+}
+
+/// What the user asked for; the planner never overrides these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TuningPrefs {
+    pub context: u64,
+    pub kv_cache: KvCacheType,
+    /// Active inference budget for graphics memory, in MiB.
+    pub budget_mb: u64,
+    /// The user forced processor-only mode (`gpu_layers = 0`).
+    pub cpu_only: bool,
+    /// Use a multi-token-prediction companion when one is present.
+    pub speculative: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Strategy {
+    /// Every layer on the graphics card.
+    FullGpu,
+    /// Attention on the graphics card, some expert weights in system memory.
+    ExpertsInRam,
+    /// Some layers on the graphics card, the rest on the processor.
+    PartialGpu,
+    /// Processor only.
+    Cpu,
+    /// Does not fit this computer.
+    TooBig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitClass {
+    Fits,
+    FitsWithTricks,
+    TooBig,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LaunchPlan {
+    pub strategy: Strategy,
+    pub fit: FitClass,
+    pub total_layers: u32,
+    /// Layers on the graphics card (an estimate when `llama_fits` is set).
+    pub gpu_layers: u32,
+    /// Leading layers whose expert weights stay in system memory.
+    pub cpu_moe_layers: u32,
+    pub context: u64,
+    pub kv_cache: KvCacheType,
+    /// llama.cpp's own `--fit` picks the exact split for our budget.
+    pub llama_fits: bool,
+    pub speculative_model: Option<PathBuf>,
+    /// Estimated graphics memory, MiB.
+    pub device_mb: u64,
+    /// Estimated system memory, MiB.
+    pub host_mb: u64,
+    /// Graphics memory the plan may use, MiB.
+    pub device_limit_mb: u64,
+    /// One sentence per decision, for people.
+    pub reasons: Vec<String>,
+    /// llama-server arguments other than model, host and port.
+    pub args: Vec<String>,
+}
+
+impl LaunchPlan {
+    pub fn headline(&self) -> String {
+        match self.strategy {
+            Strategy::FullGpu => "Runs entirely on your graphics card.".into(),
+            Strategy::ExpertsInRam => {
+                "Runs on your graphics card, with part of the model in system memory.".into()
+            }
+            Strategy::PartialGpu => format!(
+                "Splits the work: about {} of {} layers on your graphics card, the rest on the processor.",
+                self.gpu_layers, self.total_layers
+            ),
+            Strategy::Cpu => "Runs on the processor only.".into(),
+            Strategy::TooBig => "Too big for this computer.".into(),
+        }
+    }
+}
+
+/// Memory one layout needs, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Footprint {
+    device: u64,
+    host: u64,
+}
+
+struct Estimator<'a> {
+    model: &'a ModelInfo,
+    context: u64,
+    kv: KvCacheType,
+    draft_bytes: u64,
+}
+
+impl Estimator<'_> {
+    fn compute_bytes(&self) -> u64 {
+        // Compute buffers scale with the widest feed-forward block and the
+        // batch; measured on llama.cpp 12387 (LFM3 1.7B: 84 MiB, estimate 94).
+        let width = self
+            .model
+            .feed_forward_max
+            .or(self.model.embedding_length.map(|e| e * 4))
+            .unwrap_or(8192) as u64;
+        (width * UBATCH * 4 * 6).max(64 * MIB)
+    }
+
+    /// `gpu_layers` final layers on the device; experts of the first
+    /// `cpu_moe` layers in system memory.
+    fn footprint(&self, gpu_layers: u32, cpu_moe: u32) -> Footprint {
+        let model = self.model;
+        let layers = model.layers;
+        let first_gpu = layers.saturating_sub(gpu_layers);
+        let weights = &model.weights;
+        let mut device = 0u64;
+        let mut host = weights.host_input;
+        for layer in 0..layers {
+            let dense = weights
+                .layer_dense
+                .get(layer as usize)
+                .copied()
+                .unwrap_or(0);
+            let experts = weights
+                .layer_experts
+                .get(layer as usize)
+                .copied()
+                .unwrap_or(0);
+            let experts_on_cpu = layer < cpu_moe;
+            if layer >= first_gpu {
+                device += dense;
+                if experts_on_cpu {
+                    host += experts;
+                } else {
+                    device += experts;
+                }
+            } else {
+                host += dense + experts;
+            }
+        }
+        let bpe = self.kv.bytes_per_element();
+        let kv_total = model.kv_bytes(self.context, bpe);
+        let kv_device = model.kv_bytes_from_layer(self.context, bpe, first_gpu);
+        let compute = self.compute_bytes();
+        if gpu_layers >= layers && gpu_layers > 0 {
+            device += weights.output + self.draft_bytes;
+        } else {
+            host += weights.output + self.draft_bytes;
+        }
+        if gpu_layers > 0 {
+            device += kv_device + compute;
+            host += kv_total - kv_device + compute / 2;
+        } else {
+            host += kv_total + compute;
+        }
+        Footprint { device, host }
+    }
+}
+
+/// Plan how to run `model` on `machine`. `caps` is `None` when the binary's
+/// capabilities could not be read; the plan then uses only arguments every
+/// llama-server build accepts.
+pub fn plan(
+    model: &ModelInfo,
+    machine: &MachineFacts,
+    caps: Option<&LlamaCapabilities>,
+    prefs: &TuningPrefs,
+) -> LaunchPlan {
+    let mut reasons = Vec::new();
+    let layers = model.layers.max(1);
+
+    let mut context = prefs.context.max(512);
+    if let Some(trained) = model.trained_context.filter(|trained| *trained > 0) {
+        if context > trained {
+            reasons.push(format!(
+                "This model was trained for {} tokens of conversation, so the context is limited to that.",
+                trained
+            ));
+            context = trained;
+        }
+    }
+
+    // KV quantization needs the binary to list it; quantized V caches also
+    // need flash attention.
+    let mut kv = prefs.kv_cache;
+    let kv_supported = |kind: KvCacheType| match caps {
+        Some(caps) => {
+            kind == KvCacheType::F16
+                || (caps.has("-ctk") && caps.has("-fa") && caps.kv_type(kind.llama_arg()))
+        }
+        None => kind == KvCacheType::F16,
+    };
+    if !kv_supported(kv) {
+        reasons.push(format!(
+            "Your llama.cpp build cannot store conversation memory as {}; using full precision.",
+            kv.llama_arg()
+        ));
+        kv = KvCacheType::F16;
+    } else if kv != KvCacheType::F16 {
+        reasons.push(format!(
+            "Conversation memory is stored at {} to save memory (you can change this in Settings).",
+            match kv {
+                KvCacheType::Q8_0 => "8 bits",
+                _ => "4 bits",
+            }
+        ));
+    }
+
+    let speculative_model = model
+        .mtp_companion
+        .clone()
+        .filter(|_| prefs.speculative)
+        .filter(|_| {
+            caps.is_some_and(|caps| caps.spec_type("draft-mtp") && caps.has("--spec-type"))
+        });
+    let draft_bytes = speculative_model
+        .as_ref()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+
+    let estimator = Estimator {
+        model,
+        context,
+        kv,
+        draft_bytes,
+    };
+    let host_limit = machine
+        .ram_available_mb
+        .map(|available| available.saturating_sub(RAM_RESERVE_MB) * MIB);
+    let device_limit = machine
+        .gpu
+        .as_ref()
+        .map(|gpu| gpu.free_mb.min(prefs.budget_mb) * MIB);
+    // With unified memory, "device" and "host" draw from the same RAM.
+    let fits = |footprint: Footprint| {
+        let device_ok =
+            device_limit.is_some_and(|limit| footprint.device <= limit) || footprint.device == 0;
+        let host_need = if machine.unified_memory {
+            footprint.host + footprint.device
+        } else {
+            footprint.host
+        };
+        device_ok && host_limit.is_none_or(|limit| host_need <= limit)
+    };
+
+    let mut strategy = Strategy::TooBig;
+    let mut gpu_layers = 0;
+    let mut cpu_moe = 0;
+    let gpu_usable = !prefs.cpu_only && device_limit.is_some();
+    if prefs.cpu_only {
+        reasons.push("You chose to run on the processor only.".into());
+    } else if device_limit.is_none() {
+        reasons.push(
+            "No supported graphics card was found, so the model runs on the processor.".into(),
+        );
+    }
+
+    if gpu_usable {
+        if fits(estimator.footprint(layers, 0)) {
+            strategy = Strategy::FullGpu;
+            gpu_layers = layers;
+        } else if model.is_moe() {
+            if let Some(n) = (1..=layers).find(|&n| fits(estimator.footprint(layers, n))) {
+                strategy = Strategy::ExpertsInRam;
+                gpu_layers = layers;
+                cpu_moe = n;
+                reasons.push(format!(
+                    "Only {} of {} experts work on each word, so the expert weights of {} layers wait in system memory while the rest stays on the graphics card.",
+                    model.experts_used.unwrap_or(0),
+                    model.expert_count.unwrap_or(0),
+                    n
+                ));
+            }
+        }
+        if strategy == Strategy::TooBig {
+            let moe_all = if model.is_moe() { layers } else { 0 };
+            if let Some(n) = (1..layers)
+                .rev()
+                .find(|&n| fits(estimator.footprint(n, moe_all)))
+            {
+                strategy = Strategy::PartialGpu;
+                gpu_layers = n;
+                cpu_moe = moe_all;
+                reasons.push(format!(
+                    "The model is larger than the graphics memory set aside for it, so {} of {} layers run on the processor. Expect slower answers.",
+                    layers - n,
+                    layers
+                ));
+            }
+        }
+    }
+    if strategy == Strategy::TooBig && fits(estimator.footprint(0, 0)) {
+        strategy = Strategy::Cpu;
+        gpu_layers = 0;
+        cpu_moe = 0;
+        if gpu_usable {
+            reasons.push(
+                "Not even one layer fits the graphics memory set aside for it, so the model runs on the processor. Expect slow answers.".into(),
+            );
+        }
+    }
+
+    let footprint = estimator.footprint(gpu_layers, cpu_moe);
+    let fit = match strategy {
+        Strategy::FullGpu => FitClass::Fits,
+        Strategy::TooBig => FitClass::TooBig,
+        Strategy::Cpu if prefs.cpu_only => FitClass::Fits,
+        _ => FitClass::FitsWithTricks,
+    };
+    if strategy == Strategy::FullGpu {
+        reasons.insert(
+            0,
+            format!(
+                "The whole model fits in the {} MB of graphics memory set aside for it.",
+                device_limit.unwrap_or(0) / MIB
+            ),
+        );
+    }
+    if strategy == Strategy::TooBig {
+        reasons.push(format!(
+            "It needs about {} MB of memory, more than this computer can spare. A smaller variant (fewer parameters or a lower quantization) would fit better.",
+            (footprint.device + footprint.host) / MIB
+        ));
+    }
+
+    // llama.cpp's own fitter knows exact buffer sizes; let it choose the
+    // split for partial plans, with a margin that enforces our budget.
+    let llama_fits = strategy == Strategy::PartialGpu
+        && caps.is_some_and(|caps| caps.has("-fit") && caps.has("-fitt"))
+        && !machine.unified_memory;
+    let fit_margin_mb = machine.gpu.as_ref().map_or(1024, |gpu| {
+        gpu.free_mb
+            .saturating_sub(prefs.budget_mb.min(gpu.free_mb))
+            .max(256)
+    });
+    if speculative_model.is_some() {
+        reasons.push(
+            "A small prediction head guesses several words at once and the model checks them together, which can speed up answers.".into(),
+        );
+    }
+
+    let mut args = Vec::new();
+    let has = |flag: &str| caps.is_some_and(|caps| caps.has(flag));
+    if llama_fits {
+        args.extend([
+            "-fit".into(),
+            "on".into(),
+            "-fitt".into(),
+            fit_margin_mb.to_string(),
+        ]);
+    } else {
+        let ngl = match strategy {
+            Strategy::FullGpu | Strategy::ExpertsInRam => (layers + 1).max(99),
+            Strategy::PartialGpu => gpu_layers,
+            _ => 0,
+        };
+        args.extend(["-ngl".into(), ngl.to_string()]);
+        if has("-fit") {
+            // Our plan already fits; keep llama.cpp from changing it.
+            args.extend(["-fit".into(), "off".into()]);
+        }
+        if cpu_moe > 0 && has("--n-cpu-moe") {
+            args.extend(["--n-cpu-moe".into(), cpu_moe.to_string()]);
+        }
+    }
+    args.extend(["-c".into(), context.to_string()]);
+    if kv != KvCacheType::F16 {
+        args.extend([
+            "-fa".into(),
+            "on".into(),
+            "-ctk".into(),
+            kv.llama_arg().into(),
+            "-ctv".into(),
+            kv.llama_arg().into(),
+        ]);
+    }
+    if let Some(draft) = &speculative_model {
+        args.extend([
+            "--spec-type".into(),
+            "draft-mtp".into(),
+            "-md".into(),
+            draft.to_string_lossy().into_owned(),
+        ]);
+    }
+    args.push("--no-warmup".into());
+
+    LaunchPlan {
+        strategy,
+        fit,
+        total_layers: layers,
+        gpu_layers,
+        cpu_moe_layers: cpu_moe,
+        context,
+        kv_cache: kv,
+        llama_fits,
+        speculative_model,
+        device_mb: footprint.device.div_ceil(MIB),
+        host_mb: footprint.host.div_ceil(MIB),
+        device_limit_mb: device_limit.unwrap_or(0) / MIB,
+        reasons,
+        args,
+    }
+}
+
+/// The user's tuning choices from configuration, at `context` tokens.
+pub fn prefs_for(config: &crate::config::PiertanovaConfig, context: u64) -> TuningPrefs {
+    TuningPrefs {
+        context,
+        kv_cache: config.engine.kv_cache,
+        budget_mb: config.active_vram_budget_mb,
+        cpu_only: config.gpu_layers == 0,
+        speculative: config.engine.speculative,
+    }
+}
+
+/// Plan the configured llama.cpp chat model on this machine right now.
+/// `server_pid` lets graphics memory held by our running engine count as
+/// available to it.
+pub fn plan_for_config(
+    config: &crate::config::PiertanovaConfig,
+    server_pid: Option<u32>,
+) -> Result<LaunchPlan, String> {
+    plan_for_config_with(
+        config,
+        &crate::hardware::machine_facts(server_pid),
+        config.context_length as u64,
+    )
+}
+
+pub fn plan_for_config_with(
+    config: &crate::config::PiertanovaConfig,
+    machine: &MachineFacts,
+    context: u64,
+) -> Result<LaunchPlan, String> {
+    let model = crate::model_info::inspect_model_cached(&config.resolve_model_path())
+        .map_err(|error| error.to_string())?;
+    let caps = crate::engine_caps::probe(&config.resolve_server_path());
+    Ok(plan(
+        &model,
+        machine,
+        caps.as_ref(),
+        &prefs_for(config, context),
+    ))
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use piertanova_memory::metadata::explicit_memory::{MemoryCandidateCorrection, MemoryState};
 use piertanova_memory::{
     MemoryFilter, MemoryRecord, MemoryScope, MemoryUpdate, MetadataStore, NewMemory,
@@ -67,17 +67,6 @@ pub fn list_recent_memory_candidate_attempts(
     piertanova_core::memory_candidates::recent_conversation_memory_attempts()
 }
 
-/// Serialize bounded extraction outcomes for the primitive Flutter bridge.
-pub fn list_recent_memory_candidate_attempts_json() -> Result<String> {
-    serialize_memory_candidate_attempts(&list_recent_memory_candidate_attempts())
-}
-
-fn serialize_memory_candidate_attempts(
-    statuses: &[piertanova_core::memory_candidates::MemoryCandidateAttemptStatus],
-) -> Result<String> {
-    serde_json::to_string(statuses).context("failed to serialize memory candidate attempt status")
-}
-
 fn list_from_store(store: &MetadataStore, filter: MemoryFilter) -> Result<Vec<MemoryRecord>> {
     store.list_memories(filter)
 }
@@ -142,28 +131,6 @@ mod tests {
         assert!(list_from_store(&store, MemoryFilter::default())
             .unwrap()
             .is_empty());
-    }
-
-    #[test]
-    fn malformed_candidate_attempt_is_exposed_as_content_free_failed_api_status() {
-        use piertanova_core::memory_candidates::{
-            MemoryCandidateAttemptState, MemoryCandidateAttemptStatus,
-        };
-
-        let json = serialize_memory_candidate_attempts(&[MemoryCandidateAttemptStatus {
-            source_session_id: "session-1".into(),
-            source_message_id: "message-2".into(),
-            state: MemoryCandidateAttemptState::Failed,
-            candidate_count: 0,
-            updated_at: 7,
-        }])
-        .unwrap();
-        let decoded: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded[0]["state"], "failed");
-        assert_eq!(decoded[0]["candidate_count"], 0);
-        assert_eq!(decoded[0]["source_message_id"], "message-2");
-        assert!(decoded[0].get("error").is_none());
-        assert!(decoded[0].get("source_text").is_none());
     }
 
     #[test]

@@ -93,9 +93,7 @@ $launcherTemp = Join-Path $env:TEMP ('Piertanova diagnostics launcher test ' + [
 $oldLocalAppData = $env:LOCALAPPDATA
 New-Item -ItemType Directory -Path $launcherTemp | Out-Null
 $testExe = Join-Path $launcherTemp 'piertanova.exe'
-$testApi = Join-Path $launcherTemp 'piertanova_api.dll'
 Set-Content -LiteralPath $testExe -Value 'mock executable'
-Set-Content -LiteralPath $testApi -Value 'mock api'
 $env:LOCALAPPDATA = $launcherTemp
 function Get-Process { param($Name, $ErrorAction); return $null }
 function Start-Process {

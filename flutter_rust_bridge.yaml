@@ -1,8 +1,0 @@
-rust_input: "crate::bridge"
-rust_root: "rust/crates/api"
-dart_output: "flutter/lib/bridge/generated"
-dart_root: "flutter"
-web: false
-type_64bit_int: true
-build_runner: false
-auto_upgrade_dependency: false

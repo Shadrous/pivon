@@ -2,8 +2,8 @@
 .SYNOPSIS
     Build a validated, allowlisted Piertanova Windows release bundle.
 .DESCRIPTION
-    Builds the Rust CLI and Flutter Windows GUI, then assembles only the
-    application binaries, declared runtime libraries, Flutter assets, startup
+    Builds the Rust workspace (GPUI desktop app and CLI), then assembles only the
+    application binaries, declared runtime libraries, startup
     helpers and sanitized package configuration. Model files are first-run
     prerequisites and are never copied from the developer data directory.
 #>
@@ -15,7 +15,6 @@ param(
     [string]$SearxngSourcePath = '',
     [string]$SearxngVenvPath = '',
     [switch]$SkipRust = $false,
-    [switch]$SkipFlutter = $false,
     [switch]$CreateZip = $true
 )
 
@@ -138,7 +137,7 @@ $projectRoot = (Resolve-Path -LiteralPath (Join-Path $scriptDirectory '..')).Pro
 $physicalProjectRoot = Resolve-ReleasePhysicalPath -Path $projectRoot
 $outputRoot = Resolve-ReleaseRelativePath -BasePath $physicalProjectRoot -RelativePath $OutputDir -Label 'OutputDir'
 $outputSegments = $OutputDir.Replace('/', '\').Split([char]'\')
-if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', 'flutter', '.git', 'windows', 'scripts')) {
+if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', '.git', 'windows', 'scripts')) {
     throw "OutputDir cannot be placed under a protected project directory: '$OutputDir'"
 }
 
@@ -171,30 +170,11 @@ foreach ($name in @('prepare_searxng_runtime.ps1', 'searxng_runtime.lock.json', 
     Assert-RequiredLeaf -Path (Join-Path $physicalProjectRoot "scripts\$name") -Label "SearXNG packaging input $name"
 }
 
-$flutterReleaseDirectory = Join-Path $physicalProjectRoot 'flutter\build\windows\x64\runner\Release'
-$appIconSource = Join-Path $physicalProjectRoot 'flutter\assets\icon\app_icon.png'
+$appIconSource = Join-Path $physicalProjectRoot 'rust\crates\app\assets\app_icon.png'
 $appLicenseSource = Join-Path $physicalProjectRoot 'LICENSE-APACHE'
 $rustReleaseDirectory = Join-Path $physicalProjectRoot 'rust\target\release'
 $llamaSourceDirectory = Join-Path $physicalProjectRoot 'bin\llama'
 $openMpLicenseSource = Join-Path $llamaSourceDirectory 'LICENSE-LLVM-OpenMP'
-$requiredFlutterFiles = @(
-    'piertanova.exe',
-    'piertanova_api.dll',
-    'flutter_windows.dll',
-    'file_selector_windows_plugin.dll',
-    'native_assets.json',
-    'data\app.so',
-    'data\icudtl.dat'
-)
-$requiredFlutterAssetFiles = @(
-    'AssetManifest.bin',
-    'FontManifest.json',
-    'NativeAssetsManifest.json',
-    'NOTICES.Z',
-    'fonts\MaterialIcons-Regular.otf',
-    'shaders\ink_sparkle.frag',
-    'shaders\stretch_effect.frag'
-)
 $knownCpuBackendDllNames = @(
     'ggml-cpu-alderlake.dll',
     'ggml-cpu-cannonlake.dll',
@@ -228,19 +208,6 @@ $requiredLlamaFiles = @(
     'libomp.dll'
 )
 
-if (-not $SkipRust -or -not $SkipFlutter) {
-    Write-Host ' [Piertanova Pipeline] Generating Flutter Rust Bridge bindings...' -ForegroundColor Cyan
-    Push-Location $physicalProjectRoot
-    try {
-        flutter_rust_bridge_codegen generate --config-file flutter_rust_bridge.yaml
-        if ($LASTEXITCODE -ne 0) { throw "Flutter Rust Bridge code generation failed with exit code $LASTEXITCODE" }
-    } finally {
-        Pop-Location
-    }
-} else {
-    Write-Host ' [Piertanova Pipeline] Skipping code generation because both compile steps are skipped.' -ForegroundColor Yellow
-}
-
 if (-not $SkipRust) {
     Write-Host ' [Piertanova Pipeline] Compiling Rust release workspace...' -ForegroundColor Cyan
     Push-Location (Join-Path $physicalProjectRoot 'rust')
@@ -251,65 +218,22 @@ if (-not $SkipRust) {
         Pop-Location
     }
 } else {
-    Write-Host ' [Piertanova Pipeline] Skipping Rust build; existing CLI output will be validated.' -ForegroundColor Yellow
-}
-
-if (-not $SkipFlutter) {
-    Write-Host ' [Piertanova Pipeline] Compiling Flutter Windows release build...' -ForegroundColor Cyan
-    Push-Location (Join-Path $physicalProjectRoot 'flutter')
-    try {
-        flutter build windows --release
-        if ($LASTEXITCODE -ne 0) { throw "Flutter Windows release build failed with exit code $LASTEXITCODE" }
-    } finally {
-        Pop-Location
-    }
-} else {
-    Write-Host ' [Piertanova Pipeline] Skipping Flutter build; existing GUI output will be validated.' -ForegroundColor Yellow
+    Write-Host ' [Piertanova Pipeline] Skipping Rust build; existing app and CLI output will be validated.' -ForegroundColor Yellow
 }
 
 $rustCliPath = Join-Path $rustReleaseDirectory 'piertanova-cli.exe'
 Assert-RequiredLeaf -Path $rustCliPath -Label 'Rust CLI executable'
-foreach ($relative in $requiredFlutterFiles) {
-    Assert-RequiredLeaf -Path (Join-Path $flutterReleaseDirectory $relative) -Label "Flutter release file $relative"
-}
+$rustAppPath = Join-Path $rustReleaseDirectory 'piertanova.exe'
+Assert-RequiredLeaf -Path $rustAppPath -Label 'Rust desktop app executable'
 foreach ($relative in $requiredLlamaFiles) {
     Assert-RequiredLeaf -Path (Join-Path $llamaSourceDirectory $relative) -Label "llama.cpp runtime file $relative"
 }
 foreach ($name in $knownCpuBackendDllNames) {
     Assert-RequiredLeaf -Path (Join-Path $llamaSourceDirectory $name) -Label "approved llama.cpp CPU backend $name"
 }
-$flutterAssetSource = Join-Path $flutterReleaseDirectory 'data\flutter_assets'
-if (-not (Test-Path -LiteralPath $flutterAssetSource -PathType Container)) {
-    throw "Required Flutter asset directory is missing: $flutterAssetSource"
-}
-Assert-NoReparsePoints -DirectoryPath $flutterAssetSource -Label 'Flutter assets'
-$approvedFlutterAssetSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-foreach ($relative in $requiredFlutterAssetFiles) { [void]$approvedFlutterAssetSet.Add($relative) }
-foreach ($entry in @(Get-ChildItem -LiteralPath $flutterAssetSource -Recurse -Force)) {
-    $relative = $entry.FullName.Substring($flutterAssetSource.Length + 1).Replace('/', '\')
-    if ($entry.PSIsContainer) {
-        if ($relative -notin @('fonts', 'shaders')) {
-            throw "Flutter release contains an unapproved asset directory: '$relative'"
-        }
-    } elseif (-not $approvedFlutterAssetSet.Contains($relative)) {
-        throw "Flutter release contains an unapproved asset file: '$relative'"
-    }
-}
-foreach ($relative in $requiredFlutterAssetFiles) {
-    Assert-RequiredLeaf -Path (Join-Path $flutterAssetSource $relative) -Label "Flutter asset $relative"
-}
 Assert-RequiredLeaf -Path $appIconSource -Label 'Windows package icon'
 Assert-RequiredLeaf -Path $appLicenseSource -Label 'application license'
 Assert-RequiredLeaf -Path $openMpLicenseSource -Label 'OpenMP runtime license'
-
-$flutterApiDll = Join-Path $flutterReleaseDirectory 'piertanova_api.dll'
-$targetApiDll = Join-Path $rustReleaseDirectory 'piertanova_api.dll'
-Assert-RequiredLeaf -Path $targetApiDll -Label 'Rust release API DLL paired with CLI'
-$flutterApiHash = (Get-FileHash -LiteralPath $flutterApiDll -Algorithm SHA256).Hash
-$targetApiHash = (Get-FileHash -LiteralPath $targetApiDll -Algorithm SHA256).Hash
-if ($flutterApiHash -cne $targetApiHash) {
-    throw 'Flutter output API DLL does not match the Rust release API DLL. Rebuild both release outputs from the same source before packaging.'
-}
 
 if (Test-Path -LiteralPath $bundlePath) {
     if (-not (Test-Path -LiteralPath $bundlePath -PathType Container)) {
@@ -343,27 +267,9 @@ New-Item -ItemType Directory -Path $bundlePath -Force | Out-Null
 Set-Content -LiteralPath (Join-Path $bundlePath 'PIERTANOVA_RELEASE_BUNDLE.txt') -Value "Piertanova release bundle v$Version" -Encoding UTF8
 
 Write-Host ' [Piertanova Pipeline] Assembling allowlisted release files...' -ForegroundColor Cyan
-foreach ($name in @('piertanova.exe', 'flutter_windows.dll', 'file_selector_windows_plugin.dll', 'native_assets.json')) {
-    Copy-RequiredReleaseFile -Source (Join-Path $flutterReleaseDirectory $name) -DestinationDirectory $bundlePath -Label $name
-}
-Copy-RequiredReleaseFile -Source $flutterApiDll -DestinationDirectory $bundlePath -Label 'piertanova_api.dll'
+Copy-RequiredReleaseFile -Source $rustAppPath -DestinationDirectory $bundlePath -Label 'piertanova.exe'
 Copy-RequiredReleaseFile -Source $rustCliPath -DestinationDirectory $bundlePath -Label 'piertanova-cli.exe'
 Copy-RequiredReleaseFile -Source $appLicenseSource -DestinationDirectory $bundlePath -Label 'LICENSE-APACHE'
-
-$destinationDataDirectory = Join-Path $bundlePath 'data'
-New-Item -ItemType Directory -Path $destinationDataDirectory -Force | Out-Null
-Copy-RequiredReleaseFile -Source (Join-Path $flutterReleaseDirectory 'data\app.so') -DestinationDirectory $destinationDataDirectory -Label 'Flutter release AOT library'
-Copy-RequiredReleaseFile -Source (Join-Path $flutterReleaseDirectory 'data\icudtl.dat') -DestinationDirectory $destinationDataDirectory -Label 'Flutter ICU data'
-$destinationAssets = Join-Path $destinationDataDirectory 'flutter_assets'
-New-Item -ItemType Directory -Path $destinationAssets -Force | Out-Null
-foreach ($relative in $requiredFlutterAssetFiles) {
-    $destinationAssetPath = Join-Path $destinationAssets $relative
-    $destinationAssetDirectory = Split-Path -Parent $destinationAssetPath
-    if (-not (Test-Path -LiteralPath $destinationAssetDirectory -PathType Container)) {
-        New-Item -ItemType Directory -Path $destinationAssetDirectory -Force | Out-Null
-    }
-    Copy-RequiredReleaseFile -Source (Join-Path $flutterAssetSource $relative) -DestinationDirectory $destinationAssetDirectory -Label "Flutter asset $relative"
-}
 
 $destinationConfigDirectory = Join-Path $bundlePath 'config'
 New-Item -ItemType Directory -Path $destinationConfigDirectory -Force | Out-Null

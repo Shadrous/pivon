@@ -25,15 +25,15 @@ function Resolve-PiertanovaGuiExecutable {
         return [System.IO.Path]::GetFullPath($portable)
     }
 
-    # Documented development fallback: the Flutter Windows runner outputs.
-    foreach ($configuration in @('Release', 'Debug')) {
-        $candidate = Join-Path $root "flutter\build\windows\x64\runner\$configuration\piertanova.exe"
+    # Documented development fallback: the Cargo desktop app outputs.
+    foreach ($configuration in @('release', 'debug')) {
+        $candidate = Join-Path $root "rust\target\$configuration\piertanova.exe"
         if (& $PathExists $candidate) {
             return [System.IO.Path]::GetFullPath($candidate)
         }
     }
 
-    throw "Piertanova GUI executable was not found in portable root '$root' or its documented Flutter development outputs. Build or install the GUI before enabling startup."
+    throw "Piertanova GUI executable was not found in portable root '$root' or its documented Cargo development outputs. Build or install the GUI before enabling startup."
 }
 
 function ConvertTo-PiertanovaRunCommand {

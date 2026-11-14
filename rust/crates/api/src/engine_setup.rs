@@ -1,6 +1,6 @@
 //! Engine and model selection for Setup and Settings.
 //!
-//! Flutter renders these DTOs; Rust owns the engine catalog, compatibility
+//! The desktop app renders these DTOs; Rust owns the engine catalog, compatibility
 //! decisions and the consented oMLX installation. Reading options never starts
 //! an engine. Saving refuses an incompatible selection and returns the issues
 //! so the UI can prompt with their reasons and resolutions.
@@ -61,6 +61,38 @@ pub struct EngineSelectionDto {
     /// Full path to the embedding model; empty leaves RAG unconfigured.
     #[serde(default)]
     pub embedding_model_path: String,
+}
+
+impl EngineOptionDto {
+    /// A managed engine that can run here but is not installed yet.
+    pub fn needs_install(&self) -> bool {
+        self.managed && self.available && self.installed == Some(false)
+    }
+}
+
+impl EngineSelectionDto {
+    /// The selection after applying `resolution` to an issue for `issue_role`.
+    /// Choosing another model leaves the selection unchanged; the caller asks
+    /// for a new path.
+    pub fn apply(&self, resolution: &Resolution, issue_role: ModelRole) -> Self {
+        let mut next = self.clone();
+        match resolution {
+            Resolution::SwitchEngine { engine } => match issue_role {
+                ModelRole::Embedding => next.embedding_kind = *engine,
+                _ => next.kind = *engine,
+            },
+            Resolution::AddEngineForRole { engine, role } => match role {
+                ModelRole::Embedding => next.embedding_kind = *engine,
+                _ => next.kind = *engine,
+            },
+            Resolution::UseEngineForBoth { engine } => {
+                next.kind = *engine;
+                next.embedding_kind = *engine;
+            }
+            Resolution::ChooseAnotherModel { .. } => {}
+        }
+        next
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -583,6 +615,49 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolutions_update_the_right_role() {
+        let selection = EngineSelectionDto {
+            kind: EngineKind::LlamaCpp,
+            embedding_kind: EngineKind::LlamaCpp,
+            chat_model_path: "chat".into(),
+            embedding_model_path: "embed".into(),
+        };
+        let switched = selection.apply(
+            &Resolution::SwitchEngine {
+                engine: EngineKind::Omlx,
+            },
+            ModelRole::Embedding,
+        );
+        assert_eq!(switched.kind, EngineKind::LlamaCpp);
+        assert_eq!(switched.embedding_kind, EngineKind::Omlx);
+        let added = selection.apply(
+            &Resolution::AddEngineForRole {
+                engine: EngineKind::Omlx,
+                role: ModelRole::Chat,
+            },
+            ModelRole::Embedding,
+        );
+        assert_eq!(added.kind, EngineKind::Omlx);
+        let both = selection.apply(
+            &Resolution::UseEngineForBoth {
+                engine: EngineKind::Omlx,
+            },
+            ModelRole::Chat,
+        );
+        assert_eq!(
+            (both.kind, both.embedding_kind),
+            (EngineKind::Omlx, EngineKind::Omlx)
+        );
+        let same = selection.apply(
+            &Resolution::ChooseAnotherModel {
+                role: ModelRole::Chat,
+            },
+            ModelRole::Chat,
+        );
+        assert_eq!(same, selection);
+    }
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(

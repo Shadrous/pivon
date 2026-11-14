@@ -3,17 +3,20 @@ pub mod config;
 pub mod context;
 pub mod debug;
 pub mod engine;
+pub mod engine_caps;
 pub mod engines;
 pub mod hardware;
 pub mod honesty;
 pub mod mcp;
 pub mod memory_candidates;
+pub mod model_info;
 pub(crate) mod native_diagnostics;
 pub mod process;
 pub mod routing;
 pub mod runtime;
 pub mod searxng;
 pub mod tool_dispatch;
+pub mod tuning;
 pub mod windows;
 
 pub use context::{

@@ -139,9 +139,9 @@ fn resolve_gui_executable_at(current_exe: &Path, project_root: &Path) -> Result<
             return Ok(sibling);
         }
     }
-    for configuration in ["Release", "Debug"] {
+    for configuration in ["release", "debug"] {
         let candidate = project_root
-            .join("flutter/build/windows/x64/runner")
+            .join("rust/target")
             .join(configuration)
             .join("piertanova.exe");
         if candidate.is_file() {
@@ -149,7 +149,7 @@ fn resolve_gui_executable_at(current_exe: &Path, project_root: &Path) -> Result<
         }
     }
     anyhow::bail!(
-        "Piertanova GUI executable was not found beside the current executable or in the documented Flutter Release/Debug build outputs"
+        "Piertanova GUI executable was not found beside the current executable or in the Cargo release/debug build outputs"
     )
 }
 
@@ -279,9 +279,9 @@ mod tests {
     #[test]
     fn gui_resolution_prefers_release_then_debug_and_rejects_missing_gui() {
         let root = test_root("development");
-        let release = root.join("flutter/build/windows/x64/runner/Release/piertanova.exe");
-        let debug = root.join("flutter/build/windows/x64/runner/Debug/piertanova.exe");
-        let cli = root.join("rust/target/debug/piertanova-cli.exe");
+        let release = root.join("rust/target/release/piertanova.exe");
+        let debug = root.join("rust/target/debug/piertanova.exe");
+        let cli = root.join("tools/piertanova-cli.exe");
         std::fs::create_dir_all(release.parent().unwrap()).unwrap();
         std::fs::create_dir_all(debug.parent().unwrap()).unwrap();
         std::fs::create_dir_all(cli.parent().unwrap()).unwrap();

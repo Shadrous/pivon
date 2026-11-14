@@ -1,0 +1,255 @@
+//! Root view: picks the surface for the current mode and layers toasts and
+//! dialogs over it. Surfaces share one composer so a draft survives a switch.
+
+mod bar;
+mod conversation;
+mod dialogs;
+mod docked;
+mod engine;
+pub mod library;
+pub mod settings;
+pub mod setup;
+mod working;
+
+use crate::components::input::{InputEvent, TextInput};
+use crate::components::*;
+use crate::shell::hotkey::Binding;
+use crate::state::{AppState, Mode, Section};
+use crate::theme::*;
+use gpui::{
+    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, KeyBinding, Subscription,
+    Window,
+};
+use std::collections::HashSet;
+
+actions!(piertanova, [Escape, ToggleDock, NewSession]);
+
+/// Install app shortcuts. The dock shortcut comes from the saved label.
+pub fn bind_keys(dock_label: &str, cx: &mut App) {
+    cx.clear_key_bindings();
+    crate::components::input::bind_keys(cx);
+    let dock = Binding::parse(dock_label)
+        .map(|b| b.keystroke())
+        .unwrap_or_else(|_| "ctrl-d".into());
+    cx.bind_keys([
+        KeyBinding::new("escape", Escape, Some("Root")),
+        KeyBinding::new(&dock, ToggleDock, Some("Root")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-n"
+            } else {
+                "ctrl-n"
+            },
+            NewSession,
+            Some("Root"),
+        ),
+    ]);
+}
+
+pub struct Root {
+    pub(crate) state: Entity<AppState>,
+    pub(crate) composer: Entity<TextInput>,
+    pub(crate) dialog_input: Entity<TextInput>,
+    pub(crate) settings: Option<Entity<settings::SettingsView>>,
+    pub(crate) setup: Option<Entity<setup::SetupView>>,
+    pub(crate) library: library::Library,
+    /// Expanded disclosure ids (thoughts, sources, tool details).
+    pub(crate) expanded: HashSet<String>,
+    pub(crate) show_context: bool,
+    focus: FocusHandle,
+    dock_label: String,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Root {
+    pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
+        let composer = cx.new(|cx| TextInput::new(cx, "Ask anything").multiline(1, 8));
+        let dialog_input = cx.new(|cx| TextInput::new(cx, ""));
+        let dock_label = state.read(cx).config.hotkey_dock.clone();
+        bind_keys(&dock_label, cx);
+        let subscriptions = vec![
+            cx.observe(&state, |root, state, cx| {
+                let mode = state.read(cx).mode;
+                if mode != Mode::Settings && root.settings.is_some() {
+                    root.settings = None;
+                }
+                let dock = state.read(cx).config.hotkey_dock.clone();
+                if dock != root.dock_label {
+                    root.dock_label = dock.clone();
+                    bind_keys(&dock, cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&composer, |root, input, event, cx| match event {
+                InputEvent::Submit => {
+                    let text = input.read(cx).text().to_string();
+                    let sent = root.state.update(cx, |s, cx| s.submit(text, cx));
+                    if sent {
+                        input.update(cx, |i, cx| i.clear(cx));
+                    }
+                }
+                InputEvent::Escape => root.state.update(cx, |s, cx| s.escape(cx)),
+                InputEvent::Changed => {}
+            }),
+        ];
+        Self {
+            state,
+            composer,
+            dialog_input,
+            settings: None,
+            setup: None,
+            library: library::Library::default(),
+            expanded: HashSet::new(),
+            show_context: false,
+            focus: cx.focus_handle(),
+            dock_label,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Called for every newly opened window.
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.observe_window_appearance(window, |_, window, cx| {
+            cx.set_global(Theme::for_appearance(window.appearance()));
+            cx.notify();
+        })
+        .detach();
+        let state = self.state.clone();
+        window.on_window_should_close(cx, move |_, cx| {
+            state.update(cx, |s, cx| s.hide(cx));
+            false
+        });
+        self.focus_primary(window, cx);
+    }
+
+    pub fn focus_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = self.state.read(cx).mode;
+        if self.state.read(cx).modal.is_some() {
+            self.dialog_input.read(cx).focus(window);
+        } else if matches!(mode, Mode::InputBar | Mode::Working | Mode::Docked) {
+            self.composer.read(cx).focus(window);
+        } else {
+            window.focus(&self.focus);
+        }
+    }
+
+    pub fn toggle(&mut self, id: impl Into<String>, cx: &mut Context<Self>) {
+        let id = id.into();
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn ensure_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let (mode, first_run, section) = (state.mode, state.first_run_required, state.section);
+        if mode == Mode::Settings && self.settings.is_none() {
+            let app_state = self.state.clone();
+            self.settings = Some(cx.new(|cx| settings::SettingsView::new(app_state, window, cx)));
+        }
+        if first_run && self.setup.is_none() {
+            let app_state = self.state.clone();
+            self.setup = Some(cx.new(|cx| setup::SetupView::new(app_state, window, cx)));
+        }
+        if !first_run && self.setup.is_some() && mode != Mode::Settings {
+            self.setup = None;
+        }
+        if mode == Mode::Docked && section != Section::Chat {
+            self.library.ensure(section, self.state.clone(), window, cx);
+        }
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_panels(window, cx);
+        let theme = *cx.theme();
+        let state = self.state.read(cx);
+        let mode = state.mode;
+        let first_run = state.first_run_required;
+        let has_modal = state.modal.is_some();
+        let surface = match mode {
+            Mode::InputBar => any(self.render_bar(window, cx)),
+            Mode::Working => any(self.render_working(window, cx)),
+            Mode::Docked if first_run => match &self.setup {
+                Some(setup) => any(docked::frame(setup.clone().into_any_element(), self, cx)),
+                None => any(div()),
+            },
+            Mode::Docked => any(self.render_docked(window, cx)),
+            Mode::Settings => match &self.settings {
+                Some(settings) => any(settings.clone()),
+                None => any(div()),
+            },
+        };
+        let floating = matches!(mode, Mode::InputBar | Mode::Working);
+        div()
+            .id("root")
+            .key_context("Root")
+            .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|root, _: &Escape, _, cx| root.state.update(cx, |s, cx| s.escape(cx))),
+            )
+            .on_action(cx.listener(|root, _: &ToggleDock, _, cx| {
+                root.state.update(cx, |s, cx| s.toggle_dock(cx))
+            }))
+            .on_action(cx.listener(|root, _: &NewSession, _, cx| {
+                root.state.update(cx, |s, cx| s.new_session(cx))
+            }))
+            .size_full()
+            .relative()
+            .font_family(if cfg!(windows) {
+                "Segoe UI Variable Text"
+            } else {
+                ".SystemUIFont"
+            })
+            .text_color(theme.ink)
+            .when(!floating, |el| el.bg(theme.surface))
+            .child(surface)
+            .when(has_modal, |el| el.child(self.render_dialog(window, cx)))
+            .child(self.render_toasts(cx))
+    }
+}
+
+impl Root {
+    fn render_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        let toasts = self.state.read(cx).toasts.clone();
+        let state = self.state.clone();
+        div()
+            .absolute()
+            .bottom(SPACE_4)
+            .right(SPACE_4)
+            .left(SPACE_4)
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(SPACE_2)
+            .children(toasts.into_iter().map(move |toast| {
+                let state = state.clone();
+                let color = toast.tone.color(&theme);
+                div()
+                    .id(("toast", toast.id as usize))
+                    .max_w(px(420.))
+                    .flex()
+                    .items_start()
+                    .gap(SPACE_2)
+                    .px(SPACE_3)
+                    .py(SPACE_2)
+                    .rounded(RADIUS_MD)
+                    .bg(theme.surface_raised)
+                    .border_1()
+                    .border_color(theme.stroke)
+                    .shadow_md()
+                    .text_size(TEXT_BODY)
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| s.dismiss_toast(toast.id, cx))
+                    })
+                    .when_some(toast.tone.icon(), |el, i| {
+                        el.child(div().pt(px(2.)).child(icon(i, color, px(14.))))
+                    })
+                    .child(div().flex_1().child(toast.message.clone()))
+            }))
+    }
+}

@@ -1,0 +1,294 @@
+use super::*;
+use crate::engine_caps::parse_help;
+use crate::hardware::GpuFacts;
+use crate::model_info::{KvLayer, WeightSplit};
+
+const MB: u64 = 1024 * 1024;
+
+fn caps(with_fit: bool) -> LlamaCapabilities {
+    let mut help = String::from(
+        "-m,    --model FNAME   model\n\
+         -ngl,  --n-gpu-layers N   layers\n\
+         -c,    --ctx-size N   context\n\
+         -fa,   --flash-attn [on|off|auto]   fa\n\
+         -ctk,  --cache-type-k TYPE   k\n\
+         \x20                                       allowed values: f32, f16, q8_0, q4_0\n\
+         -ctv,  --cache-type-v TYPE   v\n\
+         -ncmoe, --n-cpu-moe N   moe\n\
+         -md,   --model-draft FNAME   draft\n\
+         --spec-type none,draft-mtp,ngram-mod\n",
+    );
+    if with_fit {
+        help.push_str("-fit,  --fit [on|off]   fit\n-fitt, --fit-target MiB   target\n");
+    }
+    parse_help(&help, "version: 1.0.0 (build 12387)")
+}
+
+/// A dense model: `layers` layers of `layer_mb`, with KV on every 2nd layer.
+fn dense(layers: u32, layer_mb: u64, host_mb: u64) -> ModelInfo {
+    ModelInfo {
+        path: "model.gguf".into(),
+        format: crate::engines::ModelFormat::Gguf,
+        architecture: "llama".into(),
+        name: None,
+        size_label: None,
+        file_bytes: layers as u64 * layer_mb * MB + host_mb * MB,
+        layers,
+        embedding_length: Some(4096),
+        vocab_size: Some(128_000),
+        feed_forward_max: Some(14336),
+        trained_context: Some(131_072),
+        quantization: Some("Q4_K_M".into()),
+        expert_count: None,
+        experts_used: None,
+        kv_layers: (0..layers)
+            .map(|layer| KvLayer {
+                layer,
+                elements_per_token: 8 * 256,
+                window: None,
+            })
+            .collect(),
+        weights: WeightSplit {
+            layer_dense: vec![layer_mb * MB; layers as usize],
+            layer_experts: vec![0; layers as usize],
+            output: 400 * MB,
+            host_input: host_mb * MB,
+        },
+        mtp_companion: None,
+    }
+}
+
+/// A Qwen3-30B-A3B-like MoE at a 2-bit quantization: ~10.5 GB, of which
+/// ~9.6 GB is expert weights.
+fn moe() -> ModelInfo {
+    let mut model = dense(48, 20, 300);
+    model.weights.layer_experts = vec![200 * MB; 48];
+    model.expert_count = Some(128);
+    model.experts_used = Some(8);
+    model
+        .kv_layers
+        .iter_mut()
+        .for_each(|layer| layer.elements_per_token = 4 * 256);
+    model
+}
+
+fn rtx3060() -> MachineFacts {
+    MachineFacts {
+        gpu: Some(GpuFacts {
+            name: Some("RTX 3060 Laptop".into()),
+            total_mb: 6144,
+            free_mb: 5800,
+        }),
+        unified_memory: false,
+        ram_total_mb: Some(16_384),
+        ram_available_mb: Some(12_000),
+        physical_cores: Some(6),
+    }
+}
+
+fn prefs() -> TuningPrefs {
+    TuningPrefs {
+        context: 16_384,
+        kv_cache: KvCacheType::Q8_0,
+        budget_mb: 3500,
+        cpu_only: false,
+        speculative: false,
+    }
+}
+
+fn arg_after<'a>(plan: &'a LaunchPlan, flag: &str) -> Option<&'a str> {
+    plan.args
+        .iter()
+        .position(|arg| arg == flag)
+        .and_then(|index| plan.args.get(index + 1))
+        .map(String::as_str)
+}
+
+#[test]
+fn small_model_runs_fully_on_the_card_with_quantized_memory() {
+    let plan = plan(
+        &dense(26, 45, 1300),
+        &rtx3060(),
+        Some(&caps(true)),
+        &prefs(),
+    );
+    assert_eq!(plan.strategy, Strategy::FullGpu);
+    assert_eq!(plan.fit, FitClass::Fits);
+    assert_eq!(arg_after(&plan, "-ngl"), Some("99"));
+    assert_eq!(arg_after(&plan, "-fit"), Some("off"));
+    assert_eq!(arg_after(&plan, "-c"), Some("16384"));
+    assert_eq!(arg_after(&plan, "-ctk"), Some("q8_0"));
+    assert_eq!(arg_after(&plan, "-ctv"), Some("q8_0"));
+    assert_eq!(arg_after(&plan, "-fa"), Some("on"));
+    assert!(plan.device_mb <= 3500, "{}", plan.device_mb);
+    assert!(plan.reasons[0].contains("3500 MB"));
+    assert!(plan.reasons.iter().any(|r| r.contains("8 bits")));
+}
+
+#[test]
+fn quantized_memory_is_what_lets_a_long_context_fit() {
+    // ~2.8 GB of weights and buffers; 16k tokens of memory take 2 GB at
+    // f16 but about 0.6 GB at 4 bits.
+    let model = dense(32, 70, 500);
+    let mut long = prefs();
+    long.kv_cache = KvCacheType::F16;
+    assert_ne!(
+        plan(&model, &rtx3060(), Some(&caps(false)), &long).strategy,
+        Strategy::FullGpu
+    );
+    long.kv_cache = KvCacheType::Q4_0;
+    let quantized = plan(&model, &rtx3060(), Some(&caps(false)), &long);
+    assert_eq!(quantized.strategy, Strategy::FullGpu);
+    assert_eq!(arg_after(&quantized, "-ctk"), Some("q4_0"));
+}
+
+#[test]
+fn mixture_of_experts_keeps_expert_weights_in_system_memory() {
+    let plan = plan(&moe(), &rtx3060(), Some(&caps(true)), &prefs());
+    assert_eq!(plan.strategy, Strategy::ExpertsInRam);
+    assert_eq!(plan.fit, FitClass::FitsWithTricks);
+    let n: u32 = arg_after(&plan, "--n-cpu-moe").unwrap().parse().unwrap();
+    assert!(n > 0 && n <= 48);
+    assert_eq!(plan.cpu_moe_layers, n);
+    assert!(plan.device_mb <= 3500);
+    assert!(plan.host_mb + 1536 <= 12_000);
+    assert!(plan.reasons.iter().any(|r| r.contains("8 of 128 experts")));
+    // One fewer layer of experts in RAM would not fit: the plan keeps as
+    // much as possible on the card.
+    assert!(plan.device_mb + 200 > 3500);
+}
+
+#[test]
+fn dense_model_larger_than_the_card_splits_layers() {
+    // ~6 GB of layer weights against a 3.5 GB budget.
+    let model = dense(40, 150, 500);
+    let explicit = plan(&model, &rtx3060(), Some(&caps(false)), &prefs());
+    assert_eq!(explicit.strategy, Strategy::PartialGpu);
+    let ngl: u32 = arg_after(&explicit, "-ngl").unwrap().parse().unwrap();
+    assert!(ngl > 0 && ngl < 40);
+    assert!(explicit.device_mb <= 3500);
+    assert!(explicit.headline().contains(&format!("{ngl} of 40")));
+
+    // A build with --fit lets llama.cpp pick the exact split, with a margin
+    // that keeps 5800 − 3500 MB free.
+    let fitted = plan(&model, &rtx3060(), Some(&caps(true)), &prefs());
+    assert!(fitted.llama_fits);
+    assert_eq!(arg_after(&fitted, "-fit"), Some("on"));
+    assert_eq!(arg_after(&fitted, "-fitt"), Some("2300"));
+    assert_eq!(arg_after(&fitted, "-ngl"), None);
+}
+
+#[test]
+fn no_graphics_card_or_cpu_choice_runs_on_the_processor() {
+    let mut machine = rtx3060();
+    machine.gpu = None;
+    let plan_no_gpu = plan(&dense(26, 45, 1300), &machine, Some(&caps(true)), &prefs());
+    assert_eq!(plan_no_gpu.strategy, Strategy::Cpu);
+    assert_eq!(plan_no_gpu.fit, FitClass::FitsWithTricks);
+    assert_eq!(arg_after(&plan_no_gpu, "-ngl"), Some("0"));
+    assert_eq!(plan_no_gpu.device_mb, 0);
+
+    let mut cpu = prefs();
+    cpu.cpu_only = true;
+    let chosen = plan(&dense(26, 45, 1300), &rtx3060(), Some(&caps(true)), &cpu);
+    assert_eq!(chosen.strategy, Strategy::Cpu);
+    assert_eq!(chosen.fit, FitClass::Fits);
+    assert!(chosen.reasons.iter().any(|r| r.contains("processor only")));
+}
+
+#[test]
+fn model_larger_than_memory_is_too_big_with_advice() {
+    let plan = plan(
+        &dense(80, 400, 2000),
+        &rtx3060(),
+        Some(&caps(true)),
+        &prefs(),
+    );
+    assert_eq!(plan.strategy, Strategy::TooBig);
+    assert_eq!(plan.fit, FitClass::TooBig);
+    assert!(plan.reasons.last().unwrap().contains("smaller variant"));
+}
+
+#[test]
+fn unknown_binary_gets_only_historical_arguments() {
+    let plan = plan(&dense(26, 45, 1300), &rtx3060(), None, &prefs());
+    assert_eq!(plan.kv_cache, KvCacheType::F16);
+    assert!(plan.reasons.iter().any(|r| r.contains("full precision")));
+    assert_eq!(plan.args, ["-ngl", "99", "-c", "16384", "--no-warmup"]);
+}
+
+#[test]
+fn context_is_limited_to_what_the_model_was_trained_for() {
+    let mut model = dense(26, 45, 1300);
+    model.trained_context = Some(8192);
+    let plan = plan(&model, &rtx3060(), Some(&caps(true)), &prefs());
+    assert_eq!(plan.context, 8192);
+    assert_eq!(arg_after(&plan, "-c"), Some("8192"));
+}
+
+#[test]
+fn prediction_head_is_used_only_when_enabled_and_supported() {
+    let dir = std::env::temp_dir().join(format!("piertanova-plan-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let draft = dir.join("mtp-model.gguf");
+    std::fs::write(&draft, vec![0u8; 1024]).unwrap();
+    let mut model = dense(26, 45, 1300);
+    model.mtp_companion = Some(draft.clone());
+    let mut on = prefs();
+    on.speculative = true;
+    let plan_on = plan(&model, &rtx3060(), Some(&caps(true)), &on);
+    assert_eq!(arg_after(&plan_on, "--spec-type"), Some("draft-mtp"));
+    assert_eq!(arg_after(&plan_on, "-md"), Some(draft.to_str().unwrap()));
+    assert!(plan(&model, &rtx3060(), Some(&caps(true)), &prefs())
+        .speculative_model
+        .is_none());
+    assert!(plan(&model, &rtx3060(), None, &on)
+        .speculative_model
+        .is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn unified_memory_counts_card_and_system_use_against_the_same_ram() {
+    let mac = MachineFacts {
+        gpu: Some(GpuFacts {
+            name: None,
+            total_mb: 11_468,
+            free_mb: 6000,
+        }),
+        unified_memory: true,
+        ram_total_mb: Some(16_384),
+        ram_available_mb: Some(6000),
+        physical_cores: Some(8),
+    };
+    let plan_small = plan(&dense(26, 45, 1300), &mac, Some(&caps(true)), &prefs());
+    assert_eq!(plan_small.strategy, Strategy::FullGpu);
+    assert!(!plan_small.llama_fits);
+    // Weights on the card plus host embeddings must fit available RAM.
+    assert!(plan_small.device_mb + plan_small.host_mb + 1536 <= 6000);
+}
+
+#[test]
+fn real_gemma_header_plan_when_provided() {
+    let Ok(path) = std::env::var("PIERTANOVA_GGUF_HEADER") else {
+        return;
+    };
+    let file = std::fs::File::open(&path).unwrap();
+    let total = std::env::var("PIERTANOVA_GGUF_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| file.metadata().unwrap().len());
+    let model = crate::model_info::read_gguf(std::io::BufReader::new(file), total)
+        .unwrap()
+        .into_model_info(std::path::Path::new(&path), total)
+        .unwrap();
+    for kv in KvCacheType::ALL {
+        let mut p = prefs();
+        p.kv_cache = kv;
+        let plan = plan(&model, &rtx3060(), Some(&caps(true)), &p);
+        eprintln!(
+            "{:?}: {:?} device {} MB host {} MB args {:?}",
+            kv, plan.strategy, plan.device_mb, plan.host_mb, plan.args
+        );
+    }
+}

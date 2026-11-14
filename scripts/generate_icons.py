@@ -91,18 +91,20 @@ def render_piertanova_icon(size=1024):
     final_img = img.resize((size, size), Image.Resampling.LANCZOS)
     return final_img
 
+ASSET_DIR = os.path.join("rust", "crates", "app", "assets")
+
 def main():
     base_img = render_piertanova_icon(512)
     
     # Save standard PNGs
-    os.makedirs("flutter/assets/icon", exist_ok=True)
-    base_img.save("flutter/assets/icon/app_icon.png")
+    os.makedirs(ASSET_DIR, exist_ok=True)
+    base_img.save(os.path.join(ASSET_DIR, "app_icon.png"))
     
     # Generate multi-size ICO
     sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (24, 24), (16, 16)]
     icon_images = [base_img.resize(s, Image.Resampling.LANCZOS) for s in sizes]
     
-    ico_dest = "flutter/windows/runner/resources/app_icon.ico"
+    ico_dest = os.path.join(ASSET_DIR, "app_icon.ico")
     icon_images[0].save(
         ico_dest,
         format="ICO",
@@ -110,15 +112,6 @@ def main():
         append_images=icon_images[1:]
     )
     print(f"Generated multi-resolution ICO at: {ico_dest}")
-    
-    # Also copy to assets
-    icon_images[0].save(
-        "flutter/assets/icon/app_icon.ico",
-        format="ICO",
-        sizes=sizes,
-        append_images=icon_images[1:]
-    )
-    print("Generated assets/icon/app_icon.ico")
 
 if __name__ == "__main__":
     main()

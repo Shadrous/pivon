@@ -15,7 +15,7 @@ function Assert-True {
 
 $root = [System.IO.Path]::GetFullPath((Join-Path $env:TEMP 'Piertanova Portable Root'))
 $portable = Join-Path $root 'piertanova.exe'
-$release = Join-Path $root 'flutter\build\windows\x64\runner\Release\piertanova.exe'
+$release = Join-Path $root 'rust\target\release\piertanova.exe'
 $present = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 [void]$present.Add($portable)
 [void]$present.Add($release)

@@ -13,7 +13,7 @@ param(
     [Parameter(ParameterSetName = 'Output', Mandatory = $true)]
     [string]$OutputPath,
     [Parameter(ParameterSetName = 'StageDebug', Mandatory = $true)]
-    [switch]$StageFlutterDebug
+    [switch]$StageDebug
 )
 
 $ErrorActionPreference = 'Stop'
@@ -274,10 +274,10 @@ if ([string]::IsNullOrWhiteSpace($SourceRoot)) { $SourceRoot = Join-Path $projec
 $SourceRoot = [IO.Path]::GetFullPath($SourceRoot)
 if ([string]::IsNullOrWhiteSpace($VenvRoot)) { $VenvRoot = Join-Path $SourceRoot '.venv' }
 $VenvRoot = [IO.Path]::GetFullPath($VenvRoot)
-if ($StageFlutterDebug) {
-    $OutputPath = Join-Path $projectRoot 'flutter\build\windows\x64\runner\Debug\bin\searxng'
+if ($StageDebug) {
+    $OutputPath = Join-Path $projectRoot 'rust\target\debug\bin\searxng'
 } elseif ([string]::IsNullOrWhiteSpace($OutputPath)) {
-    throw 'Specify OutputPath or use -StageFlutterDebug.'
+    throw 'Specify OutputPath or use -StageDebug.'
 }
 $OutputPath = Get-ContainedPath -Path $OutputPath -AllowedRoots @($projectRoot, [IO.Path]::GetTempPath()) -Label 'SearXNG runtime output'
 
@@ -368,7 +368,7 @@ if (-not (Test-Path -LiteralPath $outputParent -PathType Container)) { New-Item 
 $outputParent = Get-ContainedPath -Path $outputParent -AllowedRoots $allowedRoots -Label 'SearXNG runtime output parent'
 $OutputPath = Get-ContainedPath -Path $OutputPath -AllowedRoots $allowedRoots -Label 'SearXNG runtime output'
 if (Test-Path -LiteralPath $OutputPath) {
-    if (-not $StageFlutterDebug) { throw "SearXNG runtime output already exists: $OutputPath" }
+    if (-not $StageDebug) { throw "SearXNG runtime output already exists: $OutputPath" }
     Assert-Directory -Path $OutputPath -Label 'previous generated Debug SearXNG runtime'
 }
 

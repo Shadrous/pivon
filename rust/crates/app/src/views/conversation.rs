@@ -1,0 +1,645 @@
+//! One conversation renderer for the working tray and the docked window:
+//! persisted turns, the live stream, tool activity, approvals and sources.
+
+use super::Root;
+use crate::assets::Icon;
+use crate::components::*;
+use crate::state::stream::{friendly_tool_name, SessionStream, ToolActivity};
+use crate::state::transcript::{ToolCallView, TranscriptItem};
+use crate::theme::*;
+use gpui::{
+    div, prelude::*, px, AnyElement, ClipboardItem, Context, Div, FontWeight, SharedString,
+};
+use piertanova_memory::search_graph::models::SourceEvidence;
+
+const MAX_TOOL_OUTPUT: usize = 4000;
+
+fn clip(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+fn pretty_args(args: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(args)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| args.to_string())
+}
+
+impl Root {
+    /// `docked` enables per-message actions that need room (branching).
+    pub(crate) fn render_transcript(&mut self, docked: bool, cx: &mut Context<Self>) -> Div {
+        let state = self.state.read(cx);
+        let items = state.transcript.clone();
+        let live = state.streams.get(&state.active_session).cloned();
+        let terminal = state.terminal_status.get(&state.active_session).cloned();
+        let theme = *cx.theme();
+        let mut column = div().flex().flex_col().gap(SPACE_4).w_full();
+        if items.is_empty() && live.is_none() {
+            column = column.child(div().py(SPACE_6).flex().justify_center().child(body_muted(
+                "No messages in this conversation yet. Send one to begin.",
+                cx,
+            )));
+        }
+        for (index, item) in items.iter().enumerate() {
+            column = column.child(self.render_item(index, item, docked, cx));
+        }
+        if let Some(stream) = live {
+            column = column.child(self.render_live(&stream, cx));
+        }
+        if let Some(status) = terminal {
+            column = column.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .child(icon(Icon::Info, theme.ink_muted, px(14.)))
+                    .child(caption(status, cx)),
+            );
+        }
+        column
+    }
+
+    fn render_item(
+        &mut self,
+        index: usize,
+        item: &TranscriptItem,
+        docked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match item {
+            TranscriptItem::User { content, .. } => any(user_bubble(content, cx)),
+            TranscriptItem::Assistant {
+                id,
+                content,
+                thought,
+                sources,
+            } => {
+                let key = if id.is_empty() {
+                    format!("local-{index}")
+                } else {
+                    id.clone()
+                };
+                let mut el = div().flex().flex_col().gap(SPACE_2);
+                if let Some(thought) = thought {
+                    el = el.child(self.thought_disclosure(&key, thought, false, cx));
+                }
+                el = el.child(markdown::render(&format!("md-{key}"), content, cx));
+                if !sources.is_empty() {
+                    el = el.child(self.sources_panel(&key, sources, cx));
+                }
+                el = el.child(self.message_actions(&key, id, content, docked));
+                any(el)
+            }
+            TranscriptItem::ToolRequest { id, calls } => {
+                let key = format!("req-{id}-{index}");
+                any(self.tool_request(&key, calls, cx))
+            }
+            TranscriptItem::ToolResult { name, output } => {
+                let key = format!("res-{index}");
+                any(self.tool_result(&key, name, output, cx))
+            }
+        }
+    }
+
+    fn message_actions(&self, key: &str, id: &str, content: &str, docked: bool) -> Div {
+        let content = content.to_string();
+        let mut row = div().flex().gap(SPACE_1).child(
+            Button::new(SharedString::from(format!("copy-{key}")), "Copy")
+                .with_icon(Icon::Copy)
+                .subtle()
+                .small()
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
+                }),
+        );
+        if docked && !id.is_empty() {
+            let state = self.state.clone();
+            let id = id.to_string();
+            row = row.child(
+                Button::new(
+                    SharedString::from(format!("branch-{key}")),
+                    "Branch from here",
+                )
+                .with_icon(Icon::Branch)
+                .subtle()
+                .small()
+                .on_click(move |_, _, cx| state.update(cx, |s, cx| s.branch_from(id.clone(), cx))),
+            );
+        }
+        row
+    }
+
+    fn disclosure(
+        &self,
+        key: String,
+        leading: Icon,
+        label: impl Into<SharedString>,
+        body: impl FnOnce() -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = *cx.theme();
+        let open = self.expanded.contains(&key);
+        let toggle_key = key.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .child(
+                div()
+                    .id(SharedString::from(format!("disc-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .h(CONTROL_SM)
+                    .px(SPACE_2)
+                    .rounded(RADIUS_SM)
+                    .cursor_pointer()
+                    .text_size(TEXT_CAPTION)
+                    .text_color(theme.ink_muted)
+                    .hover(move |s| s.bg(theme.surface_hover).text_color(theme.ink))
+                    .on_click(
+                        cx.listener(move |root, _, _, cx| root.toggle(toggle_key.clone(), cx)),
+                    )
+                    .child(icon(leading, theme.ink_muted, px(14.)))
+                    .child(label.into())
+                    .child(icon(
+                        if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        theme.ink_muted,
+                        px(12.),
+                    )),
+            )
+            .when(open, |el| {
+                el.child(
+                    div()
+                        .ml(SPACE_2)
+                        .pl(SPACE_3)
+                        .border_l_2()
+                        .border_color(theme.stroke)
+                        .child(body()),
+                )
+            })
+    }
+
+    fn thought_disclosure(
+        &self,
+        key: &str,
+        thought: &str,
+        live: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let thought = thought.to_string();
+        let label = if live {
+            "Thinking…"
+        } else {
+            "Thought process"
+        };
+        let muted = cx.theme().ink_muted;
+        self.disclosure(
+            format!("thought-{key}"),
+            Icon::Thinking,
+            label,
+            move || {
+                any(div()
+                    .text_size(TEXT_CAPTION)
+                    .line_height(px(18.))
+                    .text_color(muted)
+                    .child(thought))
+            },
+            cx,
+        )
+    }
+
+    fn tool_request(&self, key: &str, calls: &[ToolCallView], cx: &mut Context<Self>) -> Div {
+        let names: Vec<String> = calls.iter().map(|c| friendly_tool_name(&c.name)).collect();
+        let label = if names.is_empty() {
+            "Requested a tool".to_string()
+        } else {
+            format!("Used {}", names.join(", "))
+        };
+        let calls = calls.to_vec();
+        let muted = cx.theme().ink_muted;
+        self.disclosure(
+            key.to_string(),
+            Icon::Search,
+            label,
+            move || {
+                any(div()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_2)
+                    .children(calls.into_iter().map(move |call| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(SPACE_1)
+                            .child(
+                                div()
+                                    .text_size(TEXT_CAPTION)
+                                    .text_color(muted)
+                                    .child(friendly_tool_name(&call.name)),
+                            )
+                            .child(mono(clip(&pretty_args(&call.arguments), MAX_TOOL_OUTPUT)))
+                    })))
+            },
+            cx,
+        )
+    }
+
+    fn tool_result(&self, key: &str, name: &str, output: &str, cx: &mut Context<Self>) -> Div {
+        let output = clip(output, MAX_TOOL_OUTPUT);
+        self.disclosure(
+            key.to_string(),
+            Icon::Check,
+            format!("{} result", friendly_tool_name(name)),
+            move || any(mono(output)),
+            cx,
+        )
+    }
+
+    fn tool_activity(
+        &self,
+        stream_id: u64,
+        index: usize,
+        tool: &ToolActivity,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = *cx.theme();
+        let (tone, status) = match tool.success {
+            None => (Tone::Accent, "Running"),
+            Some(true) => (Tone::Success, "Done"),
+            Some(false) => (Tone::Critical, "Failed"),
+        };
+        let args = serde_json::to_string_pretty(&tool.arguments).unwrap_or_default();
+        let output = tool.output.clone().map(|o| clip(&o, MAX_TOOL_OUTPUT));
+        let key = format!("live-tool-{stream_id}-{index}");
+        let open = self.expanded.contains(&key);
+        let toggle = key.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .p(SPACE_3)
+            .rounded(RADIUS_MD)
+            .border_1()
+            .border_color(theme.stroke)
+            .bg(theme.surface_raised)
+            .child(
+                div()
+                    .id(SharedString::from(key.clone()))
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |root, _, _, cx| root.toggle(toggle.clone(), cx)))
+                    .child(icon(Icon::Search, theme.ink_muted, px(14.)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(TEXT_BODY)
+                            .child(friendly_tool_name(&tool.name)),
+                    )
+                    .child(badge(tone, status, cx))
+                    .child(icon(
+                        if open {
+                            Icon::ChevronUp
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        theme.ink_muted,
+                        px(12.),
+                    )),
+            )
+            .when(open, |el| {
+                el.child(caption("Arguments", cx))
+                    .child(mono(args))
+                    .when_some(output, |el, output| {
+                        el.child(caption("Output", cx)).child(mono(output))
+                    })
+            })
+    }
+
+    fn approval_card(&self, stream: &SessionStream, cx: &mut Context<Self>) -> Option<Div> {
+        let approval = stream.approval.as_ref()?;
+        let theme = *cx.theme();
+        let args = serde_json::to_string_pretty(&approval.arguments).unwrap_or_default();
+        let busy = stream.resolving_approval || stream.approval_decision.is_some();
+        let deny = self.state.clone();
+        let approve = self.state.clone();
+        Some(
+            callout(Tone::Caution, cx)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .child(icon(Icon::Warning, theme.caution, px(16.)))
+                        .child(strong(format!(
+                            "Allow {}?",
+                            friendly_tool_name(&approval.tool_name)
+                        ))),
+                )
+                .child(body_muted(
+                    "This action changes files, settings or other state. Review it before it runs.",
+                    cx,
+                ))
+                .child(
+                    div()
+                        .p(SPACE_2)
+                        .rounded(RADIUS_SM)
+                        .bg(theme.surface_sunken)
+                        .child(mono(clip(&args, MAX_TOOL_OUTPUT))),
+                )
+                .when_some(stream.approval_error.clone(), |el, error| {
+                    el.child(
+                        div()
+                            .text_size(TEXT_CAPTION)
+                            .text_color(theme.critical)
+                            .child(error),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(SPACE_2)
+                        .when(stream.resolving_approval, |el| {
+                            el.child(caption("Sending decision…", cx))
+                        })
+                        .when_some(stream.approval_decision, |el, approved| {
+                            el.child(caption(
+                                if approved {
+                                    "Approved. Waiting for the tool…"
+                                } else {
+                                    "Denied."
+                                },
+                                cx,
+                            ))
+                        })
+                        .child(
+                            Button::new("approval-deny", "Deny")
+                                .disabled(busy)
+                                .on_click(move |_, _, cx| {
+                                    deny.update(cx, |s, cx| s.resolve_approval(false, cx))
+                                }),
+                        )
+                        .child(
+                            Button::new("approval-allow", "Allow")
+                                .accent()
+                                .disabled(busy)
+                                .on_click(move |_, _, cx| {
+                                    approve.update(cx, |s, cx| s.resolve_approval(true, cx))
+                                }),
+                        ),
+                ),
+        )
+    }
+
+    fn render_live(&mut self, stream: &SessionStream, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let key = format!("stream-{}", stream.stream_id);
+        let mut el = div()
+            .flex()
+            .flex_col()
+            .gap(SPACE_3)
+            .child(user_bubble(&stream.prompt, cx));
+        if !stream.thought.trim().is_empty() {
+            el = el.child(self.thought_disclosure(&key, &stream.thought, stream.thinking, cx));
+        }
+        for (index, tool) in stream.tools.iter().enumerate() {
+            el = el.child(self.tool_activity(stream.stream_id, index, tool, cx));
+        }
+        if let Some(card) = self.approval_card(stream, cx) {
+            el = el.child(card);
+        }
+        if stream.response.trim().is_empty() {
+            if stream.generating {
+                el = el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .child(icon(Icon::Thinking, theme.accent, px(14.)))
+                        .child(body_muted(
+                            if stream.thinking {
+                                "Thinking…"
+                            } else {
+                                "Working…"
+                            },
+                            cx,
+                        )),
+                );
+            }
+        } else {
+            el = el.child(markdown::render(&format!("md-{key}"), &stream.response, cx));
+        }
+        let sources = stream.sources();
+        if !sources.is_empty() {
+            el = el.child(self.sources_panel(&key, &sources, cx));
+        }
+        el
+    }
+
+    pub(crate) fn sources_panel(
+        &self,
+        key: &str,
+        sources: &[SourceEvidence],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let open_key = format!("sources-{key}");
+        let open = self.expanded.contains(&open_key);
+        let theme = *cx.theme();
+        let state = self.state.read(cx);
+        let prefs = state.domain_prefs.clone();
+        let busy = state.domain_prefs_busy;
+        let error = state.domain_prefs_error.clone();
+        let toggle = open_key.clone();
+        let mut el = div().flex().flex_col().gap(SPACE_2).child(
+            div()
+                .id(SharedString::from(format!("disc-{open_key}")))
+                .flex()
+                .items_center()
+                .gap(SPACE_2)
+                .h(CONTROL_SM)
+                .px(SPACE_2)
+                .rounded(RADIUS_SM)
+                .cursor_pointer()
+                .text_size(TEXT_CAPTION)
+                .text_color(theme.ink_muted)
+                .hover(move |s| s.bg(theme.surface_hover).text_color(theme.ink))
+                .on_click(cx.listener(move |root, _, _, cx| root.toggle(toggle.clone(), cx)))
+                .child(icon(Icon::Globe, theme.ink_muted, px(14.)))
+                .child(format!("Sources ({})", sources.len()))
+                .child(icon(
+                    if open {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    },
+                    theme.ink_muted,
+                    px(12.),
+                )),
+        );
+        if !open {
+            return el;
+        }
+        if let Some(error) = error {
+            el = el.child(
+                div()
+                    .text_size(TEXT_CAPTION)
+                    .text_color(theme.critical)
+                    .child(error),
+            );
+        }
+        for (index, source) in sources.iter().enumerate() {
+            let domain = source.domain.trim().to_lowercase();
+            let preference = prefs.get(&domain).copied();
+            let id = format!("{key}-{index}");
+            let url = source.url.clone();
+            let link_ok = url.starts_with("http://") || url.starts_with("https://");
+            let vote =
+                |value: Option<i8>, label: &str, glyph: Icon, active: bool, disabled: bool| {
+                    let state = self.state.clone();
+                    let domain = domain.clone();
+                    Button::icon(SharedString::from(format!("pref-{label}-{id}")), glyph)
+                        .subtle()
+                        .small()
+                        .selected(active)
+                        .disabled(disabled)
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| s.set_domain_pref(domain.clone(), value, cx))
+                        })
+                };
+            el = el.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_1)
+                    .p(SPACE_3)
+                    .rounded(RADIUS_MD)
+                    .border_1()
+                    .border_color(theme.stroke)
+                    .bg(theme.surface_raised)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("src-{id}")))
+                            .flex()
+                            .gap(SPACE_2)
+                            .items_start()
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(TEXT_CAPTION)
+                                    .text_color(theme.ink_muted)
+                                    .child(format!("[{}]", index + 1)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(TEXT_BODY)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if link_ok { theme.accent } else { theme.ink })
+                                    .child(if source.title.trim().is_empty() {
+                                        source.domain.clone()
+                                    } else {
+                                        source.title.clone()
+                                    }),
+                            )
+                            .when(link_ok, |el| {
+                                el.cursor_pointer().on_click(move |_, _, cx| {
+                                    if let Err(error) =
+                                        piertanova_api::desktop::open_source_url(&url)
+                                    {
+                                        crate::state::notify_error(
+                                            cx,
+                                            format!("Could not open source link: {error:#}"),
+                                        );
+                                    }
+                                })
+                            }),
+                    )
+                    .child(
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(TEXT_CAPTION)
+                            .text_color(theme.ink_muted)
+                            .child(source.domain.clone()),
+                    )
+                    .when(!source.snippet.trim().is_empty(), |el| {
+                        el.child(caption(clip(source.snippet.trim(), 320), cx))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_1)
+                            .child(div().flex_1().child(caption(
+                                if busy {
+                                    "Saving…".to_string()
+                                } else {
+                                    format!(
+                                        "Domain preference: {}",
+                                        match preference {
+                                            Some(1) => "prefer",
+                                            Some(-1) => "avoid",
+                                            _ => "none",
+                                        }
+                                    )
+                                },
+                                cx,
+                            )))
+                            .child(vote(
+                                Some(1),
+                                "up",
+                                Icon::ArrowUp,
+                                preference == Some(1),
+                                busy,
+                            ))
+                            .child(vote(
+                                Some(-1),
+                                "down",
+                                Icon::ArrowDown,
+                                preference == Some(-1),
+                                busy,
+                            ))
+                            .child(vote(
+                                None,
+                                "clear",
+                                Icon::Close,
+                                false,
+                                busy || preference.is_none(),
+                            )),
+                    ),
+            );
+        }
+        el.child(caption(
+            "Votes apply to the whole domain and update every matching card.",
+            cx,
+        ))
+    }
+}
+
+fn user_bubble(content: &str, cx: &mut Context<Root>) -> Div {
+    let theme = *cx.theme();
+    div().flex().justify_end().child(
+        div()
+            .max_w(px(560.))
+            .px(SPACE_3)
+            .py(SPACE_2)
+            .rounded(RADIUS_LG)
+            .bg(theme.accent_soft)
+            .text_size(TEXT_BODY)
+            .line_height(px(20.))
+            .child(content.to_string()),
+    )
+}
