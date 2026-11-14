@@ -3,6 +3,7 @@ pub mod file_ops;
 pub mod hardware_diagnostics;
 pub mod memory;
 pub mod rag;
+pub mod repair;
 pub mod schedule;
 pub mod search;
 pub mod search_adapter;

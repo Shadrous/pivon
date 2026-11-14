@@ -4,6 +4,7 @@ pub mod debug;
 pub mod engine;
 pub mod engines;
 pub mod hardware;
+pub mod honesty;
 pub mod mcp;
 pub mod memory_candidates;
 pub(crate) mod native_diagnostics;

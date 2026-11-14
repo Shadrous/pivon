@@ -1290,11 +1290,9 @@ fn validate_project_root(project_root: &str) -> Result<()> {
             other => normalized_path.push(other.as_os_str()),
         }
     }
-    let mut normalized = normalized_path.to_string_lossy().replace('\\', "/");
+    let normalized = normalized_path.to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
-    {
-        normalized = normalized.to_ascii_lowercase();
-    }
+    let normalized = normalized.to_ascii_lowercase();
     if normalized != project_root {
         bail!("project root is not in canonical form");
     }

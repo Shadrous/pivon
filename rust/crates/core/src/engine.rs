@@ -1123,6 +1123,9 @@ impl InferenceEngine {
         let token_counter = TokenCounter::new(&self.config.server_host, self.config.server_port);
         let mut semantic_accounting = initial_accounting.unwrap_or_default();
         let diagnostic = runtime_diagnostic()?;
+        // Outcomes of every tool call in this request, for the final answer's
+        // claimed-action check.
+        let mut request_outcomes: Vec<crate::honesty::ToolOutcome> = Vec::new();
 
         for turn in 0..self.config.max_tool_turns {
             self.config.validate_offline_endpoints()?;
@@ -1382,6 +1385,7 @@ impl InferenceEngine {
 
             if let Some(calls) = detected_tool_calls.as_mut() {
                 ensure_unique_tool_call_ids(calls);
+                repair_tool_call_arguments(calls, dispatcher);
             }
 
             if let Some(tool_calls) = detected_tool_calls {
@@ -1408,6 +1412,7 @@ impl InferenceEngine {
                     // envelope with missing tool results.
                     let mut runnable_calls = Vec::new();
                     let mut cancelled_calls = Vec::new();
+                    let mut call_arguments: HashMap<String, Value> = HashMap::new();
                     let mut cancellation_observed = false;
 
                     for (idx, call) in tool_calls.into_iter().enumerate() {
@@ -1428,6 +1433,7 @@ impl InferenceEngine {
                             name: &tool_name,
                             arguments: &args_val,
                         })?;
+                        call_arguments.insert(call.id.clone(), args_val.clone());
 
                         // Permission & safety check
                         // Malformed and unknown invocations are treated as
@@ -1546,7 +1552,7 @@ impl InferenceEngine {
                                             call_id,
                                             tool_name: tool_name.clone(),
                                             output: format!(
-                                                "Error executing tool '{}': {}. You may try with different arguments or an alternative approach.",
+                                                "Error executing tool '{}': {}. The call failed and changed nothing. Fix the arguments and call the tool again, or tell the user it failed; never say it succeeded.",
                                                 tool_name, err
                                             ),
                                             success: false,
@@ -1694,6 +1700,11 @@ impl InferenceEngine {
                             success,
                             sources: &sources,
                         })?;
+                        request_outcomes.push(crate::honesty::ToolOutcome {
+                            name: tool_name.clone(),
+                            arguments: call_arguments.remove(&call_id).unwrap_or(Value::Null),
+                            success,
+                        });
 
                         messages.push(ChatMessage::tool(output, call_id, tool_name));
                     }
@@ -1727,6 +1738,13 @@ impl InferenceEngine {
             if self.config.disable_thinking {
                 final_content = strip_thought_tags(&final_content);
             }
+            if let Some(correction) =
+                crate::honesty::unsupported_action_correction(&final_content, &request_outcomes)
+            {
+                info!("Appended a correction for an unsupported action claim");
+                on_chunk(StreamChunkEvent::Content(correction.clone()));
+                final_content.push_str(&correction);
+            }
 
             messages.push(ChatMessage::assistant(&final_content));
             return Ok(final_content);
@@ -1736,6 +1754,33 @@ impl InferenceEngine {
             "Tool loop reached maximum allowed turns ({}) without concluding.",
             self.config.max_tool_turns
         )
+    }
+}
+
+/// Repair common argument mistakes before validation, approval and dispatch,
+/// so the stored call, the approval prompt and the execution all agree.
+fn repair_tool_call_arguments(calls: &mut [ToolCall], dispatcher: &ToolDispatcher) {
+    for call in calls {
+        let Some(mut repaired) =
+            piertanova_tools::repair::parse_arguments(&call.function.arguments)
+        else {
+            continue;
+        };
+        if let Some(tool) = dispatcher.get(&call.function.name) {
+            let notes = piertanova_tools::repair::coerce_to_schema(
+                &tool.parameters_schema(),
+                &mut repaired.value,
+            );
+            repaired.notes.extend(notes);
+        }
+        if !repaired.notes.is_empty() {
+            info!(
+                "Repaired arguments for tool '{}': {}",
+                call.function.name,
+                repaired.notes.join("; ")
+            );
+            call.function.arguments = repaired.value.to_string();
+        }
     }
 }
 
@@ -3817,6 +3862,168 @@ mod tests {
             .unwrap()
             .is_empty());
         drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn memory_loop_fixture(
+        label: &str,
+        arguments: Value,
+        final_answer: &str,
+    ) -> (
+        InferenceEngine,
+        ToolDispatcher,
+        MetadataStore,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+        std::path::PathBuf,
+    ) {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let root = std::env::temp_dir().join(format!(
+            "piertanova-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = MetadataStore::open(&root.join("piertanova.db")).unwrap();
+        let (port, captured) =
+            tool_approval_transport("memory".to_string(), arguments, final_answer.to_string())
+                .await;
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 2,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            safe_mode: false,
+            model_path: root.join("models"),
+            model_file: "private-fixture.gguf".to_string(),
+            server_path: root.join("llama-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(piertanova_tools::MemoryTool::new(store.clone())));
+        (engine, dispatcher, store, captured, root)
+    }
+
+    #[tokio::test]
+    async fn repaired_arguments_are_what_approval_sees_and_dispatch_runs() {
+        let _test_lock = INFERENCE_POLICY_TEST_LOCK
+            .get_or_init(|| AsyncMutex::new(()))
+            .lock()
+            .await;
+        // A double-encoded object with a capitalised enum value and no key.
+        let (engine, dispatcher, store, _captured, root) = memory_loop_fixture(
+            "repaired-memory-args",
+            Value::String(
+                r#"{"action": "remember", "text": "My birthday is on May 3.", "scope": "Global"}"#
+                    .to_string(),
+            ),
+            "I've saved your birthday.",
+        )
+        .await;
+        let mut messages = vec![ChatMessage::user("remember my birthday is May 3")];
+        let answer = engine
+            .chat_with_tools_async_approval_streaming(
+                &mut messages,
+                &dispatcher,
+                |_call_id, _tool_name, args| {
+                    assert_eq!(args["scope"], "global");
+                    assert_eq!(args["action"], "remember");
+                    async { true }
+                },
+                |_| Ok(()),
+                |_| {},
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            answer, "I've saved your birthday.",
+            "a backed claim is untouched"
+        );
+        let stored = store
+            .list_memories(piertanova_memory::MemoryFilter::default())
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].text.as_deref(), Some("My birthday is on May 3."));
+        let recorded: Value = serde_json::from_str(
+            &messages[1].tool_calls.as_ref().unwrap()[0]
+                .function
+                .arguments,
+        )
+        .unwrap();
+        assert_eq!(
+            recorded["scope"], "global",
+            "history keeps the repaired call"
+        );
+        drop(dispatcher);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn success_claim_after_a_failed_call_gets_a_visible_correction() {
+        let _test_lock = INFERENCE_POLICY_TEST_LOCK
+            .get_or_init(|| AsyncMutex::new(()))
+            .lock()
+            .await;
+        let (engine, dispatcher, store, mut captured, root) = memory_loop_fixture(
+            "false-memory-claim",
+            serde_json::json!({"action": "remember", "scope": "global"}),
+            "Got it! This has been saved to your global memory.",
+        )
+        .await;
+        let mut messages = vec![ChatMessage::user("remember that I like tea")];
+        let mut streamed = String::new();
+        let answer = engine
+            .chat_with_tools_async_approval_streaming(
+                &mut messages,
+                &dispatcher,
+                |_call_id, _tool_name, _args| async { true },
+                |_| Ok(()),
+                |chunk| {
+                    if let StreamChunkEvent::Content(text) = chunk {
+                        streamed.push_str(&text);
+                    }
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        assert!(answer.starts_with("Got it! This has been saved"));
+        assert!(
+            answer.contains("Correction: nothing was saved to memory; the tool call failed"),
+            "{answer}"
+        );
+        assert_eq!(
+            streamed, answer,
+            "the correction is streamed, not only stored"
+        );
+        assert_eq!(
+            messages.last().unwrap().content.as_deref(),
+            Some(answer.as_str())
+        );
+        let _first = captured.recv().await.unwrap();
+        let second = captured.recv().await.unwrap();
+        assert!(
+            second.to_string().contains("changed nothing"),
+            "the model is told the failed call had no effect"
+        );
+        assert!(store
+            .list_memories(piertanova_memory::MemoryFilter::default())
+            .unwrap()
+            .is_empty());
+        drop(dispatcher);
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 

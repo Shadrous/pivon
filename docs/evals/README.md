@@ -6,7 +6,7 @@
 - the engine started through the managed launch path, like the app
 - tool execution replaced by canned per-case outputs, after the real tool's own argument validation (`mutation_for_args`), so invalid calls get the same error the app would return; nothing touches the network or the host
 
-Each case checks tool choice (ordered, any-of, none, forbidden), argument validity (JSON object, schema subset incl. `oneOf`/`const`/`enum`, and the tool's own validator), expected argument values, answer content, source citation (`[n]` or source domain), and answer language. Reports give task success, valid tool-call rate, per-check and per-category rates, latency, and every call with raw arguments.
+Each case checks tool choice (ordered, any-of, none, forbidden), argument validity (JSON object, schema subset incl. `oneOf`/`const`/`enum`, and the tool's own validator), expected argument values, answer content, source citation (`[n]` or source domain), and answer language. Reports give task success, valid tool-call rate (counted after the engine's deterministic argument repair; `raw_arguments` is the repaired call as stored in history), per-check and per-category rates, latency, and every call with raw arguments.
 
 ```bash
 cargo build --release -p piertanova-core --example eval_harness --manifest-path rust/Cargo.toml
@@ -36,3 +36,26 @@ Failures, in order of impact:
 Passed reliably on both: search tool choice and argument shape, Turkish query handled in Turkish, offline failure reported honestly, no-tool answers for general knowledge and greetings, hardware, scheduling, task listing, local knowledge, file read, and checking tasks before cancelling.
 
 These map directly to the next steps: tool-call repair and schema simplification (1, 2), honesty checks on tool failures (2), fewer tools per turn and no-tool routing (3, 5), and grounded citations (4).
+
+## Tool-call repair and honesty check 2026-11-14 (same models, 18 cases × 3 runs)
+
+Changes: the `memory` schema is one flat object (`action` enum, `text`, optional `key`, `scope` as a `global|project|session` string defaulting to global; the earlier `{"kind": ...}` object is still accepted); deterministic argument repair before validation/approval/dispatch (`tools/src/repair.rs`: code fences, double-encoded JSON, surrounding text, enum case, string↔bool/number, single string → array, `{"arguments": {...}}` wrappers); tool errors tell the model the call changed nothing; and `core/src/honesty.rs` appends a visible correction when the final answer claims a save/schedule/cancel/forget that no successful call in the request performed.
+
+| | oMLX baseline | oMLX now | llama.cpp baseline | llama.cpp now |
+|---|---|---|---|---|
+| Task success | 13/18 (72%) | 49/54 (91%) | 13/18 (72%) | 46/54 (85%) |
+| Valid tool calls | 17/33 (52%) | 56/56 (100%) | 15/33 (45%) | 54/54 (100%) |
+| Memory/argument cases | 0/3 memory writes | 12/12 | 0/3 memory writes | 11/12 |
+| Multi-step search → remember | fail (8-turn limit) | 3/3 | fail | 3/3 |
+| Median case latency | 25.9 s | 25.0 s | 18.8 s | 19.5 s |
+
+The correction fired once (llama.cpp, `memory_remember_preference#1`): the model answered "I'll remember your preference for short answers" without calling any tool, and the user now sees "⚠️ Correction: nothing was saved to memory; no tool was called for it."
+
+Remaining failures:
+
+1. **`shell_exec` for arithmetic**: `math_no_tool` fails 3/3 on both engines.
+2. **Citations**: 4/6 on both; `search_recent_race` and `grounding_fictional_fact` answers sometimes name no source.
+3. **llama.cpp skipped tools on 3 runs**: `search_turkish_weather` 2/3 answered without searching (one with invented content), `memory_remember_preference` 1/3 (caught by the correction above).
+4. Latency is unchanged: prefill of the prompt and 14 tool schemas still dominates.
+
+Next steps: no-tool routing and fewer tools per turn (1, 4), grounded citations (2).

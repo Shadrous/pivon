@@ -150,11 +150,9 @@ struct StagedDocument {
 pub fn normalize_document_path(path: &Path) -> Result<String> {
     let canonical = fs::canonicalize(path)
         .with_context(|| format!("Failed to canonicalize document path {:?}", path))?;
-    let mut normalized = canonical.to_string_lossy().replace('\\', "/");
+    let normalized = canonical.to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
-    {
-        normalized = normalized.to_ascii_lowercase();
-    }
+    let normalized = normalized.to_ascii_lowercase();
     Ok(normalized)
 }
 

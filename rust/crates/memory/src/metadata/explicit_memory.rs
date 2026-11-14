@@ -479,11 +479,9 @@ fn normalize_project_root(project_root: &str, require_existing_directory: bool) 
     } else {
         lexical_absolute(path)?
     };
-    let mut normalized = normalized_path.to_string_lossy().replace('\\', "/");
+    let normalized = normalized_path.to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
-    {
-        normalized = normalized.to_ascii_lowercase();
-    }
+    let normalized = normalized.to_ascii_lowercase();
     Ok(normalized)
 }
 

@@ -8,32 +8,36 @@ use piertanova_memory::MetadataStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const MEMORY_TOOL_DESCRIPTION: &str = "Read or manage explicit memories. Use list to inspect durable global memories; remember only facts the user explicitly asked to retain; update or forget by exact ID and scope.";
+pub const MEMORY_TOOL_DESCRIPTION: &str = "Read or manage explicit memories. list shows saved memories. remember stores a fact the user explicitly asked you to keep: pass the fact as text. update or forget need the exact memory_id from list.";
 
-fn scope_schema() -> Value {
-    json!({
-        "oneOf": [
-            {"type": "object", "properties": {"kind": {"const": "global"}}, "required": ["kind"], "additionalProperties": false},
-            {"type": "object", "properties": {"kind": {"const": "project"}, "project_root": {"type": "string"}}, "required": ["kind", "project_root"], "additionalProperties": false},
-            {"type": "object", "properties": {"kind": {"const": "session"}, "session_id": {"type": "string"}}, "required": ["kind", "session_id"], "additionalProperties": false}
-        ]
-    })
-}
-
-/// Construct the one model-facing memory schema. Action-specific validation is
-/// shared with dispatch authorization so malformed calls cannot reach a store.
+/// Construct the one model-facing memory schema.
+///
+/// The schema is a single flat object: small models and grammar-constrained
+/// decoders handle nested `oneOf` alternatives poorly (llama.cpp produced `{}`
+/// for every call and oMLX sent `scope` as a bare string). Action-specific
+/// requirements are enforced by [`MemoryTool::parse`], which dispatch
+/// authorization shares, so malformed calls still cannot reach a store.
 pub fn memory_tool_schemas() -> Vec<Value> {
     vec![json!({
         "type": "function",
         "function": {
             "name": "memory",
             "description": MEMORY_TOOL_DESCRIPTION,
-            "parameters": {"oneOf": [
-                {"type": "object", "properties": {"action": {"const": "list"}, "state": {"type": "string", "enum": ["confirmed", "candidate", "rejected", "forgotten"]}, "include_forgotten": {"type": "boolean"}}, "required": ["action"], "additionalProperties": false},
-                {"type": "object", "properties": {"action": {"const": "remember"}, "key": {"type": "string"}, "text": {"type": "string"}, "scope": scope_schema(), "source_session_id": {"type": "string"}, "source_message_id": {"type": "string"}}, "required": ["action", "key", "text", "scope"], "additionalProperties": false},
-                {"type": "object", "properties": {"action": {"const": "update"}, "memory_id": {"type": "string"}, "scope": scope_schema(), "key": {"type": "string"}, "text": {"type": "string"}}, "required": ["action", "memory_id", "scope", "key", "text"], "additionalProperties": false},
-                {"type": "object", "properties": {"action": {"const": "forget"}, "memory_id": {"type": "string"}, "scope": scope_schema()}, "required": ["action", "memory_id", "scope"], "additionalProperties": false}
-            ]}
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "remember", "update", "forget"]},
+                    "text": {"type": "string", "description": "remember/update: the fact to keep, as a full sentence"},
+                    "key": {"type": "string", "description": "optional short label such as birthday"},
+                    "memory_id": {"type": "string", "description": "update/forget: exact ID from list"},
+                    "scope": {"type": "string", "enum": ["global", "project", "session"], "description": "default global"},
+                    "project_root": {"type": "string", "description": "only with scope project"},
+                    "session_id": {"type": "string", "description": "only with scope session"},
+                    "state": {"type": "string", "enum": ["confirmed", "candidate", "rejected", "forgotten"], "description": "list filter"}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }
         }
     })]
 }
@@ -52,13 +56,19 @@ impl MemoryTool {
     }
 
     fn parse(&self, args: &Value) -> Result<MemoryAction> {
-        let object = args
+        let raw = args
             .as_object()
             .context("memory arguments must be a JSON object")?;
+        // Small models often send explicit nulls for fields they do not use.
+        let object: serde_json::Map<String, Value> = raw
+            .iter()
+            .filter(|(_, value)| !value.is_null())
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
         let action = object
             .get("action")
             .and_then(Value::as_str)
-            .context("memory action must be a string")?;
+            .context("memory action must be one of list, remember, update or forget")?;
         let allowed = match action {
             "list" => &["action", "state", "include_forgotten"][..],
             "remember" => &[
@@ -66,12 +76,24 @@ impl MemoryTool {
                 "key",
                 "text",
                 "scope",
+                "project_root",
+                "session_id",
                 "source_session_id",
                 "source_message_id",
             ][..],
-            "update" => &["action", "memory_id", "scope", "key", "text"][..],
-            "forget" => &["action", "memory_id", "scope"][..],
-            _ => anyhow::bail!("unknown memory action '{action}'"),
+            "update" => &[
+                "action",
+                "memory_id",
+                "scope",
+                "project_root",
+                "session_id",
+                "key",
+                "text",
+            ][..],
+            "forget" => &["action", "memory_id", "scope", "project_root", "session_id"][..],
+            _ => anyhow::bail!(
+                "unknown memory action '{action}'; use list, remember, update or forget"
+            ),
         };
         for field in object.keys() {
             if !allowed.contains(&field.as_str()) {
@@ -95,22 +117,28 @@ impl MemoryTool {
                     include_forgotten,
                 })
             }
-            "remember" => Ok(MemoryAction::Remember {
-                key: required_string(args, "key")?,
-                text: required_string(args, "text")?,
-                scope: read_scope(args)?,
-                source_session_id: optional_string(args, "source_session_id")?,
-                source_message_id: optional_string(args, "source_message_id")?,
-            }),
-            "update" => Ok(MemoryAction::Update {
-                id: required_string(args, "memory_id")?,
-                scope: read_scope(args)?,
-                key: required_string(args, "key")?,
-                text: required_string(args, "text")?,
-            }),
+            "remember" => {
+                let text = required_string(&object, "text")?;
+                Ok(MemoryAction::Remember {
+                    key: key_or_derived(&object, &text)?,
+                    text,
+                    scope: read_scope(&object)?,
+                    source_session_id: optional_string(&object, "source_session_id")?,
+                    source_message_id: optional_string(&object, "source_message_id")?,
+                })
+            }
+            "update" => {
+                let text = required_string(&object, "text")?;
+                Ok(MemoryAction::Update {
+                    id: required_string(&object, "memory_id")?,
+                    scope: read_scope(&object)?,
+                    key: key_or_derived(&object, &text)?,
+                    text,
+                })
+            }
             "forget" => Ok(MemoryAction::Forget {
-                id: required_string(args, "memory_id")?,
-                scope: read_scope(args)?,
+                id: required_string(&object, "memory_id")?,
+                scope: read_scope(&object)?,
             }),
             _ => unreachable!("action was matched above"),
         }
@@ -218,14 +246,61 @@ impl Tool for MemoryTool {
     }
 }
 
-fn read_scope(args: &Value) -> Result<MemoryScope> {
-    let value = args
-        .get("scope")
-        .cloned()
-        .context("missing 'scope' parameter")?;
-    let object = value
-        .as_object()
-        .context("memory scope must be an object")?;
+type Fields = serde_json::Map<String, Value>;
+
+/// Read the memory scope. The model-facing form is a string (`"global"`,
+/// `"project"` with `project_root`, `"session"` with `session_id`); omission
+/// means global. The earlier object form `{"kind": ...}` is still accepted.
+fn read_scope(fields: &Fields) -> Result<MemoryScope> {
+    let project_root = optional_string(fields, "project_root")?;
+    let session_id = optional_string(fields, "session_id")?;
+    let scope = match fields.get("scope") {
+        None => scope_from_kind("global", project_root, session_id)?,
+        Some(Value::String(kind)) => {
+            scope_from_kind(&kind.trim().to_ascii_lowercase(), project_root, session_id)?
+        }
+        Some(Value::Object(object)) => {
+            if project_root.is_some() || session_id.is_some() {
+                anyhow::bail!(
+                    "pass project_root/session_id either inside scope or beside it, not both"
+                );
+            }
+            legacy_object_scope(object)?
+        }
+        Some(_) => anyhow::bail!("memory scope must be \"global\", \"project\" or \"session\""),
+    };
+    if let MemoryScope::Project { project_root } = &scope {
+        if project_root.trim().is_empty() {
+            anyhow::bail!("project scope root cannot be empty");
+        }
+    }
+    if let MemoryScope::Session { session_id } = &scope {
+        if session_id.trim().is_empty() {
+            anyhow::bail!("session scope ID cannot be empty");
+        }
+    }
+    Ok(scope)
+}
+
+fn scope_from_kind(
+    kind: &str,
+    project_root: Option<String>,
+    session_id: Option<String>,
+) -> Result<MemoryScope> {
+    match (kind, project_root, session_id) {
+        ("global", None, None) => Ok(MemoryScope::Global),
+        ("project", Some(project_root), None) => Ok(MemoryScope::Project { project_root }),
+        ("project", None, _) => anyhow::bail!("scope project requires project_root"),
+        ("session", None, Some(session_id)) => Ok(MemoryScope::Session { session_id }),
+        ("session", _, None) => anyhow::bail!("scope session requires session_id"),
+        ("global" | "project" | "session", _, _) => {
+            anyhow::bail!("project_root/session_id do not match scope '{kind}'")
+        }
+        _ => anyhow::bail!("unknown memory scope '{kind}'; use global, project or session"),
+    }
+}
+
+fn legacy_object_scope(object: &Fields) -> Result<MemoryScope> {
     let kind = object
         .get("kind")
         .and_then(Value::as_str)
@@ -242,30 +317,47 @@ fn read_scope(args: &Value) -> Result<MemoryScope> {
     {
         anyhow::bail!("memory scope contains fields that are not valid for '{kind}'");
     }
-    let scope: MemoryScope = serde_json::from_value(value).context("invalid memory scope")?;
-    if let MemoryScope::Project { project_root } = &scope {
-        if project_root.trim().is_empty() {
-            anyhow::bail!("project scope root cannot be empty");
-        }
-    }
-    if let MemoryScope::Session { session_id } = &scope {
-        if session_id.trim().is_empty() {
-            anyhow::bail!("session scope ID cannot be empty");
-        }
-    }
-    Ok(scope)
+    serde_json::from_value(Value::Object(object.clone())).context("invalid memory scope")
 }
 
-fn required_string(args: &Value, name: &str) -> Result<String> {
-    args.get(name)
+/// Use the supplied key, or derive a short label from the text. The key is a
+/// display label, not an identity, so deriving it loses nothing.
+fn key_or_derived(fields: &Fields, text: &str) -> Result<String> {
+    if let Some(key) = optional_string(fields, "key")? {
+        return Ok(key);
+    }
+    let words: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .take(6)
+        .map(str::to_lowercase)
+        .collect();
+    let mut key = words.join("_");
+    if key.len() > 64 {
+        let mut cut = 64;
+        while !key.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        key.truncate(cut);
+    }
+    Ok(if key.is_empty() {
+        "note".to_string()
+    } else {
+        key
+    })
+}
+
+fn required_string(fields: &Fields, name: &str) -> Result<String> {
+    fields
+        .get(name)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .map(ToOwned::to_owned)
         .with_context(|| format!("missing or invalid '{name}' parameter"))
 }
 
-fn optional_string(args: &Value, name: &str) -> Result<Option<String>> {
-    match args.get(name) {
+fn optional_string(fields: &Fields, name: &str) -> Result<Option<String>> {
+    match fields.get(name) {
         None => Ok(None),
         Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.clone())),
         Some(_) => anyhow::bail!("'{name}' must be a non-empty string when supplied"),
@@ -300,7 +392,13 @@ mod tests {
             json!({"action": "delete_all"}),
             json!({"action": "list", "memory_id": "forged"}),
             json!({"action": "remember", "key": "x", "text": "y", "scope": {"kind": "global", "session_id": "other"}}),
-            json!({"action": "update", "memory_id": "x", "key": "y", "text": "z"}),
+            json!({"action": "update", "memory_id": "x", "key": "y"}),
+            json!({"action": "remember", "text": "y", "scope": "galaxy"}),
+            json!({"action": "remember", "text": "y", "scope": "project"}),
+            json!({"action": "remember", "text": "y", "scope": "global", "session_id": "other"}),
+            json!({"action": "remember", "text": "y", "scope": {"kind": "global"}, "session_id": "other"}),
+            json!({"action": "remember", "key": "only-a-key"}),
+            json!({}),
             json!({"action": "forget", "memory_id": "x", "scope": {"kind": "system"}}),
         ] {
             assert!(
@@ -308,6 +406,54 @@ mod tests {
                 "must reject {invalid}"
             );
         }
+    }
+
+    #[test]
+    fn schema_is_one_flat_object_for_small_models() {
+        let schema = &memory_tool_schemas()[0]["function"]["parameters"];
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["required"], json!(["action"]));
+        let text = schema.to_string();
+        assert!(
+            !text.contains("oneOf"),
+            "nested alternatives defeat small models"
+        );
+    }
+
+    #[tokio::test]
+    async fn remember_accepts_the_shapes_small_models_send() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let tool = MemoryTool::new(store.clone());
+        for args in [
+            // Flat form with no key or scope.
+            json!({"action": "remember", "text": "My birthday is on May 3."}),
+            // Bare string scope and explicit nulls.
+            json!({"action": "remember", "text": "I prefer short answers.", "scope": "global", "key": null, "memory_id": null}),
+            // Earlier object form.
+            json!({"action": "remember", "key": "theme", "text": "Dark mode.", "scope": {"kind": "global"}}),
+        ] {
+            assert!(tool.mutation_for_args(&args).unwrap(), "{args}");
+            tool.execute(args).await.unwrap();
+        }
+        let stored = store.list_memories(MemoryFilter::default()).unwrap();
+        let keys: Vec<_> = stored
+            .iter()
+            .filter_map(|record| record.key.as_deref())
+            .collect();
+        assert!(keys.contains(&"my_birthday_is_on_may_3"), "{keys:?}");
+        assert!(keys.contains(&"i_prefer_short_answers"), "{keys:?}");
+        assert!(keys.contains(&"theme"), "{keys:?}");
+        assert!(stored
+            .iter()
+            .all(|record| record.scope == MemoryScope::Global));
+    }
+
+    #[test]
+    fn derived_keys_are_bounded_and_utf8_safe() {
+        let long = "ğüşiöç".repeat(40);
+        let key = key_or_derived(&Fields::new(), &long).unwrap();
+        assert!(key.len() <= 64 && !key.is_empty());
+        assert_eq!(key_or_derived(&Fields::new(), "!!!").unwrap(), "note");
     }
 
     #[tokio::test]
