@@ -40,7 +40,12 @@ impl TokenCounter {
             "add_special": false,
         });
 
-        match self.client.post(&url).json(&body).send().await {
+        let mut request = self.client.post(&url).json(&body);
+        if crate::engine::is_loopback_host(&self.server_host) {
+            // /tokenize is not public once llama-server has an API key.
+            request = request.bearer_auth(crate::process::managed_engine_api_key());
+        }
+        match request.send().await {
             Ok(resp) if resp.status().is_success() => {
                 #[derive(serde::Deserialize)]
                 struct TokenizeResponse {

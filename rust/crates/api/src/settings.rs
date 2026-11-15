@@ -83,6 +83,11 @@ pub struct HardwareProfile {
     pub gpu_name: String,
     pub telemetry_available: bool,
     pub vram_total_mb: usize,
+    /// The graphics chip shares system memory (Apple Silicon).
+    pub unified_memory: bool,
+    /// The model memory budget worked out from this machine's hardware, used
+    /// while `model_memory_budget_mb` is unset. `None` without graphics memory.
+    pub automatic_budget_mb: Option<u64>,
     pub model_weight_mb: usize,
     pub safe_context_steps: Vec<usize>,
     pub safe_limit: usize,
@@ -134,6 +139,8 @@ pub fn get_hardware_profile() -> HardwareProfile {
         gpu_name,
         telemetry_available,
         vram_total_mb,
+        unified_memory: machine.unified_memory,
+        automatic_budget_mb: piertanova_core::tuning::automatic_budget_mb(&machine),
         model_weight_mb,
         safe_context_steps,
         safe_limit,

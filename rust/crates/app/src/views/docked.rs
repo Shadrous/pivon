@@ -321,17 +321,17 @@ impl Root {
                     .child(self.context_meter(cx)),
             )
             .child(
-                scroll_column("docked-scroll")
-                    .flex_1()
-                    .items_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(760.))
-                            .px(SPACE_6)
-                            .py(SPACE_5)
-                            .child(self.render_transcript(true, cx)),
-                    ),
+                scroll_column("docked-scroll").flex_1().child(
+                    // Stretch plus auto margins; a percentage width here
+                    // made wrapped text measure short (see setup.rs).
+                    div()
+                        .flex_none()
+                        .max_w(px(760.))
+                        .mx_auto()
+                        .px(SPACE_6)
+                        .py(SPACE_5)
+                        .child(self.render_transcript(true, cx)),
+                ),
             )
             .child(
                 div()

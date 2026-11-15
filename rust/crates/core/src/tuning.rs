@@ -128,22 +128,52 @@ pub struct LaunchPlan {
     pub host_mb: u64,
     /// Graphics memory the plan may use, MiB.
     pub device_limit_mb: u64,
+    /// The graphics chip shares system memory (Apple Silicon); wording
+    /// says "graphics chip" and "shared memory" instead of a card.
+    #[serde(default)]
+    pub unified_memory: bool,
     /// One sentence per decision, for people.
     pub reasons: Vec<String>,
     /// llama-server arguments other than model, host and port.
     pub args: Vec<String>,
 }
 
+/// Plain words for the graphics hardware: a card with its own memory, or a
+/// chip that shares system memory.
+#[derive(Debug, Clone, Copy)]
+struct Words {
+    gpu: &'static str,
+    gpu_memory: &'static str,
+}
+
+impl Words {
+    fn for_machine(unified_memory: bool) -> Self {
+        if unified_memory {
+            Self {
+                gpu: "graphics chip",
+                gpu_memory: "shared memory",
+            }
+        } else {
+            Self {
+                gpu: "graphics card",
+                gpu_memory: "graphics memory",
+            }
+        }
+    }
+}
+
 impl LaunchPlan {
     pub fn headline(&self) -> String {
+        let words = Words::for_machine(self.unified_memory);
         match self.strategy {
-            Strategy::FullGpu => "Runs entirely on your graphics card.".into(),
-            Strategy::ExpertsInRam => {
-                "Runs on your graphics card, with part of the model in system memory.".into()
-            }
+            Strategy::FullGpu => format!("Runs entirely on your {}.", words.gpu),
+            Strategy::ExpertsInRam => format!(
+                "Runs on your {}, with the inactive parts of the model in system memory.",
+                words.gpu
+            ),
             Strategy::PartialGpu => format!(
-                "Splits the work: about {} of {} layers on your graphics card, the rest on the processor.",
-                self.gpu_layers, self.total_layers
+                "Splits the work: about {} of {} layers on your {}, the rest on the processor.",
+                self.gpu_layers, self.total_layers, words.gpu
             ),
             Strategy::Cpu => "Runs on the processor only.".into(),
             Strategy::TooBig => "Too big for this computer.".into(),
@@ -167,14 +197,18 @@ struct Estimator<'a> {
 
 impl Estimator<'_> {
     fn compute_bytes(&self) -> u64 {
-        // Compute buffers scale with the widest feed-forward block and the
-        // batch; measured on llama.cpp 12387 (LFM3 1.7B: 84 MiB, estimate 94).
+        // Compute buffers scale with the batch times the widest of the
+        // feed-forward block and the output logits (f32 over the vocabulary).
+        // Measured on llama.cpp 12387: LFM3 1.7B 84 MiB, Qwen3.5-4B (248k
+        // vocabulary) 461 MiB. Rounds up rather than down.
         let width = self
             .model
             .feed_forward_max
             .or(self.model.embedding_length.map(|e| e * 4))
             .unwrap_or(8192) as u64;
-        (width * UBATCH * 4 * 6).max(64 * MIB)
+        let feed_forward = width * UBATCH * 4 * 6;
+        let logits = self.model.vocab_size.unwrap_or(0) as u64 * UBATCH * 4;
+        feed_forward.max(logits).max(64 * MIB)
     }
 
     /// `gpu_layers` final layers on the device; experts of the first
@@ -213,6 +247,12 @@ impl Estimator<'_> {
         let kv_total = model.kv_bytes(self.context, bpe);
         let kv_device = model.kv_bytes_from_layer(self.context, bpe, first_gpu);
         let compute = self.compute_bytes();
+        // Recurrent state is small and fixed; count it where the layers run.
+        if gpu_layers > 0 {
+            device += model.recurrent_state_bytes;
+        } else {
+            host += model.recurrent_state_bytes;
+        }
         if gpu_layers >= layers && gpu_layers > 0 {
             device += weights.output + self.draft_bytes;
         } else {
@@ -238,6 +278,7 @@ pub fn plan(
     prefs: &TuningPrefs,
 ) -> LaunchPlan {
     let mut reasons = Vec::new();
+    let words = Words::for_machine(machine.unified_memory);
     let layers = model.layers.max(1);
 
     let mut context = prefs.context.max(512);
@@ -323,7 +364,7 @@ pub fn plan(
         reasons.push("You chose to run on the processor only.".into());
     } else if device_limit.is_none() {
         reasons.push(
-            "No supported graphics card was found, so the model runs on the processor.".into(),
+            "No supported graphics hardware was found, so the model runs on the processor.".into(),
         );
     }
 
@@ -337,10 +378,11 @@ pub fn plan(
                 gpu_layers = layers;
                 cpu_moe = n;
                 reasons.push(format!(
-                    "Only {} of {} experts work on each word, so the expert weights of {} layers wait in system memory while the rest stays on the graphics card.",
+                    "Only {} of {} experts work on each word, so the expert weights of {} layers wait in system memory while the rest stays on the {}.",
                     model.experts_used.unwrap_or(0),
                     model.expert_count.unwrap_or(0),
-                    n
+                    n,
+                    words.gpu
                 ));
             }
         }
@@ -354,7 +396,8 @@ pub fn plan(
                 gpu_layers = n;
                 cpu_moe = moe_all;
                 reasons.push(format!(
-                    "The model is larger than the graphics memory set aside for it, so {} of {} layers run on the processor. Expect slower answers.",
+                    "The model is larger than the {} set aside for it, so {} of {} layers run on the processor. Expect slower answers.",
+                    words.gpu_memory,
                     layers - n,
                     layers
                 ));
@@ -366,9 +409,10 @@ pub fn plan(
         gpu_layers = 0;
         cpu_moe = 0;
         if gpu_usable {
-            reasons.push(
-                "Not even one layer fits the graphics memory set aside for it, so the model runs on the processor. Expect slow answers.".into(),
-            );
+            reasons.push(format!(
+                "Not even one layer fits the {} set aside for it, so the model runs on the processor. Expect slow answers.",
+                words.gpu_memory
+            ));
         }
     }
 
@@ -383,8 +427,9 @@ pub fn plan(
         reasons.insert(
             0,
             format!(
-                "The whole model fits in the {} MB of graphics memory set aside for it.",
-                device_limit.unwrap_or(0) / MIB
+                "The whole model fits in the {} MB of {} set aside for it.",
+                device_limit.unwrap_or(0) / MIB,
+                words.gpu_memory
             ),
         );
     }
@@ -469,17 +514,70 @@ pub fn plan(
         device_mb: footprint.device.div_ceil(MIB),
         host_mb: footprint.host.div_ceil(MIB),
         device_limit_mb: device_limit.unwrap_or(0) / MIB,
+        unified_memory: machine.unified_memory,
         reasons,
         args,
     }
 }
 
+/// Graphics memory the model may use on this machine, in MiB: the user's
+/// `model_memory_budget_mb`, otherwise [`automatic_budget_mb`]. Zero when the
+/// machine reports no graphics memory at all, which plans on the processor.
+pub fn budget_mb(config: &crate::config::PiertanovaConfig, machine: &MachineFacts) -> u64 {
+    config
+        .model_memory_budget_mb
+        .or_else(|| automatic_budget_mb(machine))
+        .unwrap_or(0)
+}
+
+/// The budget worked out from the hardware alone.
+///
+/// - A graphics chip that shares system memory (Apple Silicon) gets half of
+///   system memory, leaving the rest to the system and other apps.
+/// - A graphics card gets its total memory minus a reserve for the display
+///   and other programs: 1 GiB, or 15% on cards larger than about 6.7 GB.
+///
+/// Both round down to 256 MiB. What other programs are using right now is
+/// handled separately: the planner never goes past the free memory it
+/// measures at launch.
+pub fn automatic_budget_mb(machine: &MachineFacts) -> Option<u64> {
+    if machine.unified_memory {
+        return machine
+            .ram_total_mb
+            .map(automatic_unified_budget_mb)
+            .or_else(|| machine.gpu.as_ref().map(|gpu| round_down(gpu.total_mb)));
+    }
+    machine
+        .gpu
+        .as_ref()
+        .map(|gpu| automatic_card_budget_mb(gpu.total_mb))
+}
+
+/// Half of system memory, rounded down to 256 MiB, at least 2 GiB.
+pub fn automatic_unified_budget_mb(ram_total_mb: u64) -> u64 {
+    round_down(ram_total_mb / 2).max(2048)
+}
+
+/// Card memory minus max(1 GiB, 15%), rounded down to 256 MiB.
+pub fn automatic_card_budget_mb(total_mb: u64) -> u64 {
+    let reserve = (total_mb * 15 / 100).max(1024);
+    round_down(total_mb.saturating_sub(reserve))
+}
+
+fn round_down(mb: u64) -> u64 {
+    mb / 256 * 256
+}
+
 /// The user's tuning choices from configuration, at `context` tokens.
-pub fn prefs_for(config: &crate::config::PiertanovaConfig, context: u64) -> TuningPrefs {
+pub fn prefs_for(
+    config: &crate::config::PiertanovaConfig,
+    machine: &MachineFacts,
+    context: u64,
+) -> TuningPrefs {
     TuningPrefs {
         context,
         kv_cache: config.engine.kv_cache,
-        budget_mb: config.active_vram_budget_mb,
+        budget_mb: budget_mb(config, machine),
         cpu_only: config.gpu_layers == 0,
         speculative: config.engine.speculative,
     }
@@ -511,7 +609,7 @@ pub fn plan_for_config_with(
         &model,
         machine,
         caps.as_ref(),
-        &prefs_for(config, context),
+        &prefs_for(config, machine, context),
     ))
 }
 

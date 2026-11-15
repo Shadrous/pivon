@@ -104,14 +104,19 @@ fn build_embedder(config: &PiertanovaConfig) -> Result<CpuEmbedder> {
                 ));
             }
         }
+        let executable_path = config.resolve_server_path();
+        let api_key = crate::engine_caps::probe(&executable_path)
+            .is_some_and(|caps| caps.has("--api-key"))
+            .then(|| crate::process::managed_engine_api_key().to_string());
         return CpuEmbedder::with_managed_server(
             embedding_config,
             ManagedEmbeddingServerConfig {
-                executable_path: config.resolve_server_path(),
+                executable_path,
                 model_path: embedding_model_path,
                 host: "127.0.0.1".to_string(),
                 port: embedding_port,
                 readiness_timeout: Duration::from_secs(10),
+                api_key,
             },
         );
     }

@@ -48,6 +48,11 @@ pub struct ModelInfo {
     pub experts_used: Option<u32>,
     /// Conversation-memory (KV cache) layout per layer.
     pub kv_layers: Vec<KvLayer>,
+    /// Fixed-size state of recurrent layers (linear attention or state-space
+    /// layers in hybrid models such as Qwen3.5), in bytes. It does not grow
+    /// with the conversation; those layers keep no KV cache.
+    #[serde(default)]
+    pub recurrent_state_bytes: u64,
     /// Weight bytes split by where llama.cpp places them.
     pub weights: WeightSplit,
     /// A multi-token-prediction head shipped beside the model
@@ -551,11 +556,45 @@ impl GgufHeader {
             .arch_u64(arch, "attention.shared_kv_layers")
             .unwrap_or(0)
             .min(layers as u64) as usize;
+        // Hybrid models mix attention layers with recurrent ones (`ssm_*`
+        // tensors). Recurrent layers keep a small fixed state, not a KV cache.
+        let mut recurrent = vec![false; n];
+        for tensor in &self.tensors {
+            if let Some((index, part)) = tensor
+                .name
+                .strip_prefix("blk.")
+                .and_then(|rest| rest.split_once('.'))
+            {
+                if let (Ok(index), true) = (index.parse::<usize>(), part.starts_with("ssm_")) {
+                    if index < n {
+                        recurrent[index] = true;
+                    }
+                }
+            }
+        }
+        // Per layer and server slot: the f32 state (state size × inner size)
+        // plus the convolution history ((kernel - 1) × about twice the inner
+        // size). llama-server keeps one state per parallel slot (4 by
+        // default); measured 201 MiB for Qwen3.5-4B on llama.cpp 12387.
+        let recurrent_layers = recurrent.iter().filter(|&&r| r).count() as u64;
+        let recurrent_state_bytes = match (
+            self.arch_u64(arch, "ssm.state_size"),
+            self.arch_u64(arch, "ssm.inner_size"),
+        ) {
+            (Some(state), Some(inner)) => {
+                let kernel = self.arch_u64(arch, "ssm.conv_kernel").unwrap_or(4);
+                SWA_PARALLEL
+                    * recurrent_layers
+                    * 4
+                    * (state * inner + kernel.saturating_sub(1) * inner * 2)
+            }
+            _ => 0,
+        };
         let mut kv_layers = Vec::new();
         if let (Some(kv_heads), Some(key_len), Some(value_len)) = (kv_heads, key_len, value_len) {
             for (layer, &heads) in kv_heads.iter().enumerate().take(n - shared) {
-                // Recurrent or attention-free layers report zero KV heads.
-                if heads == 0 {
+                // Recurrent or attention-free layers keep no KV cache.
+                if heads == 0 || recurrent[layer] {
                     continue;
                 }
                 let sliding = window.is_some()
@@ -652,6 +691,7 @@ impl GgufHeader {
             expert_count: self.arch_u64(arch, "expert_count").map(|v| v as u32),
             experts_used: self.arch_u64(arch, "expert_used_count").map(|v| v as u32),
             kv_layers,
+            recurrent_state_bytes,
             weights,
             mtp_companion: None,
             architecture,
@@ -815,6 +855,7 @@ fn inspect_mlx(path: &Path) -> Result<ModelInfo, ModelInfoError> {
             .map(|v| v as u32),
         experts_used: number("num_experts_per_tok").map(|v| v as u32),
         kv_layers,
+        recurrent_state_bytes: 0,
         weights: WeightSplit {
             output: file_bytes,
             ..WeightSplit::default()

@@ -600,6 +600,76 @@ impl SettingsView {
         )
     }
 
+    /// The memory the model may use. Automatic by default, worked out from
+    /// this machine's hardware; the stepper sets it by hand.
+    fn budget_row(
+        &self,
+        hw: &piertanova_api::settings::HardwareProfile,
+        d: &PiertanovaConfig,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const STEP: u64 = 512;
+        let automatic = hw.automatic_budget_mb;
+        let memory = if hw.unified_memory {
+            "shared memory"
+        } else {
+            "graphics memory"
+        };
+        let Some(current) = d.model_memory_budget_mb.or(automatic) else {
+            return setting_row(
+                "Model memory budget",
+                Some("No graphics memory was found, so the model runs on the processor.".into()),
+                div(),
+                cx,
+            );
+        };
+        let help = match (d.model_memory_budget_mb, automatic) {
+            (None, _) if hw.unified_memory => format!(
+                "How much of the {memory} the model may use. Automatic: half of this Mac's memory, so other apps keep the rest."
+            ),
+            (None, _) => format!(
+                "How much {memory} the model may use. Automatic: the card's memory minus room for the display and other apps."
+            ),
+            (Some(_), Some(auto)) => format!(
+                "How much {memory} the model may use. Set by hand; automatic for this machine is {:.1} GB.",
+                auto as f64 / 1024.0
+            ),
+            (Some(_), None) => format!("How much {memory} the model may use. Set by hand."),
+        };
+        let dec = cx.entity().downgrade();
+        let inc = dec.clone();
+        let reset = dec.clone();
+        let mut controls = div().flex().items_center().gap(SPACE_2).child(stepper(
+            "model-budget",
+            format!("{:.1} GB", current as f64 / 1024.0).into(),
+            move |_, cx| {
+                let _ = dec.update(cx, |v, cx| {
+                    v.edit(cx, |c| {
+                        c.model_memory_budget_mb = Some(current.saturating_sub(STEP).max(1024))
+                    })
+                });
+            },
+            move |_, cx| {
+                let _ = inc.update(cx, |v, cx| {
+                    v.edit(cx, |c| c.model_memory_budget_mb = Some(current + STEP))
+                });
+            },
+            cx,
+        ));
+        if d.model_memory_budget_mb.is_some() {
+            controls = controls.child(
+                Button::new("model-budget-auto", "Automatic")
+                    .subtle()
+                    .small()
+                    .on_click(move |_, _, cx| {
+                        let _ = reset
+                            .update(cx, |v, cx| v.edit(cx, |c| c.model_memory_budget_mb = None));
+                    }),
+            );
+        }
+        setting_row("Model memory budget", Some(help.into()), controls, cx)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn choice_row<T: Clone + PartialEq + 'static>(
         &self,
@@ -944,10 +1014,15 @@ impl SettingsView {
                     let label = |n: usize| format!("{}K", n / 1024);
                     let estimate = desktop::estimated_vram_mb(&d, d.context_length)
                         .map(|mb| {
-                            format!("About {mb} MB of {} MB graphics memory.", hw.vram_total_mb)
+                            let pool = if hw.unified_memory {
+                                "shared memory the graphics chip can use"
+                            } else {
+                                "graphics memory"
+                            };
+                            format!("About {mb} MB of {} MB {pool}.", hw.vram_total_mb)
                         })
                         .unwrap_or_else(|| {
-                            "Graphics memory use for this model could not be estimated.".into()
+                            "Memory use for this model could not be estimated.".into()
                         });
                     let options: Vec<(usize, String)> = choices
                         .iter()
@@ -997,6 +1072,9 @@ impl SettingsView {
             None => tuning = tuning.child(caption("Hardware profile is loading.", cx)),
         }
         if d.engine.kind == piertanova_core::engines::EngineKind::LlamaCpp {
+            if let Some(hw) = &hardware {
+                tuning = tuning.child(divider(cx)).child(self.budget_row(hw, &d, cx));
+            }
             let kv_this = this.clone();
             tuning = tuning.child(divider(cx)).child(setting_row(
                 "Conversation memory",
@@ -1223,7 +1301,7 @@ impl SettingsView {
             .child(self.switch_row(
                 "heavy-load",
                 "Sleep during games and heavy GPU use",
-                "Unload the model when GPU telemetry shows heavy use by other apps.",
+                "Unload the model while other apps use more than half of the graphics card's memory.",
                 d.heavy_load_sleep_enabled,
                 |c, v| c.heavy_load_sleep_enabled = v,
                 cx,
@@ -1733,7 +1811,7 @@ impl SettingsView {
                 .child(self.switch_row(
                     "experimental-context",
                     "Unlock context sizes above the safe limit",
-                    "Allows 64K and 128K. On a 6 GB GPU this can hang the driver or run out of memory.",
+                    "Allows 64K and 128K. These can run out of memory and slow down or freeze other apps.",
                     d.allow_experimental_override,
                     |c, v| c.allow_experimental_override = v,
                     cx,

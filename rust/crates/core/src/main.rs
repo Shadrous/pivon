@@ -224,7 +224,7 @@ async fn run_cli() -> Result<()> {
         Ok(eng) => eng,
         Err(e) => {
             let message = format!(
-                "Could not start local inference using llama-server '{}' and model '{}': {e:#}. Check `server_path`, `model_path`, and `model_file` in the selected config, then retry from Setup. llama.cpp releases: https://github.com/ggml-org/llama.cpp/releases; model files: https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF",
+                "Could not start local inference using llama-server '{}' and model '{}': {e:#}. Check `server_path`, `model_path`, and `model_file` in the selected config, then retry from Setup. llama.cpp releases: https://github.com/ggml-org/llama.cpp/releases; model files: https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
                 config.resolve_server_path().display(),
                 config.resolve_model_path().display()
             );
@@ -1468,7 +1468,7 @@ fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> {
     let model_path = config.resolve_model_path();
     let mut model = std::fs::File::open(&model_path).map_err(|error| {
         anyhow::anyhow!(
-            "Required inference model is missing or unreadable at '{}': {error}. Select a full GGUF file path in Setup (stored in `model_path` and `model_file`) or obtain a supported model from https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF.",
+            "Required inference model is missing or unreadable at '{}': {error}. Select a full GGUF file path in Setup (stored in `model_path` and `model_file`) or obtain a supported model from https://huggingface.co/unsloth/Qwen3.5-4B-GGUF.",
             model_path.display()
         )
     })?;
@@ -1476,13 +1476,13 @@ fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> {
     use std::io::Read;
     model.read_exact(&mut header).map_err(|error| {
         anyhow::anyhow!(
-            "Configured inference model '{}' does not contain a readable GGUF header: {error}. Select a valid `.gguf` model in Setup or obtain a supported model from https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF.",
+            "Configured inference model '{}' does not contain a readable GGUF header: {error}. Select a valid `.gguf` model in Setup or obtain a supported model from https://huggingface.co/unsloth/Qwen3.5-4B-GGUF.",
             model_path.display()
         )
     })?;
     if &header != b"GGUF" {
         anyhow::bail!(
-            "Configured inference model '{}' is not a GGUF file. Select a valid `.gguf` model in Setup or obtain a supported model from https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF.",
+            "Configured inference model '{}' is not a GGUF file. Select a valid `.gguf` model in Setup or obtain a supported model from https://huggingface.co/unsloth/Qwen3.5-4B-GGUF.",
             model_path.display()
         );
     }
@@ -1514,7 +1514,7 @@ fn optional_cli_setup_warnings(config: &PiertanovaConfig) -> Vec<String> {
         }
     } else if !embedding_path.is_file() {
         warnings.push(format!(
-            "RAG is unavailable because the optional CPU embedding model is missing at '{}'. Set the full embedding model path in Setup; model files: https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF. Local chat remains available.",
+            "RAG is unavailable because the optional CPU embedding model is missing at '{}'. Set the full embedding model path in Setup; model files: https://huggingface.co/ggml-org/embeddinggemma-2-GGUF. Local chat remains available.",
             embedding_path.display()
         ));
     }
@@ -1866,7 +1866,7 @@ mod tests {
         std::fs::write(&runtime_path, b"fixture executable").unwrap();
         let missing_model = validate_cli_setup_paths(&config).unwrap_err().to_string();
         assert!(missing_model.contains(&model_path.to_string_lossy().to_string()));
-        assert!(missing_model.contains("https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF"));
+        assert!(missing_model.contains("https://huggingface.co/unsloth/Qwen3.5-4B-GGUF"));
 
         std::fs::create_dir_all(model_path.parent().unwrap()).unwrap();
         std::fs::write(&model_path, b"not a model").unwrap();

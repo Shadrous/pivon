@@ -57,6 +57,12 @@ pub(crate) fn inference_client(timeout: Duration) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .timeout(timeout)
         .redirect(inference_redirect_policy())
+        // llama-server (cpp-httplib) closes idle keep-alive connections on its
+        // own schedule; a pooled connection it already closed fails the next
+        // turn with "connection closed before message completed" without the
+        // request ever reaching the server. A fresh connection costs far less
+        // than one generated token.
+        .pool_max_idle_per_host(0)
         .build()?)
 }
 
@@ -65,8 +71,8 @@ pub(crate) async fn send_inference_request(
     server_host: &str,
 ) -> Result<reqwest::Response> {
     if is_loopback_host(server_host) {
-        // Managed engines that accept an API key (oMLX) are started with this
-        // per-process key; llama-server ignores the header. Never sent off-host.
+        // Managed engines (llama-server, oMLX) are started with this key.
+        // Never sent off-host.
         request
             .bearer_auth(crate::process::managed_engine_api_key())
             .send()
@@ -1143,6 +1149,12 @@ impl InferenceEngine {
         // it, and the largest source number one tool result showed.
         let mut request_sources: Vec<SourceEvidence> = Vec::new();
         let mut numbered_sources = 0usize;
+        // Skips calls that repeat earlier successful ones in this request.
+        let mut loop_guard = crate::loop_guard::LoopGuard::new();
+        // One environment snapshot for every turn of this request: a system
+        // prompt that changes between tool turns stops the engine reusing the
+        // prompt it already processed.
+        let environment = current_host_environment();
 
         for turn in 0..self.config.max_tool_turns {
             self.config.validate_offline_endpoints()?;
@@ -1153,12 +1165,20 @@ impl InferenceEngine {
             }
 
             info!("Inference turn {}/{}", turn + 1, self.config.max_tool_turns);
+            // After repeated calls, or on the last allowed turn after tool
+            // use, ask for the answer: the tools stay in the prompt (so the
+            // cached prefix is reused) but the model may not call them.
+            let answer_now = turn > 0
+                && (loop_guard.should_answer_now() || turn + 1 == self.config.max_tool_turns);
+            if answer_now {
+                info!("Asking for an answer without further tool calls");
+            }
 
             if let Some(refreshed) = prepare_request(turn, messages)? {
                 semantic_accounting = refreshed;
             }
 
-            let prepared_messages = self.prepare_messages(messages);
+            let prepared_messages = self.prepare_messages_with_environment(messages, &environment);
             let accounting = ContextAccounting::for_request(
                 &prepared_messages,
                 tools_schema.as_ref(),
@@ -1187,10 +1207,10 @@ impl InferenceEngine {
                 chat_template_kwargs: self.config.chat_template_kwargs(),
                 stream: true,
                 tools: tools_schema.clone(),
-                tool_choice: if tools_schema.is_some() {
-                    Some("auto")
-                } else {
-                    None
+                tool_choice: match (&tools_schema, answer_now) {
+                    (None, _) => None,
+                    (Some(_), false) => Some("auto"),
+                    (Some(_), true) => Some("none"),
                 },
             };
 
@@ -1396,7 +1416,12 @@ impl InferenceEngine {
             } else {
                 Some(streamed_tool_calls)
             };
-            if detected_tool_calls.as_ref().is_none_or(|v| v.is_empty()) {
+            if answer_now {
+                if detected_tool_calls.is_some() {
+                    warn!("Ignored tool calls on a turn that asked for an answer");
+                }
+                detected_tool_calls = None;
+            } else if detected_tool_calls.as_ref().is_none_or(|v| v.is_empty()) {
                 detected_tool_calls = try_extract_embedded_tool_call(&full_response, dispatcher);
             }
 
@@ -1431,6 +1456,8 @@ impl InferenceEngine {
                     let mut cancelled_calls = Vec::new();
                     let mut call_arguments: HashMap<String, Value> = HashMap::new();
                     let mut cancellation_observed = false;
+                    let mut repeated_calls = Vec::new();
+                    loop_guard.begin_turn();
 
                     for (idx, call) in tool_calls.into_iter().enumerate() {
                         if let Some(ref token) = cancel_token {
@@ -1451,6 +1478,12 @@ impl InferenceEngine {
                             arguments: &args_val,
                         })?;
                         call_arguments.insert(call.id.clone(), args_val.clone());
+
+                        if let Some(note) = loop_guard.check(&tool_name, &args_val) {
+                            info!("Skipped a repeated '{}' call", tool_name);
+                            repeated_calls.push((idx, call.id, tool_name, note));
+                            continue;
+                        }
 
                         // Permission & safety check
                         // Malformed and unknown invocations are treated as
@@ -1666,6 +1699,17 @@ impl InferenceEngine {
                         }
                     }
 
+                    results.extend(repeated_calls.into_iter().map(
+                        |(idx, call_id, tool_name, note)| ToolExecutionRecord {
+                            index: idx,
+                            call_id,
+                            tool_name,
+                            output: note,
+                            success: false,
+                            sources: Vec::new(),
+                            cleanup: Some(CleanupStatus::Observed),
+                        },
+                    ));
                     results.extend(
                         cancelled_calls
                             .into_iter()
@@ -1721,9 +1765,14 @@ impl InferenceEngine {
                             numbered_sources = numbered_sources.max(sources.len());
                             request_sources.extend(sources.iter().cloned());
                         }
+                        let arguments = call_arguments.remove(&call_id).unwrap_or(Value::Null);
+                        let mutating = dispatcher
+                            .mutation_for_args(&tool_name, &arguments)
+                            .unwrap_or(true);
+                        loop_guard.record(&tool_name, &arguments, success, mutating);
                         request_outcomes.push(crate::honesty::ToolOutcome {
                             name: tool_name.clone(),
-                            arguments: call_arguments.remove(&call_id).unwrap_or(Value::Null),
+                            arguments,
                             success,
                         });
 
@@ -2597,11 +2646,18 @@ mod tests {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (capture_tx, capture_rx) = tokio::sync::mpsc::unbounded_channel();
+        // Different arguments: the loop guard skips a call that repeats an
+        // earlier successful one, and this test is about call ids.
         let tool_delta = |include_id: bool| {
+            let arguments = if include_id {
+                r#"{"n":2}"#
+            } else {
+                r#"{"n":1}"#
+            };
             let mut call = serde_json::json!({
                 "index": 0,
                 "type": "function",
-                "function": {"name": "evidence_fixture", "arguments": "{}"}
+                "function": {"name": "evidence_fixture", "arguments": arguments}
             });
             if include_id {
                 call["id"] = json!("call_0");

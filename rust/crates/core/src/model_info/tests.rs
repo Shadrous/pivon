@@ -305,3 +305,41 @@ fn real_header_parses_when_provided() {
         info.weights.host_input >> 20
     );
 }
+
+/// Qwen3.5-style hybrid: three linear-attention (`ssm_*`) layers for each
+/// full-attention layer. Only attention layers keep a KV cache.
+#[test]
+fn hybrid_recurrent_layers_keep_fixed_state_instead_of_kv() {
+    let mut builder = GgufBuilder::default()
+        .str("general.architecture", "qwen35")
+        .u32("qwen35.block_count", 8)
+        .u32("qwen35.embedding_length", 2560)
+        .u32("qwen35.attention.head_count", 16)
+        .u32("qwen35.attention.head_count_kv", 4)
+        .u32("qwen35.attention.key_length", 256)
+        .u32("qwen35.attention.value_length", 256)
+        .u32("qwen35.ssm.state_size", 128)
+        .u32("qwen35.ssm.inner_size", 4096)
+        .u32("qwen35.ssm.conv_kernel", 4)
+        .u32("qwen35.full_attention_interval", 4)
+        .tensor("token_embd.weight", 1_000_000);
+    for layer in 0..8 {
+        builder = if (layer + 1) % 4 == 0 {
+            builder.tensor(&format!("blk.{layer}.attn_k.weight"), 1_000_000)
+        } else {
+            builder
+                .tensor(&format!("blk.{layer}.attn_qkv.weight"), 1_000_000)
+                .tensor(&format!("blk.{layer}.ssm_out.weight"), 1_000_000)
+        };
+    }
+    let info = parse(builder, "Qwen3.5-4B-UD-Q4_K_XL.gguf");
+    let kv: Vec<u32> = info.kv_layers.iter().map(|layer| layer.layer).collect();
+    assert_eq!(kv, [3, 7]);
+    // 4 KV heads × (256 + 256) elements per token on each attention layer.
+    assert_eq!(info.kv_bytes(1000, 2.0), 2 * 4 * 512 * 1000 * 2);
+    // Four server slots × six recurrent layers × 4 bytes × (128 × 4096 + 3 × 8192).
+    assert_eq!(
+        info.recurrent_state_bytes,
+        4 * 6 * 4 * (128 * 4096 + 3 * 8192)
+    );
+}

@@ -260,7 +260,7 @@ impl SetupView {
                 gb(gpu.total_mb),
                 gb(gpu.free_mb)
             )),
-            (None, _) => facts.push("No supported graphics card found".into()),
+            (None, _) => facts.push("No supported graphics hardware found".into()),
         }
         if let Some(total) = machine.ram_total_mb {
             facts.push(match machine.ram_available_mb {
@@ -324,13 +324,21 @@ impl SetupView {
                     );
                 }
                 if plan.fit != FitClass::TooBig {
-                    el = el.child(caption(
+                    let text = if plan.unified_memory {
+                        format!(
+                            "Estimated use: {} MB of memory, {} MB of it for the graphics chip (of {} MB set aside), with {} tokens of context.",
+                            plan.device_mb + plan.host_mb,
+                            plan.device_mb,
+                            plan.device_limit_mb,
+                            plan.context
+                        )
+                    } else {
                         format!(
                             "Estimated use: {} MB graphics memory (of {} MB set aside) and {} MB system memory, with {} tokens of context.",
                             plan.device_mb, plan.device_limit_mb, plan.host_mb, plan.context
-                        ),
-                        cx,
-                    ));
+                        )
+                    };
+                    el = el.child(caption(text, cx));
                 }
             }
             Some(Err(_)) | None => {
@@ -717,7 +725,7 @@ impl SetupView {
                 cx,
             ))
             .child(body_muted(
-                "Piertanova is tuned for a 6 GB graphics card and keeps the model inside a 3.5 GB budget so games and other apps keep running. You can change the budget in Settings.",
+                "Piertanova keeps the model inside a memory budget worked out from your hardware, so games and other apps keep running: a graphics card's memory minus room for the display, or half of the memory on a Mac. You can change it in Settings under Model and engine.",
                 cx,
             ))
             .child(
@@ -871,10 +879,13 @@ impl Render for SetupView {
         let model_done = status.as_ref().is_some_and(|s| ready(&s.inference_model));
         let all_done = status.as_ref().is_some_and(|s| s.local_chat_ready);
 
+        // Stretch plus auto margins, not `w_full` inside an `items_center`
+        // column: the percentage width made wrapped text measure shorter
+        // than it draws, so the page could not scroll to its end.
         let mut body = div()
             .flex_none()
-            .w_full()
             .max_w(px(760.))
+            .mx_auto()
             .flex()
             .flex_col()
             .gap(SPACE_4)
@@ -919,7 +930,7 @@ impl Render for SetupView {
             .child(step(
                 1,
                 "Choose an engine",
-                "llama.cpp works on every computer and uses your graphics card. oMLX is made for Apple Silicon Macs and is fastest at long conversations. Choose your own server if you already run one, such as LM Studio or Ollama. If unsure, keep the default.",
+                "llama.cpp works on every computer and uses your graphics hardware. oMLX is made for Apple Silicon Macs and is fastest at long conversations. Choose your own server if you already run one, such as LM Studio or Ollama. If unsure, keep the default.",
                 engine_done,
                 cx,
             ))
@@ -971,10 +982,6 @@ impl Render for SetupView {
             ))
             .child(self.help(cx));
 
-        scroll_column("setup-scroll")
-            .flex_1()
-            .w_full()
-            .items_center()
-            .child(body)
+        scroll_column("setup-scroll").flex_1().w_full().child(body)
     }
 }

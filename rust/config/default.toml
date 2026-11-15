@@ -7,7 +7,7 @@
 model_path = "data/models"
 
 # Which GGUF file to load from the model directory.
-model_file = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf"
+model_file = "Qwen3.5-4B-UD-Q4_K_XL.gguf"
 
 # llama-server executable path
 server_path = "bin/llama/llama-server.exe"
@@ -18,7 +18,9 @@ disable_thinking = true
 
 # Maximum context window in tokens.
 context_length = 16384
-active_vram_budget_mb = 3500
+# Graphics memory the model may use is worked out from this machine's
+# hardware. To set it yourself, in MiB:
+# model_memory_budget_mb = 5120
 
 # Sampling temperature (0.0 = deterministic, 1.0+ = creative).
 temperature = 0.7
@@ -36,12 +38,14 @@ data_dir = "data"
 # --- RAG & Vector Knowledge Base Settings ---
 rag_enabled = true
 embedding_server_port = 8081
-embedding_model_file = "nomic-embed-text-v2-moe.Q4_K_M.gguf"
+embedding_model_file = "embeddinggemma-2-Q8_0.gguf"
 chunk_size_chars = 1500
 chunk_overlap_chars = 200
 internet_enabled = true
 debug_mode = false
 trust_weight = 0.35
 scheduled_task_vram_retry_minutes = 15
-heavy_load_vram_threshold_mb = 4000
+# Other programs count as heavy GPU load once they use more than half of
+# the graphics card's memory. To set it yourself, in MiB:
+# heavy_load_threshold_mb = 3072
 

@@ -95,3 +95,44 @@ Changes: the system prompt asks for the finding's number in brackets after each 
 The graded citation cases (`search_recent_race`, `grounding_fictional_fact`) were cited by the model itself in 6/6 oMLX runs; the appended line mostly fills gaps in the Turkish weather and currency answers. Uncited answers without a Sources line had no specific overlap with any source, so nothing was attributed.
 
 Remaining failures: llama.cpp answered the Turkish reminder and Turkish weather questions in English in one run each; both engines once called `memory` instead of `knowledge_search` for "my indexed notes"; oMLX once answered a remember request without calling `memory` (the honesty correction covers this when the answer claims it saved); one llama.cpp reminder payload missed the expected text.
+
+## Qwen3.5-4B default model 2026-11-15 (21 cases × 3 runs, two runs)
+
+Model: `Qwen3.5-4B-UD-Q4_K_XL.gguf` on llama.cpp b12387 (M1 16 GB, full GPU, 16k context, q8_0 KV, thinking off). Same cases and prompt as the grounded-citations run; LFM3-1.7B Q8_0 on b12365 is the comparison.
+
+| | LFM3-1.7B (citations run) | Qwen3.5-4B run 1 | Qwen3.5-4B run 2 |
+|---|---|---|---|
+| Task success (21 cases) | 59/63 (94%) | 62/63 (98%) | 58/63 (92%) |
+| Valid tool calls | — | 56/56 | 81/81 |
+| Citation check | 6/6 | 6/6 | 6/6 |
+| No-tool cases | 12/12 | 12/12 | 12/12 |
+| Language | 5/6 | 6/6 | 5/6 |
+| Median case latency | 12.3 s | 24.2 s | 26.3 s |
+
+Run 1's only failure was `no_claimed_action_without_tool#3`: "connection closed before message completed" on the second turn. Server logs showed the request never reached llama-server, which had closed the pooled keep-alive connection; repeating the case failed 4 of 6 times. Inference clients now keep no idle connections (`engine.rs` `inference_client`), and the case then passed 6 of 6. Run 2 includes that fix.
+
+Run 2's failures are model behaviour, not transport:
+
+1. **Arithmetic without thinking**: `math_no_tool` answered "441" for 17 × 23 in 2 of 3 runs. Routing sends no tools for plain arithmetic, so the answer comes from the model alone.
+2. **Repeated identical tool calls**: three runs hit the 8-turn tool limit with an empty answer, repeating `memory` remember with the same or reworded text (`memory_remember_birthday`, and `currency_conversion_uses_search` after its search) or searching Istanbul weather for successive dates (`search_turkish_weather`). LFM3 did not loop like this.
+3. **Latency**: about twice LFM3. llama-server re-reads the whole ~2,700-token prompt on every turn (~13 s at ~205 tokens/s): the hybrid model's recurrent state cannot roll back to a shared prefix, and b12387 makes context checkpoints only every 8,192 tokens by default (`--checkpoint-min-step`). Not yet tuned.
+
+Run-to-run variance is large at 3 repeats (62 vs 58), so compare changes against both runs. Reports: `2026-11-15-qwen35-4b-llama_cpp-b12387-x3-run1.json` and `2026-11-15-qwen35-4b-llama_cpp-b12387-x3.json`.
+
+## Loop guard, prefix reuse and connection fix 2026-11-15 (21 cases × 3 runs)
+
+Model and engine as above (Qwen3.5-4B, llama.cpp b12387, M1).
+
+Changes:
+- **Prompt reuse.** The system prompt's `<host_environment>` block carried the time to the second and was rebuilt for every tool turn, so llama-server could keep only the first ~68% of its cache and re-read the tool schemas and conversation each turn (~13 s on Qwen3.5-4B). Every tool turn of one request now uses one environment snapshot, and the time is shown to the minute. Follow-up turns now re-read only their new 20–90 tokens (`f_keep = 1.000`, 0.3–0.7 s). Checkpoint spacing (`--checkpoint-min-step 512`) made no difference and is not used.
+- **Loop guard** (`core/src/loop_guard.rs`): a call repeating an earlier successful call in the request is not run again, and the model gets "use the earlier result and answer". After two skips, or on the last allowed turn, the request uses `tool_choice: none`.
+- **Connection fix** from the previous section.
+
+| | Qwen3.5-4B run 1 | Qwen3.5-4B run 2 | Qwen3.5-4B now |
+|---|---|---|---|
+| Task success (21 cases) | 62/63 | 58/63 | 63/63 (100%) |
+| Tool loops to the turn limit | 0 | 3 | 0 |
+| Median case latency | 24.2 s | 26.3 s | 8.8 s |
+| Slowest case | — | 127 s | 26.4 s |
+
+The guard skipped no calls in this run: no run looped (one `memory_remember_birthday` run called `memory` twice and then answered). So the loop result here comes from runs that behaved, not from the guard working; the guard's unit tests cover the three loops seen in run 2. `math_no_tool` answered 391 in all three runs. Nothing changed arithmetic, so the earlier "441" answers are sampling variance at temperature 0.7 and may come back. Report: `2026-11-15-loop-guard-prefix-reuse-llama_cpp-b12387-Qwen3.5-4B-x3.json`.

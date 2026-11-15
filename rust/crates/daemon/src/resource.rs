@@ -15,6 +15,7 @@ pub use piertanova_core::hardware::VramSnapshot;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HeavyLoadObservation {
     pub external_used_mb: u64,
+    /// The threshold used for this observation, automatic or set by hand.
     pub threshold_mb: u64,
     pub gpu_utilization_pct: Option<u32>,
     pub consecutive_polls: u32,
@@ -23,6 +24,7 @@ pub struct HeavyLoadObservation {
 /// Hardware Resource Monitor tracking GPU VRAM pressure and gaming load.
 pub struct ResourceMonitor {
     poll_interval: Duration,
+    /// Hand-set threshold in MiB; 0 means automatic.
     vram_pressure_threshold_mb: AtomicU64,
     consecutive_heavy_polls: Arc<AtomicU32>,
     #[cfg(test)]
@@ -30,11 +32,13 @@ pub struct ResourceMonitor {
 }
 
 impl ResourceMonitor {
-    /// Construct a new Resource Monitor with configured poll interval and external VRAM pressure threshold.
-    pub fn new(poll_interval_ms: u64, vram_pressure_threshold_mb: u64) -> Self {
+    /// Construct a monitor. `vram_pressure_threshold_mb` is the hand-set
+    /// external VRAM threshold; `None` works it out from the card
+    /// ([`automatic_heavy_load_threshold_mb`]).
+    pub fn new(poll_interval_ms: u64, vram_pressure_threshold_mb: Option<u64>) -> Self {
         Self {
             poll_interval: Duration::from_millis(poll_interval_ms),
-            vram_pressure_threshold_mb: AtomicU64::new(vram_pressure_threshold_mb),
+            vram_pressure_threshold_mb: AtomicU64::new(vram_pressure_threshold_mb.unwrap_or(0)),
             consecutive_heavy_polls: Arc::new(AtomicU32::new(0)),
             #[cfg(test)]
             mock_snapshot: Arc::new(Mutex::new(None)),
@@ -46,15 +50,15 @@ impl ResourceMonitor {
         self.poll_interval
     }
 
-    /// External VRAM pressure threshold in Megabytes.
-    pub fn vram_pressure_threshold_mb(&self) -> u64 {
-        self.vram_pressure_threshold_mb.load(Ordering::Relaxed)
+    /// Hand-set external VRAM threshold in MiB; `None` is automatic.
+    pub fn vram_pressure_threshold_mb(&self) -> Option<u64> {
+        Some(self.vram_pressure_threshold_mb.load(Ordering::Relaxed)).filter(|&mb| mb > 0)
     }
 
     /// Update the external VRAM threshold used by the live load detector.
-    pub fn set_vram_pressure_threshold_mb(&self, threshold_mb: u64) {
+    pub fn set_vram_pressure_threshold_mb(&self, threshold_mb: Option<u64>) {
         self.vram_pressure_threshold_mb
-            .store(threshold_mb, Ordering::Relaxed);
+            .store(threshold_mb.unwrap_or(0), Ordering::Relaxed);
     }
 
     /// Configure a synthetic snapshot for unit testing.
@@ -114,7 +118,14 @@ impl ResourceMonitor {
             return Ok(None);
         };
 
-        let threshold_mb = self.vram_pressure_threshold_mb();
+        let Some(threshold_mb) = self
+            .vram_pressure_threshold_mb()
+            .or_else(|| automatic_heavy_load_threshold_mb(snapshot.total_mb))
+        else {
+            // No card size to work from: never guess heavy load.
+            self.reset_debounce();
+            return Ok(None);
+        };
         // Utilization without process attribution is intentionally not enough
         // to label external gaming or heavy load.
         let is_heavy = external_used_mb > threshold_mb;
@@ -155,13 +166,67 @@ impl ResourceMonitor {
     }
 }
 
+/// Other programs using more than half of the card's memory count as heavy
+/// load: at that point a game or other GPU work and the model no longer fit
+/// together comfortably. `None` when the card's size is unknown.
+pub fn automatic_heavy_load_threshold_mb(card_total_mb: u64) -> Option<u64> {
+    (card_total_mb > 0).then_some(card_total_mb / 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn external(total_mb: u64, external_mb: u64) -> VramSnapshot {
+        VramSnapshot {
+            total_mb,
+            used_mb: external_mb,
+            free_mb: total_mb.saturating_sub(external_mb),
+            external_used_mb: Some(external_mb),
+            llama_server_used_mb: Some(0),
+            gpu_utilization_pct: Some(80),
+            sampled_at_unix_ms: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn automatic_threshold_is_half_of_the_card() {
+        assert_eq!(automatic_heavy_load_threshold_mb(6144), Some(3072));
+        assert_eq!(automatic_heavy_load_threshold_mb(24_576), Some(12_288));
+        assert_eq!(automatic_heavy_load_threshold_mb(0), None);
+
+        let monitor = ResourceMonitor::new(1000, None);
+        // 2.5 GB of other programs on a 6 GB card is not heavy load...
+        monitor.set_mock_snapshot(Some(external(6144, 2500))).await;
+        for _ in 0..3 {
+            assert!(!monitor.is_gaming_or_heavy_load());
+        }
+        // ...but the same 2.5 GB counts on a 4 GB card.
+        monitor.set_mock_snapshot(Some(external(4096, 2500))).await;
+        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(!monitor.is_gaming_or_heavy_load());
+        let observation = monitor.observe_heavy_load().unwrap().unwrap();
+        assert_eq!(observation.threshold_mb, 2048);
+
+        // Unknown card size never reports heavy load.
+        monitor.reset_debounce();
+        monitor.set_mock_snapshot(Some(external(0, 9000))).await;
+        for _ in 0..3 {
+            assert!(!monitor.is_gaming_or_heavy_load());
+        }
+
+        // A hand-set threshold wins.
+        monitor.set_vram_pressure_threshold_mb(Some(4000));
+        assert_eq!(monitor.vram_pressure_threshold_mb(), Some(4000));
+        monitor.set_mock_snapshot(Some(external(4096, 2500))).await;
+        for _ in 0..3 {
+            assert!(!monitor.is_gaming_or_heavy_load());
+        }
+    }
+
     #[tokio::test]
     async fn test_resource_monitor_mock_and_debounce() {
-        let monitor = ResourceMonitor::new(1000, 4000);
+        let monitor = ResourceMonitor::new(1000, Some(4000));
         assert_eq!(monitor.consecutive_heavy_polls(), 0);
 
         monitor

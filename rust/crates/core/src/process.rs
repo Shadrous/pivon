@@ -28,7 +28,7 @@ struct ServerConfigIdentity {
     context_length: usize,
     kv_cache: crate::tuning::KvCacheType,
     speculative: bool,
-    budget_mb: u64,
+    budget_mb: Option<u64>,
 }
 
 impl ServerConfigIdentity {
@@ -43,7 +43,7 @@ impl ServerConfigIdentity {
             context_length: config.context_length,
             kv_cache: config.engine.kv_cache,
             speculative: config.engine.speculative,
-            budget_mb: config.active_vram_budget_mb,
+            budget_mb: config.model_memory_budget_mb,
         }
     }
 }
@@ -74,7 +74,13 @@ impl EngineLaunch {
                     );
                 }
                 let plan = plan.ok_or_else(|| anyhow::anyhow!("llama.cpp needs a launch plan"))?;
-                Ok(Self::llama_cpp(config, program, model_path, &plan.args))
+                // Like every other flag, only when this build lists it.
+                let api_key = crate::engine_caps::probe(&program)
+                    .is_some_and(|caps| caps.has("--api-key"))
+                    .then(managed_engine_api_key);
+                Ok(Self::llama_cpp(
+                    config, program, model_path, &plan.args, api_key,
+                ))
             }
             EngineKind::Omlx => {
                 let program = crate::engines::find_omlx_executable(
@@ -106,12 +112,14 @@ impl EngineLaunch {
         }
     }
 
-    /// The model, the tuning plan's arguments, then the listen address.
+    /// The model, the tuning plan's arguments, the listen address, then the
+    /// API key when the build supports one.
     fn llama_cpp(
         config: &PiertanovaConfig,
         program: std::path::PathBuf,
         model_path: &std::path::Path,
         plan_args: &[String],
+        api_key: Option<&str>,
     ) -> Self {
         let mut args: Vec<std::ffi::OsString> =
             vec!["-m".into(), model_path.as_os_str().to_owned()];
@@ -122,11 +130,16 @@ impl EngineLaunch {
             "--port".into(),
             config.server_port.to_string().into(),
         ]);
+        let mut secret_values = Vec::new();
+        if let Some(key) = api_key {
+            args.extend(["--api-key".into(), key.into()]);
+            secret_values.push(key.to_string());
+        }
         Self {
             program,
             args,
             env: Vec::new(),
-            secret_values: Vec::new(),
+            secret_values,
         }
     }
 
@@ -184,11 +197,104 @@ impl EngineLaunch {
     }
 }
 
-/// Per-app-process API key for managed engines that accept one. Requests to
-/// the managed engine send it as a bearer token.
+/// API key for the engines Piertanova starts (llama-server, its embedding
+/// server and oMLX). Both servers allow every web origin, so without a key
+/// any page in a browser could call them on loopback. Requests to a loopback
+/// engine send it as a bearer token.
+///
+/// The key is kept in `engine-api-key` next to the user configuration, so a
+/// server started by an earlier app process (Windows adoption) still accepts
+/// requests. Tests use a process-local key and never touch the profile.
 pub fn managed_engine_api_key() -> &'static str {
     static KEY: OnceLock<String> = OnceLock::new();
-    KEY.get_or_init(|| uuid::Uuid::new_v4().simple().to_string())
+    KEY.get_or_init(|| {
+        if cfg!(test) {
+            return new_engine_api_key();
+        }
+        let path = crate::config::user_profile_root().join(ENGINE_API_KEY_FILE);
+        load_or_create_engine_api_key(&path).unwrap_or_else(|error| {
+            tracing::warn!(
+                "could not keep the engine API key at {}: {error:#}; using a key for this run only",
+                path.display()
+            );
+            new_engine_api_key()
+        })
+    })
+}
+
+const ENGINE_API_KEY_FILE: &str = "engine-api-key";
+
+fn new_engine_api_key() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+fn valid_engine_api_key(text: &str) -> Option<String> {
+    let key = text.trim();
+    (key.len() >= 32 && key.chars().all(|c| c.is_ascii_alphanumeric())).then(|| key.to_string())
+}
+
+/// Read the stored key, or create it. Creation writes a private temporary
+/// file and hard-links it into place, which fails if another process got
+/// there first; that process's key is then used.
+fn load_or_create_engine_api_key(path: &std::path::Path) -> Result<String> {
+    for _ in 0..3 {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                if let Some(key) = valid_engine_api_key(&text) {
+                    return Ok(key);
+                }
+                // Unreadable content: replace it with a fresh key.
+                std::fs::remove_file(path)
+                    .with_context(|| format!("failed to replace {}", path.display()))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", path.display()))
+            }
+        }
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("{} has no parent folder", path.display()))?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+        let key = new_engine_api_key();
+        let temporary = parent.join(format!(
+            "{ENGINE_API_KEY_FILE}.{}.tmp",
+            uuid::Uuid::new_v4().simple()
+        ));
+        write_private_file(&temporary, key.as_bytes())?;
+        let linked = std::fs::hard_link(&temporary, path);
+        let _ = std::fs::remove_file(&temporary);
+        match linked {
+            Ok(()) => return Ok(key),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to create {}", path.display()))
+            }
+        }
+    }
+    anyhow::bail!("{} kept changing while it was read", path.display())
+}
+
+fn write_private_file(path: &std::path::Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("failed to create {}", path.display()))?;
+    file.write_all(contents)
+        .and_then(|()| file.sync_all())
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 pub struct LlamaServerProcess {
@@ -937,6 +1043,7 @@ async fn is_healthy(client: &reqwest::Client, config: &PiertanovaConfig) -> bool
             config.server_port,
             config.engine.kind.health_path()
         ))
+        .bearer_auth(managed_engine_api_key())
         .send()
         .await
         .is_ok_and(|response| response.status().is_success())
@@ -1615,7 +1722,8 @@ mod tests {
         let plan_args: Vec<String> = ["-ngl", "99", "-c", "16384", "--no-warmup"]
             .map(String::from)
             .to_vec();
-        let launch = EngineLaunch::llama_cpp(&config, "llama-server".into(), model, &plan_args);
+        let launch =
+            EngineLaunch::llama_cpp(&config, "llama-server".into(), model, &plan_args, None);
         let args: Vec<String> = launch
             .args
             .iter()
@@ -1638,6 +1746,59 @@ mod tests {
             ]
         );
         assert!(launch.env.is_empty());
+    }
+
+    #[test]
+    fn llama_cpp_launch_adds_and_redacts_the_api_key() {
+        let config = PiertanovaConfig::default();
+        let launch = EngineLaunch::llama_cpp(
+            &config,
+            "llama-server".into(),
+            std::path::Path::new("models/chat.gguf"),
+            &["--no-warmup".to_string()],
+            Some("engine-secret"),
+        );
+        let args: Vec<String> = launch
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(&args[args.len() - 2..], ["--api-key", "engine-secret"]);
+        let logged = launch.redacted_args();
+        assert!(!logged.contains("engine-secret"), "{logged}");
+        assert!(logged.contains("--api-key <redacted>"), "{logged}");
+    }
+
+    #[test]
+    fn engine_api_key_is_created_once_private_and_reused() {
+        let folder = std::env::temp_dir().join(format!(
+            "piertanova-engine-key-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = folder.join("profile").join(ENGINE_API_KEY_FILE);
+        let first = load_or_create_engine_api_key(&path).unwrap();
+        assert_eq!(first.len(), 64);
+        assert_eq!(load_or_create_engine_api_key(&path).unwrap(), first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "key file must be private: {mode:o}");
+        }
+        // No temporary files are left behind.
+        assert_eq!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
+            1
+        );
+
+        std::fs::write(&path, "short").unwrap();
+        let replaced = load_or_create_engine_api_key(&path).unwrap();
+        assert_ne!(replaced, first);
+        assert_eq!(
+            valid_engine_api_key(&std::fs::read_to_string(&path).unwrap()),
+            Some(replaced)
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

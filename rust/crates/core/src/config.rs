@@ -30,7 +30,10 @@ pub fn current_host_environment() -> HostEnvironment {
     let local = chrono::Local::now();
     let utc_offset = local.format("%:z").to_string();
     HostEnvironment {
-        local_datetime: local.format("%Y-%m-%d %H:%M:%S").to_string(),
+        // Minutes, not seconds: the block sits early in the system prompt, so
+        // any change makes the engine re-read the tool schemas and the whole
+        // conversation after it.
+        local_datetime: local.format("%Y-%m-%d %H:%M").to_string(),
         timezone_name: host_timezone_name(&local, &utc_offset),
         utc_offset,
         operating_system: std::env::consts::OS.to_string(),
@@ -298,9 +301,15 @@ pub struct PiertanovaConfig {
     /// Maximum context length in tokens.
     pub context_length: usize,
 
-    /// Maximum active VRAM budget reserved for the configured inference model.
-    #[serde(default = "default_active_vram_budget_mb")]
-    pub active_vram_budget_mb: u64,
+    /// Graphics memory the chat model may use, in MiB. `None` is automatic,
+    /// worked out from this machine's hardware (`tuning::automatic_budget_mb`).
+    /// The old fixed `active_vram_budget_mb` setting is ignored when read.
+    #[serde(
+        default,
+        alias = "unified_memory_budget_mb",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub model_memory_budget_mb: Option<u64>,
 
     /// Sampling temperature (0.0 = deterministic, 1.0+ = creative).
     pub temperature: f32,
@@ -410,9 +419,12 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_true")]
     pub heavy_load_sleep_enabled: bool,
 
-    /// External VRAM usage threshold that counts as heavy load, in Megabytes.
-    #[serde(default = "default_heavy_load_vram_threshold_mb")]
-    pub heavy_load_vram_threshold_mb: u64,
+    /// Graphics memory other programs may use before it counts as heavy
+    /// load, in MiB. `None` is automatic: half of the card's memory, read
+    /// with every sample. The old fixed `heavy_load_vram_threshold_mb` is
+    /// ignored when read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heavy_load_threshold_mb: Option<u64>,
 
     /// Whether Windows should launch Piertanova at user logon.
     #[serde(default = "default_false")]
@@ -449,14 +461,6 @@ fn default_hotkey_dock() -> String {
 
 fn default_sleep_inactivity_minutes() -> u64 {
     5
-}
-
-fn default_heavy_load_vram_threshold_mb() -> u64 {
-    4000
-}
-
-fn default_active_vram_budget_mb() -> u64 {
-    3500
 }
 
 fn default_server_path() -> PathBuf {
@@ -498,7 +502,7 @@ fn default_embedding_port() -> u16 {
 }
 
 fn default_embedding_model() -> String {
-    "nomic-embed-text-v2-moe.Q4_K_M.gguf".to_string()
+    "embeddinggemma-2-Q8_0.gguf".to_string()
 }
 
 fn default_chunk_chars() -> usize {
@@ -513,7 +517,7 @@ impl Default for PiertanovaConfig {
     fn default() -> Self {
         Self {
             model_path: PathBuf::from("data/models"),
-            model_file: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf".to_string(),
+            model_file: "Qwen3.5-4B-UD-Q4_K_XL.gguf".to_string(),
             server_path: default_server_path(),
             engine: crate::engines::EngineSettings::default(),
             server_host: default_server_host(),
@@ -521,7 +525,7 @@ impl Default for PiertanovaConfig {
             gpu_layers: default_gpu_layers(),
             disable_thinking: true,
             context_length: 16384,
-            active_vram_budget_mb: default_active_vram_budget_mb(),
+            model_memory_budget_mb: None,
             temperature: 0.7,
             system_prompt: concat!(
                 "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
@@ -555,7 +559,7 @@ impl Default for PiertanovaConfig {
             auto_sleep_enabled: true,
             sleep_inactivity_minutes: default_sleep_inactivity_minutes(),
             heavy_load_sleep_enabled: true,
-            heavy_load_vram_threshold_mb: default_heavy_load_vram_threshold_mb(),
+            heavy_load_threshold_mb: None,
             start_with_windows: false,
             start_minimized: false,
         }
@@ -875,7 +879,7 @@ mod tests {
         assert_eq!(config.max_tokens, 4096);
         assert_eq!(config.explicit_memory_token_cap, 512);
         assert!((config.temperature - 0.7).abs() < f32::EPSILON);
-        assert_eq!(config.model_file, "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf");
+        assert_eq!(config.model_file, "Qwen3.5-4B-UD-Q4_K_XL.gguf");
     }
 
     #[test]
@@ -1015,12 +1019,12 @@ mod tests {
         let profile_root = fixture.join("LocalAppData/Piertanova");
         let package_model = package_root
             .join("data/models")
-            .join("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf");
+            .join("Qwen3.5-4B-UD-Q4_K_XL.gguf");
         fs::create_dir_all(package_model.parent().unwrap()).unwrap();
         fs::write(&package_model, b"fixture model").unwrap();
         let misleading_cwd_model = fixture
             .join("changed-cwd/data/models")
-            .join("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf");
+            .join("Qwen3.5-4B-UD-Q4_K_XL.gguf");
         fs::create_dir_all(misleading_cwd_model.parent().unwrap()).unwrap();
         fs::write(&misleading_cwd_model, b"wrong model").unwrap();
 

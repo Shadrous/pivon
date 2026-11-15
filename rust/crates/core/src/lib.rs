@@ -7,6 +7,7 @@ pub mod engine_caps;
 pub mod engines;
 pub mod hardware;
 pub mod honesty;
+pub mod loop_guard;
 pub mod mcp;
 pub mod memory_candidates;
 pub mod model_info;

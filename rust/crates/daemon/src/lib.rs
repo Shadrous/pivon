@@ -79,7 +79,7 @@ impl PiertanovaDaemon {
         let journal = Arc::new(AppJournal::for_data_dir(config.resolve_data_dir()));
         let resource_monitor = Arc::new(ResourceMonitor::new(
             poll_interval_ms,
-            config.heavy_load_vram_threshold_mb,
+            config.heavy_load_threshold_mb,
         ));
         let sleep_wake_controller = Arc::new(SleepWakeController::new(
             inactivity_timeout_secs,
@@ -155,7 +155,7 @@ impl PiertanovaDaemon {
         );
 
         self.resource_monitor
-            .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
+            .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
         self.task_scheduler.set_config(config);
 
         let handle = self.sleep_wake_controller.clone().start_watchdog(

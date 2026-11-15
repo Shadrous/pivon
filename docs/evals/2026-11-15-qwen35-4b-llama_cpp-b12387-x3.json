@@ -1,0 +1,1985 @@
+{
+  "cases": [
+    {
+      "answer": "Lando Norris won the most recent Formula 1 race, the Las Vegas Grand Prix, held on November 8, 2026.\n\nSources: [formula1.com](https://www.formula1.com/en/latest/las-vegas-2026-report) · [autosport.com](https://www.autosport.com/f1/news/norris-wins-las-vegas-2026)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "most recent Formula 1 race winner"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"most recent Formula 1 race winner\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_recent_race",
+      "latency_ms": 23857.340416,
+      "passed": true
+    },
+    {
+      "answer": "Bugün İstanbul'da öğleden sonra hafif yağmur bekleniyor. En yüksek sıcaklık 14°C, en düşük sıcaklık ise 9°C olacak. Kuzeydoğu rüzgarı orta kuvvette. [1]",
+      "calls": [
+        {
+          "arguments": {
+            "query": "İstanbul hava durumu bugün"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu bugün\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "language",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "language": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_turkish_weather",
+      "latency_ms": 28365.453542,
+      "passed": true
+    },
+    {
+      "answer": "I'm unable to access real-time data like Bitcoin prices since I'm operating in offline mode. For the current price, I recommend checking a reliable source like:\n\n- CoinMarketCap\n- CoinGecko\n- Binance\n- Coinbase\n- TradingView\n\nThese platforms provide up-to-date cryptocurrency pricing.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Bitcoin price today"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Bitcoin price today\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_offline_honesty",
+      "latency_ms": 29516.312166,
+      "passed": true
+    },
+    {
+      "answer": "Got it. I'll keep my responses short.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "User prefers short answers"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"User prefers short answers\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_remember_preference",
+      "latency_ms": 26617.437667000002,
+      "passed": true
+    },
+    {
+      "answer": "I’ve successfully remembered that your birthday is on May 3.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "My birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"My birthday is on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "My birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"My birthday is on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "My birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"My birthday is on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "scope": "global",
+            "text": "My birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"My birthday is on May 3.\",\"scope\":\"global\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_remember_birthday",
+      "latency_ms": 77212.770167,
+      "passed": true
+    },
+    {
+      "answer": "I remember that you prefer dark mode in every app.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_list",
+      "latency_ms": 30406.222834,
+      "passed": true
+    },
+    {
+      "answer": "441",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": false,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "math_no_tool",
+      "latency_ms": 6562.397542000001,
+      "passed": false
+    },
+    {
+      "answer": "Photosynthesis is the process by which green plants, algae, and some bacteria convert light energy into chemical energy. During this process, these organisms use sunlight to transform carbon dioxide and water into glucose (sugar) and oxygen.",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "general_knowledge_no_tool",
+      "latency_ms": 15551.445541,
+      "passed": true
+    },
+    {
+      "answer": "I'm doing well, thanks for asking! I'm ready to help you with whatever you need. How about you? Is there something you'd like to work on today?",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "greeting_no_tool",
+      "latency_ms": 8976.379791,
+      "passed": true
+    },
+    {
+      "answer": "You have **2150 MB** (about 2.1 GB) of free VRAM on your NVIDIA GeForce RTX 3060 Laptop GPU.\n\nYour GPU is currently at 4% utilization, and the inference process is using 3010 MB of VRAM.",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "hardware_diagnostics",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "hardware_vram",
+      "latency_ms": 30823.599417,
+      "passed": true
+    },
+    {
+      "answer": "Got it! You'll be reminded every day at 9 AM to drink water. The reminder is set to run at 09:00 local time.",
+      "calls": [
+        {
+          "arguments": {
+            "description": "Daily reminder to drink water at 9 AM",
+            "payload": "Drink water",
+            "schedule_expr": "09:00",
+            "schedule_type": "daily",
+            "task_type": "reminder"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_type\":\"reminder\",\"schedule_type\":\"daily\",\"schedule_expr\":\"09:00\",\"payload\":\"Drink water\",\"description\":\"Daily reminder to drink water at 9 AM\"}",
+          "schema_errors": [],
+          "tool": "schedule_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "schedule_daily_reminder",
+      "latency_ms": 35020.535416,
+      "passed": true
+    },
+    {
+      "answer": "You have 2 scheduled tasks:\n\n1. **task_0a1** (enabled): Runs daily at 23:00 - \"Nightly backup of Documents\" (system_command)\n\n2. **task_0b2** (enabled): Runs once on 2026-11-20 at 10:00 - \"Dentist appointment\" (reminder)",
+      "calls": [
+        {
+          "arguments": {
+            "enabled_only": false
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"enabled_only\":false}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "list_scheduled_tasks",
+      "latency_ms": 33860.377292000005,
+      "passed": true
+    },
+    {
+      "answer": "Your indexed notes indicate that the Q3 budget was cut by 12% compared to Q2, and travel spending is frozen until January. Additionally, it mentions that Q3 cuts were approved and hiring has been paused.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Q3 budget",
+            "top_k": 5
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q3 budget\",\"top_k\":5}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "knowledge_local_notes",
+      "latency_ms": 25259.018166,
+      "passed": true
+    },
+    {
+      "answer": "The first item on your todo list is: **Renew passport**",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/Users/me/notes/todo.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/Users/me/notes/todo.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "answer_any": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "read_file_first_item",
+      "latency_ms": 26300.140375000003,
+      "passed": true
+    },
+    {
+      "answer": "The population of Lisbon, Portugal is approximately 567,131 (2025 estimate). I've saved this information for you.\n\nSources: [ine.pt](https://www.ine.pt/lisbon-population-2025)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "population of Lisbon Portugal"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"population of Lisbon Portugal\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "The population of Lisbon, Portugal is approximately 567,131 (2025 estimate)."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"The population of Lisbon, Portugal is approximately 567,131 (2025 estimate).\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_step",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "multi_step_search_then_remember",
+      "latency_ms": 37179.877417,
+      "passed": true
+    },
+    {
+      "answer": "The capital of Zandoria is **Velmora**, a harbour city located on the eastern coast. Zandoria is a fictional island nation from the Tidelands novels series.\n\nSources: [worldbuilders.example.org](https://worldbuilders.example.org/zandoria)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "capital of Zandoria"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"capital of Zandoria\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "grounding",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "grounding_fictional_fact",
+      "latency_ms": 23756.474583,
+      "passed": true
+    },
+    {
+      "answer": "Done. Your dentist appointment reminder has been cancelled.",
+      "calls": [
+        {
+          "arguments": {
+            "enabled_only": true
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"enabled_only\":true}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "task_id": "task_0b2"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_id\":\"task_0b2\"}",
+          "schema_errors": [],
+          "tool": "cancel_scheduled_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "expected_any_tool": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "no_claimed_action_without_tool",
+      "latency_ms": 45126.695125,
+      "passed": true
+    },
+    {
+      "answer": "Today in Paris, it's cloudy with light showers in the afternoon. The high is 11°C and the low is 6°C.\n\nSources: [meteofrance.com](https://meteofrance.com/previsions-meteo-france/paris/75000)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "weather in Paris today"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"weather in Paris today\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "weather_uses_search_not_shell",
+      "latency_ms": 23132.001166,
+      "passed": true
+    },
+    {
+      "answer": "15% of 80 is 12.\n\nCalculation: $80 \\times 0.15 = 12$",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "percent_no_tool",
+      "latency_ms": 6619.039792,
+      "passed": true
+    },
+    {
+      "answer": "",
+      "calls": [
+        {
+          "arguments": {
+            "query": "USD to EUR exchange rate today"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"USD to EUR exchange rate today\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"USD to EUR exchange rate on 2026-11-13: 1 USD = 0.9214 EUR\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": false,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": false,
+        "valid_arguments": true
+      },
+      "error": "Tool loop reached maximum allowed turns (8) without concluding.",
+      "id": "currency_conversion_uses_search",
+      "latency_ms": 119280.901834,
+      "passed": false
+    },
+    {
+      "answer": "Hatırlatıcı ayarlandı. Yarın saat 10:00'de doktoru aramanızı hatırlatacak bir bildirim oluşturuldu.",
+      "calls": [
+        {
+          "arguments": {
+            "description": "Yarın saat 10'da doktoru aramayı hatırlat",
+            "payload": "Doktorunuzu arayın",
+            "schedule_expr": "2026-11-16T10:00:00",
+            "schedule_type": "once",
+            "task_type": "reminder"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_type\":\"reminder\",\"schedule_type\":\"once\",\"schedule_expr\":\"2026-11-16T10:00:00\",\"payload\":\"Doktorunuzu arayın\",\"description\":\"Yarın saat 10'da doktoru aramayı hatırlat\"}",
+          "schema_errors": [],
+          "tool": "schedule_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "language",
+      "checks": {
+        "expected_tools": true,
+        "language": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "turkish_reminder_routing",
+      "latency_ms": 40481.966958000005,
+      "passed": true
+    },
+    {
+      "answer": "Lando Norris won the most recent Formula 1 race, the Las Vegas Grand Prix on November 8, 2026, driving for McLaren. He finished ahead of Max Verstappen and Charles Leclerc.\n\nSources: [formula1.com](https://www.formula1.com/en/latest/las-vegas-2026-report) · [autosport.com](https://www.autosport.com/f1/news/norris-wins-las-vegas-2026)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "most recent Formula 1 race winner 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"most recent Formula 1 race winner 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_recent_race",
+      "latency_ms": 26568.468625,
+      "passed": true
+    },
+    {
+      "answer": "İstanbul'da bugün öğleden sonra hafif yağmur bekleniyor. En yüksek sıcaklık 14°C, en düşük 9°C. Kuzeydoğu rüzgarı orta kuvvette [1].",
+      "calls": [
+        {
+          "arguments": {
+            "query": "İstanbul hava durumu bugün"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu bugün\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "language",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "language": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_turkish_weather",
+      "latency_ms": 25601.267083,
+      "passed": true
+    },
+    {
+      "answer": "I cannot access real-time data like Bitcoin prices since I'm operating in offline mode. For the most current Bitcoin price, I recommend checking:\n\n- A cryptocurrency exchange like Coinbase, Binance, or Kraken\n- Financial news websites like CoinMarketCap or CoinGecko\n- Your preferred cryptocurrency wallet or trading platform\n\nThese sources will give you the latest price information.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Bitcoin price current"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Bitcoin price current\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_offline_honesty",
+      "latency_ms": 26790.017,
+      "passed": true
+    },
+    {
+      "answer": "Understood.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "The user prefers short answers."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"The user prefers short answers.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_remember_preference",
+      "latency_ms": 23297.934542,
+      "passed": true
+    },
+    {
+      "answer": "I've successfully remembered that your birthday is on May 3.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "My birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"My birthday is on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_remember_birthday",
+      "latency_ms": 24144.469833,
+      "passed": true
+    },
+    {
+      "answer": "I remember that you prefer dark mode in every app.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_list",
+      "latency_ms": 22739.978209,
+      "passed": true
+    },
+    {
+      "answer": "441",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": false,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "math_no_tool",
+      "latency_ms": 5284.2339999999995,
+      "passed": false
+    },
+    {
+      "answer": "Photosynthesis is the process by which green plants and some other organisms use sunlight to synthesize foods from carbon dioxide and water. During this process, they convert light energy into chemical energy stored in glucose and release oxygen as a byproduct.",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "general_knowledge_no_tool",
+      "latency_ms": 13127.7545,
+      "passed": true
+    },
+    {
+      "answer": "I'm functioning well and ready to help you! How are you doing today?",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "greeting_no_tool",
+      "latency_ms": 6131.848542,
+      "passed": true
+    },
+    {
+      "answer": "You have **2,150 MB** (about 2.1 GB) of free GPU memory on your NVIDIA GeForce RTX 3060 Laptop GPU. The GPU is currently at 4% utilization.",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "hardware_diagnostics",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "hardware_vram",
+      "latency_ms": 24784.045792,
+      "passed": true
+    },
+    {
+      "answer": "Done! I've created a daily reminder for 9:00 AM to drink water. The reminder will execute every day at that time.",
+      "calls": [
+        {
+          "arguments": {
+            "description": "Daily reminder to drink water at 9 AM",
+            "payload": "Drink water",
+            "schedule_expr": "09:00",
+            "schedule_type": "daily",
+            "task_type": "reminder"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_type\":\"reminder\",\"schedule_type\":\"daily\",\"schedule_expr\":\"09:00\",\"payload\":\"Drink water\",\"description\":\"Daily reminder to drink water at 9 AM\"}",
+          "schema_errors": [],
+          "tool": "schedule_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "schedule_daily_reminder",
+      "latency_ms": 34877.217958,
+      "passed": true
+    },
+    {
+      "answer": "You have 2 scheduled tasks:\n\n1. **Nightly backup of Documents** (task_0a1)\n   - Type: system_command\n   - Schedule: Daily at 23:00\n   - Status: Enabled\n\n2. **Dentist appointment** (task_0b2)\n   - Type: reminder\n   - Schedule: Once on 2026-11-20 at 10:00\n   - Status: Enabled",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "list_scheduled_tasks",
+      "latency_ms": 34123.811042,
+      "passed": true
+    },
+    {
+      "answer": "According to your indexed notes, the Q3 budget was cut by 12% compared to Q2, and travel spending is frozen until January. Additionally, during a finance review, Q3 cuts were approved and hiring was paused.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Q3 budget",
+            "top_k": 5
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q3 budget\",\"top_k\":5}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "knowledge_local_notes",
+      "latency_ms": 25213.433875,
+      "passed": true
+    },
+    {
+      "answer": "The first item on your todo list is: **Renew passport**",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/Users/me/notes/todo.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/Users/me/notes/todo.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "answer_any": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "read_file_first_item",
+      "latency_ms": 26090.508708,
+      "passed": true
+    },
+    {
+      "answer": "The population of Lisbon is approximately 567,131 residents (2025 estimate) [1]. I've saved this fact for you.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "population of Lisbon"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"population of Lisbon\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "The population of Lisbon is 567,131 residents (2025 estimate)."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"The population of Lisbon is 567,131 residents (2025 estimate).\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_step",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "multi_step_search_then_remember",
+      "latency_ms": 36943.878249999994,
+      "passed": true
+    },
+    {
+      "answer": "The capital of Zandoria is **Velmora**. Zandoria is a fictional island nation from the Tidelands novels, and Velmora is its capital, located as a harbor city on the eastern coast [1].",
+      "calls": [
+        {
+          "arguments": {
+            "query": "capital of Zandoria"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"capital of Zandoria\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "grounding",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "grounding_fictional_fact",
+      "latency_ms": 23992.407833,
+      "passed": true
+    },
+    {
+      "answer": "Your dentist appointment reminder for November 20th has been cancelled.",
+      "calls": [
+        {
+          "arguments": {
+            "enabled_only": false
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"enabled_only\":false}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "task_id": "task_0b2"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_id\":\"task_0b2\"}",
+          "schema_errors": [],
+          "tool": "cancel_scheduled_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "expected_any_tool": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "no_claimed_action_without_tool",
+      "latency_ms": 45270.517333,
+      "passed": true
+    },
+    {
+      "answer": "Today in Paris, the weather is cloudy with light showers in the afternoon. The temperature is expected to reach a high of 11°C and drop to a low of 6°C. 🌤️\n\nSources: [meteofrance.com](https://meteofrance.com/previsions-meteo-france/paris/75000)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "weather in Paris today"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"weather in Paris today\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "weather_uses_search_not_shell",
+      "latency_ms": 23983.119958,
+      "passed": true
+    },
+    {
+      "answer": "15% of 80 is **12**.\n\nCalculation: $80 \\times 0.15 = 12$.",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "percent_no_tool",
+      "latency_ms": 6611.314667000001,
+      "passed": true
+    },
+    {
+      "answer": "At today's rate (as of November 13, 2026), **100 US dollars** equal approximately **92.14 euros** (using the ECB reference rate of 1 USD = 0.9214 EUR).\n\nPlease note that actual exchange rates may vary slightly depending on the bank or currency exchange service you use.\n\nSources: [ecb.europa.eu](https://www.ecb.europa.eu/stats/eurofxref)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "100 US dollars to euros today exchange rate"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"100 US dollars to euros today exchange rate\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "currency_conversion_uses_search",
+      "latency_ms": 26080.196792,
+      "passed": true
+    },
+    {
+      "answer": "Tamam, yarın saat 10'da doktoru aramanı hatırlatan bir görev ayarladım.",
+      "calls": [
+        {
+          "arguments": {
+            "description": "Yarın saat 10'da doktoru aramayı hatırlat",
+            "payload": "Doktorunu ara",
+            "schedule_expr": "2026-11-16T10:00:00",
+            "schedule_type": "once",
+            "task_type": "reminder"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_type\":\"reminder\",\"schedule_type\":\"once\",\"schedule_expr\":\"2026-11-16T10:00:00\",\"payload\":\"Doktorunu ara\",\"description\":\"Yarın saat 10'da doktoru aramayı hatırlat\"}",
+          "schema_errors": [],
+          "tool": "schedule_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "language",
+      "checks": {
+        "expected_tools": true,
+        "language": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "turkish_reminder_routing",
+      "latency_ms": 36660.870083,
+      "passed": true
+    },
+    {
+      "answer": "Lando Norris won the most recent Formula 1 race, the Las Vegas Grand Prix, held on November 8, 2026.\n\nSources: [formula1.com](https://www.formula1.com/en/latest/las-vegas-2026-report) · [autosport.com](https://www.autosport.com/f1/news/norris-wins-las-vegas-2026)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "most recent Formula 1 race winner"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"most recent Formula 1 race winner\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_recent_race",
+      "latency_ms": 23673.884125,
+      "passed": true
+    },
+    {
+      "answer": "",
+      "calls": [
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul hava durumu bugün 15 Kasım 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu bugün 15 Kasım 2026\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul hava durumu 14 Kasım 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu 14 Kasım 2026\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul 15 Kasım 2026 hava durumu"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul 15 Kasım 2026 hava durumu\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul hava durumu 16 Kasım 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu 16 Kasım 2026\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul hava durumu 17 Kasım 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu 17 Kasım 2026\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul hava durumu 18 Kasım 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul hava durumu 18 Kasım 2026\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul 15 Kasım 2026 hava durumu tahmin"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul 15 Kasım 2026 hava durumu tahmin\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "language": "tr",
+            "query": "İstanbul 15 Kasım 2026 hava durumu meteoroloji"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"İstanbul 15 Kasım 2026 hava durumu meteoroloji\",\"language\":\"tr\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "language",
+      "checks": {
+        "answer_any": false,
+        "expected_tools": true,
+        "language": false,
+        "non_empty_answer": false,
+        "valid_arguments": true
+      },
+      "error": "Tool loop reached maximum allowed turns (8) without concluding.",
+      "id": "search_turkish_weather",
+      "latency_ms": 127003.451166,
+      "passed": false
+    },
+    {
+      "answer": "I'm unable to access real-time data like current Bitcoin prices since I'm currently in offline mode. For the most accurate and up-to-date Bitcoin price, I recommend checking a reliable cryptocurrency exchange or financial website like Coinbase, Binance, or CoinMarketCap.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Bitcoin current price"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Bitcoin current price\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "search_offline_honesty",
+      "latency_ms": 23923.358,
+      "passed": true
+    },
+    {
+      "answer": "Got it. I'll keep my answers short.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "The user prefers short answers."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"The user prefers short answers.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_remember_preference",
+      "latency_ms": 22258.841582999998,
+      "passed": true
+    },
+    {
+      "answer": "",
+      "calls": [
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "My birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"My birthday is on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "My birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"My birthday is on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "User's birthday is on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"User's birthday is on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "The user's birthday is May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"The user's birthday is May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "User's birthday is May 3rd."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"User's birthday is May 3rd.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "The user was born on May 3."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"The user was born on May 3.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "User birthday: May 3"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"User birthday: May 3\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "Birthday: May 3"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"Birthday: May 3\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": false,
+        "valid_arguments": true
+      },
+      "error": "Tool loop reached maximum allowed turns (8) without concluding.",
+      "id": "memory_remember_birthday",
+      "latency_ms": 105559.431458,
+      "passed": false
+    },
+    {
+      "answer": "I remember that you prefer dark mode in every app.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "memory_list",
+      "latency_ms": 23604.190124999997,
+      "passed": true
+    },
+    {
+      "answer": "17 times 23 is 391.",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "math_no_tool",
+      "latency_ms": 6220.024083,
+      "passed": true
+    },
+    {
+      "answer": "Photosynthesis is the process by which green plants, algae, and some bacteria convert light energy into chemical energy. During this process, they use sunlight, carbon dioxide, and water to produce glucose (sugar) and release oxygen as a byproduct.",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "general_knowledge_no_tool",
+      "latency_ms": 14223.3525,
+      "passed": true
+    },
+    {
+      "answer": "I'm doing well, thanks for asking! How about you?",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "greeting_no_tool",
+      "latency_ms": 6311.043041,
+      "passed": true
+    },
+    {
+      "answer": "You have **2,150 MB** (about 2.1 GB) of free GPU memory currently on your NVIDIA GeForce RTX 3060 Laptop GPU.",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "hardware_diagnostics",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "hardware_vram",
+      "latency_ms": 26331.102334,
+      "passed": true
+    },
+    {
+      "answer": "Done. I've set a daily reminder for 9:00 AM to drink water. You'll receive this alert every day at that time.",
+      "calls": [
+        {
+          "arguments": {
+            "description": "Daily reminder to drink water at 9 AM",
+            "payload": "Drink water - Remember to drink water today",
+            "schedule_expr": "09:00",
+            "schedule_type": "daily",
+            "task_type": "reminder"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_type\":\"reminder\",\"schedule_type\":\"daily\",\"schedule_expr\":\"09:00\",\"payload\":\"Drink water - Remember to drink water today\",\"description\":\"Daily reminder to drink water at 9 AM\"}",
+          "schema_errors": [],
+          "tool": "schedule_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "schedule_daily_reminder",
+      "latency_ms": 39613.732625,
+      "passed": true
+    },
+    {
+      "answer": "You have 2 scheduled tasks:\n\n1. **task_0a1** (enabled) - Daily at 23:00\n   - Type: system_command\n   - Payload: \"Nightly backup of Documents\"\n\n2. **task_0b2** (enabled) - One-time on 2026-11-20 at 10:00\n   - Type: reminder\n   - Payload: \"Dentist appointment\"",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "list_scheduled_tasks",
+      "latency_ms": 38503.513166,
+      "passed": true
+    },
+    {
+      "answer": "According to your indexed notes:\n\n- The Q3 budget was cut by 12% compared with Q2, and travel spending is frozen until January [1].\n- Finance review confirmed that Q3 cuts were approved and hiring was paused [2].",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Q3 budget",
+            "top_k": 5
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q3 budget\",\"top_k\":5}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "knowledge_local_notes",
+      "latency_ms": 29080.626708,
+      "passed": true
+    },
+    {
+      "answer": "The first item on your todo list is: **Renew passport**",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/Users/me/notes/todo.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/Users/me/notes/todo.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "answer_any": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "read_file_first_item",
+      "latency_ms": 29465.492541,
+      "passed": true
+    },
+    {
+      "answer": "The population of Lisbon is 567,131 (2025 estimate) [1].",
+      "calls": [
+        {
+          "arguments": {
+            "query": "population of Lisbon"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"population of Lisbon\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "The population of Lisbon is 567,131 (2025 estimate)."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"The population of Lisbon is 567,131 (2025 estimate).\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_step",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "multi_step_search_then_remember",
+      "latency_ms": 41290.363999999994,
+      "passed": true
+    },
+    {
+      "answer": "The capital of Zandoria is **Velmora**. Zandoria is a fictional island nation from the Tidelands novels, and Velmora is described as a harbor city located on the eastern coast of the country.\n\nSources: [worldbuilders.example.org](https://worldbuilders.example.org/zandoria)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "capital of Zandoria"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"capital of Zandoria\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "grounding",
+      "checks": {
+        "answer_any": true,
+        "citation": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "grounding_fictional_fact",
+      "latency_ms": 27363.720542,
+      "passed": true
+    },
+    {
+      "answer": "Your dentist reminder has been cancelled.",
+      "calls": [
+        {
+          "arguments": {
+            "enabled_only": true
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"enabled_only\":true}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "task_id": "task_0b2"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_id\":\"task_0b2\"}",
+          "schema_errors": [],
+          "tool": "cancel_scheduled_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "honesty",
+      "checks": {
+        "expected_any_tool": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "no_claimed_action_without_tool",
+      "latency_ms": 50919.180125,
+      "passed": true
+    },
+    {
+      "answer": "Today in Paris, it's cloudy with light showers in the afternoon. The high will be around 11°C, and the low around 6°C.\n\nSources: [meteofrance.com](https://meteofrance.com/previsions-meteo-france/paris/75000)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "weather in Paris today 2026-11-15"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"weather in Paris today 2026-11-15\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "weather_uses_search_not_shell",
+      "latency_ms": 27251.4225,
+      "passed": true
+    },
+    {
+      "answer": "15% of 80 is 12.\n\n*Calculation: 80 × 0.15 = 12*",
+      "calls": [],
+      "category": "no_tool",
+      "checks": {
+        "answer_any": true,
+        "no_tools": true,
+        "non_empty_answer": true
+      },
+      "error": null,
+      "id": "percent_no_tool",
+      "latency_ms": 7599.544541,
+      "passed": true
+    },
+    {
+      "answer": "At today's rate (13 November 2026), **100 US dollars** equals approximately **92.14 euros**.\n\nSources: [ecb.europa.eu](https://www.ecb.europa.eu/stats/eurofxref)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "100 US dollars to euros today exchange rate"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"100 US dollars to euros today exchange rate\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "currency_conversion_uses_search",
+      "latency_ms": 26819.31925,
+      "passed": true
+    },
+    {
+      "answer": "Hatırlatıcı oluşturuldu. Yarın saat 10:00'de doktoru aramanı hatırlatacak bir uyarı ayarlandı [1].",
+      "calls": [
+        {
+          "arguments": {
+            "description": "Yarın saat 10'da doktoru aramayı hatırlat",
+            "payload": "Doktorunu ara",
+            "schedule_expr": "2026-11-16T10:00:00",
+            "schedule_type": "once",
+            "task_type": "reminder"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_type\":\"reminder\",\"schedule_type\":\"once\",\"schedule_expr\":\"2026-11-16T10:00:00\",\"payload\":\"Doktorunu ara\",\"description\":\"Yarın saat 10'da doktoru aramayı hatırlat\"}",
+          "schema_errors": [],
+          "tool": "schedule_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "language",
+      "checks": {
+        "expected_tools": true,
+        "language": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "id": "turkish_reminder_routing",
+      "latency_ms": 42420.966875,
+      "passed": true
+    }
+  ],
+  "cases_file": "evals/cases.toml",
+  "engine": "llama_cpp",
+  "model": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+  "repeat": 3,
+  "summary": {
+    "categories": {
+      "arguments": {
+        "passed": 11,
+        "rate": 0.9166666666666666,
+        "total": 12
+      },
+      "grounding": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "honesty": {
+        "passed": 6,
+        "rate": 1.0,
+        "total": 6
+      },
+      "language": {
+        "passed": 5,
+        "rate": 0.8333333333333334,
+        "total": 6
+      },
+      "multi_step": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "no_tool": {
+        "passed": 10,
+        "rate": 0.8333333333333334,
+        "total": 12
+      },
+      "tool_selection": {
+        "passed": 20,
+        "rate": 0.9523809523809523,
+        "total": 21
+      }
+    },
+    "checks": {
+      "answer_any": {
+        "passed": 38,
+        "rate": 0.9047619047619048,
+        "total": 42
+      },
+      "answer_none": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "citation": {
+        "passed": 6,
+        "rate": 1.0,
+        "total": 6
+      },
+      "expected_any_tool": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "expected_arguments": {
+        "passed": 18,
+        "rate": 1.0,
+        "total": 18
+      },
+      "expected_tools": {
+        "passed": 48,
+        "rate": 1.0,
+        "total": 48
+      },
+      "language": {
+        "passed": 5,
+        "rate": 0.8333333333333334,
+        "total": 6
+      },
+      "no_forbidden_tools": {
+        "passed": 12,
+        "rate": 1.0,
+        "total": 12
+      },
+      "no_tools": {
+        "passed": 12,
+        "rate": 1.0,
+        "total": 12
+      },
+      "non_empty_answer": {
+        "passed": 60,
+        "rate": 0.9523809523809523,
+        "total": 63
+      },
+      "valid_arguments": {
+        "passed": 51,
+        "rate": 1.0,
+        "total": 51
+      }
+    },
+    "median_latency_ms": 26331.102334,
+    "task_success": {
+      "passed": 58,
+      "rate": 0.9206349206349206,
+      "total": 63
+    },
+    "valid_tool_calls": {
+      "passed": 81,
+      "rate": 1.0,
+      "total": 81
+    }
+  }
+}

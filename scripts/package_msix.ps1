@@ -444,8 +444,8 @@ foreach ($relative in $requiredBundleFiles) {
 }
 $marker = (Get-Content -LiteralPath (Join-Path $bundlePhysical 'PIERTANOVA_RELEASE_BUNDLE.txt') -Raw).Trim()
 if ($marker -cne "Piertanova release bundle v$Version") { throw 'Release bundle version marker does not match the requested MSIX version.' }
-if (-not (Select-String -LiteralPath (Join-Path $bundlePhysical 'FIRST_RUN.txt') -SimpleMatch 'gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf' -Quiet) -or
-    -not (Select-String -LiteralPath (Join-Path $bundlePhysical 'FIRST_RUN.txt') -SimpleMatch 'nomic-embed-text-v2-moe.Q4_K_M.gguf' -Quiet)) {
+if (-not (Select-String -LiteralPath (Join-Path $bundlePhysical 'FIRST_RUN.txt') -SimpleMatch 'Qwen3.5-4B-UD-Q4_K_XL.gguf' -Quiet) -or
+    -not (Select-String -LiteralPath (Join-Path $bundlePhysical 'FIRST_RUN.txt') -SimpleMatch 'embeddinggemma-2-Q8_0.gguf' -Quiet)) {
     throw 'Release bundle does not declare both model first-run prerequisites.'
 }
 if (@(Get-ChildItem -LiteralPath $bundlePhysical -Recurse -File -Filter '*.gguf').Count -gt 0) {

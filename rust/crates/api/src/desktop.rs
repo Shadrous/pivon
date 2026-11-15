@@ -529,9 +529,9 @@ const OFFICIAL_SETUP_LINKS: &[(&str, &str, &str)] = &[
         "/ggml-org/llama.cpp/releases",
     ),
     (
-        "Nomic CPU embedding model",
+        "EmbeddingGemma 2 document-search model",
         "huggingface.co",
-        "/nomic-ai/nomic-embed-text-v2-moe-GGUF",
+        "/ggml-org/embeddinggemma-2-GGUF",
     ),
     (
         "SearXNG installation",

@@ -594,7 +594,7 @@ fn runtime_path_is_validated_and_other_settings_are_preserved() {
     let mut config = PiertanovaConfig {
         internet_enabled: false,
         system_prompt: "preserve this prompt".into(),
-        active_vram_budget_mb: 3210,
+        model_memory_budget_mb: Some(3210),
         model_file: "chat.gguf".into(),
         ..PiertanovaConfig::default()
     };
@@ -604,7 +604,7 @@ fn runtime_path_is_validated_and_other_settings_are_preserved() {
     assert_eq!(config.model_file, "chat.gguf");
     assert!(!config.internet_enabled);
     assert_eq!(config.system_prompt, "preserve this prompt");
-    assert_eq!(config.active_vram_budget_mb, 3210);
+    assert_eq!(config.model_memory_budget_mb, Some(3210));
     assert!(apply_runtime_path(&mut config, "relative/llama-server").is_err());
     assert!(apply_runtime_path(&mut config, "").is_err());
     assert_eq!(config.server_path, runtime);
@@ -820,7 +820,20 @@ fn curated_catalog_is_pinned_and_covers_each_managed_engine() {
                 assert!(!file.path.contains('/') && !file.path.contains(".."));
                 assert!(file.bytes <= MAX_MODEL_DOWNLOAD_BYTES);
             }
-            assert_eq!(preset.folder.last().unwrap().path, "model.safetensors");
+            // Weights come last, so a folder is never selectable before
+            // its largest files are verified.
+            let first_weights = preset
+                .folder
+                .iter()
+                .position(|file| file.path.ends_with(".safetensors"))
+                .expect("a folder preset has weights");
+            assert!(
+                preset.folder[first_weights..]
+                    .iter()
+                    .all(|file| file.path.ends_with(".safetensors")),
+                "{} lists weights before other files",
+                preset.id
+            );
         }
     }
     for engine in [EngineKind::LlamaCpp, EngineKind::Omlx] {

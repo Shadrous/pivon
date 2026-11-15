@@ -23,90 +23,114 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(450);
 const MODEL_RESPONSE_LIMIT: usize = 64 * 1024;
 const MAX_MODEL_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 
-const GEMMA_E2B_MLX: &[FolderFile] = &[
+const QWEN35_4B_MLX: &[FolderFile] = &[
     FolderFile {
         path: "chat_template.jinja",
-        bytes: 17_336,
-        sha256: "2f1b4d75d067bae3fe44e676721c7f077d243bc007156cb9c2f8b5836613d082",
+        bytes: 7_756,
+        sha256: "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
     },
     FolderFile {
         path: "config.json",
-        bytes: 6_395,
-        sha256: "6397cb6eca41b911d1dcab74e17941351057bd759284052a2331918ff6f9246c",
-    },
-    FolderFile {
-        path: "generation_config.json",
-        bytes: 208,
-        sha256: "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de",
+        bytes: 3_366,
+        sha256: "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa",
     },
     FolderFile {
         path: "model.safetensors.index.json",
-        bytes: 218_323,
-        sha256: "edb157dbf495e23f37377af4a628a9ad13c4ee7937f93ccb36ec9e9a19940f16",
+        bytes: 101_944,
+        sha256: "52e534c41f7b97708329c85f762e5882bf48bd5955a422c6ae74eba321e6048a",
+    },
+    FolderFile {
+        path: "preprocessor_config.json",
+        bytes: 390,
+        sha256: "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
     },
     FolderFile {
         path: "processor_config.json",
-        bytes: 1_316,
-        sha256: "de3e580aebdc98272d4c4547daffe6525fcbae18a83a0e0bcf0d7444d4ee6f37",
+        bytes: 1_300,
+        sha256: "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b",
     },
     FolderFile {
         path: "tokenizer.json",
-        bytes: 32_169_626,
-        sha256: "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+        bytes: 19_989_343,
+        sha256: "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
     },
     FolderFile {
         path: "tokenizer_config.json",
-        bytes: 2_740,
-        sha256: "080d9e1aff284e2f6043889cd05367966f7c7b80e025fbc0b06745e218158656",
+        bytes: 1_139,
+        sha256: "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182",
     },
-    // Weights last: a folder without them is visibly incomplete to the engine.
+    FolderFile {
+        path: "video_preprocessor_config.json",
+        bytes: 385,
+        sha256: "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+    },
+    FolderFile {
+        path: "vocab.json",
+        bytes: 6_722_759,
+        sha256: "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003",
+    },
     FolderFile {
         path: "model.safetensors",
-        bytes: 3_550_670_554,
-        sha256: "038e39a37a7667373d2c3991375446b10c96ae1d717a68674870343db376b76e",
+        bytes: 3_034_300_695,
+        sha256: "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db",
     },
 ];
 
-const GEMMA_E4B_MLX: &[FolderFile] = &[
+const QWEN35_9B_MLX: &[FolderFile] = &[
     FolderFile {
         path: "chat_template.jinja",
-        bytes: 17_336,
-        sha256: "2f1b4d75d067bae3fe44e676721c7f077d243bc007156cb9c2f8b5836613d082",
+        bytes: 7_756,
+        sha256: "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
     },
     FolderFile {
         path: "config.json",
-        bytes: 6_628,
-        sha256: "780ccb3a514a5f1ced161d383f948fc22eca9b84b752ca19494f625bd9bad7a6",
-    },
-    FolderFile {
-        path: "generation_config.json",
-        bytes: 208,
-        sha256: "d4226bbe3117d2d253ba4609720ba82c6c4ce4627a9a6ae05387c78983ac03de",
+        bytes: 3_331,
+        sha256: "a96942cb6a8a1d3f1d17514d81a1925d04362a6a3233b389d13012211baaa9f8",
     },
     FolderFile {
         path: "model.safetensors.index.json",
-        bytes: 240_961,
-        sha256: "f8accac59ee7efe87e0c298c854610b262c3cadd477407503147c71209ff0093",
+        bytes: 123_592,
+        sha256: "dd023913fb87cfdae27fb11dcf695117c925833796ccac3c64117d6652d8ff1e",
+    },
+    FolderFile {
+        path: "preprocessor_config.json",
+        bytes: 390,
+        sha256: "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
     },
     FolderFile {
         path: "processor_config.json",
-        bytes: 1_316,
-        sha256: "de3e580aebdc98272d4c4547daffe6525fcbae18a83a0e0bcf0d7444d4ee6f37",
+        bytes: 1_300,
+        sha256: "14932921ca485d458a04dafd8069fbb0a4505622a48208d19ed247115801385b",
     },
     FolderFile {
         path: "tokenizer.json",
-        bytes: 32_169_626,
-        sha256: "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f",
+        bytes: 19_989_343,
+        sha256: "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
     },
     FolderFile {
         path: "tokenizer_config.json",
-        bytes: 2_740,
-        sha256: "080d9e1aff284e2f6043889cd05367966f7c7b80e025fbc0b06745e218158656",
+        bytes: 1_139,
+        sha256: "e98f1901ac6f0adff67b1d540bfa0c36ac1a0cf59eb72ed78146ef89aafa1182",
     },
     FolderFile {
-        path: "model.safetensors",
-        bytes: 5_146_800_534,
-        sha256: "932b8271fc3fe65adcc78b96c10c6268bbfb13e8f67d1358727c0d6ee97e1eff",
+        path: "video_preprocessor_config.json",
+        bytes: 385,
+        sha256: "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+    },
+    FolderFile {
+        path: "vocab.json",
+        bytes: 6_722_759,
+        sha256: "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003",
+    },
+    FolderFile {
+        path: "model-00001-of-00002.safetensors",
+        bytes: 5_349_771_222,
+        sha256: "a68b87558c6ef43f74c2bd63ce7e9092ceddc3101f3def0030774bae5f42aadd",
+    },
+    FolderFile {
+        path: "model-00002-of-00002.safetensors",
+        bytes: 600_449_850,
+        sha256: "b0a770bf8469c7f3f18756a0e0283f1c1174344a83e059a4e483f6af4907352d",
     },
 ];
 
@@ -178,69 +202,82 @@ const EMBEDDINGGEMMA_MLX: &[FolderFile] = &[
 /// fixed repository commit so upstream edits cannot change what is installed.
 const MODEL_PRESETS: &[ModelPreset] = &[
     ModelPreset {
-        id: "gemma4_e2b_q4_k_xl",
-        label: "Gemma 4 E2B QAT · Q4_K_XL",
+        id: "qwen35_4b_q4_k_xl",
+        label: "Qwen3.5 4B · Q4_K_XL",
         purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Recommended,
-        summary: "The default. Small, fast and good at tools; fits a 6 GB graphics card with room for a long conversation.",
-        filename: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-        source_url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
-        expected_bytes: 2_620_370_976,
-        sha256: "e531007218dfab990486a5de7676a6932d6ea8dea233d1f698d7c21cf8a16889",
+        summary: "The default. Small, quick and the strongest at using tools for its size; needs about 3 GB of memory plus the conversation.",
+        filename: "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+        source_url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-UD-Q4_K_XL.gguf",
+        expected_bytes: 2_912_109_728,
+        sha256: "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
         folder: &[],
     },
     ModelPreset {
-        id: "gemma4_e2b_q2_k_xl",
-        label: "Gemma 4 E2B QAT · Q2_K_XL",
+        id: "lfm3_1_7b_q4_k_m",
+        label: "LFM3 1.7B · Q4_K_M",
         purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Lighter,
-        summary: "The same model compressed harder. About 430 MB smaller for tight memory, at a noticeable cost in accuracy.",
-        filename: "gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
-        source_url: "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/66a399f68ddd113b06dff02fca9523e55465d11d/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
-        expected_bytes: 2_186_186_784,
-        sha256: "0a5bbc20f91f92da96ab4870fa71b356c45b8500a7b8b9c3e0eb48359b72da28",
+        summary: "About a third of the size and very fast, for older or busy computers. Less reliable with tools and long answers.",
+        filename: "LFM3-1.7B-Q4_K_M.gguf",
+        source_url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q4_K_M.gguf",
+        expected_bytes: 1_099_627_808,
+        sha256: "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
         folder: &[],
     },
     ModelPreset {
-        id: "nomic_embed_v2_q4_k_m",
-        label: "Nomic Embed Text v2 · Q4_K_M",
+        id: "qwen35_9b_q4_k_xl",
+        label: "Qwen3.5 9B · Q4_K_XL",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Stronger,
+        summary: "Twice the size and noticeably smarter. Needs about 6 GB; best on computers with 16 GB of memory or an 8 GB graphics card.",
+        filename: "Qwen3.5-9B-UD-Q4_K_XL.gguf",
+        source_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-UD-Q4_K_XL.gguf",
+        expected_bytes: 5_966_095_584,
+        sha256: "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293",
+        folder: &[],
+    },
+    ModelPreset {
+        id: "embeddinggemma2_q8_0",
+        label: "EmbeddingGemma 2 · Q8_0",
         purpose: ModelPurpose::Embedding,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Recommended,
-        summary: "Turns your documents into searchable vectors on the processor, leaving the graphics card for chat.",
-        filename: "nomic-embed-text-v2-moe.Q4_K_M.gguf",
-        source_url: "https://huggingface.co/nomic-ai/nomic-embed-text-v2-moe-GGUF/resolve/main/nomic-embed-text-v2-moe.Q4_K_M.gguf",
-        expected_bytes: 344_120_288,
-        sha256: "b5fb2811647b8ef461519a68a3bf67014a84a66a130c8a2af9413ff9f06d3f22",
+        summary: "Turns your documents into searchable vectors on the processor, leaving the graphics hardware for chat. Works across many languages and with code.",
+        filename: "embeddinggemma-2-Q8_0.gguf",
+        source_url: "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/6ea3e3a309d12a4779cfda98b8c19800d2d5da71/embeddinggemma-2-Q8_0.gguf",
+        expected_bytes: 309_855_456,
+        sha256: "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
         folder: &[],
     },
     ModelPreset {
-        id: "gemma4_e2b_mlx_4bit",
-        label: "Gemma 4 E2B · MLX 4-bit",
+        id: "qwen35_4b_mlx_4bit",
+        label: "Qwen3.5 4B · MLX 4-bit",
         purpose: ModelPurpose::Inference,
         engine: EngineKind::Omlx,
         tier: ModelTier::Recommended,
         summary: "The default model in Apple's MLX format. Comfortable on any Apple Silicon Mac with 8 GB or more.",
-        filename: "gemma-4-e2b-it-4bit",
-        source_url: "https://huggingface.co/mlx-community/gemma-4-e2b-it-4bit/resolve/238767527555cb75a05732a84dff5d6ba0dd6809",
-        expected_bytes: 3_583_086_498,
+        filename: "Qwen3.5-4B-4bit",
+        source_url: "https://huggingface.co/mlx-community/Qwen3.5-4B-4bit/resolve/0e7ffd5c629ef7719d4cbc04069232580bfa9d9c",
+        expected_bytes: 3_061_129_077,
         sha256: "",
-        folder: GEMMA_E2B_MLX,
+        folder: QWEN35_4B_MLX,
     },
     ModelPreset {
-        id: "gemma4_e4b_mlx_4bit",
-        label: "Gemma 4 E4B · MLX 4-bit",
+        id: "qwen35_9b_mlx_4bit",
+        label: "Qwen3.5 9B · MLX 4-bit",
         purpose: ModelPurpose::Inference,
         engine: EngineKind::Omlx,
         tier: ModelTier::Stronger,
-        summary: "About twice the size and noticeably smarter. Best on Macs with 16 GB or more.",
-        filename: "gemma-4-e4b-it-4bit",
-        source_url: "https://huggingface.co/mlx-community/gemma-4-e4b-it-4bit/resolve/475b9088d29754a3379866cf5aeb6b41acd313c2",
-        expected_bytes: 5_179_239_349,
+        summary: "Twice the size and noticeably smarter. Best on Macs with 16 GB or more.",
+        filename: "Qwen3.5-9B-4bit",
+        source_url: "https://huggingface.co/mlx-community/Qwen3.5-9B-4bit/resolve/8b2b98c00a6b4d291155e4890773ca8f769aee53",
+        expected_bytes: 5_977_071_067,
         sha256: "",
-        folder: GEMMA_E4B_MLX,
+        folder: QWEN35_9B_MLX,
     },
     ModelPreset {
         id: "embeddinggemma_300m_mlx_4bit",
@@ -1619,17 +1656,16 @@ fn model_selection_status(
 
 /// Probe a running engine without starting it. llama.cpp keeps the
 /// path-identity check; other engines are matched by model ID, with the
-/// managed API key for oMLX.
+/// managed API key for engines Piertanova starts.
 async fn probe_engine_server(
     client: &Client,
     base_url: &str,
     engine: piertanova_core::engines::EngineKind,
     expected_model_id: Option<&str>,
 ) -> RuntimeProbe {
-    use piertanova_core::engines::EngineKind;
     let request = |path: &str| {
         let builder = client.get(format!("{base_url}{path}"));
-        if engine == EngineKind::Omlx {
+        if engine.is_managed() {
             builder.bearer_auth(piertanova_core::process::managed_engine_api_key())
         } else {
             builder
@@ -1782,7 +1818,12 @@ async fn probe_llama_server(
     base_url: &str,
     expected_model: &Path,
 ) -> RuntimeProbe {
-    let health = match client.get(format!("{base_url}/health")).send().await {
+    let health = match client
+        .get(format!("{base_url}/health"))
+        .bearer_auth(piertanova_core::process::managed_engine_api_key())
+        .send()
+        .await
+    {
         Ok(response) if response.status().is_success() => response,
         Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
             return RuntimeProbe {
@@ -1823,7 +1864,12 @@ async fn probe_llama_server(
     };
     drop(health);
 
-    let mut response = match client.get(format!("{base_url}/v1/models")).send().await {
+    let mut response = match client
+        .get(format!("{base_url}/v1/models"))
+        .bearer_auth(piertanova_core::process::managed_engine_api_key())
+        .send()
+        .await
+    {
         Ok(response) => response,
         Err(error) => {
             return RuntimeProbe {

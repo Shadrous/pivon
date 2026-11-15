@@ -2243,7 +2243,7 @@ mod tests {
         let store = MetadataStore::open_in_memory().unwrap();
         let journal_root = TestJournalRoot::new("vram-pressure");
         let journal = journal_root.journal();
-        let resource_monitor = Arc::new(ResourceMonitor::new(100, 3000));
+        let resource_monitor = Arc::new(ResourceMonitor::new(100, Some(3000)));
 
         // Mock heavy GPU load / gaming
         resource_monitor

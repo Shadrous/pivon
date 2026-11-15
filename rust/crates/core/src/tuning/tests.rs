@@ -48,6 +48,7 @@ fn dense(layers: u32, layer_mb: u64, host_mb: u64) -> ModelInfo {
                 window: None,
             })
             .collect(),
+        recurrent_state_bytes: 0,
         weights: WeightSplit {
             layer_dense: vec![layer_mb * MB; layers as usize],
             layer_experts: vec![0; layers as usize],
@@ -266,6 +267,20 @@ fn unified_memory_counts_card_and_system_use_against_the_same_ram() {
     assert!(!plan_small.llama_fits);
     // Weights on the card plus host embeddings must fit available RAM.
     assert!(plan_small.device_mb + plan_small.host_mb + 1536 <= 6000);
+    // A Mac has a graphics chip that shares memory, not a card.
+    assert!(plan_small.unified_memory);
+    assert_eq!(
+        plan_small.headline(),
+        "Runs entirely on your graphics chip."
+    );
+    assert!(plan_small.reasons[0].contains("shared memory"));
+    let card = plan(
+        &dense(26, 45, 1300),
+        &rtx3060(),
+        Some(&caps(true)),
+        &prefs(),
+    );
+    assert_eq!(card.headline(), "Runs entirely on your graphics card.");
 }
 
 #[test]
@@ -291,4 +306,62 @@ fn real_gemma_header_plan_when_provided() {
             kv, plan.strategy, plan.device_mb, plan.host_mb, plan.args
         );
     }
+}
+
+#[test]
+fn budget_is_worked_out_from_the_hardware_unless_set() {
+    let mut config = crate::config::PiertanovaConfig::default();
+    let mac = MachineFacts {
+        gpu: Some(GpuFacts {
+            name: None,
+            total_mb: 11_468,
+            free_mb: 11_468,
+        }),
+        unified_memory: true,
+        ram_total_mb: Some(16_384),
+        ram_available_mb: Some(9000),
+        physical_cores: Some(8),
+    };
+    // Shared memory: half of a 16 GB Mac, so a 9B model at 4-bit fits whole.
+    assert_eq!(budget_mb(&config, &mac), 8192);
+    // A 6 GB card keeps 1 GiB for the display and other apps.
+    assert_eq!(budget_mb(&config, &rtx3060()), 5120);
+    // Larger cards keep 15%.
+    assert_eq!(automatic_card_budget_mb(8192), 6912);
+    assert_eq!(automatic_card_budget_mb(24_576), 20_736);
+    assert_eq!(automatic_card_budget_mb(4096), 3072);
+    assert_eq!(automatic_card_budget_mb(512), 0);
+    assert_eq!(automatic_unified_budget_mb(8192), 4096);
+    assert_eq!(automatic_unified_budget_mb(3000), 2048);
+    // Without a RAM reading a Mac falls back to the graphics share.
+    let unknown_ram = MachineFacts {
+        ram_total_mb: None,
+        ..mac.clone()
+    };
+    assert_eq!(budget_mb(&config, &unknown_ram), 11_264);
+    // No graphics memory at all: nothing to put on a GPU.
+    let no_gpu = MachineFacts {
+        gpu: None,
+        unified_memory: false,
+        ..rtx3060()
+    };
+    assert_eq!(budget_mb(&config, &no_gpu), 0);
+    // A hand-set value wins everywhere.
+    config.model_memory_budget_mb = Some(6144);
+    assert_eq!(budget_mb(&config, &mac), 6144);
+    assert_eq!(budget_mb(&config, &rtx3060()), 6144);
+    assert_eq!(budget_mb(&config, &no_gpu), 6144);
+}
+
+#[test]
+fn old_fixed_card_budget_in_saved_configs_is_ignored() {
+    let mut value = serde_json::to_value(crate::config::PiertanovaConfig::default()).unwrap();
+    value["active_vram_budget_mb"] = 3500.into();
+    value["heavy_load_vram_threshold_mb"] = 4000.into();
+    let config: crate::config::PiertanovaConfig = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(config.model_memory_budget_mb, None);
+    assert_eq!(config.heavy_load_threshold_mb, None);
+    value["unified_memory_budget_mb"] = 7168.into();
+    let config: crate::config::PiertanovaConfig = serde_json::from_value(value).unwrap();
+    assert_eq!(config.model_memory_budget_mb, Some(7168));
 }

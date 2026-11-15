@@ -174,6 +174,9 @@ pub struct ManagedEmbeddingServerConfig {
     pub host: String,
     pub port: u16,
     pub readiness_timeout: Duration,
+    /// Passed as `--api-key` and sent as a bearer token on every request,
+    /// so web pages cannot call the server (llama-server allows any origin).
+    pub api_key: Option<String>,
     #[cfg(test)]
     pub test_args: Option<Vec<String>>,
     #[cfg(test)]
@@ -237,6 +240,7 @@ impl ManagedEmbeddingServer {
     ) -> Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_millis(500))
+            .default_headers(bearer_headers(config.api_key.as_deref())?)
             .build()
             .context("failed to construct embedding readiness client")?;
         let initial_status = initial_managed_status(&config);
@@ -584,6 +588,14 @@ impl ManagedEmbeddingServer {
             self.config.port.to_string(),
             "--no-warmup".to_string(),
         ]
+        .into_iter()
+        .chain(
+            self.config
+                .api_key
+                .iter()
+                .flat_map(|key| ["--api-key".to_string(), key.clone()]),
+        )
+        .collect()
     }
 
     fn shutdown_now(&self) {
@@ -683,16 +695,9 @@ impl CpuEmbedder {
         model_path: &Path,
     ) -> Result<Self> {
         validate_loopback_endpoint(&config.endpoint_url)?;
-        let mut headers = reqwest::header::HeaderMap::new();
-        if let Some(bearer) = bearer {
-            let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {bearer}"))
-                .context("invalid embedding API key")?;
-            value.set_sensitive(true);
-            headers.insert(reqwest::header::AUTHORIZATION, value);
-        }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
-            .default_headers(headers)
+            .default_headers(bearer_headers(bearer)?)
             .build()
             .context("failed to construct embedding client")?;
         Ok(Self {
@@ -729,6 +734,7 @@ impl CpuEmbedder {
         let health_url = health_url(&config.endpoint_url)?;
         let models_url = models_url(&config.endpoint_url)?;
         let model_fingerprint = fingerprint_model(&server_config.model_path);
+        let headers = bearer_headers(server_config.api_key.as_deref())?;
         let managed_server = ManagedEmbeddingServer::new(
             server_config,
             health_url,
@@ -739,6 +745,7 @@ impl CpuEmbedder {
         )?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
+            .default_headers(headers)
             .build()
             .context("failed to construct embedding client")?;
         Ok(Self {
@@ -1093,6 +1100,18 @@ fn health_url(endpoint_url: &str) -> Result<String> {
     Ok(url.to_string())
 }
 
+/// An `Authorization: Bearer` header marked sensitive, or no headers.
+fn bearer_headers(key: Option<&str>) -> Result<reqwest::header::HeaderMap> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(key) = key {
+        let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {key}"))
+            .context("invalid embedding API key")?;
+        value.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, value);
+    }
+    Ok(headers)
+}
+
 fn models_url(endpoint_url: &str) -> Result<String> {
     let mut url = reqwest::Url::parse(endpoint_url).context("invalid embedding endpoint URL")?;
     url.set_path("/v1/models");
@@ -1389,6 +1408,7 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port: 8081,
                 readiness_timeout: Duration::from_millis(10),
+                api_key: None,
                 test_args: None,
                 test_env: Vec::new(),
             }
@@ -1536,6 +1556,7 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port: 1,
                 readiness_timeout: Duration::from_millis(50),
+                api_key: None,
                 test_args: None,
                 test_env: Vec::new(),
             },
@@ -1563,6 +1584,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 1,
             readiness_timeout: Duration::from_millis(10),
+            api_key: None,
             test_args: None,
             test_env: Vec::new(),
         };
@@ -1592,6 +1614,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port: 1,
             readiness_timeout: Duration::from_millis(10),
+            api_key: None,
             test_args: None,
             test_env: Vec::new(),
         };
@@ -1646,6 +1669,7 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port,
                 readiness_timeout: Duration::from_secs(5),
+                api_key: None,
                 test_args: Some(vec![
                     "--exact".to_string(),
                     "embedder::tests::managed_embedding_fixture_process".to_string(),
@@ -1708,6 +1732,7 @@ mod tests {
                 host: "127.0.0.1".to_string(),
                 port,
                 readiness_timeout: Duration::from_secs(5),
+                api_key: None,
                 test_args: Some(vec![
                     "--exact".to_string(),
                     "embedder::tests::managed_embedding_fixture_process".to_string(),
@@ -1778,6 +1803,7 @@ mod tests {
             host: "127.0.0.1".to_string(),
             port,
             readiness_timeout: Duration::from_secs(5),
+            api_key: None,
             test_args: Some(vec![
                 "--exact".to_string(),
                 "embedder::tests::managed_embedding_fixture_process".to_string(),
@@ -1785,6 +1811,32 @@ mod tests {
             ]),
             test_env,
         }
+    }
+
+    #[test]
+    fn managed_embedding_server_gets_the_api_key_and_requests_carry_it() {
+        let mut config = managed_fixture_config(PathBuf::from("embed.gguf"), 18081, Vec::new());
+        config.test_args = None;
+        config.api_key = Some("embed-secret".to_string());
+        let server = ManagedEmbeddingServer::new(
+            config,
+            "http://127.0.0.1:18081/health".to_string(),
+            "http://127.0.0.1:18081/v1/models".to_string(),
+            "embed".to_string(),
+            "mean".to_string(),
+            "fingerprint".to_string(),
+        )
+        .unwrap();
+        let arguments = server.command_arguments();
+        assert_eq!(
+            &arguments[arguments.len() - 2..],
+            ["--api-key", "embed-secret"]
+        );
+        let headers = bearer_headers(Some("embed-secret")).unwrap();
+        let value = headers.get(reqwest::header::AUTHORIZATION).unwrap();
+        assert!(value.is_sensitive());
+        assert_eq!(value.to_str().unwrap(), "Bearer embed-secret");
+        assert!(bearer_headers(None).unwrap().is_empty());
     }
 
     #[tokio::test]

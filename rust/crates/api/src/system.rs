@@ -53,7 +53,7 @@ pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PiertanovaDaemon>> {
     controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
     daemon
         .resource_monitor()
-        .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
+        .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
     controller.set_inactivity_timeout(std::time::Duration::from_secs(
         config.sleep_inactivity_minutes.saturating_mul(60),
     ));
@@ -86,7 +86,7 @@ pub fn apply_daemon_config(
     controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
     daemon
         .resource_monitor()
-        .set_vram_pressure_threshold_mb(config.heavy_load_vram_threshold_mb);
+        .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
     daemon.task_scheduler().set_config(config);
     controller.set_inactivity_timeout(std::time::Duration::from_secs(
         config.sleep_inactivity_minutes.saturating_mul(60),
@@ -161,7 +161,7 @@ pub fn get_vram_snapshot() -> Result<VramSnapshot> {
     }
 
     let config = get_config();
-    piertanova_daemon::ResourceMonitor::new(0, config.heavy_load_vram_threshold_mb).poll_gpu_vram()
+    piertanova_daemon::ResourceMonitor::new(0, config.heavy_load_threshold_mb).poll_gpu_vram()
 }
 
 /// Ensure a healthy configured llama-server is represented by the process
