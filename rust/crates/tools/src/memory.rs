@@ -145,6 +145,54 @@ impl MemoryTool {
     }
 }
 
+impl MemoryTool {
+    /// Models often send `update`/`forget` without `memory_id`. Listing the
+    /// saved memories in the error lets them retry with the right ID in the
+    /// next call instead of spending a turn on `list`.
+    fn explain_missing_id(&self, args: &Value, error: anyhow::Error) -> anyhow::Error {
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+        let has_id = args
+            .get("memory_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty());
+        if !matches!(action, "update" | "forget") || has_id {
+            return error;
+        }
+        let Ok(memories) = self.store.list_memories(MemoryFilter {
+            scope: Some(MemoryScope::Global),
+            state: None,
+            include_forgotten: false,
+        }) else {
+            return error;
+        };
+        if memories.is_empty() {
+            return anyhow::anyhow!("{error}. There are no saved memories to {action}.");
+        }
+        let listed: Vec<String> = memories
+            .iter()
+            .take(MAX_LISTED_FOR_ID)
+            .map(|memory| {
+                format!(
+                    "- {}: {}",
+                    memory.id,
+                    memory
+                        .text
+                        .as_deref()
+                        .or(memory.key.as_deref())
+                        .unwrap_or("")
+                )
+            })
+            .collect();
+        anyhow::anyhow!(
+            "{error}. `{action}` needs the memory_id of the memory to change. Saved memories:\n{}\nCall memory again with action \"{action}\" and the matching memory_id.",
+            listed.join("\n")
+        )
+    }
+}
+
+/// Saved memories shown when a call is missing its `memory_id`.
+const MAX_LISTED_FOR_ID: usize = 10;
+
 enum MemoryAction {
     List {
         state: Option<MemoryState>,
@@ -189,7 +237,11 @@ impl Tool for MemoryTool {
     }
 
     async fn execute(&self, args: Value) -> Result<String> {
-        match self.parse(&args)? {
+        let action = match self.parse(&args) {
+            Ok(action) => action,
+            Err(error) => return Err(self.explain_missing_id(&args, error)),
+        };
+        match action {
             MemoryAction::List {
                 state,
                 include_forgotten,
@@ -377,6 +429,46 @@ fn parse_state(value: &str) -> Result<MemoryState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn update_without_an_id_lists_the_saved_memories() {
+        let tool = MemoryTool::new(MetadataStore::open_in_memory().unwrap());
+        let error = tool
+            .execute(json!({"action": "forget"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no saved memories"), "{error}");
+
+        let saved: Value = serde_json::from_str(
+            &tool
+                .execute(
+                    json!({"action": "remember", "text": "My dentist appointment is on May 3."}),
+                )
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let id = saved["id"].as_str().unwrap();
+        let error = tool
+            .execute(json!({"action": "update", "text": "My dentist appointment is on May 5."}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("memory_id"), "{error}");
+        assert!(
+            error.contains(&format!("- {id}: My dentist appointment is on May 3.")),
+            "{error}"
+        );
+
+        // Other mistakes keep their own message.
+        let error = tool
+            .execute(json!({"action": "update", "memory_id": id}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("Saved memories"), "{error}");
+    }
 
     #[test]
     fn memory_mutability_and_schema_fail_closed_by_action() {

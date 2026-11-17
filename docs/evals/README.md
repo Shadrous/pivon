@@ -173,3 +173,24 @@ Qwen's failures on the new cases:
 An earlier probe run also had Qwen schedule "next Friday" on Saturday 21 November. The case now says "this coming Friday" so it isn't ambiguous.
 
 LFM3 misses the Turkish file answer's language (0/3), the buried fact (1/3) and `memory_remember_preference` (0/3), but it searched for Porto in 2 of 3 runs. Overall the new cases separate the two models in ways the original 21 no longer did. Reports: `2026-11-15-hard36-llama_cpp-b12387-Qwen3.5-4B-x3.json` and `2026-11-15-hard36-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.
+
+## Follow-up search, memory IDs and search budget 2026-11-17 (36 cases × 3 runs, LFM3 only)
+
+Changes aimed at the Qwen3.5-4B failures above:
+- **Cited without searching.** The system prompt adds rule 8: findings from earlier messages cover only what they were about, and a follow-up about something new needs a new search. If an answer still has `[n]` markers, nothing was searched in that request, search was offered, and the conversation already holds search results or a cited answer, the engine streams a short notice and retries once. The retry request carries a note to search first; the note is never stored. The first version fired on any `[n]` marker. LFM3 writes "[1]" as a habit in plain answers ("[1] This is a simple arithmetic question…"), so that version made it search for photosynthesis in 2 of 3 runs. Requiring earlier citations in the conversation fixed this.
+- **Memory update/forget without `memory_id`** now fails with the saved memories and their IDs listed, so the next call can be correct. The harness validates arguments itself and its memory store is empty, so this eval can't show the gain; `update_without_an_id_lists_the_saved_memories` covers it.
+- **Search budget.** At most 3 `search` calls per request: a two-step lookup plus one retry. Rewordings like "Velmora festival attendance" share too few words (overlap 0.5) to count as repeats. A lower threshold would also block "population of Lisbon" against "population of Porto".
+- **Markup-only drafts.** A draft that is only a tool call written as text (LFM3 does this for arithmetic, where no tools are offered) is retried once with a request-only "answer in plain text" note before the "couldn't finish" fallback.
+- **Harness**: matching treats no-break and thin spaces as plain spaces (LFM3 writes "May 5"). Each case records `retried_to_search`.
+
+The Qwen3.5-4B file was lost when the scratchpad was cleared, and it couldn't be downloaded again on a low-data connection, so only LFM3 was measured. Models now live in `~/Projects/local-model-storage`.
+
+| LFM3-1.7B Q8_0 | 2026-11-15 | Now |
+|---|---|---|
+| All 36 cases | 94/108 | 95/108 |
+| Original 21 | 57/63 | 57/63 |
+| New 15 | 37/45 | 38/45 |
+| `followup_uses_history` | 2/3 | 3/3 |
+| Median case latency | 8.7 s | 10.1 s |
+
+The citation retry never fired in this run: LFM3 searched for the Porto follow-up on its own every time. The remaining failures are the known ones: `memory` instead of `knowledge_search` (`knowledge_local_notes`, `buried_fact_in_long_results`), English answers to Turkish questions, and `memory_remember_preference`. One `memory_correction_from_history` run saved "May 3" again while telling the user it was May 5. Qwen3.5-4B needs a rerun to measure the fixes against its 0/3 follow-up and 0/3 memory-ID results. Report: `2026-11-17-followup-fixes-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.

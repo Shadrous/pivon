@@ -292,8 +292,14 @@ struct Call {
     tool_accepts: bool,
 }
 
+/// Case-insensitive, with no-break and thin spaces read as plain spaces
+/// (models write "May\u{202f}5").
 fn contains_ci(haystack: &str, needle: &str) -> bool {
-    haystack.to_lowercase().contains(&needle.to_lowercase())
+    let normalize = |text: &str| {
+        text.to_lowercase()
+            .replace(['\u{00a0}', '\u{202f}', '\u{2009}', '\u{2007}'], " ")
+    };
+    normalize(haystack).contains(&normalize(needle))
 }
 
 fn is_subsequence(expected: &[String], called: &[String]) -> bool {
@@ -410,6 +416,8 @@ struct CaseOutcome {
     answer: String,
     error: Option<String>,
     latency_ms: f64,
+    /// The engine retried a draft that cited sources without a search.
+    retried_to_search: bool,
 }
 
 impl CaseOutcome {
@@ -605,12 +613,13 @@ async fn run_case(
     let raw_arguments: Mutex<HashMap<String, String>> = Mutex::new(HashMap::new());
     let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
     let outputs: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let streamed = Mutex::new(String::new());
     let started = Instant::now();
     let result = engine
-        .chat_with_tools(
+        .chat_with_tools_async_approval_streaming(
             &mut messages,
             &dispatcher,
-            |_, _| true,
+            |_, _, _| async { true },
             |event| {
                 match event {
                     ToolEngineEvent::AssistantToolCalls { calls: envelope } => {
@@ -654,8 +663,18 @@ async fn run_case(
                 }
                 Ok(())
             },
+            |chunk| {
+                if let piertanova_core::engine::StreamChunkEvent::Content(text) = chunk {
+                    streamed.lock().unwrap().push_str(&text);
+                }
+            },
+            None,
         )
         .await;
+    let retried_to_search = streamed
+        .into_inner()
+        .unwrap()
+        .contains("nothing was searched for it");
     let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
     let calls = calls.into_inner().unwrap();
     let outputs = outputs.into_inner().unwrap();
@@ -672,6 +691,7 @@ async fn run_case(
         answer,
         error,
         latency_ms,
+        retried_to_search,
     }
 }
 
@@ -837,6 +857,7 @@ async fn main() -> Result<()> {
             "passed": outcome.passed(),
             "checks": outcome.checks,
             "latency_ms": outcome.latency_ms,
+            "retried_to_search": outcome.retried_to_search,
             "error": outcome.error,
             "answer": outcome.answer,
             "calls": outcome.calls.iter().map(|call| json!({

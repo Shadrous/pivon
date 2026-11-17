@@ -16,6 +16,10 @@
 //! A successful change (a mutating call) forgets earlier reads, so listing
 //! tasks again after cancelling one still runs; repeating the same change
 //! is still a repeat.
+//!
+//! Web searches also have a per-request budget ([`SEARCH_BUDGET`]): models
+//! reword a query several times when the fact simply is not out there, and
+//! the rewordings share too few words to count as repeats.
 
 use std::collections::BTreeSet;
 
@@ -25,12 +29,16 @@ use serde_json::Value;
 const SIMILAR_TEXT: f64 = 0.6;
 /// Skipped repeats after which the next turn must answer without tools.
 const SKIPS_BEFORE_ANSWER: usize = 2;
+/// Web searches allowed per request: a two-step lookup plus one retry.
+/// Broad, many-part questions should use one `effort: deep` search.
+pub const SEARCH_BUDGET: usize = 3;
 
 #[derive(Debug, Default)]
 pub struct LoopGuard {
     succeeded: Vec<Seen>,
     this_turn: Vec<(String, Value)>,
     skipped: usize,
+    searches: usize,
 }
 
 #[derive(Debug)]
@@ -63,7 +71,17 @@ impl LoopGuard {
             .iter()
             .any(|seen| seen.tool == tool && same_request(&seen.arguments, arguments));
         if !(repeat_in_turn || repeat_earlier) {
-            return None;
+            if tool != "search" {
+                return None;
+            }
+            if self.searches < SEARCH_BUDGET {
+                self.searches += 1;
+                return None;
+            }
+            self.skipped += 1;
+            return Some(format!(
+                "Not run: {SEARCH_BUDGET} searches were already made for this message. Answer now from those findings, and say plainly what they did not show."
+            ));
         }
         self.skipped += 1;
         Some(format!(
@@ -272,6 +290,32 @@ mod tests {
         assert!(guard.check("write_file", &write).is_some());
         assert!(guard.check("cancel_scheduled_task", &cancel).is_some());
         assert!(guard.should_answer_now());
+    }
+
+    #[test]
+    fn searches_stop_after_the_budget() {
+        let mut guard = LoopGuard::new();
+        for query in [
+            "Velmora harbour festival last weekend attendance",
+            "Velmora harbour festival exact attendance number",
+            "Velmora festival 2026 visitor count",
+        ] {
+            ran(&mut guard, "search", json!({ "query": query }));
+        }
+        guard.begin_turn();
+        let note = guard
+            .check(
+                "search",
+                &json!({"query": "Velmora harbour festival 2026 attendance report"}),
+            )
+            .unwrap();
+        assert!(note.contains("3 searches"));
+        // Other tools are not limited.
+        ran(
+            &mut guard,
+            "knowledge_search",
+            json!({"query": "festival notes"}),
+        );
     }
 
     #[test]

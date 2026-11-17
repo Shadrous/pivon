@@ -1156,6 +1156,24 @@ impl InferenceEngine {
         // prompt that changes between tool turns stops the engine reusing the
         // prompt it already processed.
         let environment = current_host_environment();
+        // Set when a draft answer needs one retry (it cited sources without
+        // searching, or was only tool-call markup): the retry's request
+        // carries this note, never stored. Each kind of retry happens once.
+        let mut request_note: Option<&'static str> = None;
+        let mut search_retry_used = false;
+        let mut markup_retry_used = false;
+        let offers_search = offers_tool(tools_schema.as_ref(), "search");
+        // Earlier search results or cited answers in this conversation. Only
+        // then are `[n]` markers without a new search a sign of reused
+        // findings; some models also write "[1]" as a habit in plain answers.
+        let earlier_citations = messages.iter().any(|message| match message.role {
+            MessageRole::Tool => message.name.as_deref() == Some("search"),
+            MessageRole::Assistant => message
+                .content
+                .as_deref()
+                .is_some_and(|text| !crate::citations::citation_markers(text).is_empty()),
+            _ => false,
+        });
 
         for turn in 0..self.config.max_tool_turns {
             self.config.validate_offline_endpoints()?;
@@ -1179,7 +1197,11 @@ impl InferenceEngine {
                 semantic_accounting = refreshed;
             }
 
-            let prepared_messages = self.prepare_messages_with_environment(messages, &environment);
+            let mut prepared_messages =
+                self.prepare_messages_with_environment(messages, &environment);
+            if let Some(note) = request_note {
+                append_to_latest_user_message(&mut prepared_messages, note);
+            }
             let accounting = ContextAccounting::for_request(
                 &prepared_messages,
                 tools_schema.as_ref(),
@@ -1815,11 +1837,37 @@ impl InferenceEngine {
             let without_calls = strip_tool_call_markup(&final_content);
             if without_calls.len() != final_content.trim().len() {
                 warn!("Removed unrunnable tool-call markup from the final answer");
+                if without_calls.is_empty() && !answer_now && !markup_retry_used {
+                    info!("Answer was only tool-call markup; asking for a plain answer");
+                    markup_retry_used = true;
+                    request_note = Some(ANSWER_IN_TEXT);
+                    continue;
+                }
                 final_content = if without_calls.is_empty() {
                     UNFINISHED_ANSWER.to_string()
                 } else {
                     without_calls
                 };
+            }
+            // Citation markers with nothing searched in this request, in a
+            // conversation that cited search findings before, mean the facts
+            // came from the model's memory in the style of the earlier cited
+            // answer. Search once and answer again.
+            let searched = request_outcomes
+                .iter()
+                .any(|outcome| outcome.name == "search" || outcome.name == "knowledge_search");
+            if offers_search
+                && earlier_citations
+                && !search_retry_used
+                && !answer_now
+                && !searched
+                && !crate::citations::citation_markers(&final_content).is_empty()
+            {
+                info!("Answer cited sources without a search; retrying with a search");
+                on_chunk(StreamChunkEvent::Content(CITED_WITHOUT_SEARCH.to_string()));
+                search_retry_used = true;
+                request_note = Some(SEARCH_BEFORE_CITING);
+                continue;
             }
             if let Some(addendum) = crate::citations::citation_addendum(
                 &final_content,
@@ -1916,6 +1964,36 @@ fn ensure_unique_tool_call_ids(calls: &mut [ToolCall]) {
     // durable evidence and events remain unique across the entire session.
     for call in calls {
         call.id = format!("call_{}", uuid::Uuid::new_v4());
+    }
+}
+
+/// Streamed before the retry when an answer cited sources without a search.
+const CITED_WITHOUT_SEARCH: &str =
+    "\n\n_(That answer cited sources, but nothing was searched for it. Searching now.)_\n\n";
+/// Added to the retry's request only.
+const SEARCH_BEFORE_CITING: &str = "[Your previous draft cited sources, but no search ran for this message. Call `search` for this question now, then answer from its findings only.]";
+
+/// Added to the retry's request only, after a draft that was only a tool
+/// call written as text.
+const ANSWER_IN_TEXT: &str = "[Your previous draft was a tool call written as text, which cannot run. Answer the user directly in plain text now.]";
+
+/// Whether a request's tool schemas offer `name`.
+fn offers_tool(tools: Option<&Value>, name: &str) -> bool {
+    tools.and_then(Value::as_array).is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"].as_str() == Some(name))
+    })
+}
+
+/// Add a request-only note after the latest user message's text.
+fn append_to_latest_user_message(messages: &mut [ChatMessage], note: &str) {
+    if let Some(user) = messages.iter_mut().rev().find(|message| {
+        message.role == MessageRole::User
+            && message.name.as_deref() != Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
+    }) {
+        let text = user.content.take().unwrap_or_default();
+        user.content = Some(format!("{text}\n\n{note}"));
     }
 }
 
@@ -2763,6 +2841,198 @@ mod tests {
             }
         });
         (port, capture_rx)
+    }
+
+    /// Serves one scripted SSE body per request, in order.
+    async fn scripted_transport(
+        deltas: Vec<Value>,
+    ) -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (capture_tx, capture_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for delta in deltas {
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": delta}]})
+                );
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_json_request(&mut socket).await;
+                capture_tx.send(request).unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (port, capture_rx)
+    }
+
+    struct SearchFixtureTool;
+
+    #[async_trait]
+    impl Tool for SearchFixtureTool {
+        fn name(&self) -> &str {
+            "search"
+        }
+        fn description(&self) -> &str {
+            "Canned web search."
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"query": {"type": "string"}}})
+        }
+        async fn execute(&self, _args: Value) -> Result<String> {
+            Ok("1. Porto had 231,800 residents in the 2025 estimate.".to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn answer_citing_sources_without_a_search_is_retried_with_one() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let (port, mut captured) = scripted_transport(vec![
+            json!({"content": "Porto had 243,401 residents [1]."}),
+            json!({"tool_calls": [{"index": 0, "id": "call_s", "type": "function",
+                "function": {"name": "search", "arguments": "{\"query\":\"Porto population\"}"}}]}),
+            json!({"content": "Porto had 231,800 residents [1]."}),
+        ])
+        .await;
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 5,
+            tool_routing: false,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("piertanova-nudge-model-root"),
+            model_file: "nudge-fixture.gguf".to_string(),
+            server_path: std::env::temp_dir().join("piertanova-nudge-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(SearchFixtureTool));
+        let streamed = Arc::new(StdMutex::new(String::new()));
+        let sink = streamed.clone();
+        let mut messages = vec![
+            ChatMessage::user("What's the population of Lisbon?"),
+            ChatMessage::assistant("Lisbon had 567,131 residents [1]."),
+            ChatMessage::user("And Porto?"),
+        ];
+        let answer = engine
+            .chat_with_tools_async_approval_streaming(
+                &mut messages,
+                &dispatcher,
+                |_call_id, _name, _args| async { true },
+                |_| Ok(()),
+                move |chunk| {
+                    if let StreamChunkEvent::Content(text) = chunk {
+                        sink.lock().unwrap().push_str(&text);
+                    }
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(answer, "Porto had 231,800 residents [1].");
+        assert!(streamed.lock().unwrap().contains("nothing was searched"));
+        let latest_user = |request: &Value| {
+            request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|message| message["role"] == "user")
+                .unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let first = captured.recv().await.unwrap();
+        let retry = captured.recv().await.unwrap();
+        assert!(!latest_user(&first).contains("previous draft"));
+        assert!(latest_user(&retry).contains("previous draft cited sources"));
+        // The note is request-only: stored history has no trace of it.
+        assert!(!messages.iter().any(|message| message
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("previous draft")));
+    }
+
+    #[tokio::test]
+    async fn habitual_markers_without_earlier_citations_are_not_retried() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let (port, _captured) = scripted_transport(vec![
+            json!({"content": "[1] Photosynthesis turns light into sugar."}),
+        ])
+        .await;
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 5,
+            tool_routing: false,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("piertanova-habit-model-root"),
+            model_file: "habit-fixture.gguf".to_string(),
+            server_path: std::env::temp_dir().join("piertanova-habit-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(SearchFixtureTool));
+        let mut messages = vec![ChatMessage::user("What is photosynthesis?")];
+        let answer = engine
+            .chat_with_tools(&mut messages, &dispatcher, |_, _| true, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(answer, "[1] Photosynthesis turns light into sugar.");
+    }
+
+    #[tokio::test]
+    async fn markup_only_draft_is_retried_for_a_plain_answer() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let (port, mut captured) = scripted_transport(vec![
+            json!({"content": "<tool_call>\n<function=calculator>\n<parameter=expr>17*23</parameter>\n</function>\n</tool_call>"}),
+            json!({"content": "17 × 23 = 391."}),
+        ])
+        .await;
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 5,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("piertanova-markup-model-root"),
+            model_file: "markup-fixture.gguf".to_string(),
+            server_path: std::env::temp_dir().join("piertanova-markup-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let dispatcher = ToolDispatcher::new();
+        let mut messages = vec![ChatMessage::user("What is 17 times 23?")];
+        let answer = engine
+            .chat_with_tools(&mut messages, &dispatcher, |_, _| true, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(answer, "17 × 23 = 391.");
+        let _first = captured.recv().await.unwrap();
+        let retry = captured.recv().await.unwrap();
+        assert!(retry.to_string().contains("tool call written as text"));
     }
 
     async fn repeated_tool_call_transport() -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
