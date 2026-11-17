@@ -13,8 +13,9 @@
 //! arguments (values with a space, such as a query or a fact) share most of
 //! their words. Paths, ids and single words must match exactly, so reading
 //! two different files or cancelling two tasks is never treated as a repeat.
-//! A successful change (a mutating call) clears the history, so listing
-//! tasks again after cancelling one still runs.
+//! A successful change (a mutating call) forgets earlier reads, so listing
+//! tasks again after cancelling one still runs; repeating the same change
+//! is still a repeat.
 
 use std::collections::BTreeSet;
 
@@ -36,6 +37,7 @@ pub struct LoopGuard {
 struct Seen {
     tool: String,
     arguments: Value,
+    mutating: bool,
 }
 
 impl LoopGuard {
@@ -70,17 +72,19 @@ impl LoopGuard {
     }
 
     /// Remember a call that ran. A successful change may make earlier reads
-    /// stale, so it starts the history again.
+    /// stale, so it forgets them; earlier changes stay remembered.
     pub fn record(&mut self, tool: &str, arguments: &Value, success: bool, mutating: bool) {
-        if success && mutating {
-            self.succeeded.clear();
+        if !success {
+            return;
         }
-        if success {
-            self.succeeded.push(Seen {
-                tool: tool.to_string(),
-                arguments: arguments.clone(),
-            });
+        if mutating {
+            self.succeeded.retain(|seen| seen.mutating);
         }
+        self.succeeded.push(Seen {
+            tool: tool.to_string(),
+            arguments: arguments.clone(),
+            mutating,
+        });
     }
 
     /// The model kept repeating itself; the next turn should answer.
@@ -252,6 +256,22 @@ mod tests {
         guard.record("cancel_scheduled_task", &cancel, true, true);
         guard.begin_turn();
         assert_eq!(guard.check("list_scheduled_tasks", &json!({})), None);
+    }
+
+    #[test]
+    fn repeating_the_same_change_is_a_repeat() {
+        let mut guard = LoopGuard::new();
+        let write = json!({"path": "/notes/todo.txt", "content": "1. Renew passport"});
+        let cancel = json!({"task_id": "task_1724678123456"});
+        for (tool, args) in [("write_file", &write), ("cancel_scheduled_task", &cancel)] {
+            guard.begin_turn();
+            assert_eq!(guard.check(tool, args), None);
+            guard.record(tool, args, true, true);
+        }
+        guard.begin_turn();
+        assert!(guard.check("write_file", &write).is_some());
+        assert!(guard.check("cancel_scheduled_task", &cancel).is_some());
+        assert!(guard.should_answer_now());
     }
 
     #[test]

@@ -805,7 +805,7 @@ fn is_loopback_host(host: &str) -> bool {
             .unwrap_or(false)
 }
 
-fn host_environment_block(environment: &HostEnvironment) -> String {
+pub(crate) fn host_environment_block(environment: &HostEnvironment) -> String {
     format!(
         "<host_environment>\n- Current local date/time: {}\n- Time zone: {} (UTC offset {})\n- Operating System: {}\n- Architecture: {}\n- Workspace Directory: {}\n- Execution Engine: Local managed inference server (VRAM telemetry may be unavailable)\n</host_environment>",
         environment.local_datetime,
@@ -815,6 +815,27 @@ fn host_environment_block(environment: &HostEnvironment) -> String {
         environment.architecture,
         environment.workspace,
     )
+}
+
+/// Remove every environment block from a prompt, with the blank lines that
+/// separated it.
+pub(crate) fn strip_host_environment_block(prompt: &str) -> String {
+    const OPEN: &str = "<host_environment>";
+    const CLOSE: &str = "</host_environment>";
+    let mut output = String::with_capacity(prompt.len());
+    let mut remaining = prompt;
+    while let Some(start) = remaining.find(OPEN) {
+        output.push_str(remaining[..start].trim_end_matches('\n'));
+        remaining = match remaining[start..].find(CLOSE) {
+            Some(end) => remaining[start + end + CLOSE.len()..].trim_start_matches('\n'),
+            None => "",
+        };
+        if !remaining.is_empty() && !output.is_empty() {
+            output.push_str("\n\n");
+        }
+    }
+    output.push_str(remaining);
+    output
 }
 
 /// Replace all old environment blocks in an existing system message with the

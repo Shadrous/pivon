@@ -649,6 +649,7 @@ impl InferenceEngine {
             prepared.push(ChatMessage::system(&grounded));
         }
 
+        move_environment_to_latest_user_message(&mut prepared, environment);
         prepared
     }
 
@@ -1808,6 +1809,18 @@ impl InferenceEngine {
             if self.config.disable_thinking {
                 final_content = strip_thought_tags(&final_content);
             }
+            // Tool calls written as text that could not be run (a forced
+            // answer turn, or markup the extractor cannot parse) are not an
+            // answer for the user.
+            let without_calls = strip_tool_call_markup(&final_content);
+            if without_calls.len() != final_content.trim().len() {
+                warn!("Removed unrunnable tool-call markup from the final answer");
+                final_content = if without_calls.is_empty() {
+                    UNFINISHED_ANSWER.to_string()
+                } else {
+                    without_calls
+                };
+            }
             if let Some(addendum) = crate::citations::citation_addendum(
                 &final_content,
                 &request_sources,
@@ -1834,6 +1847,40 @@ impl InferenceEngine {
             self.config.max_tool_turns
         )
     }
+}
+
+/// Move the host environment block (date, time, OS) from the system message
+/// to the start of the latest user message, in the outgoing request only.
+///
+/// The engine reuses the prompt it already processed only up to the first
+/// changed token. In the system message the clock would change that prefix
+/// every minute and force the system prompt, the tool schemas and the whole
+/// conversation to be read again (~2,700 tokens, about 13 s for Qwen3.5-4B
+/// on an M1). Next to the latest message only that exchange is re-read. The
+/// same text moves, so request accounting is unchanged. Without a user
+/// message the block stays in the system message.
+fn move_environment_to_latest_user_message(
+    messages: &mut [ChatMessage],
+    environment: &HostEnvironment,
+) {
+    let Some(latest_user) = messages.iter().rposition(|message| {
+        message.role == MessageRole::User
+            && message.name.as_deref() != Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
+    }) else {
+        return;
+    };
+    if let Some(system) = messages
+        .first_mut()
+        .filter(|message| message.role == MessageRole::System)
+    {
+        if let Some(content) = system.content.as_mut() {
+            *content = crate::config::strip_host_environment_block(content);
+        }
+    }
+    let block = crate::config::host_environment_block(environment);
+    let user = &mut messages[latest_user];
+    let text = user.content.take().unwrap_or_default();
+    user.content = Some(format!("{block}\n\n{text}"));
 }
 
 /// Repair common argument mistakes before validation, approval and dispatch,
@@ -1870,6 +1917,26 @@ fn ensure_unique_tool_call_ids(calls: &mut [ToolCall]) {
     for call in calls {
         call.id = format!("call_{}", uuid::Uuid::new_v4());
     }
+}
+
+/// Said instead of an answer that held only tool calls that could not run.
+const UNFINISHED_ANSWER: &str = "I couldn't finish this request: I kept trying to use tools without reaching an answer. Please try again, or rephrase the request.";
+
+/// Remove `<tool_call>…</tool_call>` blocks (and an unclosed trailing one).
+fn strip_tool_call_markup(input: &str) -> String {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+    let mut output = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find(OPEN) {
+        output.push_str(&rest[..start]);
+        rest = match rest[start..].find(CLOSE) {
+            Some(end) => &rest[start + end + CLOSE.len()..],
+            None => "",
+        };
+    }
+    output.push_str(rest);
+    output.trim().to_string()
 }
 
 /// Strip any <thought>...</thought> or <think>...</think> blocks from model output.
@@ -2147,6 +2214,26 @@ fn try_extract_embedded_tool_call(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tool_call_markup_is_not_an_answer() {
+        let raw = "<tool_call>\n<function=write_file>\n<parameter=path>\n/notes/todo.txt\n</parameter>\n</function>\n</tool_call>";
+        assert_eq!(super::strip_tool_call_markup(raw), "");
+        assert_eq!(
+            super::strip_tool_call_markup(
+                "Saved it.\n<tool_call>{\"name\": \"memory\"}</tool_call>"
+            ),
+            "Saved it."
+        );
+        assert_eq!(
+            super::strip_tool_call_markup("Done. <tool_call>{\"name\""),
+            "Done."
+        );
+        assert_eq!(
+            super::strip_tool_call_markup("Plain answer."),
+            "Plain answer."
+        );
+    }
+
     use super::*;
     use async_trait::async_trait;
     use piertanova_memory::{
@@ -2506,6 +2593,14 @@ mod tests {
                 workspace: "C:\\work\\project".into(),
             },
         ]);
+        let test_environment = |time: &str| crate::config::HostEnvironment {
+            local_datetime: time.into(),
+            timezone_name: "UTC".into(),
+            utc_offset: "+00:00".into(),
+            operating_system: "macos".into(),
+            architecture: "aarch64".into(),
+            workspace: "/work".into(),
+        };
         let original = ChatMessage::system(
             "Keep these system rules.\n\n<host_environment>\n- Old time\n</host_environment>\n\n<host_environment>\n- Duplicate old time\n</host_environment>",
         );
@@ -2513,8 +2608,10 @@ mod tests {
             std::slice::from_ref(&original),
             &clock.pop_front().unwrap(),
         );
-        let second =
-            engine.prepare_messages_with_environment(&[original], &clock.pop_front().unwrap());
+        let second = engine.prepare_messages_with_environment(
+            std::slice::from_ref(&original),
+            &clock.pop_front().unwrap(),
+        );
         let first_prompt = first[0].content.as_deref().unwrap();
         let second_prompt = second[0].content.as_deref().unwrap();
         assert!(first_prompt.contains("2026-09-26 23:59:59"));
@@ -2522,6 +2619,32 @@ mod tests {
         assert!(second_prompt.contains("UTC (UTC offset +00:00)"));
         assert_eq!(second_prompt.matches("<host_environment>").count(), 1);
         assert!(second_prompt.contains("Keep these system rules."));
+
+        // With a user message the block moves next to it, so the system
+        // prompt stays the same from minute to minute.
+        let conversation = [
+            original.clone(),
+            ChatMessage::user("first question"),
+            ChatMessage::assistant("first answer"),
+            ChatMessage::user("what time is it?"),
+        ];
+        let early = engine.prepare_messages_with_environment(
+            &conversation,
+            &test_environment("2026-09-27 09:00"),
+        );
+        let late = engine.prepare_messages_with_environment(
+            &conversation,
+            &test_environment("2026-09-27 09:07"),
+        );
+        assert_eq!(early[0].content, late[0].content);
+        let system = early[0].content.as_deref().unwrap();
+        assert!(!system.contains("<host_environment>"));
+        assert!(system.starts_with("Keep these system rules."));
+        assert_eq!(early[1].content.as_deref(), Some("first question"));
+        let latest = late[3].content.as_deref().unwrap();
+        assert!(latest.starts_with("<host_environment>"));
+        assert!(latest.contains("2026-09-27 09:07"));
+        assert!(latest.ends_with("\n\nwhat time is it?"));
 
         let make_call = || ToolCall {
             id: "call_0".to_string(),

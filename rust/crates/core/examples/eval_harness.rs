@@ -65,6 +65,20 @@ struct Case {
     #[serde(default)]
     require_citation: bool,
     language: Option<String>,
+    /// Earlier turns of the conversation, before `prompt`.
+    #[serde(default)]
+    history: Vec<HistoryTurn>,
+    /// Like `expect_args`, but any call to the tool may match.
+    #[serde(default)]
+    expect_args_any: HashMap<String, Map<String, Value>>,
+    /// At most this many tool calls in total.
+    max_calls: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+struct HistoryTurn {
+    role: String,
+    content: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -320,18 +334,72 @@ fn cites_source(answer: &str, tool_outputs: &[String]) -> bool {
     numbered || url
 }
 
-fn arg_matches(arguments: &Value, key: &str, expected: &Value) -> bool {
-    if let Some(field) = key.strip_suffix("_contains") {
-        let needle = expected.as_str().unwrap_or_default();
-        return arguments
-            .get(field)
-            .map(|value| match value {
-                Value::String(text) => contains_ci(text, needle),
-                other => contains_ci(&other.to_string(), needle),
+/// Replace date placeholders with today's local date: `{date+N}` is the date
+/// N days from today (YYYY-MM-DD) and `{next:friday}` the next such weekday
+/// after today.
+fn expand_dates(text: &str) -> String {
+    use chrono::Datelike;
+    let today = chrono::Local::now().date_naive();
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        let Some(len) = rest[start..].find('}') else {
+            break;
+        };
+        let token = &rest[start + 1..start + len];
+        let date = if let Some(days) = token.strip_prefix("date+") {
+            days.parse::<i64>()
+                .ok()
+                .map(|days| today + chrono::Duration::days(days))
+        } else if let Some(day) = token.strip_prefix("next:") {
+            day.parse::<chrono::Weekday>().ok().map(|weekday| {
+                let ahead = (7 + weekday.num_days_from_monday() as i64
+                    - today.weekday().num_days_from_monday() as i64)
+                    % 7;
+                today + chrono::Duration::days(if ahead == 0 { 7 } else { ahead })
             })
-            .unwrap_or(false);
+        } else {
+            None
+        };
+        out.push_str(&rest[..start]);
+        match date {
+            Some(date) => out.push_str(&date.format("%Y-%m-%d").to_string()),
+            None => out.push_str(&rest[start..start + len + 1]),
+        }
+        rest = &rest[start + len + 1..];
     }
-    arguments.get(key) == Some(expected)
+    out.push_str(rest);
+    out
+}
+
+/// `key = value` exact match; `key_contains` substring match (a list means
+/// every item must match); `any_contains` searches every argument value.
+fn arg_matches(arguments: &Value, key: &str, expected: &Value) -> bool {
+    let needles: Vec<String> = match expected {
+        Value::Array(items) => items
+            .iter()
+            .map(|item| expand_dates(item.as_str().unwrap_or_default()))
+            .collect(),
+        other => vec![expand_dates(other.as_str().unwrap_or_default())],
+    };
+    let text_of = |value: &Value| match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    };
+    if key == "any_contains" {
+        let all = arguments.to_string();
+        return needles.iter().all(|needle| contains_ci(&all, needle));
+    }
+    if let Some(field) = key.strip_suffix("_contains") {
+        return arguments.get(field).is_some_and(|value| {
+            let text = text_of(value);
+            needles.iter().all(|needle| contains_ci(&text, needle))
+        });
+    }
+    match expected {
+        Value::String(text) => arguments.get(key) == Some(&Value::String(expand_dates(text))),
+        other => arguments.get(key) == Some(other),
+    }
 }
 
 struct CaseOutcome {
@@ -401,16 +469,34 @@ fn evaluate(
             ok && *checks.get("expected_arguments").unwrap_or(&true),
         );
     }
+    for (tool, expectations) in &case.expect_args_any {
+        let ok = calls.iter().filter(|call| &call.tool == tool).any(|call| {
+            expectations
+                .iter()
+                .all(|(key, expected)| arg_matches(&call.arguments, key, expected))
+        });
+        checks.insert(
+            "expected_arguments",
+            ok && *checks.get("expected_arguments").unwrap_or(&true),
+        );
+    }
+    if let Some(max) = case.max_calls {
+        checks.insert("max_calls", calls.len() <= max);
+    }
     if !case.answer_any.is_empty() {
         checks.insert(
             "answer_any",
-            case.answer_any.iter().any(|want| contains_ci(answer, want)),
+            case.answer_any
+                .iter()
+                .any(|want| contains_ci(answer, &expand_dates(want))),
         );
     }
     if !case.answer_all.is_empty() {
         checks.insert(
             "answer_all",
-            case.answer_all.iter().all(|want| contains_ci(answer, want)),
+            case.answer_all
+                .iter()
+                .all(|want| contains_ci(answer, &expand_dates(want))),
         );
     }
     if !case.answer_none.is_empty() {
@@ -508,10 +594,14 @@ async fn run_case(
         .map(|tool| (tool.name().to_string(), tool.parameters_schema()))
         .collect();
 
-    let mut messages = vec![
-        ChatMessage::system(config.build_grounded_system_prompt()),
-        ChatMessage::user(case.prompt.clone()),
-    ];
+    let mut messages = vec![ChatMessage::system(config.build_grounded_system_prompt())];
+    for turn in &case.history {
+        messages.push(match turn.role.as_str() {
+            "assistant" => ChatMessage::assistant(&turn.content),
+            _ => ChatMessage::user(turn.content.clone()),
+        });
+    }
+    messages.push(ChatMessage::user(case.prompt.clone()));
     let raw_arguments: Mutex<HashMap<String, String>> = Mutex::new(HashMap::new());
     let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
     let outputs: Mutex<Vec<String>> = Mutex::new(Vec::new());

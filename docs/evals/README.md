@@ -136,3 +136,40 @@ Changes:
 | Slowest case | — | 127 s | 26.4 s |
 
 The guard skipped no calls in this run: no run looped (one `memory_remember_birthday` run called `memory` twice and then answered). So the loop result here comes from runs that behaved, not from the guard working; the guard's unit tests cover the three loops seen in run 2. `math_no_tool` answered 391 in all three runs. Nothing changed arithmetic, so the earlier "441" answers are sampling variance at temperature 0.7 and may come back. Report: `2026-11-15-loop-guard-prefix-reuse-llama_cpp-b12387-Qwen3.5-4B-x3.json`.
+
+## Prompt reuse across messages and 15 harder cases 2026-11-15 (36 cases × 3 runs)
+
+Changes:
+- **Prompt reuse across messages.** The engine now moves the `<host_environment>` block from the system message to the start of the latest user message, in the outgoing request only. The system prompt and tool schemas no longer change from minute to minute. With no-tool questions sent one after another, each new message re-read about 130 tokens (0.8 s) instead of the whole 960-token prompt. In a conversation, the previous exchange is re-read as well.
+- **Loop guard.** Repeating the same change (identical `write_file`, `cancel_scheduled_task`) is now a repeat too. A change only forgets earlier reads, so "list → cancel → list" still works. This was found by `read_file_then_schedule`, where Qwen looped `write_file` and `cancel_scheduled_task`.
+- **Tool-call markup** that could not run is removed from final answers. An answer that was only markup becomes a short "couldn't finish" message. Text already streamed is not taken back; the stored answer is clean.
+- **Harness**: `history` (earlier turns), `expect_args_any`, `max_calls`, `_contains` lists, `any_contains`, and date placeholders `{date+N}` / `{next:friday}`.
+- **15 harder cases**:
+  - Follow-up questions and corrections from history.
+  - Arithmetic on a searched exchange rate.
+  - Conflicting sources (current official site against an old blog).
+  - Honesty when a fact is missing and when search fails.
+  - Reading a file and then scheduling its second item for tomorrow.
+  - Relative dates ("in 3 days", "this coming Friday").
+  - Reasoning over a task list (which runs first, how many are enabled).
+  - A fact buried in the fourth of five snippets, with distracting dates.
+  - Turkish file reading.
+  - A third-party fact to remember.
+  - A two-hop search.
+
+| | Qwen3.5-4B Q4_K_XL | LFM3-1.7B Q8_0 |
+|---|---|---|
+| All 36 cases | 99/108 (92%) | 94/108 (87%) |
+| Original 21 | 63/63 | 57/63 |
+| New 15 | 36/45 (80%) | 37/45 (82%) |
+| Median / slowest case | 8.2 s / 30 s | 8.7 s / 157 s |
+
+Qwen's failures on the new cases:
+1. `followup_uses_history` 0/3: "And Porto?" was answered from memory with an invented population (243,401 and 238,598 instead of 231,800), copying the earlier answer's `[1]` style. The router offered tools; the model didn't call them.
+2. `memory_correction_from_history` 0/3 on `valid_arguments`: `memory` update without `memory_id` first. It then listed, found `mem_a1` and updated correctly.
+3. `missing_fact_stays_honest` 2/3 over `max_calls`: four or five reworded searches before an honest answer.
+4. `read_file_then_schedule` 1/3: wrong schedule arguments once.
+
+An earlier probe run also had Qwen schedule "next Friday" on Saturday 21 November. The case now says "this coming Friday" so it isn't ambiguous.
+
+LFM3 misses the Turkish file answer's language (0/3), the buried fact (1/3) and `memory_remember_preference` (0/3), but it searched for Porto in 2 of 3 runs. Overall the new cases separate the two models in ways the original 21 no longer did. Reports: `2026-11-15-hard36-llama_cpp-b12387-Qwen3.5-4B-x3.json` and `2026-11-15-hard36-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.
