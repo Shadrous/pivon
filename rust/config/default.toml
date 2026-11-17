@@ -14,7 +14,7 @@ server_path = "bin/llama/llama-server.exe"
 server_host = "127.0.0.1"
 server_port = 8080
 gpu_layers = 99
-disable_thinking = true
+disable_thinking = false
 
 # Maximum context window in tokens.
 context_length = 16384

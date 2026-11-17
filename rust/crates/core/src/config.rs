@@ -295,7 +295,7 @@ pub struct PiertanovaConfig {
     pub gpu_layers: i32,
 
     /// Whether to suppress model thinking/reasoning tags.
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub disable_thinking: bool,
 
     /// Maximum context length in tokens.
@@ -523,7 +523,7 @@ impl Default for PiertanovaConfig {
             server_host: default_server_host(),
             server_port: default_server_port(),
             gpu_layers: default_gpu_layers(),
-            disable_thinking: true,
+            disable_thinking: false,
             context_length: 16384,
             model_memory_budget_mb: None,
             temperature: 0.7,
@@ -807,13 +807,39 @@ fn is_loopback_host(host: &str) -> bool {
 
 pub(crate) fn host_environment_block(environment: &HostEnvironment) -> String {
     format!(
-        "<host_environment>\n- Current local date/time: {}\n- Time zone: {} (UTC offset {})\n- Operating System: {}\n- Architecture: {}\n- Workspace Directory: {}\n- Execution Engine: Local managed inference server (VRAM telemetry may be unavailable)\n</host_environment>",
+        "<host_environment>\n- Current local date/time: {}\n{}- Time zone: {} (UTC offset {})\n- Operating System: {}\n- Architecture: {}\n- Workspace Directory: {}\n- Execution Engine: Local managed inference server (VRAM telemetry may be unavailable)\n</host_environment>",
         environment.local_datetime,
+        upcoming_dates(&environment.local_datetime),
         environment.timezone_name,
         environment.utc_offset,
         environment.operating_system,
         environment.architecture,
         environment.workspace,
+    )
+}
+
+/// Today's weekday and the next seven dates with their weekdays, so a small
+/// model resolves "next Friday" or "in three days" by reading instead of
+/// calendar arithmetic. Empty when the date/time cannot be parsed.
+fn upcoming_dates(local_datetime: &str) -> String {
+    use chrono::{Duration, NaiveDateTime};
+    let parsed = NaiveDateTime::parse_from_str(local_datetime, "%Y-%m-%d %H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(local_datetime, "%Y-%m-%d %H:%M:%S"));
+    let Ok(now) = parsed else {
+        return String::new();
+    };
+    let today = now.date();
+    let next: Vec<String> = (1..=7)
+        .map(|days| {
+            let date = today + Duration::days(days);
+            format!("{} {}", date.format("%A"), date.format("%Y-%m-%d"))
+        })
+        .collect();
+    format!(
+        "- Today is {} {}\n- Next 7 days: {}\n",
+        today.format("%A"),
+        today.format("%Y-%m-%d"),
+        next.join(", ")
     )
 }
 
@@ -881,6 +907,18 @@ pub(crate) fn refresh_host_environment_block(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_lists_the_coming_week() {
+        let dates = upcoming_dates("2026-11-17 09:30");
+        assert!(dates.contains("Today is Tuesday 2026-11-17"), "{dates}");
+        assert!(dates.contains("Wednesday 2026-11-18"), "{dates}");
+        assert!(dates.contains("Tuesday 2026-11-24"), "{dates}");
+        assert!(!dates.contains("2026-11-25"), "{dates}");
+        // Year end rolls over.
+        assert!(upcoming_dates("2099-12-31 23:59:58").contains("Thursday 2100-01-07"));
+        assert_eq!(upcoming_dates("unknown"), "");
+    }
 
     fn private_test_root(label: &str) -> PathBuf {
         let nonce = std::time::SystemTime::now()

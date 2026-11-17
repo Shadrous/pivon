@@ -2,7 +2,7 @@ use crate::Tool;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use piertanova_memory::metadata::explicit_memory::{
-    MemoryFilter, MemoryProvenance, MemoryScope, MemoryState, MemoryUpdate, NewMemory,
+    MemoryFilter, MemoryProvenance, MemoryRecord, MemoryScope, MemoryState, MemoryUpdate, NewMemory,
 };
 use piertanova_memory::MetadataStore;
 use serde_json::{json, Value};
@@ -90,7 +90,14 @@ impl MemoryTool {
                 "key",
                 "text",
             ][..],
-            "forget" => &["action", "memory_id", "scope", "project_root", "session_id"][..],
+            "forget" => &[
+                "action",
+                "memory_id",
+                "key",
+                "scope",
+                "project_root",
+                "session_id",
+            ][..],
             _ => anyhow::bail!(
                 "unknown memory action '{action}'; use list, remember, update or forget"
             ),
@@ -136,10 +143,21 @@ impl MemoryTool {
                     text,
                 })
             }
-            "forget" => Ok(MemoryAction::Forget {
-                id: required_string(&object, "memory_id")?,
-                scope: read_scope(&object)?,
-            }),
+            "forget" => {
+                // The memory_id from list, or the key of a saved memory: models
+                // often forget by the key they just saw in the list.
+                let target = match optional_string(&object, "memory_id")? {
+                    Some(id) if !id.trim().is_empty() => Target::Id(id),
+                    _ => match optional_string(&object, "key")? {
+                        Some(key) if !key.trim().is_empty() => Target::Key(key),
+                        _ => Target::Id(required_string(&object, "memory_id")?),
+                    },
+                };
+                Ok(MemoryAction::Forget {
+                    target,
+                    scope: read_scope(&object)?,
+                })
+            }
             _ => unreachable!("action was matched above"),
         }
     }
@@ -190,6 +208,47 @@ impl MemoryTool {
     }
 }
 
+impl MemoryTool {
+    /// The one saved memory with this key in this scope. Zero or several
+    /// matches fail with the saved memories listed, like a missing ID.
+    fn id_for_key(&self, key: &str, scope: &MemoryScope, args: &Value) -> Result<String> {
+        let memories = self.store.list_memories(MemoryFilter {
+            scope: Some(scope.clone()),
+            state: None,
+            include_forgotten: false,
+        })?;
+        let wanted = key.trim().to_lowercase();
+        let matches: Vec<&MemoryRecord> = memories
+            .iter()
+            .filter(|memory| {
+                memory
+                    .key
+                    .as_deref()
+                    .is_some_and(|k| k.trim().to_lowercase() == wanted)
+            })
+            .collect();
+        match matches.as_slice() {
+            [one] => Ok(one.id.clone()),
+            [] => Err(self.explain_missing_id(
+                &without_id(args),
+                anyhow::anyhow!("no saved memory has the key '{key}'"),
+            )),
+            _ => Err(self.explain_missing_id(
+                &without_id(args),
+                anyhow::anyhow!("several saved memories have the key '{key}'"),
+            )),
+        }
+    }
+}
+
+fn without_id(args: &Value) -> Value {
+    let mut args = args.clone();
+    if let Some(object) = args.as_object_mut() {
+        object.remove("memory_id");
+    }
+    args
+}
+
 /// Saved memories shown when a call is missing its `memory_id`.
 const MAX_LISTED_FOR_ID: usize = 10;
 
@@ -212,9 +271,15 @@ enum MemoryAction {
         text: String,
     },
     Forget {
-        id: String,
+        target: Target,
         scope: MemoryScope,
     },
+}
+
+/// Which memory a `forget` call names.
+enum Target {
+    Id(String),
+    Key(String),
 }
 
 #[async_trait]
@@ -286,7 +351,11 @@ impl Tool for MemoryTool {
                     .update_memory(&id, MemoryUpdate { scope, key, text })?;
                 serde_json::to_string(&updated).context("failed to serialize updated memory")
             }
-            MemoryAction::Forget { id, scope } => {
+            MemoryAction::Forget { target, scope } => {
+                let id = match target {
+                    Target::Id(id) => id,
+                    Target::Key(key) => self.id_for_key(&key, &scope, &args)?,
+                };
                 if !self.store.forget_memory(&id, scope)? {
                     anyhow::bail!("memory ID does not exist");
                 }
@@ -498,6 +567,38 @@ mod tests {
                 "must reject {invalid}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn forget_by_a_unique_key_works() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let tool = MemoryTool::new(store);
+        for (key, text) in [
+            ("home_address", "My home address is Moda Caddesi 12."),
+            ("work_address", "My work address is Büyükdere Caddesi 185."),
+        ] {
+            tool.execute(json!({"action": "remember", "key": key, "text": text}))
+                .await
+                .unwrap();
+        }
+        let done = tool
+            .execute(json!({"action": "forget", "key": "home_address"}))
+            .await
+            .unwrap();
+        assert!(done.contains("forgotten"), "{done}");
+        let left = tool.execute(json!({"action": "list"})).await.unwrap();
+        assert!(
+            left.contains("work_address") && !left.contains("Moda"),
+            "{left}"
+        );
+
+        let error = tool
+            .execute(json!({"action": "forget", "key": "phone"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no saved memory has the key"), "{error}");
+        assert!(error.contains("Büyükdere"), "{error}");
     }
 
     #[test]

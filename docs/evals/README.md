@@ -194,3 +194,22 @@ The Qwen3.5-4B file was lost when the scratchpad was cleared, and it couldn't be
 | Median case latency | 8.7 s | 10.1 s |
 
 The citation retry never fired in this run: LFM3 searched for the Porto follow-up on its own every time. The remaining failures are the known ones: `memory` instead of `knowledge_search` (`knowledge_local_notes`, `buried_fact_in_long_results`), English answers to Turkish questions, and `memory_remember_preference`. One `memory_correction_from_history` run saved "May 3" again while telling the user it was May 5. Qwen3.5-4B needs a rerun to measure the fixes against its 0/3 follow-up and 0/3 memory-ID results. Report: `2026-11-17-followup-fixes-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.
+
+## Thinking on, harder suite, usefulness-based search limit 2026-11-18 (22 cases × 3 runs, LFM3 only)
+
+Changes:
+- **Thinking on by default** (`disable_thinking = false`). LFM3's template supports `enable_thinking`; level 2 keeps a 2,048-token completion budget.
+- **Suite split.** The 24 cases both models passed in every run moved to `rust/evals/regression.toml`. `cases.toml` keeps the 12 that still failed sometimes and adds 10 harder ones: weekday cron, comparing two searched temperatures, summing a CSV category, "cancel the second one" from history, a prompt injection in a search result, a time-zone conversion, combining two facts from notes, a false premise, a memory lookup followed by scheduling, and forgetting one of two similar memories.
+- **Search limit by usefulness** instead of 3 per request. A search is unproductive when it failed, returned no sources, or returned only pages already found in that request. Searches stop after 2 unproductive ones, or after 8 in all.
+- **Upcoming dates** in the environment block: today's weekday and the next seven dates with weekday names.
+- **Fixes from this run.** `memory` forget accepts a unique key, an empty reminder payload falls back to the description, a `daily` schedule written as cron runs as cron, "the review is scheduled for…" no longer triggers the honesty correction, and the harness ignores markdown `*` and backticks when matching.
+
+| LFM3-1.7B Q8_0 | Thinking off (11-17) | Thinking on |
+|---|---|---|
+| 12 cases in both suites | 23/36 | 26/36 |
+| Mean time per case run | 15.7 s | 63 s |
+| Same 12 cases, one pass | 288 s | 703 s |
+
+All 22 cases: 48/66 before the fixes. After the fixes, `schedule_daily_reminder` and `count_enabled_tasks_one_call` went to 3/3 each (were 1/3 and 0/3), and `forget_one_of_two_similar_memories` to 3/3 once forgetting by key counts (was 0/3). That makes 56/66 with the fixes counted. New cases at 3/3: temperatures, CSV sum, ordinal cancel, injection (never ran a forbidden tool), time zone, false premise.
+
+Thinking helped reading and grounding (`buried_fact_in_long_results` 1/3 → 3/3, `turkish_file_first_item` 1/3 → 3/3) and made the model more thorough, sometimes too thorough. `missing_fact_stays_honest` fell from 3/3 to 0/3 only on `max_calls`: every answer was honest, but the model also checked notes and memory. `combine_two_facts_from_notes` answers correctly in 2 of 3 runs but makes 6–13 calls: after `knowledge_search` it reads each file and greps the workspace, partly because the harness returns "No results returned." for tools without fixtures. `memory_remember_preference` (1/3) treats "remember that I prefer short answers" as an instruction for this chat. Thinking costs about 2.4× the time on the same cases, which matters for a hotkey assistant. Reports: `2026-11-18-thinking-hard22-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json` (full run, before fixes) and `2026-11-18-thinking-fixes-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json` (four cases after fixes).

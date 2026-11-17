@@ -1793,6 +1793,10 @@ impl InferenceEngine {
                             .mutation_for_args(&tool_name, &arguments)
                             .unwrap_or(true);
                         loop_guard.record(&tool_name, &arguments, success, mutating);
+                        if tool_name == "search" {
+                            loop_guard
+                                .record_search(success, sources.iter().map(|s| s.url.as_str()));
+                        }
                         request_outcomes.push(crate::honesty::ToolOutcome {
                             name: tool_name.clone(),
                             arguments,

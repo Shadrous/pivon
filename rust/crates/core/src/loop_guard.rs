@@ -17,9 +17,15 @@
 //! tasks again after cancelling one still runs; repeating the same change
 //! is still a repeat.
 //!
-//! Web searches also have a per-request budget ([`SEARCH_BUDGET`]): models
+//! Web searches are limited by usefulness rather than a flat count: models
 //! reword a query several times when the fact simply is not out there, and
-//! the rewordings share too few words to count as repeats.
+//! the rewordings share too few words to count as repeats. A search is
+//! unproductive when it failed, returned no sources, or returned only pages
+//! an earlier search in this request already found. After
+//! [`UNPRODUCTIVE_SEARCHES`] unproductive searches, or [`SEARCH_CEILING`]
+//! searches in all, further searches are skipped with a note to answer from
+//! the findings. A multi-part question whose searches keep finding new pages
+//! can therefore search more than a lookup that keeps coming back empty.
 
 use std::collections::BTreeSet;
 
@@ -29,9 +35,12 @@ use serde_json::Value;
 const SIMILAR_TEXT: f64 = 0.6;
 /// Skipped repeats after which the next turn must answer without tools.
 const SKIPS_BEFORE_ANSWER: usize = 2;
-/// Web searches allowed per request: a two-step lookup plus one retry.
-/// Broad, many-part questions should use one `effort: deep` search.
-pub const SEARCH_BUDGET: usize = 3;
+/// Unproductive searches (failed, empty, or nothing new) after which further
+/// searches for the same message are skipped.
+pub const UNPRODUCTIVE_SEARCHES: usize = 2;
+/// Searches allowed per request however productive they are; keeps a long
+/// question within the turn limit and the context window.
+pub const SEARCH_CEILING: usize = 8;
 
 #[derive(Debug, Default)]
 pub struct LoopGuard {
@@ -39,6 +48,8 @@ pub struct LoopGuard {
     this_turn: Vec<(String, Value)>,
     skipped: usize,
     searches: usize,
+    unproductive_searches: usize,
+    seen_urls: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -74,14 +85,21 @@ impl LoopGuard {
             if tool != "search" {
                 return None;
             }
-            if self.searches < SEARCH_BUDGET {
-                self.searches += 1;
-                return None;
+            if self.unproductive_searches >= UNPRODUCTIVE_SEARCHES {
+                self.skipped += 1;
+                return Some(
+                    "Not run: the last searches for this message found nothing new. Answer now from the findings above, and say plainly what they did not show."
+                        .to_string(),
+                );
             }
-            self.skipped += 1;
-            return Some(format!(
-                "Not run: {SEARCH_BUDGET} searches were already made for this message. Answer now from those findings, and say plainly what they did not show."
-            ));
+            if self.searches >= SEARCH_CEILING {
+                self.skipped += 1;
+                return Some(format!(
+                    "Not run: {SEARCH_CEILING} searches were already made for this message. Answer now from those findings, and say plainly what they did not show."
+                ));
+            }
+            self.searches += 1;
+            return None;
         }
         self.skipped += 1;
         Some(format!(
@@ -105,10 +123,31 @@ impl LoopGuard {
         });
     }
 
+    /// Note what a search that ran returned, so searches that keep finding
+    /// nothing new stop. `urls` are the result's source pages.
+    pub fn record_search<'a>(&mut self, success: bool, urls: impl IntoIterator<Item = &'a str>) {
+        let mut found_new = false;
+        if success {
+            for url in urls {
+                found_new |= self.seen_urls.insert(normalize_url(url));
+            }
+        }
+        if !found_new {
+            self.unproductive_searches += 1;
+        }
+    }
+
     /// The model kept repeating itself; the next turn should answer.
     pub fn should_answer_now(&self) -> bool {
         self.skipped >= SKIPS_BEFORE_ANSWER
     }
+}
+
+/// The same page with or without a trailing slash, fragment or scheme case.
+fn normalize_url(url: &str) -> String {
+    let url = url.trim();
+    let url = url.split('#').next().unwrap_or(url);
+    url.trim_end_matches('/').to_lowercase()
 }
 
 fn same_request(earlier: &Value, now: &Value) -> bool {
@@ -292,16 +331,29 @@ mod tests {
         assert!(guard.should_answer_now());
     }
 
+    fn searched(guard: &mut LoopGuard, query: &str, urls: &[&str]) {
+        let args = json!({ "query": query });
+        ran(guard, "search", args);
+        guard.record_search(true, urls.iter().copied());
+    }
+
     #[test]
-    fn searches_stop_after_the_budget() {
+    fn searches_stop_after_two_find_nothing_new() {
         let mut guard = LoopGuard::new();
-        for query in [
+        searched(
+            &mut guard,
             "Velmora harbour festival last weekend attendance",
+            &["https://velmora.example/festival"],
+        );
+        // Same page again (trailing slash) and an empty result.
+        searched(
+            &mut guard,
             "Velmora harbour festival exact attendance number",
-            "Velmora festival 2026 visitor count",
-        ] {
-            ran(&mut guard, "search", json!({ "query": query }));
-        }
+            &["https://velmora.example/festival/"],
+        );
+        let args = json!({"query": "Velmora festival 2026 visitor count"});
+        ran(&mut guard, "search", args);
+        guard.record_search(true, []);
         guard.begin_turn();
         let note = guard
             .check(
@@ -309,13 +361,50 @@ mod tests {
                 &json!({"query": "Velmora harbour festival 2026 attendance report"}),
             )
             .unwrap();
-        assert!(note.contains("3 searches"));
+        assert!(note.contains("nothing new"));
         // Other tools are not limited.
         ran(
             &mut guard,
             "knowledge_search",
             json!({"query": "festival notes"}),
         );
+    }
+
+    #[test]
+    fn productive_searches_continue_up_to_the_ceiling() {
+        let mut guard = LoopGuard::new();
+        let cities = [
+            "Paris", "Rome", "Oslo", "Lisbon", "Vienna", "Prague", "Dublin", "Madrid",
+        ];
+        for (i, city) in cities.iter().enumerate() {
+            let url = format!("https://weather.example/{i}");
+            searched(
+                &mut guard,
+                &format!("{city} weather today"),
+                &[url.as_str()],
+            );
+        }
+        guard.begin_turn();
+        let note = guard
+            .check("search", &json!({"query": "Athens weather today"}))
+            .unwrap();
+        assert!(note.contains("8 searches"));
+    }
+
+    #[test]
+    fn failed_searches_count_as_unproductive() {
+        let mut guard = LoopGuard::new();
+        for query in ["Paris weather today", "Paris forecast this afternoon"] {
+            guard.begin_turn();
+            let args = json!({ "query": query });
+            assert_eq!(guard.check("search", &args), None);
+            guard.record("search", &args, false, false);
+            guard.record_search(false, []);
+        }
+        guard.begin_turn();
+        assert!(guard
+            .check("search", &json!({"query": "weather in Paris France now"}))
+            .is_some());
     }
 
     #[test]

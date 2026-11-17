@@ -102,7 +102,9 @@ const RULES: &[ClaimRule] = &[
             "i've scheduled",
             "i have scheduled",
             "has been scheduled",
-            "is scheduled",
+            "reminder is scheduled",
+            "task is scheduled",
+            "is now scheduled",
             "i've set a reminder",
             "i have set a reminder",
             "i've set up a reminder",
@@ -254,6 +256,18 @@ mod tests {
     fn a_successful_list_does_not_back_a_save_claim() {
         let outcomes = [outcome("memory", json!({"action": "list"}), true)];
         assert!(unsupported_action_correction("I've saved that.", &outcomes).is_some());
+    }
+
+    #[test]
+    fn an_event_that_is_scheduled_is_not_a_claim() {
+        assert!(unsupported_action_correction(
+            "The project review is scheduled for December 9, and Ayla presents.",
+            &[],
+        )
+        .is_none());
+        assert!(
+            unsupported_action_correction("Your reminder is scheduled for 9:00.", &[]).is_some()
+        );
     }
 
     #[test]

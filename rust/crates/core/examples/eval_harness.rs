@@ -298,6 +298,8 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
     let normalize = |text: &str| {
         text.to_lowercase()
             .replace(['\u{00a0}', '\u{202f}', '\u{2009}', '\u{2007}'], " ")
+            // Markdown emphasis: "**2** enabled" reads as "2 enabled".
+            .replace(['*', '`'], "")
     };
     normalize(haystack).contains(&normalize(needle))
 }

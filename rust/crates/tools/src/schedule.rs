@@ -101,6 +101,10 @@ pub fn compute_next_run_at_at(
         }
         "daily" => {
             let (time_expression, timezone) = split_timezone_expression(schedule_expr)?;
+            // Models often write a daily schedule as cron ("0 9 * * *").
+            if time_expression.split_whitespace().count() == 5 {
+                return compute_next_run_at_at("cron", schedule_expr, now_utc);
+            }
             let time = NaiveTime::parse_from_str(time_expression, "%H:%M")
                 .context("Daily schedule must use HH:MM")?;
             compute_next_run_at_at(
@@ -188,7 +192,7 @@ impl Tool for ScheduleTaskTool {
                 },
                 "payload": {
                     "type": "string",
-                    "description": "The exact shell command to run (e.g. 'shutdown /s /t 0' on Windows) if task_type is 'system_command', OR the detailed agent instructions (e.g. 'Search for healthy dinner recipes, pick 2, and write formatted recipe note to ~/Desktop/dinner.md') if task_type is 'agent_prompt'."
+                    "description": "The exact shell command to run (e.g. 'shutdown /s /t 0' on Windows) if task_type is 'system_command', OR the detailed agent instructions (e.g. 'Search for healthy dinner recipes, pick 2, and write formatted recipe note to ~/Desktop/dinner.md') if task_type is 'agent_prompt', OR the reminder message shown to the user (e.g. 'Drink water') if task_type is 'reminder'."
                 },
                 "description": {
                     "type": "string",
@@ -231,6 +235,13 @@ impl Tool for ScheduleTaskTool {
             .and_then(|v| v.as_str())
             .unwrap_or("Scheduled Task")
             .to_string();
+        // A reminder's payload is its message; models often leave it empty
+        // and put the message in the description.
+        let payload = if task_type == "reminder" && payload.trim().is_empty() {
+            description.clone()
+        } else {
+            payload
+        };
 
         let permission_policy = args
             .get("permission_policy")
@@ -547,6 +558,16 @@ mod tests {
     }
 
     #[test]
+    fn daily_written_as_cron_runs_like_cron() {
+        let now = utc(2024, 1, 1, 0, 0);
+        let daily = compute_next_run_at_at("daily", "TZ=Asia/Tokyo;0 9 * * *", now).unwrap();
+        let cron = compute_next_run_at_at("cron", "TZ=Asia/Tokyo;0 9 * * *", now).unwrap();
+        assert_eq!(daily, cron);
+        let persisted = persisted_schedule_expression("daily", "0 9 * * *");
+        assert!(compute_next_run_at_at("daily", &persisted, now).is_ok());
+    }
+
+    #[test]
     fn daily_skips_nonexistent_occurrence_like_equivalent_cron() {
         let now = utc(2024, 3, 10, 5, 0);
         let daily = compute_next_run_at_at("daily", "TZ=America/New_York;02:30", now).unwrap();
@@ -566,6 +587,23 @@ mod tests {
 
         let future = compute_next_run_at_at("once", "2024-01-01T00:00:01Z", now).unwrap();
         assert_eq!(future, now.timestamp() as u64 + 1);
+    }
+
+    #[tokio::test]
+    async fn reminder_without_payload_uses_its_description() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        ScheduleTaskTool::new(store.clone())
+            .execute(json!({
+                "task_type": "reminder",
+                "schedule_type": "daily",
+                "schedule_expr": "0 9 * * *",
+                "payload": "",
+                "description": "Drink water"
+            }))
+            .await
+            .expect("reminder persists");
+        let task = store.list_scheduled_tasks(false).unwrap().remove(0);
+        assert_eq!(task.payload, "Drink water");
     }
 
     #[tokio::test]
