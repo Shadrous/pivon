@@ -569,9 +569,9 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
             success: *success,
             sources: sources.to_vec(),
         }),
-        ToolEngineEvent::AssistantToolCalls { .. } | ToolEngineEvent::GenerationStopped { .. } => {
-            None
-        }
+        ToolEngineEvent::AssistantToolCalls { .. }
+        | ToolEngineEvent::GenerationStopped { .. }
+        | ToolEngineEvent::RepeatedToolFailure { .. } => None,
     }
 }
 
@@ -653,7 +653,9 @@ fn persist_tool_engine_event(
                     stream_id
                 )
             })?,
-        ToolEngineEvent::CallingTool { .. } | ToolEngineEvent::GenerationStopped { .. } => {
+        ToolEngineEvent::CallingTool { .. }
+        | ToolEngineEvent::GenerationStopped { .. }
+        | ToolEngineEvent::RepeatedToolFailure { .. } => {
             return Ok(());
         }
     };
@@ -867,7 +869,8 @@ pub(crate) async fn send_message_stream_to_emitter(
                     }
                     // The visible notice arrives as content; the stop itself
                     // is for evaluation and the future usage journal.
-                    ToolEngineEvent::GenerationStopped { .. } => {}
+                    ToolEngineEvent::GenerationStopped { .. }
+                    | ToolEngineEvent::RepeatedToolFailure { .. } => {}
                 }
                 Ok(())
             },

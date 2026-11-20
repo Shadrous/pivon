@@ -17,7 +17,7 @@ use piertanova_api::setup::SetupStatusDto;
 use piertanova_api::skills::{SkillCatalog, SkillManifest};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::context::ContextStats;
-use piertanova_memory::{MessageRecord, ScheduledTaskRecord, SessionRecord};
+use piertanova_memory::{MemoryRecord, MessageRecord, ScheduledTaskRecord, SessionRecord};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -118,6 +118,9 @@ pub struct AppState {
     pub domain_prefs: HashMap<String, i8>,
     pub domain_prefs_busy: bool,
     pub domain_prefs_error: Option<String>,
+    /// Memory suggestions from the background pass, shown under the answer
+    /// of the conversation they came from until saved or dismissed.
+    pub memory_suggestions: Vec<MemoryRecord>,
     _status_poll: Option<Task<()>>,
 }
 
@@ -198,6 +201,7 @@ impl AppState {
             domain_prefs: HashMap::new(),
             domain_prefs_busy: false,
             domain_prefs_error: None,
+            memory_suggestions: Vec::new(),
             _status_poll: Some(poll),
         }
     }
@@ -776,6 +780,9 @@ impl AppState {
             }
             self.rebuild_transcript();
             self.load_messages(session_id.to_string(), generation, cx);
+            if self.config.conversation_memory_learning_enabled {
+                self.watch_memory_suggestions(session_id.to_string(), cx);
+            }
         } else {
             self.local_items.push(TranscriptItem::User {
                 id: String::new(),
@@ -791,6 +798,87 @@ impl AppState {
             }
             self.rebuild_transcript();
         }
+    }
+
+    /// Wait for the background memory pass on the turn that just finished
+    /// and show what it suggests. It runs after the answer, yields to new
+    /// requests, and takes a few seconds; this checks every 1.5 s for up to
+    /// 45 s and stops once no attempt for the conversation is queued.
+    fn watch_memory_suggestions(&mut self, session_id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            for _ in 0..30 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let session = session_id.clone();
+                let (pending, candidates) = runtime::blocking(move || {
+                    let pending = piertanova_api::memory::list_recent_memory_candidate_attempts()
+                        .iter()
+                        .any(|attempt| {
+                            attempt.source_session_id == session
+                                && attempt.state
+                                    == piertanova_core::memory_candidates::MemoryCandidateAttemptState::Queued
+                        });
+                    let candidates = piertanova_api::memory::list_memory_candidates()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|record| record.source_session_id.as_deref() == Some(&session))
+                        .collect::<Vec<_>>();
+                    (pending, candidates)
+                })
+                .await;
+                let alive = this.update(cx, |state, cx| {
+                    let known: HashSet<String> =
+                        state.memory_suggestions.iter().map(|m| m.id.clone()).collect();
+                    let fresh: Vec<MemoryRecord> = candidates
+                        .into_iter()
+                        .filter(|record| !known.contains(&record.id))
+                        .collect();
+                    if !fresh.is_empty() {
+                        state.memory_suggestions.extend(fresh);
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() || !pending {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Save (`accept`) or dismiss a memory suggestion.
+    pub fn resolve_memory_suggestion(&mut self, id: String, accept: bool, cx: &mut Context<Self>) {
+        let Some(record) = self.memory_suggestions.iter().find(|m| m.id == id).cloned() else {
+            return;
+        };
+        self.memory_suggestions.retain(|m| m.id != id);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = runtime::blocking(move || {
+                if accept {
+                    piertanova_api::memory::accept_memory_candidate(
+                        record.id,
+                        record.scope,
+                        None,
+                        None,
+                    )
+                    .map(|_| ())
+                } else {
+                    piertanova_api::memory::reject_memory_candidate(record.id).map(|_| ())
+                }
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| match result {
+                Ok(()) if accept => state.toast("Saved to memory.", Tone::Success, cx),
+                Ok(()) => {}
+                Err(error) => state.error(
+                    format!("Could not update the memory suggestion: {error:#}"),
+                    cx,
+                ),
+            });
+        })
+        .detach();
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {

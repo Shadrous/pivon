@@ -391,6 +391,9 @@ pub enum ToolEngineEvent<'a> {
     GenerationStopped {
         reason: crate::stream_watch::GenerationStop,
     },
+    /// A tool failed with the same error as before in this request; `count`
+    /// is how many times. From the second, the model is told so.
+    RepeatedToolFailure { name: &'a str, count: usize },
 }
 
 struct ToolExecutionRecord {
@@ -1176,6 +1179,10 @@ impl InferenceEngine {
         // answer, is asked again once with thinking off.
         let mut thinking_off_retry_used = false;
         let mut thinking_off_now = false;
+        // Notes for repeated failures, by tool call id. They ride on that
+        // tool result in every later request of this one (so the prompt
+        // prefix stays the same) and are never stored.
+        let mut failure_notes: HashMap<String, String> = HashMap::new();
         let offers_search = offers_tool(tools_schema.as_ref(), "search");
         // Earlier search results or cited answers in this conversation. Only
         // then are `[n]` markers without a new search a sign of reused
@@ -1216,6 +1223,7 @@ impl InferenceEngine {
             if let Some(note) = request_note {
                 append_to_latest_user_message(&mut prepared_messages, note);
             }
+            attach_failure_notes(&mut prepared_messages, &failure_notes);
             let accounting = ContextAccounting::for_request(
                 &prepared_messages,
                 tools_schema.as_ref(),
@@ -1887,6 +1895,22 @@ impl InferenceEngine {
                             arguments,
                             success,
                         });
+                        if !success {
+                            let count = loop_guard.record_failure(&tool_name, &output);
+                            if count >= 2 {
+                                on_event(ToolEngineEvent::RepeatedToolFailure {
+                                    name: &tool_name,
+                                    count,
+                                })?;
+                            }
+                            if count == crate::loop_guard::FAILURES_BEFORE_NOTE {
+                                info!("'{}' failed twice the same way; noting it", tool_name);
+                                failure_notes.insert(
+                                    call_id.clone(),
+                                    crate::loop_guard::repeated_failure_note(&tool_name, &output),
+                                );
+                            }
+                        }
 
                         messages.push(ChatMessage::tool(output, call_id, tool_name));
                     }
@@ -2100,6 +2124,25 @@ fn offers_tool(tools: Option<&Value>, name: &str) -> bool {
 }
 
 /// Add a request-only note after the latest user message's text.
+/// Add each repeated-failure note to its tool result, in the outgoing request
+/// only.
+fn attach_failure_notes(messages: &mut [ChatMessage], notes: &HashMap<String, String>) {
+    if notes.is_empty() {
+        return;
+    }
+    for message in messages.iter_mut() {
+        if message.role != MessageRole::Tool {
+            continue;
+        }
+        let Some(note) = message.tool_call_id.as_ref().and_then(|id| notes.get(id)) else {
+            continue;
+        };
+        let content = message.content.get_or_insert_with(String::new);
+        content.push_str("\n\n");
+        content.push_str(note);
+    }
+}
+
 fn append_to_latest_user_message(messages: &mut [ChatMessage], note: &str) {
     if let Some(user) = messages.iter_mut().rev().find(|message| {
         message.role == MessageRole::User
@@ -3002,6 +3045,106 @@ mod tests {
         }
     }
 
+    /// A read-only tool that always rejects its `day` argument.
+    struct FailingDayTool;
+
+    #[async_trait]
+    impl Tool for FailingDayTool {
+        fn name(&self) -> &str {
+            "weekday_of"
+        }
+        fn description(&self) -> &str {
+            "Weekday of a date."
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"day": {"type": "string"}}})
+        }
+        async fn execute(&self, args: Value) -> Result<String> {
+            anyhow::bail!("Invalid `day`: could not read {} as a date.", args["day"])
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_identical_failure_gets_a_request_only_note() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let call = |id: &str, day: &str| {
+            json!({"tool_calls": [{"index": 0, "id": id, "type": "function",
+                "function": {"name": "weekday_of", "arguments": json!({"day": day}).to_string()}}]})
+        };
+        let (port, mut captured) = scripted_transport(vec![
+            call("call_1", "next fryday"),
+            call("call_2", "fryday next week"),
+            json!({"content": "I couldn't read that date; which day do you mean?"}),
+        ])
+        .await;
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 5,
+            tool_routing: false,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("piertanova-failnote-model-root"),
+            model_file: "failnote-fixture.gguf".to_string(),
+            server_path: std::env::temp_dir().join("piertanova-failnote-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(FailingDayTool));
+        let mut messages = vec![ChatMessage::user("What weekday is next fryday?")];
+        let events = std::sync::Mutex::new(Vec::new());
+        engine
+            .chat_with_tools(
+                &mut messages,
+                &dispatcher,
+                |_, _| true,
+                |event| {
+                    if let ToolEngineEvent::RepeatedToolFailure { name, count } = event {
+                        events.lock().unwrap().push((name.to_string(), count));
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            events.into_inner().unwrap(),
+            vec![("weekday_of".to_string(), 2)]
+        );
+        let _first = captured.recv().await.unwrap();
+        let second = captured.recv().await.unwrap();
+        let third = captured.recv().await.unwrap();
+        let tool_texts = |request: &Value| -> Vec<String> {
+            request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|message| message["role"] == "tool")
+                .map(|message| message["content"].as_str().unwrap_or("").to_string())
+                .collect()
+        };
+        // After one failure: no note.
+        assert!(tool_texts(&second)
+            .iter()
+            .all(|text| !text.contains("failed twice")));
+        // After the second: the note rides on the second result only.
+        let third_tools = tool_texts(&third);
+        assert_eq!(third_tools.len(), 2);
+        assert!(!third_tools[0].contains("failed twice"));
+        assert!(third_tools[1].contains("`weekday_of` has now failed twice"));
+        // Stored history never holds it.
+        assert!(!messages.iter().any(|message| message
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("failed twice")));
+    }
+
     #[tokio::test]
     async fn answer_citing_sources_without_a_search_is_retried_with_one() {
         ProcessRegistry::global().mark_ready_for_test().await;
@@ -3864,6 +4007,9 @@ mod tests {
                         ToolEngineEvent::GenerationStopped { reason } => {
                             format!("stopped:{}", reason.label())
                         }
+                        ToolEngineEvent::RepeatedToolFailure { name, count } => {
+                            format!("repeated_failure:{name}:{count}")
+                        }
                     };
                     event_sink.lock().unwrap().push(label);
                     Ok(())
@@ -4075,7 +4221,8 @@ mod tests {
                                 .forget_memory(&memory.id, MemoryScope::Global)?;
                         }
                         ToolEngineEvent::CallingTool { .. }
-                        | ToolEngineEvent::GenerationStopped { .. } => {}
+                        | ToolEngineEvent::GenerationStopped { .. }
+                        | ToolEngineEvent::RepeatedToolFailure { .. } => {}
                     }
                     Ok(())
                 },

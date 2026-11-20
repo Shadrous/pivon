@@ -332,9 +332,11 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_explicit_memory_token_cap")]
     pub explicit_memory_token_cap: usize,
 
-    /// Whether completed user turns may produce reviewed conversation-memory candidates.
-    /// This is intentionally opt-in for both new and legacy configurations.
-    #[serde(default)]
+    /// Whether completed user turns may produce conversation-memory
+    /// suggestions. On by default: they stay local and nothing is saved until
+    /// the user confirms a suggestion. Assistants that catch memorable facts
+    /// reliably use such a background pass; the chat model alone misses most.
+    #[serde(default = "default_true")]
     pub conversation_memory_learning_enabled: bool,
 
     /// Maximum number of tool iterations in a single conversation turn.
@@ -546,7 +548,7 @@ impl Default for PiertanovaConfig {
             data_dir: PathBuf::from("data"),
             max_tokens: 4096,
             explicit_memory_token_cap: default_explicit_memory_token_cap(),
-            conversation_memory_learning_enabled: false,
+            conversation_memory_learning_enabled: true,
             max_tool_turns: default_max_tool_turns(),
             tool_routing: true,
             require_tool_confirmation: true,
@@ -652,9 +654,10 @@ impl PiertanovaConfig {
     }
 
     /// Thinking tokens allowed per completion at the selected reasoning
-    /// level, or `None` when thinking is off. llama.cpp enforces it
-    /// (`thinking_budget_tokens`); other engines get the larger completion
-    /// limit only, and a cut-off answer is reported rather than prevented.
+    /// level, or `None` when thinking is off. llama.cpp (`thinking_budget_tokens`)
+    /// and oMLX (`thinking_budget`) enforce it; external servers get the
+    /// larger completion limit only, and a cut-off answer is reported rather
+    /// than prevented.
     pub fn thinking_budget_tokens(&self) -> Option<usize> {
         if self.disable_thinking {
             return None;
@@ -719,19 +722,28 @@ impl PiertanovaConfig {
         deepest.effective_max_tokens().max(self.max_tokens)
     }
 
-    /// Extra request fields: the sampling overrides plus, on llama.cpp, the
-    /// enforced thinking budget and the line it adds when the budget runs
-    /// out, so the model moves to its answer instead of stopping mid-thought.
+    /// Extra request fields: the sampling overrides plus the enforced
+    /// thinking budget. llama.cpp also takes a line to add when the budget
+    /// runs out, so the model moves to its answer instead of stopping
+    /// mid-thought; oMLX closes the thinking block itself. External servers
+    /// get no budget field: an unknown field could be rejected.
     pub fn generation_request_fields(&self) -> serde_json::Map<String, Value> {
         let mut fields = self.sampling_request_fields();
-        if let (Some(budget), crate::engines::EngineKind::LlamaCpp) =
-            (self.thinking_budget_tokens(), self.engine.kind)
-        {
-            fields.insert("thinking_budget_tokens".into(), Value::from(budget));
-            fields.insert(
-                "reasoning_budget_message".into(),
-                Value::from(THINKING_BUDGET_MESSAGE),
-            );
+        let Some(budget) = self.thinking_budget_tokens() else {
+            return fields;
+        };
+        match self.engine.kind {
+            crate::engines::EngineKind::LlamaCpp => {
+                fields.insert("thinking_budget_tokens".into(), Value::from(budget));
+                fields.insert(
+                    "reasoning_budget_message".into(),
+                    Value::from(THINKING_BUDGET_MESSAGE),
+                );
+            }
+            crate::engines::EngineKind::Omlx => {
+                fields.insert("thinking_budget".into(), Value::from(budget));
+            }
+            crate::engines::EngineKind::OpenaiCompatible => {}
         }
         fields
     }
@@ -798,7 +810,7 @@ impl PiertanovaConfig {
     ) -> String {
         let environment_block = host_environment_block(environment);
         let base_prompt = format!(
-            "{base_prompt}\n\n{environment_block}\n\n<tool_calling_guidance>\nIterative Tool Calling & Multi-Turn Refinement Rules:\n1. You can call tools multiple times across successive turns before providing your final answer to the user.\n2. For web research, use `search` with effort `quick` for simple lookups and `deep` for broad or multi-part questions. When the request language is clear, set search's optional `language` to its matching code (for example, `tr`) while preserving the user's query; refine genuinely ambiguous queries and distinguish entity collisions.\n3. If a requested lookup is unavailable or coverage is incomplete, say clearly in the user's language that you could not verify it; do not fill missing specific facts with guesses or claim consensus. Failed or partial searches do not establish that information is absent. Retry only by making an actual tool call, and only once with a targeted query when ambiguity or useful partial results justify it; do not retry provider outages.\n4. Gather supported facts across turns, then formulate your final synthesized response.\n5. Answer arithmetic, explanations, definitions and conversation directly without tools. Never use `shell_exec` to calculate.\n6. Only some tools are offered for each request; call only tools that are offered.\n7. When your answer uses search findings, put the finding's number in brackets right after each fact it supports, like [1] or [2]; cite only numbers that appear in the findings.\n8. Findings from earlier messages cover only what they were about. A follow-up about something new (another place, person, product or date) needs a new search; never reuse earlier citation numbers for new facts.\n\nAvailable Tool Trigger Guide:\n1. Use `knowledge_search` only for locally indexed knowledge; if the index is missing or empty, ask the user to index the intended folder in the app.\n2. Use `memory` with action `list`, `remember`, `update`, or `forget`; store only facts the user explicitly asked to retain. `remember` needs only `text`; scope defaults to global.\n3. Agent Skills:\n   - Call `read_skills` with `skill_name: \"<name>\"` to read the full SKILL.md guide for any task covered by an installed skill.\n   - Call `read_skills` (without arguments) to list all installed skills with summaries.\n   - Call `find_skills` with `query: \"<topic>\"` to search for skills online or locally.\n   - Call `install_skill` with `repo_or_url: \"<repo>\"` to install a new skill.\n4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.\n5. Terminal: Call `shell_exec` for interactive shell commands.\n6. Task Scheduling & Management:\n   - Call `schedule_task` when asked to schedule any future or recurring task.\n     * Direct OS tasks: set `task_type='system_command'`.\n     * Autonomous AI tasks: set `task_type='agent_prompt'`.\n     * Reminders/alerts: set `task_type='reminder'`.\n   - Call `list_scheduled_tasks` to list all scheduled tasks.\n   - Call `cancel_scheduled_task` to cancel a task.\n</tool_calling_guidance>",
+            "{base_prompt}\n\n{environment_block}\n\n<tool_calling_guidance>\nIterative Tool Calling & Multi-Turn Refinement Rules:\n1. You can call tools multiple times across successive turns before providing your final answer to the user.\n2. For web research, use `search` with effort `quick` for simple lookups and `deep` for broad or multi-part questions. When the request language is clear, set search's optional `language` to its matching code (for example, `tr`) while preserving the user's query; refine genuinely ambiguous queries and distinguish entity collisions.\n3. If a requested lookup is unavailable or coverage is incomplete, say clearly in the user's language that you could not verify it; do not fill missing specific facts with guesses or claim consensus. Failed or partial searches do not establish that information is absent. Retry only by making an actual tool call, and only once with a targeted query when ambiguity or useful partial results justify it; do not retry provider outages.\n4. Gather supported facts across turns, then formulate your final synthesized response.\n5. Answer arithmetic, explanations, definitions and conversation directly without tools. Never use `shell_exec` to calculate.\n6. Only some tools are offered for each request; call only tools that are offered.\n7. When your answer uses search findings, put the finding's number in brackets right after each fact it supports, like [1] or [2]; cite only numbers that appear in the findings.\n8. Findings from earlier messages cover only what they were about. A follow-up about something new (another place, person, product or date) needs a new search; never reuse earlier citation numbers for new facts.\n\nAvailable Tool Trigger Guide:\n1. Use `knowledge_search` only for locally indexed knowledge; if the index is missing or empty, ask the user to index the intended folder in the app.\n2. Use `memory` with action `list`, `remember`, `update`, or `forget`; store only what the user asked to retain. When the user says to remember something, or states a standing preference (\"from now on\", \"always\", \"I prefer\"), call `memory` `remember` as well as following it now. `remember` needs only `text`; scope defaults to global.\n3. Agent Skills:\n   - Call `read_skills` with `skill_name: \"<name>\"` to read the full SKILL.md guide for any task covered by an installed skill.\n   - Call `read_skills` (without arguments) to list all installed skills with summaries.\n   - Call `find_skills` with `query: \"<topic>\"` to search for skills online or locally.\n   - Call `install_skill` with `repo_or_url: \"<repo>\"` to install a new skill.\n4. File Operations: Call `read_file` or `ripgrep_search` to inspect local files; call `write_file` to create or update files.\n5. Terminal: Call `shell_exec` for interactive shell commands.\n6. Task Scheduling & Management:\n   - Call `schedule_task` when asked to schedule any future or recurring task.\n     * Direct OS tasks: set `task_type='system_command'`.\n     * Autonomous AI tasks: set `task_type='agent_prompt'`.\n     * Reminders/alerts: set `task_type='reminder'`.\n   - Call `list_scheduled_tasks` to list all scheduled tasks.\n   - Call `cancel_scheduled_task` to cancel a task.\n</tool_calling_guidance>",
             base_prompt = self.system_prompt,
             environment_block = environment_block,
         );
@@ -1271,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_toml_defaults_conversation_memory_learning_to_off() {
+    fn configs_without_the_setting_turn_conversation_memory_learning_on() {
         let serialized = toml::to_string(&PiertanovaConfig::default()).unwrap();
         let legacy = serialized
             .lines()
@@ -1279,7 +1291,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let legacy: PiertanovaConfig = toml::from_str(&legacy).unwrap();
-        assert!(!legacy.conversation_memory_learning_enabled);
+        assert!(legacy.conversation_memory_learning_enabled);
     }
 
     #[test]
@@ -1372,9 +1384,11 @@ mod tests {
         assert_eq!(fields["thinking_budget_tokens"], 4096);
         assert!(fields.contains_key("reasoning_budget_message"));
         config.engine.kind = crate::engines::EngineKind::Omlx;
-        assert!(!config
-            .generation_request_fields()
-            .contains_key("thinking_budget_tokens"));
+        let omlx = config.generation_request_fields();
+        assert_eq!(omlx["thinking_budget"], 4096);
+        assert!(!omlx.contains_key("thinking_budget_tokens"));
+        config.engine.kind = crate::engines::EngineKind::OpenaiCompatible;
+        assert!(config.generation_request_fields().is_empty());
         config.engine.kind = crate::engines::EngineKind::LlamaCpp;
 
         // In 16k tokens a completion may reserve a third: deep thinking

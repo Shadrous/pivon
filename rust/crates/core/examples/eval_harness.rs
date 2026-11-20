@@ -423,6 +423,9 @@ struct CaseOutcome {
     /// Generations in this run that stopped early (looped or hit the token
     /// limit), by `GenerationStop::label`.
     stops: Vec<&'static str>,
+    /// Counts reported for repeated identical tool failures: a 2 means the
+    /// model got the note, a 3 or more that it failed the same way after it.
+    repeated_failures: Vec<usize>,
 }
 
 impl CaseOutcome {
@@ -691,6 +694,7 @@ async fn run_case(
     let outputs: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let streamed = Mutex::new(String::new());
     let stops: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let repeated_failures: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     let started = Instant::now();
     let result = engine
         .chat_with_tools_async_approval_streaming(
@@ -740,6 +744,9 @@ async fn run_case(
                     ToolEngineEvent::GenerationStopped { reason } => {
                         stops.lock().unwrap().push(reason.label());
                     }
+                    ToolEngineEvent::RepeatedToolFailure { count, .. } => {
+                        repeated_failures.lock().unwrap().push(count);
+                    }
                 }
                 Ok(())
             },
@@ -773,6 +780,7 @@ async fn run_case(
         latency_ms,
         retried_to_search,
         stops: stops.into_inner().unwrap(),
+        repeated_failures: repeated_failures.into_inner().unwrap(),
     }
 }
 
@@ -958,6 +966,17 @@ async fn main() -> Result<()> {
         eprintln!("  {:<20} {}", name, per_type[name]);
     }
     eprintln!("generation stops (all runs): {stop_counts:?}");
+    let noted = outcomes
+        .iter()
+        .filter(|outcome| outcome.repeated_failures.contains(&2))
+        .count();
+    let failed_after_note = outcomes
+        .iter()
+        .filter(|outcome| outcome.repeated_failures.iter().any(|count| *count > 2))
+        .count();
+    eprintln!(
+        "repeated-failure notes: {noted} runs got one, {failed_after_note} failed the same way after it"
+    );
 
     let median_latency = {
         let mut latencies: Vec<f64> = outcomes.iter().map(|outcome| outcome.latency_ms).collect();
@@ -974,6 +993,10 @@ async fn main() -> Result<()> {
             "pass_all_repeats": rate((all_repeats_passed, per_case.len())),
             "failure_types": per_type,
             "generation_stops": stop_counts,
+            "repeated_failure_notes": json!({
+                "runs_noted": noted,
+                "runs_failing_after_note": failed_after_note,
+            }),
             "valid_tool_calls": rate((valid_calls, all_calls.len())),
             "checks": per_check.iter().map(|(name, counts)| (name.to_string(), rate(*counts))).collect::<Map<_, _>>(),
             "categories": per_category.iter().map(|(name, counts)| (name.clone(), rate(*counts))).collect::<Map<_, _>>(),
@@ -988,6 +1011,7 @@ async fn main() -> Result<()> {
             "latency_ms": outcome.latency_ms,
             "retried_to_search": outcome.retried_to_search,
             "generation_stops": outcome.stops,
+            "repeated_failures": outcome.repeated_failures,
             "error": outcome.error,
             "answer": outcome.answer,
             "calls": outcome.calls.iter().map(|call| json!({

@@ -59,7 +59,7 @@ Piertanova sends `temperature: 0.7` on every request, which overrides all of thi
 
 ### 1.4 Repeated failures, turn budget and forced answers
 
-- **Failing-repeat nudge**, refined 2026-11-20 (not built). The problem it targets:
+- **Failing-repeat nudge.** Built 2026-11-20 as the note only: one request-only note on the second identical failure, no skip, no forced answer. The research ([notes](research/research_notes/Repeated%20tool%20failures/repeated_failures.md)) found Gemini CLI and OpenHands both note first and stop only when the repeat continues, handing back to a watching user. The eval reports how many runs got the note and how many failed the same way after it. Whether a third-failure step is needed is decided from those counts. The original refinement follows. The problem it targets:
   - A small model calls a tool, gets an error, and calls it again with the same mistake, sometimes until the turn limit.
   - Each wasted turn costs seconds to a minute on the test machine, and the request then ends with "I couldn't finish".
   - The loop guard doesn't catch this: it only skips repeats of calls that *succeeded*. The search budget covers `search` only.
@@ -95,7 +95,8 @@ These feed 1.4 and section 2:
 - **Budgets by level:** 512, 1,536 and 4,096 thinking tokens. The answer gets half of `max_tokens` (at least 512) on top.
 - **Context cap.** The total stays within the share of the context window that the context manager reserves (a third above 4k tokens). With the default 16k context, the completion limits are 2,560, 3,584 and 5,461 tokens, and deep thinking gets 3,413.
 - **Reserve.** The manager reserves the deepest setting's limit, because thinking can be switched per request after the history was assembled. A small context shrinks the thinking budget, not the answer.
-- **Other engines** get the larger limit only. A cut-off there is reported (1.5), not prevented.
+- **oMLX** takes a per-request `thinking_budget` and forces the end-of-thinking tag itself, with no message. Checked live: with 800 tokens and no budget, LFM3 MLX thought for all 800; with a budget of 40 it stopped at 39 and answered.
+- **External servers** get the larger limit only. A cut-off there is reported (1.5), not prevented.
 - **Short internal tasks** (summaries and memory candidates) now run with thinking off. Their fixed 512-token limits were being spent on reasoning before any JSON appeared.
 
 ### 1.7 Engine hygiene
@@ -134,7 +135,15 @@ Forcing a tool call on "remember that…" was dropped: the harness shouldn't pus
 - It is off by default (`conversation_memory_learning_enabled = false`).
 - It had the thinking bug from 1.6: a 512-token limit with thinking on, plus a 5-second timeout. Fixed for thinking. The timeout still needs a check on the test machine.
 
-**Options, best first.**
+**Done (2026-11-20): options 1 and 2.**
+- **Background pass.** The pass is on by default and its timeout is 30 s (it took 1–7 s per message on the M1).
+  - **Output:** `{key, text}` under a JSON schema. The longer prompt and an example both made LFM3 paraphrase.
+  - **Prompt:** names facts about the user and standing preferences.
+  - **Filtering:** only text found in the message is kept. A fragment grows to its sentence, questions and single words are dropped, and one bad item no longer throws away the batch.
+  - **Display:** suggestions show under the answer with Save and Dismiss.
+- **Wording.** The memory tool and the prompt line now name standing preferences. `memory_remember_preference` went from 0/3 to 2/3.
+
+**Options as written, best first.**
 1. **Make the background pass work and turn it on by default.** Check that it finishes on the M1 within its timeout, show the candidate right after the turn ("Save this? I prefer short answers"), and name "standing preferences or instructions about how to answer" as a target in its prompt. The model's chat turn is untouched, and nothing is saved without the user.
 2. **Reword the memory tool description and one system-prompt line,** as Open WebUI does: standing instructions belong in memory, and "remember / from now on / always…" means save as well as follow. Check with the `memory_remember_preference` eval case and the should-not cases. This changes the cached prefix once.
 3. **A separate memory-decision call per turn** (LibreChat). Folded into 1: it is the same call with a different prompt.

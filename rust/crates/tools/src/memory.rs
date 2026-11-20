@@ -8,7 +8,10 @@ use piertanova_memory::MetadataStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-pub const MEMORY_TOOL_DESCRIPTION: &str = "Read or manage explicit memories. list shows saved memories. remember stores a fact the user explicitly asked you to keep: pass the fact as text. update or forget need the exact memory_id from list.";
+/// Names standing preferences outright, as Open WebUI's `add_memory` does:
+/// small models otherwise read "remember that I prefer short answers" as an
+/// instruction for the current chat only.
+pub const MEMORY_TOOL_DESCRIPTION: &str = "Read or manage memories kept across conversations. list shows saved memories. remember stores what the user asks you to keep, including standing preferences and instructions about how to answer them (length, language, tone): pass it as text. update or forget need the exact memory_id from list.";
 
 /// Construct the one model-facing memory schema.
 ///

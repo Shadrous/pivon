@@ -61,7 +61,9 @@ fn persist_cli_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>)
         } => {
             manager.record_tool_message_with_sources(output, call_id, name, sources)?;
         }
-        ToolEngineEvent::CallingTool { .. } | ToolEngineEvent::GenerationStopped { .. } => {}
+        ToolEngineEvent::CallingTool { .. }
+        | ToolEngineEvent::GenerationStopped { .. }
+        | ToolEngineEvent::RepeatedToolFailure { .. } => {}
     }
     Ok(())
 }
@@ -273,6 +275,9 @@ async fn run_cli() -> Result<()> {
                     "\n\x1b[90m⏹ [Generation stopped: {}]\x1b[0m",
                     reason.label()
                 );
+            }
+            ToolEngineEvent::RepeatedToolFailure { name, count } => {
+                println!("\x1b[90m↻ [{name} failed the same way {count} times]\x1b[0m");
             }
             ToolEngineEvent::AssistantToolCalls { calls } => {
                 println!(

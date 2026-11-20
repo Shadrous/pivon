@@ -39,6 +39,13 @@ impl Root {
         let items = state.transcript.clone();
         let live = state.streams.get(&state.active_session).cloned();
         let terminal = state.terminal_status.get(&state.active_session).cloned();
+        let streaming = live.is_some();
+        let suggestions: Vec<_> = state
+            .memory_suggestions
+            .iter()
+            .filter(|m| m.source_session_id.as_deref() == Some(state.active_session.as_str()))
+            .cloned()
+            .collect();
         let theme = *cx.theme();
         let mut column = div().flex().flex_col().gap(SPACE_4).w_full();
         if items.is_empty() && live.is_none() {
@@ -63,7 +70,66 @@ impl Root {
                     .child(caption(status, cx)),
             );
         }
+        if !streaming {
+            for suggestion in suggestions {
+                column = column.child(self.render_memory_suggestion(&suggestion, cx));
+            }
+        }
         column
+    }
+
+    /// "Remember this?" under the answer, for one background suggestion.
+    fn render_memory_suggestion(
+        &mut self,
+        record: &piertanova_memory::MemoryRecord,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = *cx.theme();
+        let text = record.text.clone().unwrap_or_default();
+        let (dismiss, save) = (self.state.clone(), self.state.clone());
+        let (dismiss_id, save_id) = (record.id.clone(), record.id.clone());
+        div()
+            .flex()
+            .items_center()
+            .gap(SPACE_2)
+            .p(SPACE_3)
+            .rounded(RADIUS_MD)
+            .border_1()
+            .border_color(theme.stroke)
+            .bg(theme.surface_raised)
+            .child(icon(Icon::Memory, theme.ink_muted, px(14.)))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_1)
+                    .child(caption("Remember this for later conversations?", cx))
+                    .child(strong(format!("\u{201c}{text}\u{201d}"))),
+            )
+            .child(
+                Button::new(
+                    SharedString::from(format!("suggestion-dismiss-{}", record.id)),
+                    "Dismiss",
+                )
+                .small()
+                .on_click(move |_, _, cx| {
+                    let id = dismiss_id.clone();
+                    dismiss.update(cx, |s, cx| s.resolve_memory_suggestion(id, false, cx))
+                }),
+            )
+            .child(
+                Button::new(
+                    SharedString::from(format!("suggestion-save-{}", record.id)),
+                    "Save",
+                )
+                .accent()
+                .small()
+                .on_click(move |_, _, cx| {
+                    let id = save_id.clone();
+                    save.update(cx, |s, cx| s.resolve_memory_suggestion(id, true, cx))
+                }),
+            )
     }
 
     fn render_item(

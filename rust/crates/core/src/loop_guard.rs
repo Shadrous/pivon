@@ -26,8 +26,15 @@
 //! searches in all, further searches are skipped with a note to answer from
 //! the findings. A multi-part question whose searches keep finding new pages
 //! can therefore search more than a lookup that keeps coming back empty.
+//!
+//! Failing calls are tracked too. A model that gets an error and repeats the
+//! same mistake gets one note on the second identical failure, naming the
+//! tool and the error, with a way out: fix it, or answer without the tool.
+//! Nothing is blocked; the turn limit and the loop guard still apply. Gemini
+//! CLI and OpenHands also note first; they stop only when the user can step
+//! in, which a hotkey assistant cannot count on.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -50,6 +57,8 @@ pub struct LoopGuard {
     searches: usize,
     unproductive_searches: usize,
     seen_urls: BTreeSet<String>,
+    /// Identical failures so far, by tool and normalized error.
+    failures: BTreeMap<(String, String), usize>,
 }
 
 #[derive(Debug)]
@@ -137,10 +146,88 @@ impl LoopGuard {
         }
     }
 
+    /// Remember a failed call. Returns how many times this tool has now failed
+    /// with the same error in this request; failures the harness caused
+    /// (skips, denials, safe mode, cancellation) are not counted and give 0.
+    pub fn record_failure(&mut self, tool: &str, output: &str) -> usize {
+        if HARNESS_OUTCOMES
+            .iter()
+            .any(|prefix| output.trim_start().starts_with(prefix))
+        {
+            return 0;
+        }
+        let count = self
+            .failures
+            .entry((tool.to_string(), error_signature(output)))
+            .or_default();
+        *count += 1;
+        *count
+    }
+
     /// The model kept repeating itself; the next turn should answer.
     pub fn should_answer_now(&self) -> bool {
         self.skipped >= SKIPS_BEFORE_ANSWER
     }
+}
+
+/// Identical failures after which the model is told it is repeating itself.
+pub const FAILURES_BEFORE_NOTE: usize = 2;
+
+/// Results the harness writes itself; they are not the model's mistakes.
+const HARNESS_OUTCOMES: [&str; 6] = [
+    "Not run:",
+    "[Safe Mode Active]",
+    "Tool execution was rejected by the user",
+    "Tool execution cancelled",
+    "Tool cleanup",
+    "Tool panic",
+];
+
+/// The note added to the second identical failure of `tool`.
+pub fn repeated_failure_note(tool: &str, output: &str) -> String {
+    let first_line = output.trim().lines().next().unwrap_or("").trim();
+    let mut error: String = first_line.chars().take(200).collect();
+    if error.len() < first_line.len() {
+        error.push('…');
+    }
+    format!(
+        "Note: `{tool}` has now failed twice with the same problem: {error} Repeating the call the same way will fail again. Fix what the error points to, or answer the user without this tool and say what you could not do."
+    )
+}
+
+/// An error with its specific values removed, so the same mistake made with
+/// different values (another date, another wording) counts as the same.
+fn error_signature(output: &str) -> String {
+    let mut signature = String::new();
+    let mut quote: Option<char> = None;
+    let mut last_was_digit = false;
+    for ch in output.trim().chars().take(400) {
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+                signature.push('_');
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '0'..='9' => {
+                if !last_was_digit {
+                    signature.push('#');
+                }
+                last_was_digit = true;
+                continue;
+            }
+            c if c.is_whitespace() => {
+                if !signature.ends_with(' ') {
+                    signature.push(' ');
+                }
+            }
+            c => signature.extend(c.to_lowercase()),
+        }
+        last_was_digit = false;
+    }
+    signature
 }
 
 /// The same page with or without a trailing slash, fragment or scheme case.
@@ -197,6 +284,47 @@ fn word_overlap(a: &str, b: &str) -> f64 {
         return 0.0;
     }
     a.intersection(&b).count() as f64 / union as f64
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn the_same_mistake_with_other_values_counts_as_one_failure() {
+        let mut guard = LoopGuard::new();
+        let first = "Invalid `when`: could not parse \"tomorrow 9am\" as a time (got 2 parts).";
+        let second = "Invalid `when`: could not parse \"09:00 next day\" as a time (got 3 parts).";
+        assert_eq!(guard.record_failure("schedule_task", first), 1);
+        assert_eq!(
+            guard.record_failure("schedule_task", second),
+            FAILURES_BEFORE_NOTE
+        );
+        // Another tool or another error is counted apart.
+        assert_eq!(guard.record_failure("memory", first), 1);
+        assert_eq!(
+            guard.record_failure("schedule_task", "Missing required field `description`."),
+            1
+        );
+        let note = repeated_failure_note("schedule_task", second);
+        assert!(note.contains("`schedule_task` has now failed twice"));
+        assert!(note.contains("could not parse"));
+    }
+
+    #[test]
+    fn harness_outcomes_are_not_model_failures() {
+        let mut guard = LoopGuard::new();
+        for _ in 0..3 {
+            assert_eq!(
+                guard.record_failure(
+                    "memory",
+                    "Tool execution was rejected by the user. Please inform the user."
+                ),
+                0
+            );
+            assert_eq!(guard.record_failure("search", "Not run: this repeats…"), 0);
+        }
+    }
 }
 
 #[cfg(test)]
