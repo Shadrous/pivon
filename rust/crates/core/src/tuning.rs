@@ -27,27 +27,42 @@ pub enum KvCacheType {
     /// 8-bit: about half the memory, quality loss is hard to notice.
     #[default]
     Q8_0,
-    /// 4-bit: about a quarter of the memory, noticeable on long recall.
-    Q4_0,
+    /// 8-bit keys with 4-bit values: about 40% of the memory. Keys decide
+    /// what the model attends to and lose much more at 4 bits than values do
+    /// (KL divergence 0.033 for 4-bit keys against about 0.005 for 8-bit keys
+    /// with 4-bit values in llama.cpp measurements), so keys stay at 8 bits.
+    /// Configs saved with the earlier all-4-bit choice (`q4_0`) read as this.
+    #[serde(rename = "q8_q4", alias = "q4_0")]
+    Q8Q4,
 }
 
 impl KvCacheType {
-    pub const ALL: [KvCacheType; 3] = [Self::F16, Self::Q8_0, Self::Q4_0];
+    pub const ALL: [KvCacheType; 3] = [Self::F16, Self::Q8_0, Self::Q8Q4];
 
-    pub fn llama_arg(self) -> &'static str {
+    /// llama.cpp `-ctk` value.
+    pub fn key_arg(self) -> &'static str {
         match self {
             Self::F16 => "f16",
-            Self::Q8_0 => "q8_0",
-            Self::Q4_0 => "q4_0",
+            Self::Q8_0 | Self::Q8Q4 => "q8_0",
         }
     }
 
-    /// Bytes per stored element, including quantization block scales.
+    /// llama.cpp `-ctv` value.
+    pub fn value_arg(self) -> &'static str {
+        match self {
+            Self::F16 => "f16",
+            Self::Q8_0 => "q8_0",
+            Self::Q8Q4 => "q4_0",
+        }
+    }
+
+    /// Average bytes per stored element over keys and values, including
+    /// quantization block scales.
     pub fn bytes_per_element(self) -> f64 {
         match self {
             Self::F16 => 2.0,
             Self::Q8_0 => 34.0 / 32.0,
-            Self::Q4_0 => 18.0 / 32.0,
+            Self::Q8Q4 => (34.0 + 18.0) / 64.0,
         }
     }
 
@@ -55,7 +70,7 @@ impl KvCacheType {
         match self {
             Self::F16 => "Off (full precision)",
             Self::Q8_0 => "8-bit (recommended)",
-            Self::Q4_0 => "4-bit (smallest)",
+            Self::Q8Q4 => "8/4-bit (smallest)",
         }
     }
 
@@ -65,8 +80,8 @@ impl KvCacheType {
             Self::Q8_0 => {
                 "Stores the conversation at 8 bits: about half the memory, with a difference that is hard to notice."
             }
-            Self::Q4_0 => {
-                "Stores the conversation at 4 bits: about a quarter of the memory. Long conversations may lose some detail."
+            Self::Q8Q4 => {
+                "Stores the part the model searches at 8 bits and the rest at 4 bits: about 40% of the memory. Long conversations may lose a little detail."
             }
         }
     }
@@ -298,14 +313,17 @@ pub fn plan(
     let kv_supported = |kind: KvCacheType| match caps {
         Some(caps) => {
             kind == KvCacheType::F16
-                || (caps.has("-ctk") && caps.has("-fa") && caps.kv_type(kind.llama_arg()))
+                || (caps.has("-ctk")
+                    && caps.has("-fa")
+                    && caps.kv_type(kind.key_arg())
+                    && caps.kv_type(kind.value_arg()))
         }
         None => kind == KvCacheType::F16,
     };
     if !kv_supported(kv) {
         reasons.push(format!(
             "Your llama.cpp build cannot store conversation memory as {}; using full precision.",
-            kv.llama_arg()
+            kv.label()
         ));
         kv = KvCacheType::F16;
     } else if kv != KvCacheType::F16 {
@@ -313,7 +331,7 @@ pub fn plan(
             "Conversation memory is stored at {} to save memory (you can change this in Settings).",
             match kv {
                 KvCacheType::Q8_0 => "8 bits",
-                _ => "4 bits",
+                _ => "8 bits for keys and 4 bits for values",
             }
         ));
     }
@@ -486,9 +504,9 @@ pub fn plan(
             "-fa".into(),
             "on".into(),
             "-ctk".into(),
-            kv.llama_arg().into(),
+            kv.key_arg().into(),
             "-ctv".into(),
-            kv.llama_arg().into(),
+            kv.value_arg().into(),
         ]);
     }
     if let Some(draft) = &speculative_model {

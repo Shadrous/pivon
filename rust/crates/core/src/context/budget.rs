@@ -45,7 +45,9 @@ impl ContextBudget {
 
     /// Construct a ContextBudget directly from PiertanovaConfig.
     pub fn from_config(config: &PiertanovaConfig) -> Self {
-        let mut budget = Self::new(config.context_length, config.max_tokens);
+        // Reserve what the deepest thinking setting may use: thinking can be
+        // switched per request after the history was assembled.
+        let mut budget = Self::new(config.context_length, config.completion_ceiling());
         budget.explicit_memory_token_cap = config.explicit_memory_token_cap;
         budget
     }

@@ -61,7 +61,7 @@ fn persist_cli_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>)
         } => {
             manager.record_tool_message_with_sources(output, call_id, name, sources)?;
         }
-        ToolEngineEvent::CallingTool { .. } => {}
+        ToolEngineEvent::CallingTool { .. } | ToolEngineEvent::GenerationStopped { .. } => {}
     }
     Ok(())
 }
@@ -268,6 +268,12 @@ async fn run_cli() -> Result<()> {
 
     let event_handler = |event: ToolEngineEvent| -> anyhow::Result<()> {
         match event {
+            ToolEngineEvent::GenerationStopped { reason } => {
+                println!(
+                    "\n\x1b[90m⏹ [Generation stopped: {}]\x1b[0m",
+                    reason.label()
+                );
+            }
             ToolEngineEvent::AssistantToolCalls { calls } => {
                 println!(
                     "\n\x1b[90m🧾 [Assistant Tool Turn] {} call(s)\x1b[0m",

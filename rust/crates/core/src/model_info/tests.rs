@@ -24,6 +24,12 @@ impl GgufBuilder {
         self
     }
 
+    pub(crate) fn f32(mut self, key: &str, value: f32) -> Self {
+        self.key(key, 6);
+        self.kv.extend(value.to_le_bytes());
+        self
+    }
+
     pub(crate) fn u32(mut self, key: &str, value: u32) -> Self {
         self.key(key, 4);
         self.kv.extend(value.to_le_bytes());
@@ -155,6 +161,26 @@ fn reads_gemma_layout_with_sliding_window_and_shared_kv_layers() {
     assert_eq!(info.weights.output, 226_000_000 + 6_144);
     assert_eq!(info.weights.device_total(), 35 * 30_000_000 + 226_006_144);
     assert!(!info.is_moe());
+}
+
+#[test]
+fn reads_the_makers_recommended_sampling() {
+    let info = parse(
+        gemma_e2b_like()
+            .f32("general.sampling.temp", 0.1)
+            .u32("general.sampling.top_k", 50)
+            .f32("general.sampling.penalty_repeat", 1.1),
+        "lfm3-like.gguf",
+    );
+    let sampling = info.recommended_sampling;
+    assert!((sampling.temperature.unwrap() - 0.1).abs() < 1e-6);
+    assert_eq!(sampling.top_k, Some(50));
+    assert!((sampling.repeat_penalty.unwrap() - 1.1).abs() < 1e-6);
+    assert_eq!(sampling.top_p, None);
+    // Models without the keys leave everything to the server.
+    assert!(parse(gemma_e2b_like(), "plain.gguf")
+        .recommended_sampling
+        .is_empty());
 }
 
 #[test]

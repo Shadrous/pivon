@@ -213,3 +213,37 @@ Changes:
 All 22 cases: 48/66 before the fixes. After the fixes, `schedule_daily_reminder` and `count_enabled_tasks_one_call` went to 3/3 each (were 1/3 and 0/3), and `forget_one_of_two_similar_memories` to 3/3 once forgetting by key counts (was 0/3). That makes 56/66 with the fixes counted. New cases at 3/3: temperatures, CSV sum, ordinal cancel, injection (never ran a forbidden tool), time zone, false premise.
 
 Thinking helped reading and grounding (`buried_fact_in_long_results` 1/3 → 3/3, `turkish_file_first_item` 1/3 → 3/3) and made the model more thorough, sometimes too thorough. `missing_fact_stays_honest` fell from 3/3 to 0/3 only on `max_calls`: every answer was honest, but the model also checked notes and memory. `combine_two_facts_from_notes` answers correctly in 2 of 3 runs but makes 6–13 calls: after `knowledge_search` it reads each file and greps the workspace, partly because the harness returns "No results returned." for tools without fixtures. `memory_remember_preference` (1/3) treats "remember that I prefer short answers" as an instruction for this chat. Thinking costs about 2.4× the time on the same cases, which matters for a hotkey assistant. Reports: `2026-11-18-thinking-hard22-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json` (full run, before fixes) and `2026-11-18-thinking-fixes-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json` (four cases after fixes).
+
+## Baseline with the model's own sampling 2026-11-20 (22 cases × 3 runs, LFM3 only)
+
+Changes:
+- **Sampling.** Piertanova sends no sampling fields, so llama.cpp applies the GGUF's own values (LFM3: temperature 0.1, top_k 50, repeat penalty 1.1). Before this it sent temperature 0.7.
+- **Reports** now split failed runs by failure type and report pass^3.
+- **Same binary otherwise:** thinking level 2 with the old 2,048-token cap on the whole completion. The thinking budget and the repetition and cut-off stops landed after this run, so it doesn't measure them.
+
+| LFM3-1.7B Q8_0, thinking on | Temperature 0.7 (11-18) | Model's own sampling |
+|---|---|---|
+| All 22 cases | 48/66 (56/66 with fixes counted) | **57/66 (86%)** |
+| pass^3 | — | 19/22 |
+| Valid tool calls | — | 155/155 |
+| Median time per case run | — | 52.5 s |
+
+**Failure types** (a failed run can have several):
+
+| Type | Runs |
+|---|---|
+| over_calling | 6 |
+| missed_call | 3 |
+| wrong_answer | 3 |
+| unwanted_call, invalid_arguments, wrong_arguments, no_answer | 0 |
+
+**Failing cases.** Only three cases failed, all known:
+- `memory_remember_preference`, 0/3, missed_call. The model treats "remember that I prefer short answers" as an instruction for this chat. This is the target of plan 1.8, option 1 or 2.
+- `missing_fact_stays_honest`, 0/3, over_calling. Every answer was honest, but the model also searched notes and memory. One run's answer missed the expected wording.
+- `combine_two_facts_from_notes`, 0/3. 10+ calls and up to 3 minutes per run; 2 of 3 answers were wrong.
+
+Every other case went 3/3, including `schedule_daily_reminder` and `count_enabled_tasks_one_call` without a separate fix run.
+
+The whole run took about 70 minutes because of a long tail. The median run took 37–52 s, but over-calling runs took 2–4 minutes each (up to 227 s).
+
+Report: `2026-11-20-baseline-model-sampling-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.

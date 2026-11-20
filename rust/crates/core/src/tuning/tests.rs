@@ -56,6 +56,7 @@ fn dense(layers: u32, layer_mb: u64, host_mb: u64) -> ModelInfo {
             host_input: host_mb * MB,
         },
         mtp_companion: None,
+        recommended_sampling: Default::default(),
     }
 }
 
@@ -128,19 +129,33 @@ fn small_model_runs_fully_on_the_card_with_quantized_memory() {
 
 #[test]
 fn quantized_memory_is_what_lets_a_long_context_fit() {
-    // ~2.8 GB of weights and buffers; 16k tokens of memory take 2 GB at
-    // f16 but about 0.6 GB at 4 bits.
-    let model = dense(32, 70, 500);
+    // ~2.4 GB of weights and buffers; 16k tokens of memory take 2 GB at
+    // f16 but about 0.8 GB with 8-bit keys and 4-bit values.
+    let model = dense(32, 60, 500);
     let mut long = prefs();
     long.kv_cache = KvCacheType::F16;
     assert_ne!(
         plan(&model, &rtx3060(), Some(&caps(false)), &long).strategy,
         Strategy::FullGpu
     );
-    long.kv_cache = KvCacheType::Q4_0;
+    long.kv_cache = KvCacheType::Q8Q4;
     let quantized = plan(&model, &rtx3060(), Some(&caps(false)), &long);
     assert_eq!(quantized.strategy, Strategy::FullGpu);
-    assert_eq!(arg_after(&quantized, "-ctk"), Some("q4_0"));
+    // Keys stay at 8 bits; only values drop to 4.
+    assert_eq!(arg_after(&quantized, "-ctk"), Some("q8_0"));
+    assert_eq!(arg_after(&quantized, "-ctv"), Some("q4_0"));
+}
+
+#[test]
+fn configs_saved_with_the_old_four_bit_choice_still_load() {
+    #[derive(serde::Deserialize)]
+    struct Holder {
+        kv: KvCacheType,
+    }
+    let old: Holder = toml::from_str("kv = \"q4_0\"").unwrap();
+    assert_eq!(old.kv, KvCacheType::Q8Q4);
+    let new: Holder = toml::from_str("kv = \"q8_q4\"").unwrap();
+    assert_eq!(new.kv, KvCacheType::Q8Q4);
 }
 
 #[test]

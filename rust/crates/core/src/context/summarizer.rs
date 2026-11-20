@@ -210,8 +210,8 @@ impl HierarchicalSummarizer {
                     lease.config().server_port,
                     lease.config().model_file.clone(),
                     lease.config().context_length,
-                    lease.config().effective_max_tokens(),
-                    lease.config().chat_template_kwargs(),
+                    lease.config().max_tokens,
+                    lease.config().internal_task_template_kwargs(),
                 )
             })
             .unwrap_or_else(|| {
@@ -221,7 +221,7 @@ impl HierarchicalSummarizer {
                     self.fallback_model_name.clone(),
                     16_384,
                     4_096,
-                    serde_json::json!({}),
+                    serde_json::json!({ "enable_thinking": false }),
                 )
             });
 

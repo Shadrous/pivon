@@ -420,13 +420,87 @@ struct CaseOutcome {
     latency_ms: f64,
     /// The engine retried a draft that cited sources without a search.
     retried_to_search: bool,
+    /// Generations in this run that stopped early (looped or hit the token
+    /// limit), by `GenerationStop::label`.
+    stops: Vec<&'static str>,
 }
 
 impl CaseOutcome {
     fn passed(&self) -> bool {
         self.error.is_none() && self.checks.values().all(|ok| *ok)
     }
+
+    /// Why a run failed, in terms that point at a fix: the model skipped a
+    /// tool it needed, called one it shouldn't, sent arguments the tool
+    /// rejected, sent valid arguments with the wrong values, made too many
+    /// calls, gave a wrong answer, or gave none. A run can have several.
+    fn failure_types(&self, case: &Case) -> Vec<&'static str> {
+        let failed = |name: &str| self.checks.get(name) == Some(&false);
+        let called = |tool: &String| self.calls.iter().any(|call| &call.tool == tool);
+        let mut types = Vec::new();
+        let missing_expected = case.expect_tools.iter().any(|tool| !called(tool))
+            || (!case.expect_any_tool.is_empty() && !case.expect_any_tool.iter().any(called));
+        if (failed("expected_tools") || failed("expected_any_tool")) && missing_expected {
+            types.push("missed_call");
+        }
+        if failed("no_tools") || failed("no_forbidden_tools") {
+            types.push("unwanted_call");
+        }
+        if failed("valid_arguments") {
+            types.push("invalid_arguments");
+        }
+        // Valid-but-wrong: the tool was called and accepted, but with the
+        // wrong values. A tool that was never called is a missed call.
+        let expected_tool_called = case
+            .expect_args
+            .keys()
+            .chain(case.expect_args_any.keys())
+            .any(called);
+        if failed("expected_arguments") && expected_tool_called {
+            types.push("wrong_arguments");
+        }
+        if failed("max_calls") {
+            types.push("over_calling");
+        }
+        if [
+            "answer_any",
+            "answer_all",
+            "answer_none",
+            "citation",
+            "language",
+        ]
+        .iter()
+        .any(|name| failed(name))
+        {
+            types.push("wrong_answer");
+        }
+        if self.error.is_some() || failed("non_empty_answer") {
+            types.push("no_answer");
+        }
+        // Early stops are causes the other types can hide: a missed call or
+        // a wrong answer after the model looped or ran out of tokens.
+        if self.stops.contains(&"length_limit") {
+            types.push("cut_off");
+        }
+        if self.stops.iter().any(|stop| stop.starts_with("repeated_")) {
+            types.push("repetition");
+        }
+        types
+    }
 }
+
+/// Failure types in report order.
+const FAILURE_TYPES: [&str; 9] = [
+    "missed_call",
+    "unwanted_call",
+    "invalid_arguments",
+    "wrong_arguments",
+    "over_calling",
+    "wrong_answer",
+    "no_answer",
+    "cut_off",
+    "repetition",
+];
 
 fn evaluate(
     case: &Case,
@@ -616,6 +690,7 @@ async fn run_case(
     let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
     let outputs: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let streamed = Mutex::new(String::new());
+    let stops: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let started = Instant::now();
     let result = engine
         .chat_with_tools_async_approval_streaming(
@@ -662,6 +737,9 @@ async fn run_case(
                     ToolEngineEvent::ToolResult { output, .. } => {
                         outputs.lock().unwrap().push(output.to_string());
                     }
+                    ToolEngineEvent::GenerationStopped { reason } => {
+                        stops.lock().unwrap().push(reason.label());
+                    }
                 }
                 Ok(())
             },
@@ -694,6 +772,7 @@ async fn run_case(
         error,
         latency_ms,
         retried_to_search,
+        stops: stops.into_inner().unwrap(),
     }
 }
 
@@ -765,6 +844,7 @@ async fn main() -> Result<()> {
     for round in 0..args.repeat {
         for case in &cases {
             let outcome = run_case(&engine, &config, &production_tools, case).await;
+            let failure_types = outcome.failure_types(case);
             let tools: Vec<&str> = outcome
                 .calls
                 .iter()
@@ -785,7 +865,7 @@ async fn main() -> Result<()> {
                 if failed.is_empty() {
                     String::new()
                 } else {
-                    format!("  failed={failed:?}")
+                    format!("  failed={failed:?} types={failure_types:?}")
                 },
                 outcome
                     .error
@@ -793,13 +873,19 @@ async fn main() -> Result<()> {
                     .map(|error| format!("  error={}", error.lines().next().unwrap_or_default()))
                     .unwrap_or_default()
             );
-            outcomes.push(outcome);
+            outcomes.push((outcome, failure_types));
         }
     }
     let _ = ProcessRegistry::global().unload_server().await;
     let _ = std::fs::remove_dir_all(&data_dir);
 
     // Aggregate
+    let types_of: HashMap<usize, Vec<&'static str>> = outcomes
+        .iter()
+        .enumerate()
+        .map(|(index, (_, types))| (index, types.clone()))
+        .collect();
+    let outcomes: Vec<CaseOutcome> = outcomes.into_iter().map(|(outcome, _)| outcome).collect();
     let total = outcomes.len() as f64;
     let passed = outcomes.iter().filter(|outcome| outcome.passed()).count() as f64;
     let mut per_check: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -825,6 +911,32 @@ async fn main() -> Result<()> {
         .count();
     let rate = |(ok, n): (usize, usize)| json!({"passed": ok, "total": n, "rate": if n == 0 { 0.0 } else { ok as f64 / n as f64 }});
 
+    // Failure types: how many failed runs had each type.
+    let mut per_type: BTreeMap<&str, usize> = FAILURE_TYPES.iter().map(|name| (*name, 0)).collect();
+    for types in types_of.values() {
+        for name in types {
+            *per_type.entry(name).or_default() += 1;
+        }
+    }
+    // pass^k: a case counts only when every repeat passed.
+    let mut per_case: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for outcome in &outcomes {
+        let entry = per_case.entry(outcome.id.as_str()).or_default();
+        entry.1 += 1;
+        if outcome.passed() {
+            entry.0 += 1;
+        }
+    }
+    let all_repeats_passed = per_case.values().filter(|(ok, n)| ok == n).count();
+    // Early stops in every run, passed or not: a passing run that looped
+    // still cost the time.
+    let mut stop_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for outcome in &outcomes {
+        for stop in &outcome.stops {
+            *stop_counts.entry(stop).or_default() += 1;
+        }
+    }
+
     eprintln!(
         "\npassed {}/{} ({:.0}%)",
         passed,
@@ -835,6 +947,17 @@ async fn main() -> Result<()> {
         eprintln!("  {:<20} {}/{}", name, counts.0, counts.1);
     }
     eprintln!("  valid tool calls     {}/{}", valid_calls, all_calls.len());
+    eprintln!(
+        "pass^{}: {}/{} cases passed every run",
+        args.repeat,
+        all_repeats_passed,
+        per_case.len()
+    );
+    eprintln!("failure types (failed runs can have several):");
+    for name in FAILURE_TYPES {
+        eprintln!("  {:<20} {}", name, per_type[name]);
+    }
+    eprintln!("generation stops (all runs): {stop_counts:?}");
 
     let median_latency = {
         let mut latencies: Vec<f64> = outcomes.iter().map(|outcome| outcome.latency_ms).collect();
@@ -848,18 +971,23 @@ async fn main() -> Result<()> {
         "repeat": args.repeat,
         "summary": {
             "task_success": rate((passed as usize, total as usize)),
+            "pass_all_repeats": rate((all_repeats_passed, per_case.len())),
+            "failure_types": per_type,
+            "generation_stops": stop_counts,
             "valid_tool_calls": rate((valid_calls, all_calls.len())),
             "checks": per_check.iter().map(|(name, counts)| (name.to_string(), rate(*counts))).collect::<Map<_, _>>(),
             "categories": per_category.iter().map(|(name, counts)| (name.clone(), rate(*counts))).collect::<Map<_, _>>(),
             "median_latency_ms": median_latency,
         },
-        "cases": outcomes.iter().map(|outcome| json!({
+        "cases": outcomes.iter().enumerate().map(|(index, outcome)| json!({
             "id": outcome.id,
+            "failure_types": types_of[&index],
             "category": outcome.category,
             "passed": outcome.passed(),
             "checks": outcome.checks,
             "latency_ms": outcome.latency_ms,
             "retried_to_search": outcome.retried_to_search,
+            "generation_stops": outcome.stops,
             "error": outcome.error,
             "answer": outcome.answer,
             "calls": outcome.calls.iter().map(|call| json!({

@@ -176,12 +176,12 @@ fn calculate_safe_context_limit(
 
 /// Estimated graphics memory, in MB, for the configured model at
 /// `context_length` with conversation memory stored as `kv_quant`
-/// (`f16`/`fp16`, `q8_0`/`q8`, `q4_0`/`q4`). 0 when it cannot be estimated.
+/// (`f16`/`fp16`, `q8_0`/`q8`, `q8_q4` (also `q4_0`/`q4`)). 0 when it cannot be estimated.
 pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
     let mut config = get_config();
     config.engine.kv_cache = match kv_quant.to_ascii_lowercase().as_str() {
         "f16" | "fp16" => piertanova_core::tuning::KvCacheType::F16,
-        "q4" | "q4_0" => piertanova_core::tuning::KvCacheType::Q4_0,
+        "q4" | "q4_0" | "q8_q4" => piertanova_core::tuning::KvCacheType::Q8Q4,
         _ => piertanova_core::tuning::KvCacheType::Q8_0,
     };
     let machine = piertanova_core::hardware::machine_facts_recent();

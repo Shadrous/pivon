@@ -311,8 +311,12 @@ pub struct PiertanovaConfig {
     )]
     pub model_memory_budget_mb: Option<u64>,
 
-    /// Sampling temperature (0.0 = deterministic, 1.0+ = creative).
-    pub temperature: f32,
+    /// Per-model sampling overrides, keyed by `model_file`. Unset fields use
+    /// the model maker's recommendation shipped with the weights (see
+    /// `sampling`). The old global `temperature` key (0.7 for every model,
+    /// which overrode those recommendations) is ignored when read.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub sampling: std::collections::BTreeMap<String, crate::sampling::SamplingSettings>,
 
     /// System prompt prepended to every conversation.
     pub system_prompt: String,
@@ -443,6 +447,11 @@ fn default_trust_weight() -> f64 {
     0.35
 }
 
+/// Added by llama.cpp before the end-of-thinking tag when the thinking
+/// budget runs out.
+pub const THINKING_BUDGET_MESSAGE: &str =
+    "\n\nI am out of thinking time, so I will answer now with what I have worked out.\n";
+
 fn default_thinking_level() -> u8 {
     2
 }
@@ -526,7 +535,7 @@ impl Default for PiertanovaConfig {
             disable_thinking: false,
             context_length: 16384,
             model_memory_budget_mb: None,
-            temperature: 0.7,
+            sampling: std::collections::BTreeMap::new(),
             system_prompt: concat!(
                 "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
                 "When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. ",
@@ -624,21 +633,107 @@ impl PiertanovaConfig {
         self.thinking_level.clamp(1, 3)
     }
 
-    /// Translate the reasoning selector into a real generation budget.
-    /// llama-server exposes one `max_tokens` budget for a completion, so the
-    /// shallow and medium modes reserve progressively smaller budgets while
-    /// deep mode retains the configured ceiling.
-    pub fn effective_max_tokens(&self) -> usize {
-        if self.disable_thinking {
-            return self.max_tokens;
-        }
+    /// The user's sampling overrides for the selected model.
+    pub fn sampling_overrides(&self) -> crate::sampling::SamplingSettings {
+        self.sampling
+            .get(&self.model_file)
+            .copied()
+            .unwrap_or_default()
+    }
 
-        match self.normalized_thinking_level() {
-            1 => self.max_tokens.min(1024),
-            2 => self.max_tokens.min(2048),
-            _ => self.max_tokens,
+    /// Sampling fields to send with a chat request for the selected model.
+    pub fn sampling_request_fields(&self) -> serde_json::Map<String, Value> {
+        crate::sampling::effective_sampling(
+            self.engine.kind,
+            &self.model_path.join(&self.model_file),
+            &self.sampling_overrides(),
+        )
+        .request_fields(self.engine.kind)
+    }
+
+    /// Thinking tokens allowed per completion at the selected reasoning
+    /// level, or `None` when thinking is off. llama.cpp enforces it
+    /// (`thinking_budget_tokens`); other engines get the larger completion
+    /// limit only, and a cut-off answer is reported rather than prevented.
+    pub fn thinking_budget_tokens(&self) -> Option<usize> {
+        if self.disable_thinking {
+            return None;
         }
-        .max(1)
+        let level_budget = match self.normalized_thinking_level() {
+            1 => 512,
+            2 => 1536,
+            _ => 4096,
+        };
+        Some(
+            level_budget
+                .min(self.effective_max_tokens() - self.answer_room())
+                .max(1),
+        )
+    }
+
+    /// Tokens kept for the answer after thinking: half of `max_tokens`, at
+    /// least 512 (or all of it when `max_tokens` is smaller).
+    fn answer_room(&self) -> usize {
+        let max_tokens = self.max_tokens.max(1);
+        (max_tokens / 2).max(512.min(max_tokens))
+    }
+
+    /// The share of the context window a completion may reserve; the same
+    /// cap `ContextBudget` applies to its generation reserve.
+    fn completion_share(&self) -> usize {
+        if self.context_length <= 4096 {
+            self.context_length / 4
+        } else {
+            self.context_length / 3
+        }
+    }
+
+    /// Completion limit for a request. With thinking on, the answer keeps its
+    /// own room on top of the thinking budget, so a long chain of thought can
+    /// no longer use up the answer; the total stays within the context share
+    /// (but never below `max_tokens`), and a small context shrinks the
+    /// thinking budget, not the answer. Without thinking, `max_tokens` is the
+    /// whole answer.
+    pub fn effective_max_tokens(&self) -> usize {
+        let max_tokens = self.max_tokens.max(1);
+        if self.disable_thinking {
+            return max_tokens;
+        }
+        let level_budget = match self.normalized_thinking_level() {
+            1 => 512,
+            2 => 1536,
+            _ => 4096,
+        };
+        (level_budget + self.answer_room()).min(max_tokens.max(self.completion_share()))
+    }
+
+    /// The largest completion limit any thinking setting can produce. The
+    /// context manager reserves this much, so a request that turns thinking
+    /// on or up never overruns the history it assembled.
+    pub fn completion_ceiling(&self) -> usize {
+        let deepest = Self {
+            disable_thinking: false,
+            thinking_level: 3,
+            ..self.clone()
+        };
+        deepest.effective_max_tokens().max(self.max_tokens)
+    }
+
+    /// Extra request fields: the sampling overrides plus, on llama.cpp, the
+    /// enforced thinking budget and the line it adds when the budget runs
+    /// out, so the model moves to its answer instead of stopping mid-thought.
+    pub fn generation_request_fields(&self) -> serde_json::Map<String, Value> {
+        let mut fields = self.sampling_request_fields();
+        if let (Some(budget), crate::engines::EngineKind::LlamaCpp) =
+            (self.thinking_budget_tokens(), self.engine.kind)
+        {
+            fields.insert("thinking_budget_tokens".into(), Value::from(budget));
+            fields.insert(
+                "reasoning_budget_message".into(),
+                Value::from(THINKING_BUDGET_MESSAGE),
+            );
+        }
+        fields
     }
 
     /// Parameters consumed by llama.cpp's chat template. Unknown optional
@@ -649,6 +744,13 @@ impl PiertanovaConfig {
             "enable_thinking": !self.disable_thinking,
             "thinking_level": self.normalized_thinking_level(),
         })
+    }
+
+    /// Template parameters for short internal tasks (conversation summaries,
+    /// memory candidates): thinking off, since their small fixed limits
+    /// would otherwise go to reasoning before any output appears.
+    pub fn internal_task_template_kwargs(&self) -> Value {
+        json!({ "enable_thinking": false })
     }
 
     /// Load configuration from a TOML file.
@@ -937,7 +1039,7 @@ mod tests {
         assert_eq!(config.context_length, 16384);
         assert_eq!(config.max_tokens, 4096);
         assert_eq!(config.explicit_memory_token_cap, 512);
-        assert!((config.temperature - 0.7).abs() < f32::EPSILON);
+        assert!(config.sampling.is_empty());
         assert_eq!(config.model_file, "Qwen3.5-4B-UD-Q4_K_XL.gguf");
     }
 
@@ -1256,16 +1358,37 @@ mod tests {
             ..PiertanovaConfig::default()
         };
 
+        // The answer keeps 2048 tokens on top of each thinking budget.
+        config.context_length = 32_768;
         config.thinking_level = 1;
-        assert_eq!(config.effective_max_tokens(), 1024);
+        assert_eq!(config.thinking_budget_tokens(), Some(512));
+        assert_eq!(config.effective_max_tokens(), 512 + 2048);
         config.thinking_level = 2;
-        assert_eq!(config.effective_max_tokens(), 2048);
+        assert_eq!(config.effective_max_tokens(), 1536 + 2048);
         config.thinking_level = 3;
-        assert_eq!(config.effective_max_tokens(), 4096);
+        assert_eq!(config.effective_max_tokens(), 4096 + 2048);
         assert_eq!(config.chat_template_kwargs()["enable_thinking"], true);
+        let fields = config.generation_request_fields();
+        assert_eq!(fields["thinking_budget_tokens"], 4096);
+        assert!(fields.contains_key("reasoning_budget_message"));
+        config.engine.kind = crate::engines::EngineKind::Omlx;
+        assert!(!config
+            .generation_request_fields()
+            .contains_key("thinking_budget_tokens"));
+        config.engine.kind = crate::engines::EngineKind::LlamaCpp;
+
+        // In 16k tokens a completion may reserve a third: deep thinking
+        // shrinks to fit, the answer room stays.
+        config.context_length = 16_384;
+        assert_eq!(config.effective_max_tokens(), 16_384 / 3);
+        assert_eq!(config.thinking_budget_tokens(), Some(16_384 / 3 - 2048));
+        assert_eq!(config.completion_ceiling(), 16_384 / 3);
 
         config.disable_thinking = true;
         assert_eq!(config.effective_max_tokens(), 4096);
+        assert_eq!(config.thinking_budget_tokens(), None);
+        assert_eq!(config.completion_ceiling(), 16_384 / 3);
+        assert!(config.generation_request_fields().is_empty());
         assert_eq!(config.chat_template_kwargs()["enable_thinking"], false);
     }
 

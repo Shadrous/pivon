@@ -181,6 +181,17 @@ pub async fn save_config_reconciling(config: PiertanovaConfig) -> Result<()> {
     Ok(())
 }
 
+/// The sampling the selected model's maker ships with the weights, shown as
+/// "Model default" in advanced settings. Empty when the model is missing or
+/// carries no recommendation (the server's own defaults then apply).
+pub fn recommended_sampling(
+    config: &PiertanovaConfig,
+) -> piertanova_core::sampling::SamplingSettings {
+    piertanova_core::model_info::inspect_model_cached(&config.model_path.join(&config.model_file))
+        .map(|info| info.recommended_sampling)
+        .unwrap_or_default()
+}
+
 /// Merge a quick-setting change made from `baseline` onto the latest saved
 /// configuration, so concurrent edits to other fields are not overwritten.
 pub fn merge_config_changes(
@@ -853,7 +864,8 @@ mod tests {
         assert!(!config.disable_thinking);
         assert_eq!(config.thinking_level, 3);
         assert!(!config.internet_enabled);
-        assert_eq!(config.effective_max_tokens(), config.max_tokens);
+        // Deep thinking: the largest budget that fits the context share.
+        assert!(config.thinking_budget_tokens().unwrap() > 1536);
         ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
     }
 
@@ -873,10 +885,10 @@ mod tests {
         let mut requested = baseline.clone();
         requested.internet_enabled = !baseline.internet_enabled;
         let mut latest = baseline.clone();
-        latest.temperature = baseline.temperature + 0.3;
+        latest.context_length = baseline.context_length / 2;
         let merged = merge_config_changes(&baseline, &requested, &latest).unwrap();
         assert_eq!(merged.internet_enabled, requested.internet_enabled);
-        assert_eq!(merged.temperature, latest.temperature);
+        assert_eq!(merged.context_length, latest.context_length);
     }
 
     #[test]

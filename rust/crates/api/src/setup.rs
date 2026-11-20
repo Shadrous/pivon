@@ -215,16 +215,19 @@ const MODEL_PRESETS: &[ModelPreset] = &[
         folder: &[],
     },
     ModelPreset {
-        id: "lfm3_1_7b_q4_k_m",
-        label: "LFM3 1.7B · Q4_K_M",
+        // 8-bit, not 4-bit: below about 2B parameters, 4-bit weights raise
+        // missed tool calls (Qwen3-1.7B under NF4: 6.0% -> 17.3%), while
+        // 4B and larger models barely change.
+        id: "lfm3_1_7b_q8_0",
+        label: "LFM3 1.7B · Q8_0",
         purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Lighter,
-        summary: "About a third of the size and very fast, for older or busy computers. Less reliable with tools and long answers.",
-        filename: "LFM3-1.7B-Q4_K_M.gguf",
-        source_url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q4_K_M.gguf",
-        expected_bytes: 1_099_627_808,
-        sha256: "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4",
+        summary: "Smaller and faster than the default, for older or busy computers. Less reliable with tools and long answers.",
+        filename: "LFM3-1.7B-Q8_0.gguf",
+        source_url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q8_0.gguf",
+        expected_bytes: 1_846_238_496,
+        sha256: "8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6",
         folder: &[],
     },
     ModelPreset {

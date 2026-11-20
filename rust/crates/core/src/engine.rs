@@ -229,7 +229,10 @@ impl ChatMessage {
 struct ChatCompletionRequest<'a> {
     model: &'a str,
     messages: &'a [ChatMessage],
-    temperature: f32,
+    /// Sampling overrides and the thinking budget; empty sampling leaves it
+    /// to the model's own settings.
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
     max_tokens: usize,
     chat_template_kwargs: Value,
     stream: bool,
@@ -338,6 +341,9 @@ struct ChatStreamChunk {
 #[derive(Deserialize)]
 struct ChatStreamChoice {
     delta: ChatStreamDelta,
+    /// `length` when the engine stopped at the token limit.
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -380,6 +386,10 @@ pub enum ToolEngineEvent<'a> {
         output: &'a str,
         success: bool,
         sources: &'a [SourceEvidence],
+    },
+    /// A generation ended early: it looped, or hit the token limit.
+    GenerationStopped {
+        reason: crate::stream_watch::GenerationStop,
     },
 }
 
@@ -667,7 +677,7 @@ impl InferenceEngine {
         let req_body = ChatCompletionRequest {
             model: &self.config.model_file,
             messages: &prepared_messages,
-            temperature: self.config.temperature,
+            extra: self.config.generation_request_fields(),
             max_tokens: self.config.effective_max_tokens(),
             chat_template_kwargs: self.config.chat_template_kwargs(),
             stream: false,
@@ -792,7 +802,7 @@ impl InferenceEngine {
         let req_body = ChatCompletionRequest {
             model: &self.config.model_file,
             messages: &prepared_messages,
-            temperature: self.config.temperature,
+            extra: self.config.generation_request_fields(),
             max_tokens: self.config.effective_max_tokens(),
             chat_template_kwargs: self.config.chat_template_kwargs(),
             stream: true,
@@ -1162,6 +1172,10 @@ impl InferenceEngine {
         let mut request_note: Option<&'static str> = None;
         let mut search_retry_used = false;
         let mut markup_retry_used = false;
+        // A turn whose thinking looped, or used the whole limit without an
+        // answer, is asked again once with thinking off.
+        let mut thinking_off_retry_used = false;
+        let mut thinking_off_now = false;
         let offers_search = offers_tool(tools_schema.as_ref(), "search");
         // Earlier search results or cited answers in this conversation. Only
         // then are `[n]` markers without a new search a sign of reused
@@ -1222,12 +1236,25 @@ impl InferenceEngine {
                 );
             }
 
+            let thinking_this_turn = !self.config.disable_thinking && !thinking_off_now;
             let req_body = ChatCompletionRequest {
                 model: &self.config.model_file,
                 messages: &prepared_messages,
-                temperature: self.config.temperature,
-                max_tokens: self.config.effective_max_tokens(),
-                chat_template_kwargs: self.config.chat_template_kwargs(),
+                extra: if thinking_this_turn {
+                    self.config.generation_request_fields()
+                } else {
+                    self.config.sampling_request_fields()
+                },
+                max_tokens: if thinking_this_turn {
+                    self.config.effective_max_tokens()
+                } else {
+                    self.config.max_tokens
+                },
+                chat_template_kwargs: if thinking_this_turn {
+                    self.config.chat_template_kwargs()
+                } else {
+                    self.config.internal_task_template_kwargs()
+                },
                 stream: true,
                 tools: tools_schema.clone(),
                 tool_choice: match (&tools_schema, answer_now) {
@@ -1236,6 +1263,7 @@ impl InferenceEngine {
                     (Some(_), true) => Some("none"),
                 },
             };
+            thinking_off_now = false;
 
             if let Some(diagnostic) = &diagnostic {
                 diagnostic.record_turn_index(turn + 1)?;
@@ -1298,6 +1326,9 @@ impl InferenceEngine {
             let thinking_enabled = !self.config.disable_thinking;
             let mut first_sse_event = false;
             let mut stream_failed = false;
+            let mut thought_watch = crate::stream_watch::RepetitionDetector::new();
+            let mut answer_watch = crate::stream_watch::RepetitionDetector::new();
+            let mut stop: Option<crate::stream_watch::GenerationStop> = None;
             let mut emit_chunk = |event| match event {
                 StreamChunkEvent::Thought(_) if !thinking_enabled => {}
                 other => on_chunk(other),
@@ -1350,14 +1381,36 @@ impl InferenceEngine {
                         };
 
                         for choice in chunk.choices {
+                            if choice.finish_reason.as_deref() == Some("length") {
+                                stop = Some(crate::stream_watch::GenerationStop::LengthLimit);
+                            }
                             let delta = choice.delta;
                             if let Some(reasoning) = delta.reasoning_content {
                                 if !reasoning.is_empty() {
+                                    if thought_watch.feed(&reasoning) {
+                                        stop = Some(
+                                            crate::stream_watch::GenerationStop::RepeatedThinking,
+                                        );
+                                    }
                                     emit_chunk(StreamChunkEvent::Thought(reasoning));
                                 }
                             }
                             if let Some(content) = delta.content {
                                 if !content.is_empty() {
+                                    // Thinking inside the content (tags the
+                                    // server left in) is watched as thinking.
+                                    let looped = if text_parser.in_thought {
+                                        thought_watch.feed(&content)
+                                    } else {
+                                        answer_watch.feed(&content)
+                                    };
+                                    if looped {
+                                        stop = Some(if text_parser.in_thought {
+                                            crate::stream_watch::GenerationStop::RepeatedThinking
+                                        } else {
+                                            crate::stream_watch::GenerationStop::RepeatedAnswer
+                                        });
+                                    }
                                     text_parser.process(
                                         &content,
                                         &mut emit_chunk,
@@ -1395,6 +1448,15 @@ impl InferenceEngine {
                                 }
                             }
                         }
+                        // A loop stops the generation here: dropping the
+                        // stream closes the connection, which ends it on the
+                        // server too.
+                        if stop.is_some_and(|reason| {
+                            reason != crate::stream_watch::GenerationStop::LengthLimit
+                        }) {
+                            warn!("Stopped a generation that started repeating itself");
+                            break;
+                        }
                     }
                     Err(e) => {
                         warn!("Error in event stream: {}", e);
@@ -1415,6 +1477,29 @@ impl InferenceEngine {
             }
 
             text_parser.flush(&mut emit_chunk, &mut full_response);
+            drop(stream);
+
+            if let Some(reason) = stop {
+                info!("Generation stopped early: {}", reason.label());
+                on_event(ToolEngineEvent::GenerationStopped { reason })?;
+            }
+            if stop == Some(crate::stream_watch::GenerationStop::RepeatedAnswer) {
+                if let Some(chunk) = answer_watch.repeated_chunk() {
+                    full_response = crate::stream_watch::trim_repetition(&full_response, chunk);
+                }
+            }
+            let can_retry_without_thinking = thinking_this_turn
+                && !thinking_off_retry_used
+                && turn + 1 < self.config.max_tool_turns;
+            if stop == Some(crate::stream_watch::GenerationStop::RepeatedThinking)
+                && can_retry_without_thinking
+                && partial_tool_calls.iter().all(|call| call.name.is_empty())
+            {
+                info!("Thinking went in circles; asking again with thinking off");
+                thinking_off_retry_used = true;
+                thinking_off_now = true;
+                continue;
+            }
 
             let streamed_tool_calls: Vec<ToolCall> = partial_tool_calls
                 .into_iter()
@@ -1853,6 +1938,30 @@ impl InferenceEngine {
                     without_calls
                 };
             }
+            // A generation that stopped early: with no answer, ask once more
+            // with thinking off (its reasoning looped or used the whole
+            // limit); with an answer, say how it ended.
+            if let Some(reason) = stop {
+                if final_content.trim().is_empty() {
+                    if can_retry_without_thinking {
+                        info!("No answer before the generation stopped; asking again with thinking off");
+                        thinking_off_retry_used = true;
+                        thinking_off_now = true;
+                        continue;
+                    }
+                    final_content = STOPPED_ANSWER.to_string();
+                    on_chunk(StreamChunkEvent::Content(final_content.clone()));
+                } else {
+                    let notice = match reason {
+                        crate::stream_watch::GenerationStop::LengthLimit => {
+                            crate::stream_watch::LENGTH_NOTICE
+                        }
+                        _ => crate::stream_watch::REPETITION_NOTICE,
+                    };
+                    on_chunk(StreamChunkEvent::Content(notice.to_string()));
+                    final_content.push_str(notice);
+                }
+            }
             // Citation markers with nothing searched in this request, in a
             // conversation that cited search findings before, mean the facts
             // came from the model's memory in the style of the earlier cited
@@ -2002,6 +2111,7 @@ fn append_to_latest_user_message(messages: &mut [ChatMessage], note: &str) {
 }
 
 /// Said instead of an answer that held only tool calls that could not run.
+const STOPPED_ANSWER: &str = "I couldn't finish this answer: the reply stopped before it was complete. Please try again, or rephrase the request.";
 const UNFINISHED_ANSWER: &str = "I couldn't finish this request: I kept trying to use tools without reaching an answer. Please try again, or rephrase the request.";
 
 /// Remove `<tool_call>…</tool_call>` blocks (and an unclosed trailing one).
@@ -3039,6 +3149,153 @@ mod tests {
         assert!(retry.to_string().contains("tool call written as text"));
     }
 
+    /// Like `scripted_transport`, with whole choices (delta plus
+    /// `finish_reason`) per response.
+    async fn scripted_choice_transport(
+        choices: Vec<Value>,
+    ) -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (capture_tx, capture_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            for choice in choices {
+                let body = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({ "choices": [choice] })
+                );
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_json_request(&mut socket).await;
+                capture_tx.send(request).unwrap();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (port, capture_rx)
+    }
+
+    fn stop_test_engine(port: u16, label: &str) -> InferenceEngine {
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 5,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join(format!("piertanova-{label}-model-root")),
+            model_file: format!("{label}-fixture.gguf"),
+            server_path: std::env::temp_dir().join(format!("piertanova-{label}-server.exe")),
+            ..PiertanovaConfig::default()
+        };
+        InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        }
+    }
+
+    async fn run_stop_case(engine: &InferenceEngine) -> (String, Vec<&'static str>) {
+        let dispatcher = ToolDispatcher::new();
+        let mut messages = vec![ChatMessage::user("How many primes are below 60?")];
+        let stops = std::sync::Mutex::new(Vec::new());
+        let answer = engine
+            .chat_with_tools(
+                &mut messages,
+                &dispatcher,
+                |_, _| true,
+                |event| {
+                    if let ToolEngineEvent::GenerationStopped { reason } = event {
+                        stops.lock().unwrap().push(reason.label());
+                    }
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            messages.last().unwrap().content.as_deref(),
+            Some(answer.as_str())
+        );
+        (answer, stops.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn looping_thoughts_are_stopped_and_asked_again_without_thinking() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let loop_text = "Wait, let me recount the primes below sixty once more. ".repeat(20);
+        let (port, mut captured) = scripted_choice_transport(vec![
+            json!({"delta": {"reasoning_content": loop_text}}),
+            json!({"delta": {"content": "There are 17 primes below 60."}, "finish_reason": "stop"}),
+        ])
+        .await;
+        let engine = stop_test_engine(port, "thought-loop");
+        let (answer, stops) = run_stop_case(&engine).await;
+        assert_eq!(answer, "There are 17 primes below 60.");
+        assert_eq!(stops, vec!["repeated_thinking"]);
+        let first = captured.recv().await.unwrap();
+        let retry = captured.recv().await.unwrap();
+        // The first request carries the enforced thinking budget; the retry
+        // turns thinking off and drops it.
+        assert_eq!(first["chat_template_kwargs"]["enable_thinking"], true);
+        assert!(first.get("thinking_budget_tokens").is_some());
+        assert_eq!(retry["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(retry.get("thinking_budget_tokens").is_none());
+        assert_eq!(retry["max_tokens"], 256);
+    }
+
+    #[tokio::test]
+    async fn a_looping_answer_is_trimmed_and_marked() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let sentence = "The primes below sixty are listed in the table above. ";
+        let (port, _captured) = scripted_choice_transport(vec![json!({
+            "delta": {"content": format!("Here is the count. {}", sentence.repeat(20))}
+        })])
+        .await;
+        let engine = stop_test_engine(port, "answer-loop");
+        let (answer, stops) = run_stop_case(&engine).await;
+        assert_eq!(stops, vec!["repeated_answer"]);
+        assert!(answer.starts_with("Here is the count."));
+        assert!(answer.ends_with(crate::stream_watch::REPETITION_NOTICE));
+        assert_eq!(answer.matches("listed in the table").count(), 1, "{answer}");
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_answer_says_so() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let (port, _captured) = scripted_choice_transport(vec![json!({
+            "delta": {"content": "The primes below 60 are 2, 3, 5, 7, 11"},
+            "finish_reason": "length"
+        })])
+        .await;
+        let engine = stop_test_engine(port, "cut-off");
+        let (answer, stops) = run_stop_case(&engine).await;
+        assert_eq!(stops, vec!["length_limit"]);
+        assert_eq!(
+            answer,
+            format!(
+                "The primes below 60 are 2, 3, 5, 7, 11{}",
+                crate::stream_watch::LENGTH_NOTICE
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn thinking_that_uses_the_whole_limit_is_retried_once_then_reported() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let thinking_only = json!({
+            "delta": {"reasoning_content": "Let me carefully consider every number from two upward"},
+            "finish_reason": "length"
+        });
+        let (port, _captured) =
+            scripted_choice_transport(vec![thinking_only.clone(), thinking_only]).await;
+        let engine = stop_test_engine(port, "thinking-limit");
+        let (answer, stops) = run_stop_case(&engine).await;
+        assert_eq!(stops, vec!["length_limit", "length_limit"]);
+        assert_eq!(answer, STOPPED_ANSWER);
+    }
+
     async fn repeated_tool_call_transport() -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -3469,7 +3726,7 @@ mod tests {
         let req = ChatCompletionRequest {
             model: "gemma-4.gguf",
             messages: &messages,
-            temperature: 0.7,
+            extra: serde_json::Map::new(),
             max_tokens: 4096,
             chat_template_kwargs: serde_json::json!({
                 "enable_thinking": false,
@@ -3603,6 +3860,9 @@ mod tests {
                         }
                         ToolEngineEvent::ToolResult { name, .. } => {
                             format!("result:{name}")
+                        }
+                        ToolEngineEvent::GenerationStopped { reason } => {
+                            format!("stopped:{}", reason.label())
                         }
                     };
                     event_sink.lock().unwrap().push(label);
@@ -3814,7 +4074,8 @@ mod tests {
                                 .metadata_store()
                                 .forget_memory(&memory.id, MemoryScope::Global)?;
                         }
-                        ToolEngineEvent::CallingTool { .. } => {}
+                        ToolEngineEvent::CallingTool { .. }
+                        | ToolEngineEvent::GenerationStopped { .. } => {}
                     }
                     Ok(())
                 },

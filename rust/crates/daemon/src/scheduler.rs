@@ -947,7 +947,8 @@ impl TaskScheduler {
                                     sources,
                                 )?;
                             }
-                            ToolEngineEvent::CallingTool { .. } => {}
+                            ToolEngineEvent::CallingTool { .. }
+                            | ToolEngineEvent::GenerationStopped { .. } => {}
                         }
                         Ok(())
                     },

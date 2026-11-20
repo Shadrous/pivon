@@ -569,7 +569,9 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
             success: *success,
             sources: sources.to_vec(),
         }),
-        ToolEngineEvent::AssistantToolCalls { .. } => None,
+        ToolEngineEvent::AssistantToolCalls { .. } | ToolEngineEvent::GenerationStopped { .. } => {
+            None
+        }
     }
 }
 
@@ -651,7 +653,9 @@ fn persist_tool_engine_event(
                     stream_id
                 )
             })?,
-        ToolEngineEvent::CallingTool { .. } => return Ok(()),
+        ToolEngineEvent::CallingTool { .. } | ToolEngineEvent::GenerationStopped { .. } => {
+            return Ok(());
+        }
     };
     guard.activate_context_if_foreground(&context);
     Ok(())
@@ -861,6 +865,9 @@ pub(crate) async fn send_message_stream_to_emitter(
                     } => {
                         record_debug_tool(stream_id, call_id, name, &Value::Null, Some(output));
                     }
+                    // The visible notice arrives as content; the stop itself
+                    // is for evaluation and the future usage journal.
+                    ToolEngineEvent::GenerationStopped { .. } => {}
                 }
                 Ok(())
             },

@@ -58,6 +58,10 @@ pub struct ModelInfo {
     /// A multi-token-prediction head shipped beside the model
     /// (`mtp-*.gguf`), usable for speculative decoding.
     pub mtp_companion: Option<PathBuf>,
+    /// Sampling the model maker recommends, shipped with the weights
+    /// (GGUF `general.sampling.*`, MLX `generation_config.json`).
+    #[serde(default)]
+    pub recommended_sampling: crate::sampling::SamplingSettings,
 }
 
 /// Conversation memory one layer keeps per token.
@@ -251,6 +255,14 @@ impl GgufValue {
     fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn as_f32(&self) -> Option<f32> {
+        match self {
+            Self::Float(value) => Some(*value as f32),
+            Self::Int(value) => Some(*value as f32),
             _ => None,
         }
     }
@@ -467,6 +479,25 @@ pub fn read_gguf<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<GgufHeade
 }
 
 impl GgufHeader {
+    /// `general.sampling.*` keys that llama-server applies by default.
+    fn recommended_sampling(&self) -> crate::sampling::SamplingSettings {
+        let float = |key: &str| {
+            self.get(&format!("general.sampling.{key}"))
+                .and_then(GgufValue::as_f32)
+        };
+        crate::sampling::SamplingSettings {
+            temperature: float("temp"),
+            top_p: float("top_p"),
+            top_k: self
+                .get("general.sampling.top_k")
+                .and_then(GgufValue::as_u64)
+                .map(|v| v as u32),
+            min_p: float("min_p"),
+            presence_penalty: float("penalty_present"),
+            repeat_penalty: float("penalty_repeat"),
+        }
+    }
+
     fn get(&self, key: &str) -> Option<&GgufValue> {
         self.metadata
             .iter()
@@ -694,6 +725,7 @@ impl GgufHeader {
             recurrent_state_bytes,
             weights,
             mtp_companion: None,
+            recommended_sampling: self.recommended_sampling(),
             architecture,
         })
     }
@@ -861,6 +893,7 @@ fn inspect_mlx(path: &Path) -> Result<ModelInfo, ModelInfoError> {
             ..WeightSplit::default()
         },
         mtp_companion: None,
+        recommended_sampling: crate::sampling::SamplingSettings::from_generation_config(path),
         architecture,
     })
 }

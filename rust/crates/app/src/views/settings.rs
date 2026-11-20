@@ -19,6 +19,7 @@ use piertanova_api::export::{BackupOperationKind, BackupOperationPhase, BackupOp
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::hardware::VramSnapshot;
 use piertanova_core::runtime::RuntimeConfigStatus;
+use piertanova_core::sampling::SamplingSettings;
 use piertanova_memory::metadata::StorageStats;
 use piertanova_memory::trust::store::{DomainPreference, TrustRecord};
 use std::time::Duration;
@@ -87,6 +88,8 @@ pub struct SettingsView {
     backup_error: Option<String>,
     validated_path: Option<std::path::PathBuf>,
     confirm: Option<Confirm>,
+    /// The selected model's own sampling, keyed by its path.
+    recommended_sampling: Option<(std::path::PathBuf, SamplingSettings)>,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -165,6 +168,7 @@ impl SettingsView {
             backup_error: None,
             validated_path: None,
             confirm: None,
+            recommended_sampling: None,
             _poll: poll,
             _subs: subs,
         };
@@ -181,6 +185,7 @@ impl SettingsView {
             Section::Search => self.load_trust(cx),
             Section::Data => self.load_storage(cx),
             Section::General => self.refresh_runtime(cx),
+            Section::Advanced => self.load_recommended_sampling(cx),
             _ => {}
         }
         cx.notify();
@@ -205,6 +210,26 @@ impl SettingsView {
             let _ = this.update(cx, |view, cx| {
                 view.runtime_status = Some(status);
                 view.autostart_registered = Some(autostart);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_recommended_sampling(&mut self, cx: &mut Context<Self>) {
+        let config = self.draft.clone();
+        let key = config.model_path.join(&config.model_file);
+        if self
+            .recommended_sampling
+            .as_ref()
+            .is_some_and(|(path, _)| *path == key)
+        {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let sampling = runtime::blocking(move || desktop::recommended_sampling(&config)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.recommended_sampling = Some((key, sampling));
                 cx.notify();
             });
         })
@@ -1103,32 +1128,6 @@ impl SettingsView {
                 cx,
             ));
         }
-        let dec = this.clone();
-        let inc = this.clone();
-        tuning = tuning.child(divider(cx)).child(setting_row(
-            "Temperature",
-            Some("Lower is more focused, higher is more varied.".into()),
-            stepper(
-                "temperature",
-                format!("{:.2}", d.temperature).into(),
-                move |_, cx| {
-                    let _ = dec.update(cx, |v, cx| {
-                        v.edit(cx, |c| {
-                            c.temperature = ((c.temperature - 0.1).max(0.0) * 100.0).round() / 100.0
-                        })
-                    });
-                },
-                move |_, cx| {
-                    let _ = inc.update(cx, |v, cx| {
-                        v.edit(cx, |c| {
-                            c.temperature = ((c.temperature + 0.1).min(1.2) * 100.0).round() / 100.0
-                        })
-                    });
-                },
-                cx,
-            ),
-            cx,
-        ));
         out.push(any(tuning));
         out
     }
@@ -1791,6 +1790,162 @@ impl SettingsView {
         out
     }
 
+    /// Per-model sampling overrides. Each field reads "Model default" until
+    /// changed, showing the value the model's maker ships with the weights.
+    fn sampling_card(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let model = self.draft.model_file.clone();
+        let current = self.draft.sampling_overrides();
+        let key = self.draft.model_path.join(&model);
+        let recommended = self
+            .recommended_sampling
+            .as_ref()
+            .filter(|(path, _)| *path == key)
+            .map(|(_, sampling)| *sampling)
+            .unwrap_or_default();
+        let mut card = card(cx).child(strong("Sampling")).child(caption(
+            format!(
+                "For {model}. Leave these on Model default unless the model card says otherwise; the default is what the model's maker ships with it."
+            ),
+            cx,
+        ));
+        type Get = fn(&SamplingSettings) -> Option<f32>;
+        type Set = fn(&mut SamplingSettings, Option<f32>);
+        // id, label, help, read, write, step, min, max, first value.
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static str,
+            Get,
+            Set,
+            f32,
+            f32,
+            f32,
+            f32,
+        );
+        let rows: [Row; 6] = [
+            (
+                "temperature",
+                "Temperature",
+                "Lower is more focused, higher is more varied.",
+                |s| s.temperature,
+                |s, v| s.temperature = v,
+                0.05,
+                0.0,
+                2.0,
+                0.7,
+            ),
+            (
+                "top-p",
+                "Top P",
+                "Only consider the most likely words that together reach this probability.",
+                |s| s.top_p,
+                |s, v| s.top_p = v,
+                0.05,
+                0.05,
+                1.0,
+                0.95,
+            ),
+            (
+                "top-k",
+                "Top K",
+                "Only consider this many of the most likely words. 0 turns it off.",
+                |s| s.top_k.map(|k| k as f32),
+                |s, v| s.top_k = v.map(|k| k.round() as u32),
+                5.0,
+                0.0,
+                200.0,
+                40.0,
+            ),
+            (
+                "min-p",
+                "Min P",
+                "Drop words far less likely than the best one.",
+                |s| s.min_p,
+                |s, v| s.min_p = v,
+                0.01,
+                0.0,
+                1.0,
+                0.05,
+            ),
+            (
+                "presence",
+                "Presence penalty",
+                "Discourages repeating topics. Some models need it to avoid loops.",
+                |s| s.presence_penalty,
+                |s, v| s.presence_penalty = v,
+                0.1,
+                0.0,
+                2.0,
+                0.0,
+            ),
+            (
+                "repeat",
+                "Repeat penalty",
+                "Discourages repeating recent words. 1.0 turns it off.",
+                |s| s.repeat_penalty,
+                |s, v| s.repeat_penalty = v,
+                0.05,
+                1.0,
+                2.0,
+                1.0,
+            ),
+        ];
+        for (id, label, help, get, set, step, min, max, fallback) in rows {
+            let value = get(&current);
+            let base = value.or(get(&recommended)).unwrap_or(fallback);
+            let decimals = if step >= 1.0 { 0 } else { 2 };
+            let shown: SharedString = match (value, get(&recommended)) {
+                (Some(v), _) => format!("{v:.decimals$}").into(),
+                (None, Some(r)) => format!("Model default ({r:.decimals$})").into(),
+                (None, None) => "Model default".into(),
+            };
+            let change = move |view: &mut Self, cx: &mut Context<Self>, next: Option<f32>| {
+                let model = view.draft.model_file.clone();
+                view.edit(cx, |c| {
+                    let entry = c.sampling.entry(model.clone()).or_default();
+                    set(entry, next);
+                    if entry.is_empty() {
+                        c.sampling.remove(&model);
+                    }
+                });
+            };
+            let (dec, inc, reset) = (cx.entity(), cx.entity(), cx.entity());
+            let step_to = move |delta: f32| {
+                let next = ((base + delta).clamp(min, max) * 100.0).round() / 100.0;
+                Some(next)
+            };
+            let controls = div()
+                .flex()
+                .items_center()
+                .gap(SPACE_2)
+                .child(stepper(
+                    format!("sampling-{id}"),
+                    shown,
+                    move |_, cx| {
+                        let next = step_to(-step);
+                        dec.update(cx, |v, cx| change(v, cx, next));
+                    },
+                    move |_, cx| {
+                        let next = step_to(step);
+                        inc.update(cx, |v, cx| change(v, cx, next));
+                    },
+                    cx,
+                ))
+                .when(value.is_some(), |row| {
+                    row.child(
+                        Button::new(SharedString::from(format!("sampling-{id}-reset")), "Reset")
+                            .on_click(move |_, _, cx| {
+                                reset.update(cx, |v, cx| change(v, cx, None));
+                            }),
+                    )
+                });
+            card =
+                card.child(divider(cx))
+                    .child(setting_row(label, Some(help.into()), controls, cx));
+        }
+        card
+    }
+
     fn advanced(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let d = self.draft.clone();
         let app = self.app.clone();
@@ -1816,6 +1971,7 @@ impl SettingsView {
                     |c, v| c.allow_experimental_override = v,
                     cx,
                 ))),
+            any(self.sampling_card(cx)),
             any(card(cx)
                 .child(strong("System prompt"))
                 .child(caption("Replaces the default instructions. A poor prompt can break tool use and grounding.", cx))
@@ -2042,6 +2198,6 @@ fn kv_short_label(kind: desktop::KvCacheType) -> &'static str {
     match kind {
         desktop::KvCacheType::F16 => "Full",
         desktop::KvCacheType::Q8_0 => "8-bit",
-        desktop::KvCacheType::Q4_0 => "4-bit",
+        desktop::KvCacheType::Q8Q4 => "8/4-bit",
     }
 }

@@ -1,0 +1,269 @@
+# Harness improvement plan (2026-11-20)
+
+**Status (2026-11-20):** 1.1, 1.5, 1.6 and 1.7 are implemented, and 1.2 in part (failure types, pass^3, early-stop counts), all uncommitted. 1.8 was replaced by the memory findings below. The rest is plan. It turns the two research reports into work:
+[Open source agent harness techniques](research/reports/Open%20source%20agent%20harness%20techniques.md) and
+[Small language model harness practices](research/reports/Small%20language%20model%20harness%20practices.md).
+
+Three groups:
+1. **Build now.** Strong evidence or a plain bug, low risk.
+2. **Learning from daily use.** A background loop that records the model's natural failures and applies bounded, reversible fixes by itself.
+3. **On hold for experiments.** Promising, but the evidence conflicts or depends on our own measurements.
+
+Dropped after review: capturing failing requests as eval cases for users, and automatic per-model tool-name selection through evals. Users never run evals.
+
+---
+
+## 1. Build now
+
+### 1.1 Sampling: stop overriding the model's own settings
+
+**Finding (checked 2026-11-20).** Model files already carry the vendor's recommended sampling:
+- The LFM3 GGUF holds `general.sampling.temp = 0.1`, `general.sampling.top_k = 50` and `general.sampling.penalty_repeat = 1.1`.
+- llama-server b12387 reads them. `/props` on a server started with no sampling flags reported temperature 0.1, top_k 50 and repeat_penalty 1.1, with llama.cpp's own top_p 0.95 and min_p 0.05.
+- The MLX folder's `generation_config.json` has the same values. This is the standard Hugging Face file vendors fill in.
+
+Piertanova sends `temperature: 0.7` on every request, which overrides all of this. LFM3 has been running at 7× its recommended temperature.
+
+**Plan.**
+- **Default: send no sampling fields.** `temperature` becomes optional in the config. When unset, requests omit it, and llama.cpp applies the file's settings (or its own defaults when the file has none).
+- **oMLX.** Check whether oMLX applies `generation_config.json` itself. If it doesn't, Piertanova reads that file (it already reads `config.json`) and sends its values.
+- **External servers** (`openai_compatible`): send nothing. The server owner decides.
+- **Advanced settings.** Temperature, top_p, top_k, min_p, presence penalty and repeat penalty, each showing "Model default" until set. Store them per model, so a value set for LFM3 doesn't follow you to Qwen. Show the file's values as the placeholder so people can see what "default" means.
+- **Mode-specific presets** (Qwen3.5 recommends different values with thinking on and off). A file holds only one set. For curated catalog models only, the catalog entry may carry a thinking-on and a thinking-off preset taken from the model card. First check which set the Unsloth Qwen3.5 GGUF embeds; that needs the download, which is on hold on the current connection.
+- **Eval.** Rerun the LFM3 hard suite with the model's own settings against 0.7. This is the cheapest likely win on the list.
+
+**Done (2026-11-20).**
+- The `temperature` setting is gone; old configs that still have it load and ignore it.
+- `core/src/sampling.rs` sends nothing to llama.cpp or external servers unless the user overrides a field. oMLX doesn't apply `generation_config.json` (its defaults are repeat penalty 1.0 and top_k 0), so Piertanova reads the file and sends its values.
+- Settings › Advanced has a per-model Sampling card: six fields, each showing "Model default (x)" from the GGUF header or the MLX file.
+- Still open: the mode-specific presets.
+
+### 1.2 Eval reports that show where failures come from
+
+- **Failure types.** Break each run into missed call, wrong tool, invalid arguments, valid-but-wrong arguments, over-calling, a tool called on a should-not case, and empty or cut-off answer. The harness already records the per-check data.
+- **pass^3** per case and per suite, next to the mean. A case counts only when all three runs pass.
+- **Router recall.** Count cases where routing left out a tool the case expects.
+- **Cut-off thinking.** Count thinking turns that end on the token limit. This is needed for 1.6.
+- **New cases.** Add should-not-call cases, missing-parameter cases and injected tool failures (BFCL v4 categories).
+
+**Done (2026-11-20).**
+- Failure types: `missed_call`, `unwanted_call`, `invalid_arguments`, `wrong_arguments`, `over_calling`, `wrong_answer`, `no_answer`, plus `cut_off` and `repetition` from 1.5.
+- pass^k, and early-stop counts over all runs (including passing runs that looped).
+- Still open: router recall and the new cases.
+
+### 1.3 Keep reasoning across tool turns, not across messages
+
+- Carry `reasoning_content` on assistant tool-call messages for the later turns of the same request only. Stored history stays without it, as today.
+- Check that the Qwen3.5 and LFM3 templates render it, and that prompt reuse still holds.
+- Source: the LFM3 and Gemma 4 vendor guidance.
+
+### 1.4 Repeated failures, turn budget and forced answers
+
+- **Failing-repeat nudge**, refined 2026-11-20 (not built). The problem it targets:
+  - A small model calls a tool, gets an error, and calls it again with the same mistake, sometimes until the turn limit.
+  - Each wasted turn costs seconds to a minute on the test machine, and the request then ends with "I couldn't finish".
+  - The loop guard doesn't catch this: it only skips repeats of calls that *succeeded*. The search budget covers `search` only.
+  - **Same failure** means the same tool with the same error kind: the same failing argument fields after repair, or the same tool error category. The exact values can differ, because a model that changes the date format but still sends an invalid `when` is still stuck.
+  - **First failure:** nothing extra. The tool's own error message is the feedback, and we keep improving those (the memory error now lists the saved IDs).
+  - **Second identical failure:** the model didn't take in the error. The next request carries one request-only note (never stored, prompt reuse unaffected) in this shape: "`schedule_task` failed twice with the same problem: `when` is not a valid time. Fix that field, or answer without this tool and say what you couldn't do." It names the tool and the field, and offers a way out.
+  - **Third identical failure:** the call is skipped and the request moves to `tool_choice: none`, as the loop guard does. The model answers and says what it couldn't do.
+  - **Differences from OpenHands:** OpenHands stops the whole agent after 3–4 identical action/error pairs. We stop only that tool path and still get an answer. We also nudge one step earlier, because each turn is costly here.
+  - **Measure first.** Count same-tool, same-error repeats in the eval reports and the daily-use journal (2.2). If they are rare, this stays small. If one model keeps failing the same field, a library hint (2.3) is the better fix.
+- **Turns-left note.** Add "N tool turns left" to the request-only area once two or fewer remain.
+- **Forced-answer note.** When `tool_choice: none` is forced, add "answer from what you found, and say what is missing".
+
+### 1.5 Two new detectable failure signals
+
+These feed 1.4 and section 2:
+- **Repetition detector** on the streamed thinking and answer: the same 50-character chunk 10 times, skipping code blocks (Gemini CLI's rule). Stop generation and record it.
+- **Token-limit stop** (`finish_reason: length`) on a thinking or answer turn.
+
+**Done (2026-11-20)** in `core/src/stream_watch.rs` and the engine. Both stops raise `ToolEngineEvent::GenerationStopped`, and the eval counts them.
+- **Repetition rule.** Copies count only when their average gap is at most 400 characters. Code blocks are skipped. When a loop is found, the stream is dropped, which also stops the server.
+- **Thinking loops,** or a turn that ends at the limit with no answer: asked again once with thinking off. If that fails too, the reply is "I couldn't finish this answer…".
+- **An answer that loops** is trimmed to one copy of the passage and marked "(Stopped here: the answer started repeating itself.)".
+- **An answer cut off at the limit** is kept and marked as cut off.
+
+### 1.6 Thinking budget that leaves room for the answer
+
+- Thinking levels 1 and 2 cap the *whole* completion at 1,024 or 2,048 tokens, so long reasoning can leave no answer.
+- **Fix.** Give thinking turns a larger `max_tokens`. When the thinking budget is reached, end thinking with a stop-thinking phrase (Qwen3's documented mechanism) so an answer always follows.
+- Use the counts from 1.2 to size the budgets.
+
+**Done (2026-11-20).**
+- **Native budget.** llama.cpp b12387 takes a per-request `thinking_budget_tokens` and `reasoning_budget_message`. Both were checked against the running server. With 800 tokens and no budget, LFM3 thought for all 800 tokens and gave no answer. With a budget of 40, it stopped thinking and answered.
+- **Budgets by level:** 512, 1,536 and 4,096 thinking tokens. The answer gets half of `max_tokens` (at least 512) on top.
+- **Context cap.** The total stays within the share of the context window that the context manager reserves (a third above 4k tokens). With the default 16k context, the completion limits are 2,560, 3,584 and 5,461 tokens, and deep thinking gets 3,413.
+- **Reserve.** The manager reserves the deepest setting's limit, because thinking can be switched per request after the history was assembled. A small context shrinks the thinking budget, not the answer.
+- **Other engines** get the larger limit only. A cut-off there is reported (1.5), not prevented.
+- **Short internal tasks** (summaries and memory candidates) now run with thinking off. Their fixed 512-token limits were being spent on reasoning before any JSON appeared.
+
+### 1.7 Engine hygiene
+
+- **KV cache.** Replace the `q4_0` KV option with K `q8_0` / V `q4_0` (the K cache is the fragile half), or label `q4_0` as reducing tool reliability. Keep `q8_0` as the default.
+- **Tool-call format.** Qwen3.5 and LFM3 write tool calls in an XML style, not Hermes JSON. Confirm llama.cpp b12387 parses them natively, not through its Generic fallback, and that repair converts the text values to the schema types.
+- **Quantization by size.** Don't offer 4-bit builds of models under about 2B for tool use. Keep LFM3 at Q8_0 (Q6_K minimum).
+
+**Done (2026-11-20).**
+- **KV cache.** The 4-bit option is now 8-bit keys with 4-bit values (`q8_q4`, launched as `-ctk q8_0 -ctv q4_0`, about 40% of f16). Old configs saying `q4_0` load as it.
+- **Tool calls.** In b12387, Jinja is on by default. The LFM3 template reports native tool-call support (`supports_tool_calls`), and calls arrive as structured `tool_calls`. Repair already converts text values to the schema types.
+- **Catalog.** LFM3 is Q8_0 (1.85 GB, SHA-256 checked against the local file).
+
+### 1.8 Memory saving: what other assistants do (replaces the forced save cue)
+
+Forcing a tool call on "remember that…" was dropped: the harness shouldn't push the model that hard, and false saves would annoy people. Instead, a short survey of how others get memorable facts saved ([notes](research/research_notes/Memory%20saving%20practices/memory_saving.md)).
+
+**Findings.**
+- **About half put "when to save" in the prompt or the tool description.**
+  - Open WebUI's `add_memory` tool says to save "stable preferences, goals, projects, relationships, habits, and standing instructions". Standing instructions are named outright.
+  - Goose: "Save proactively", but confirm with the user first.
+  - Gemini CLI: example phrasings in its save tool.
+  - Cline: a memory bank the model maintains by rule.
+- **Projects that care about recall add a background pass.** A separate model call reads the finished turn and proposes or writes memories:
+  - LibreChat: a memory agent on every turn, keyword-conservative.
+  - mem0's extraction pipeline.
+  - Khoj.
+  - Open WebUI's optional reviewer, every 10 turns.
+  - Codex CLI: from idle chats.
+  - Letta: sleep-time "dreaming".
+  - LangMem argues the hot path "adds one more obstacle" and that background extraction recalls more (a vendor claim). DyadMem (arXiv 2610.03020) finds that even frontier models capture memories poorly when they have to decide on their own.
+- **Nobody found forces a call by keyword.** LibreChat lists trigger phrases, but its agent still decides.
+
+**What we already have.** The candidate extractor (`core/src/memory_candidates.rs`) is exactly the background pass:
+- It reads each completed user message and proposes verbatim quotes, and the user reviews them before anything is saved.
+- It is off by default (`conversation_memory_learning_enabled = false`).
+- It had the thinking bug from 1.6: a 512-token limit with thinking on, plus a 5-second timeout. Fixed for thinking. The timeout still needs a check on the test machine.
+
+**Options, best first.**
+1. **Make the background pass work and turn it on by default.** Check that it finishes on the M1 within its timeout, show the candidate right after the turn ("Save this? I prefer short answers"), and name "standing preferences or instructions about how to answer" as a target in its prompt. The model's chat turn is untouched, and nothing is saved without the user.
+2. **Reword the memory tool description and one system-prompt line,** as Open WebUI does: standing instructions belong in memory, and "remember / from now on / always…" means save as well as follow. Check with the `memory_remember_preference` eval case and the should-not cases. This changes the cached prefix once.
+3. **A separate memory-decision call per turn** (LibreChat). Folded into 1: it is the same call with a different prompt.
+4. **The model offers to save** (Goose style). It is the weakest option, because it depends on the same model noticing what it already missed.
+
+### 1.9 Number check (new idea)
+
+- After a request where tools ran, every number, date and price in the answer must be traceable. It must appear in the user's message, the environment block or a tool result, or follow from simple arithmetic on them: a difference, a sum of numbers from one result, a percentage, a ratio or a date offset.
+- Otherwise the harness appends a visible note, as the honesty check does. It never changes model text.
+- **Matching** tolerates thousands separators, rounding ("about 3 million"), number words and date formats.
+- **Gate:** zero notes on passing cases in the regression suite.
+- **Catches:** invented prices and statistics, and wrong arithmetic.
+- **Misses:** a wrong number that is itself in the sources (a distractor line), and answers that used no tools.
+
+### 1.10 Liquid's honesty line
+
+- Add "Do not claim that an action has completed without a tool result." to the system prompt. The honesty check stays as the enforcement.
+- This changes the cached prefix once. Ship only if the regression suite holds.
+
+---
+
+## 2. Learning from daily use
+
+**Goal.** The harness notices where the current model fails during normal use and applies small fixes by itself, without the user running anything. It works only from failures it can detect, and every fix it makes is bounded, visible and reversible.
+
+### 2.1 What counts as a failure without anyone watching
+
+**Deterministic signals.** These are certain:
+- A tool call still invalid after repair.
+- A tool error.
+- A loop-guard skip.
+- A markup-only or empty answer.
+- An honesty correction.
+- A citation note or citation retry.
+- The turn limit reached, or `tool_choice: none` forced.
+- Repetition stopped, or a token-limit stop (1.5, now emitted as `GenerationStopped`).
+- A failing-repeat nudge (1.4).
+- A call to a tool that wasn't offered.
+
+**User reactions.** These are implied and noisier, so they get a lower weight:
+- An approval prompt denied.
+- Generation stopped by the user.
+- The same request retried or regenerated within about a minute.
+- A reminder or memory created and then cancelled, forgotten or edited within about ten minutes.
+- A correction at the start of the next message ("no,", "I meant", "that's wrong", "hayır", "yanlış").
+
+**Success.** A request that ends with no signal and no negative reaction within the window. Confidently wrong answers that nobody reacts to stay invisible; nothing here can catch those.
+
+### 2.2 Phase A: the journal (content-free)
+
+- **Storage.** A local SQLite table of request outcomes, holding:
+  - Model identity (file name and size, or catalog ID), engine, date, route class (small talk, memory, reminder, search, notes, files, other), thinking level.
+  - Signals fired, the tool names involved, argument *key* names, error category, repair kinds applied, turns used, latency.
+- **No content.** No prompts, answers, argument values or results. This matches the diagnostics contract.
+- **Retention.** Detail rows for 90 days, then daily counts.
+- **Off switch.** In Settings. Learning stops with it.
+
+### 2.3 Phase B: learned fixes
+
+All three types follow the same rules:
+- They apply only after enough evidence: at least 3 occurrences across at least 2 days, with no conflicting evidence.
+- They are listed in Settings › Model › Learned fixes, each with a reset.
+- They are kept per model, so switching models starts clean.
+- They turn themselves off if the signal they target doesn't drop.
+
+**1. Name aliases.** This is how per-model tool names happen with no evals. The pattern:
+- The model calls a tool or argument that doesn't exist (`web_search`, `date`).
+- It gets the error.
+- On the retry it calls an existing one (`search`, `schedule_expr`) with otherwise equal arguments, and that call succeeds.
+
+The pair is recorded. Once it passes the rules above, the alias is applied in the repair layer before validation, for that model only. Aliases can only point to tools and arguments that exist, and approval still applies to mutations. In effect the model shows us which names it prefers by the mistakes it makes.
+
+**2. Routing recall.** The pattern: the model tries a tool that routing didn't offer for that route class, or a request fails and the user's retry needed a tool from another group. That tool is then included for that route class with this model. It stores the tool and the class, not the words.
+
+**3. Targeted hints from a fixed library.** Each signal type has one curated, request-only hint. Examples:
+- Empty reminder payload: "Put the reminder message in payload".
+- Memory update without an ID: "Use the memory_id from list".
+- Repeated off-topic searches: "Search once; answer from the findings".
+
+A hint switches on for a model when its signal rate, over requests where the tool was offered, crosses a threshold. While it is on, the harness alternates requests with and without it. If the rate doesn't drop, the hint switches off. Hints are never generated by a model. They go in the request-only area, so prompt reuse is unaffected.
+
+### 2.4 Phase C: model health view
+
+- **Settings › Model › Health:** per model, how often each signal fires per route class, which learned fixes are on, and how things trend.
+- **Comparisons:** where two models have enough data in the same class, a plain note such as "Qwen3.5-4B handled reminders with fewer errors here".
+- **Optional, manual, content-free export of these counts** for the developer, to inform curated defaults. Never automatic.
+
+### 2.5 Guardrails
+
+- Learning never changes approval, safe mode, network policy, permissions or the tool set the user allowed.
+- Every adjustment comes from a fixed, enumerable kind (alias, routing inclusion, library hint, and later the thinking level), never a free-form change.
+- It is local only.
+- A user's own data is small (tens of requests a day), so thresholds are counts over weeks, not rates over days.
+- Learned state survives restarts and backups. Reset is per fix and per model.
+
+### 2.6 What it cannot do
+
+- It cannot see confidently wrong answers that nobody reacts to.
+- It cannot invent new repairs or prompts. It can only choose from fixed options.
+- It needs some weeks of use before it does anything.
+
+The eval suite stays the place where the developer checks that the fixed options are good.
+
+---
+
+## 3. On hold for experiments
+
+| Experiment | Why it's on hold | What would decide it |
+|---|---|---|
+| Thinking off for routed small talk (Qwen3.5) | Good evidence that thinking wastes tokens on simple queries, but no small-model measurement | Hard and regression suites, `--repeat 3`: pass^3 holds, small-talk latency drops |
+| Thinking escalation on failure signals (Qwen3.5; LFM3 from the lowest level, since its off switch is unreliable) | The failures thinking prevents often trip no signal | Three arms (always on / off + escalate / on + small talk off); adopt if it keeps most of the gain at well under 2.4× latency |
+| Adaptive thinking level per route class (learning Phase D) | Depends on the two rows above | Only after the experiments pick a direction; it would use the journal's signal rates |
+| A tool-turn sampling preset (T 0.6, presence 0, NVIDIA style) | Only NVIDIA publishes one; untested elsewhere | A/B once 1.1 exists |
+| Grammar-constrained vs free arguments | Sources conflict: 100% valid calls vs a 91.5% → 48% drop in usable calls | Argument-heavy cases, counting valid-but-wrong separately |
+| One or two few-shot tool examples for LFM3 | Supported only qualitatively; grows the cached prefix | pass^3 on the hard suite |
+| Query-aware trimming of long tool results | Not new; risk of dropping the answer line | Long-output cases plus a "needle dropped" counter |
+| Masking old tool results within a request | Frontier evidence only | Prompt tokens and pass rate on multi-search cases |
+| `search_tools` with deferred loading for MCP | Matters only with many MCP tools | A many-tool test setup |
+| Search: standalone query rewrite, year for time cues, near-duplicate query blocking | Mostly frontier evidence | Search cases and the unproductive-search count |
+| Proposing an update when a new memory resembles a saved one | Memory benchmarks are disputed | Memory cases with an outdated fact |
+| Developer-side tool names for a few curated models | Mostly covered by learned aliases (2.3) | Revisit if aliases show a consistent pattern across models |
+| Keeping every tool in the prompt and blocking calls with a grammar | The small-model evidence favours showing fewer tools | Only for many-tool MCP setups |
+
+---
+
+## Suggested order
+
+1. ~~1.1 sampling and 1.2 eval reports~~ (done; baseline 57/66, pass^3 19/22, in `docs/evals/`).
+2. 1.3 reasoning across tool turns, and 1.4 turns-left and forced-answer notes. ~~1.5–1.7~~ (done). The failing-repeat nudge waits for its counts.
+3. **1.8 option 1** (background memory pass on by default), then **1.9–1.10:** number check and honesty line. Each is gated by the eval.
+4. **2.2 journal**, then **2.3 learned fixes** (aliases first), then **2.4 health view**.
+5. **Section 3 experiments**, starting with the thinking arms, once 1.2 and 1.6 exist.

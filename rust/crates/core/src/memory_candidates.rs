@@ -378,7 +378,7 @@ async fn call_local_inference(
         ],
         "temperature": 0.0,
         "max_tokens": MAX_RESPONSE_TOKENS,
-        "chat_template_kwargs": config.chat_template_kwargs(),
+        "chat_template_kwargs": config.internal_task_template_kwargs(),
         "response_format": {"type": "json_object"},
         "stream": false
     });
