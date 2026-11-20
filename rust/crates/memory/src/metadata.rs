@@ -1039,6 +1039,12 @@ impl MetadataStore {
     }
 
     /// Initialize SQLite tables and indexes.
+    ///
+    /// Several processes (app, CLI, scheduled runs) can open the same database
+    /// at once. Switching to WAL and upgrading a read lock inside a deferred
+    /// transaction both fail at once with "database is locked" instead of
+    /// waiting on the busy timeout, so WAL is set on its own with retries and
+    /// the schema work runs in one `BEGIN IMMEDIATE` transaction, which waits.
     fn init_schema(&self) -> Result<()> {
         let conn = self
             .conn
@@ -1046,12 +1052,24 @@ impl MetadataStore {
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
 
         conn.execute_batch(
-            "
-            PRAGMA foreign_keys = ON;
-            PRAGMA journal_mode = WAL;
-            PRAGMA synchronous = NORMAL;
-            PRAGMA busy_timeout = 5000;
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+        )?;
+        enable_wal_with_retry(&conn)?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        match Self::create_and_migrate_schema(&conn) {
+            Ok(()) => conn.execute_batch("COMMIT").map_err(Into::into),
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
 
+    /// Tables, indexes and column migrations, run inside `init_schema`'s
+    /// transaction.
+    fn create_and_migrate_schema(conn: &Connection) -> Result<()> {
+        conn.execute_batch(
+            "
             CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY,
                 path TEXT UNIQUE NOT NULL,
@@ -1191,7 +1209,7 @@ impl MetadataStore {
             ",
         )?;
 
-        explicit_memory::migrate(&conn)?;
+        explicit_memory::migrate(conn)?;
 
         let message_columns = {
             let mut statement = conn.prepare("PRAGMA table_info(messages)")?;
@@ -3396,6 +3414,26 @@ fn escape_like_pattern(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// Puts the database in WAL mode. The switch does not wait on the busy
+/// timeout when another connection holds the file, so it is retried for up
+/// to the same five seconds.
+fn enable_wal_with_retry(conn: &Connection) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(_) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error).context("Failed to enable SQLite WAL mode"),
+        }
+    }
 }
 
 #[cfg(test)]

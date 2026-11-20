@@ -94,7 +94,7 @@ pub fn apply_daemon_config(
     Ok(())
 }
 
-/// System runtime status telemetry for Flutter GUI.
+/// System runtime status telemetry for the desktop app.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SystemStatus {
     pub is_model_loaded: bool,

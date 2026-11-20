@@ -322,7 +322,7 @@ pub(crate) fn clear_active_debug_snapshot(snapshot: &DebugSnapshot) {
     }
 }
 
-/// Structured events emitted during streaming inference to Flutter.
+/// Structured events emitted during streaming inference to the UI.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", content = "payload")]
 pub enum StreamEvent {
@@ -677,7 +677,7 @@ where
     send_message_stream_to_emitter(stream_id, message, session_id, None, emitter).await
 }
 
-/// Shared implementation used by the handwritten Rust API and generated FRB boundary.
+/// Shared implementation behind the streaming chat entry points.
 pub(crate) async fn send_message_stream_to_emitter(
     stream_id: u64,
     message: String,

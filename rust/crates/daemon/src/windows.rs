@@ -21,10 +21,12 @@ pub(crate) trait NotificationChildFactory: Send + Sync {
     fn spawn(&self, title: &str, message: &str) -> std::io::Result<Box<dyn NotificationChild>>;
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 struct ProcessNotificationChild {
     child: std::process::Child,
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 impl NotificationChild for ProcessNotificationChild {
     fn try_wait(&mut self) -> std::io::Result<Option<bool>> {
         self.child
@@ -57,12 +59,34 @@ impl NotificationChildFactory for SystemNotificationChildFactory {
             Ok(Box::new(ProcessNotificationChild { child }))
         }
 
-        #[cfg(not(windows))]
+        // macOS Notification Center. The title and message travel as
+        // arguments, never inside the script, so their text cannot run as
+        // AppleScript.
+        #[cfg(target_os = "macos")]
+        {
+            let child = std::process::Command::new("/usr/bin/osascript")
+                .args([
+                    "-e",
+                    "on run argv",
+                    "-e",
+                    "display notification (item 2 of argv) with title (item 1 of argv)",
+                    "-e",
+                    "end run",
+                    title,
+                    message,
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .spawn()?;
+            Ok(Box::new(ProcessNotificationChild { child }))
+        }
+
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = (title, message);
             Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "Windows notifications are unavailable on this platform",
+                "desktop notifications are unavailable on this platform",
             ))
         }
     }
@@ -92,7 +116,7 @@ async fn submit_notification(
 ) -> Result<()> {
     let child = factory
         .spawn(title, message)
-        .map_err(|error| anyhow!("failed to submit Windows notification: {error}"))?;
+        .map_err(|error| anyhow!("failed to submit desktop notification: {error}"))?;
 
     // The worker owns the child from its first status check through observed
     // exit. It polls off the async runtime so timeout handling can still kill

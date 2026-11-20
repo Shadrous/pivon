@@ -202,7 +202,7 @@ impl TaskScheduler {
         self
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn with_admission_barrier(mut self, barrier: Arc<tokio::sync::Barrier>) -> Self {
         self.admission_barrier = Some(barrier);
         self
@@ -1031,6 +1031,7 @@ mod tests {
 
     // The shell tool may spend up to 30 seconds starting/executing the child;
     // the fixture must observe that outcome before declaring no connection.
+    #[cfg(windows)]
     const LOOPBACK_CHILD_CONNECT_TIMEOUT: Duration = Duration::from_secs(35);
 
     use piertanova_tools::{Tool, ToolCapability};
@@ -1275,6 +1276,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn private_loopback_child_command(port: u16, block_until_cancelled: bool) -> String {
         let finish = if block_until_cancelled {
             "$stream.ReadByte() | Out-Null; Start-Sleep -Seconds 30"

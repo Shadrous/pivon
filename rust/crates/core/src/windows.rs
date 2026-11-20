@@ -1,7 +1,11 @@
 //! Shared Windows startup integration used by the CLI and daemon/API layers.
 
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(any(windows, test))]
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
 use tracing::info;
 
 #[cfg(windows)]
@@ -9,9 +13,12 @@ use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
 #[cfg(windows)]
 use winreg::RegKey;
 
+#[cfg(windows)]
 const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
 const APP_KEY_NAME: &str = "Piertanova";
 
+#[cfg(any(windows, test))]
 trait RunValueOperations {
     fn get(&self) -> Result<Option<String>>;
     fn set(&self, value: &str) -> Result<()>;
@@ -62,6 +69,7 @@ impl RunValueOperations for WindowsRunValueOperations {
     }
 }
 
+#[cfg(any(windows, test))]
 fn startup_command(executable: &Path, start_minimized: bool) -> Result<String> {
     let executable = executable.to_string_lossy();
     if executable.contains('"') {
@@ -74,6 +82,7 @@ fn startup_command(executable: &Path, start_minimized: bool) -> Result<String> {
     })
 }
 
+#[cfg(any(windows, test))]
 fn is_app_owned_run_command(command: &str) -> bool {
     let command = command.trim();
     let (executable, arguments) = if let Some(rest) = command.strip_prefix('"') {
@@ -98,6 +107,7 @@ fn is_app_owned_run_command(command: &str) -> bool {
     app_executable && (arguments.is_empty() || arguments == "--minimized")
 }
 
+#[cfg(any(windows, test))]
 fn apply_autostart_registration(
     enabled: bool,
     start_minimized: bool,
@@ -126,6 +136,7 @@ fn apply_autostart_registration(
     Ok(())
 }
 
+#[cfg(any(windows, test))]
 fn resolve_gui_executable_at(current_exe: &Path, project_root: &Path) -> Result<PathBuf> {
     if current_exe.file_name().is_some_and(|name| {
         name.to_string_lossy()
@@ -153,6 +164,7 @@ fn resolve_gui_executable_at(current_exe: &Path, project_root: &Path) -> Result<
     )
 }
 
+#[cfg(windows)]
 fn resolve_gui_executable() -> Result<PathBuf> {
     let current_exe =
         std::env::current_exe().context("Failed to determine current executable path")?;

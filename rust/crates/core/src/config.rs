@@ -662,16 +662,21 @@ impl PiertanovaConfig {
         if self.disable_thinking {
             return None;
         }
-        let level_budget = match self.normalized_thinking_level() {
-            1 => 512,
-            2 => 1536,
-            _ => 4096,
-        };
         Some(
-            level_budget
+            self.level_thinking_budget()
                 .min(self.effective_max_tokens() - self.answer_room())
                 .max(1),
         )
+    }
+
+    /// The thinking budget the selected level asks for, before the context
+    /// cap.
+    fn level_thinking_budget(&self) -> usize {
+        match self.normalized_thinking_level() {
+            1 => 512,
+            2 => 1536,
+            _ => 4096,
+        }
     }
 
     /// Tokens kept for the answer after thinking: half of `max_tokens`, at
@@ -702,12 +707,8 @@ impl PiertanovaConfig {
         if self.disable_thinking {
             return max_tokens;
         }
-        let level_budget = match self.normalized_thinking_level() {
-            1 => 512,
-            2 => 1536,
-            _ => 4096,
-        };
-        (level_budget + self.answer_room()).min(max_tokens.max(self.completion_share()))
+        (self.level_thinking_budget() + self.answer_room())
+            .min(max_tokens.max(self.completion_share()))
     }
 
     /// The largest completion limit any thinking setting can produce. The

@@ -3001,30 +3001,17 @@ mod tests {
     }
 
     /// Serves one scripted SSE body per request, in order.
+    /// One scripted SSE response per request, each a single `delta`.
     async fn scripted_transport(
         deltas: Vec<Value>,
     ) -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (capture_tx, capture_rx) = tokio::sync::mpsc::unbounded_channel();
-        tokio::spawn(async move {
-            for delta in deltas {
-                let body = format!(
-                    "data: {}\n\ndata: [DONE]\n\n",
-                    json!({"choices": [{"delta": delta}]})
-                );
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let request = read_json_request(&mut socket).await;
-                capture_tx.send(request).unwrap();
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-        });
-        (port, capture_rx)
+        scripted_choice_transport(
+            deltas
+                .into_iter()
+                .map(|delta| json!({ "delta": delta }))
+                .collect(),
+        )
+        .await
     }
 
     struct SearchFixtureTool;
@@ -3292,8 +3279,8 @@ mod tests {
         assert!(retry.to_string().contains("tool call written as text"));
     }
 
-    /// Like `scripted_transport`, with whole choices (delta plus
-    /// `finish_reason`) per response.
+    /// One scripted SSE response per request, each a whole choice (delta
+    /// plus an optional `finish_reason`).
     async fn scripted_choice_transport(
         choices: Vec<Value>,
     ) -> (u16, tokio::sync::mpsc::UnboundedReceiver<Value>) {
