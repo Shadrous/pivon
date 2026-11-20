@@ -56,3 +56,7 @@ Method: I read the current source on GitHub `main` (fetched 2026-11-20) for each
 - **Nobody forces an immediate answer as the first reaction to repeats.** The two harnesses with model-facing notes, Gemini CLI and OpenHands, both note first and stop only if the repeat continues after the note.
 - **Where they stop, they hand back to a user who is watching.** OpenHands, Roo, Gemini and Aider all do. A hotkey assistant has no one watching mid-request, so our equivalent of "stop" is "answer with what you have", which the loop guard already does.
 - **No project published how often the note alone fixes the loop.** Whether the note is enough is something to measure ourselves.
+
+## Decision (2026-11-20)
+
+Piertanova notes the third identical failure and, at the fifth, asks for an answer with `tool_choice: none` and shows the user a "Stopped retrying" line. Every repeat is counted in eval reports so the thresholds can be revisited.

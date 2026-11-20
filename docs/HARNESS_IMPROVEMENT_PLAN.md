@@ -1,6 +1,12 @@
 # Harness improvement plan (2026-11-20)
 
-**Status (2026-11-20):** 1.1, 1.5, 1.6 and 1.7 are implemented, and 1.2 in part (failure types, pass^3, early-stop counts), all uncommitted. 1.8 was replaced by the memory findings below. The rest is plan. It turns the two research reports into work:
+**Status (2026-11-20, end of day):**
+- **Done:** 1.1, 1.2 (in part), 1.5, 1.6 and 1.7, the 1.4 failing-repeat nudge, and 1.8 options 1 and 2.
+- **Committed:** in 26a0762, 3286f9d and a633f81 on `port`.
+- **Not committed:** the 3/5 repeated-failure thresholds, the eval report counts, this handoff and the eval results; then the concurrency runner, the 150 s limit, the 14 new cases, the new baseline and the research report. The user reviews these before they are committed.
+- **Still plan:** everything else below.
+
+It turns the two research reports into work:
 [Open source agent harness techniques](research/reports/Open%20source%20agent%20harness%20techniques.md) and
 [Small language model harness practices](research/reports/Small%20language%20model%20harness%20practices.md).
 
@@ -10,6 +16,74 @@ Three groups:
 3. **On hold for experiments.** Promising, but the evidence conflicts or depends on our own measurements.
 
 Dropped after review: capturing failing requests as eval cases for users, and automatic per-model tool-name selection through evals. Users never run evals.
+
+---
+
+## Handoff for the next agent (2026-11-20)
+
+**Where things stand**
+- **Branch:** `port`.
+- **Latest eval** (LFM3-1.7B Q8_0, llama.cpp b12387, 22 cases × 3): 55/66 and pass^3 17/22, against 57/66 and 19/22 for the baseline. Median case time fell from 52.5 s to 38.2 s, and the whole run from 74 to 49 minutes. Details are in `docs/evals/README.md`.
+- **Tests:** full Rust 617 pass with 1 intentional ignore. The `memory` r06 competing-subprocess test still fails about one run in three (see below). Clippy is clean on macOS.
+- **Not verified:**
+  - The memory suggestion row (Save/Dismiss under the answer) builds but hasn't been checked in the running app.
+  - The Windows target hasn't been compiled since the `cfg` gating.
+  - Qwen3.5-4B GGUF isn't in `~/Projects/local-model-storage`, so only LFM3 was evaluated. Ask before downloading: the connection is metered.
+
+**Done after the handoff (2026-11-20, evening):**
+- **Evals run 3 at a time:** `--concurrency 3` with `engine.parallel_slots`, so each llama.cpp slot has the full 16k context.
+- **Time limit:** inference requests now time out after 150 s.
+- **14 much harder cases.**
+- **New baseline** (LFM3, 36 × 3): 86/108, pass^3 26/36, 43 min (`docs/evals/README.md`).
+- **Research report** on learning from daily use: [Harness learning from daily use](research/reports/Harness%20learning%20from%20daily%20use.md).
+
+**Fixed after the baseline (2026-11-20, late):**
+- **Rescue turn:** a forced answer written as a tool call gets one more turn without tools.
+- **Two prompt rules:** personal facts come from notes and memory; ambiguous changes need a question first.
+- **Silence-based 150 s limit,** instead of a limit on the whole reply.
+- **Broken streams** are now errors.
+
+Details are in `docs/evals/README.md`.
+
+**Proposed action plan (awaiting the user's decisions; it combines this plan, [Harness learning from daily use](research/reports/Harness%20learning%20from%20daily%20use.md), [Specialized decision models vs rules](research/reports/Specialized%20decision%20models%20vs%20rules.md) and [Lightweight decision model selection](research/reports/Lightweight%20decision%20model%20selection.md))**
+
+1. **Finish the open fixes:**
+   - Re-run the two regression cases that timed out, once there is free RAM.
+   - Make "too big for this computer" tell apart a model that never fits from a machine that is busy right now.
+   - Add a test for the rescue turn to the eval suite.
+2. **Content-free journal.** It is the first step of all three research reports (plan 2.2, decision-model Stage 0).
+   - **Records:** reason codes for every rule decision, the thinking level per message, retries and stops, `GenerationStopped`, `RepeatedToolFailure`, memory Save/Dismiss, and latency.
+   - **Labelled sets:** a held-out English/Turkish decision set, and router recall in the eval report.
+3. **Structural thinking rules** (decision-model Stage 1, section 3's thinking experiments).
+   - **When thinking is minimal or off:** routed small talk, arithmetic and follow-ups after tool results.
+   - **User control:** a visible "Auto" with a one-click "think deeper", never overriding an explicit setting. Measured with the eval harness: tokens and seconds saved, and accuracy.
+4. **Resource hygiene** for the "gets out of the way" story:
+   - an `aux_models_mb` line in the planner;
+   - stop the embedding server on sleep;
+   - a rule that the decision layer never takes an inference lease;
+   - a macOS heavy-load signal (heavy-load sleep reads only NVML today).
+5. **Learned aliases** (2.3.1), with hints defaulting from evals and alternating on the device only to switch off on harm.
+6. **Reading pages for deep search.**
+   - **The gap:** search gives the model snippets only.
+   - **Proposal:** extract the top 1–3 pages in-process with a Rust readability crate, trimmed to the query.
+   - **Option:** Firecrawl Local as a user-run page reader. Its search goes to Firecrawl Cloud and it is AGPL, so it can't be bundled as a library.
+7. **System 1 decision layer:** a static Model2Vec embedding with heads, run in shadow mode first. It starts after 2 and 3, once the journal and the decision set exist; Turkish accuracy decides the backbone.
+8. **Developer-side search:** a Harness²/GEPA-style propose-and-test loop over `rust/evals`, gated on pass^3 and the regression suite, checked on LFM3 and Qwen3.5-4B.
+9. **Then:** plan items 1.3, the rest of 1.4, 1.9 and 1.10, as before.
+
+**Known problems outside this plan**
+- **Competing RAG indexing (r06 test):** a second process that indexes while another has an unpersisted publication gets "requires rebuild". Failing closed is documented behaviour, but a live owner could be waited on instead. This needs a decision about the publication lock (`memory/src/retriever.rs`).
+- **Open auto-tuning phases:** Windows/CUDA buffer estimates, calibration from logs, and measured MTP gains ([AUTO_TUNING_PLAN](AUTO_TUNING_PLAN.md)).
+- **Windows checks:** window, tray and hotkey behaviour of the GPUI app and the release bundle wait for an outside NVIDIA tester.
+
+**Working rules from the user**
+- No large downloads without asking.
+- Models live in `~/Projects/local-model-storage`.
+- Test only models of 4B or less.
+- Limits come from hardware, not from example numbers.
+- No eval run per small fix.
+- Don't force behaviour on models more than needed.
+- Commit only when asked, and not before a review the user said they would do.
 
 ---
 
@@ -59,16 +133,12 @@ Piertanova sends `temperature: 0.7` on every request, which overrides all of thi
 
 ### 1.4 Repeated failures, turn budget and forced answers
 
-- **Failing-repeat nudge.** Built 2026-11-20 as the note only: one request-only note on the second identical failure, no skip, no forced answer. The research ([notes](research/research_notes/Repeated%20tool%20failures/repeated_failures.md)) found Gemini CLI and OpenHands both note first and stop only when the repeat continues, handing back to a watching user. The eval reports how many runs got the note and how many failed the same way after it. Whether a third-failure step is needed is decided from those counts. The original refinement follows. The problem it targets:
-  - A small model calls a tool, gets an error, and calls it again with the same mistake, sometimes until the turn limit.
-  - Each wasted turn costs seconds to a minute on the test machine, and the request then ends with "I couldn't finish".
-  - The loop guard doesn't catch this: it only skips repeats of calls that *succeeded*. The search budget covers `search` only.
-  - **Same failure** means the same tool with the same error kind: the same failing argument fields after repair, or the same tool error category. The exact values can differ, because a model that changes the date format but still sends an invalid `when` is still stuck.
-  - **First failure:** nothing extra. The tool's own error message is the feedback, and we keep improving those (the memory error now lists the saved IDs).
-  - **Second identical failure:** the model didn't take in the error. The next request carries one request-only note (never stored, prompt reuse unaffected) in this shape: "`schedule_task` failed twice with the same problem: `when` is not a valid time. Fix that field, or answer without this tool and say what you couldn't do." It names the tool and the field, and offers a way out.
-  - **Third identical failure:** the call is skipped and the request moves to `tool_choice: none`, as the loop guard does. The model answers and says what it couldn't do.
-  - **Differences from OpenHands:** OpenHands stops the whole agent after 3–4 identical action/error pairs. We stop only that tool path and still get an answer. We also nudge one step earlier, because each turn is costly here.
-  - **Measure first.** Count same-tool, same-error repeats in the eval reports and the daily-use journal (2.2). If they are rare, this stays small. If one model keeps failing the same field, a library hint (2.3) is the better fix.
+- **Failing-repeat nudge.** Done 2026-11-20, decided with the user after the research ([notes](research/research_notes/Repeated%20tool%20failures/repeated_failures.md)):
+  - **Same failure:** the same tool with the same error, its quoted values and digits removed, so a model that changes the date format but sends an invalid `when` again still counts. Harness outcomes (skips, denials, safe mode, cancellation) don't count.
+  - **Third identical failure:** a request-only note rides on that result in every later request (never stored, prompt reuse unaffected): name the tool and the error, fix it or answer without the tool.
+  - **Fifth identical failure:** a stop note on that result, the next turn goes out with `tool_choice: none`, and the answer ends with a visible line for the user: "Stopped retrying `tool`: it failed 5 times with the same error: …".
+  - **Why these numbers:** Gemini CLI notes at 5 identical calls and ends the turn on a second loop; OpenHands notes at 3 identical errors and stops at the next. Nobody forces an answer first. The user chose 3 and 5 so the model sees the note early but is not cut off quickly.
+  - **Counting:** the eval report counts runs that failed the same way twice, got the note, failed after it and were stopped (`repeated_failure_notes`). The daily-use journal (2.2) should count the same.
 - **Turns-left note.** Add "N tool turns left" to the request-only area once two or fewer remain.
 - **Forced-answer note.** When `tool_choice: none` is forced, add "answer from what you found, and say what is missing".
 
@@ -272,7 +342,7 @@ The eval suite stays the place where the developer checks that the fixed options
 ## Suggested order
 
 1. ~~1.1 sampling and 1.2 eval reports~~ (done; baseline 57/66, pass^3 19/22, in `docs/evals/`).
-2. 1.3 reasoning across tool turns, and 1.4 turns-left and forced-answer notes. ~~1.5–1.7~~ (done). The failing-repeat nudge waits for its counts.
-3. **1.8 option 1** (background memory pass on by default), then **1.9–1.10:** number check and honesty line. Each is gated by the eval.
+2. 1.3 reasoning across tool turns, and 1.4 turns-left and forced-answer notes. ~~1.5–1.7~~ and the failing-repeat nudge (done).
+3. ~~**1.8 options 1 and 2**~~ (done: background memory pass on by default, memory wording), then **1.9–1.10:** number check and honesty line. Each is gated by the eval.
 4. **2.2 journal**, then **2.3 learned fixes** (aliases first), then **2.4 health view**.
 5. **Section 3 experiments**, starting with the thinking arms, once 1.2 and 1.6 exist.

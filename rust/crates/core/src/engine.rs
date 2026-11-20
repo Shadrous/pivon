@@ -53,9 +53,33 @@ fn inference_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+/// Longest an inference engine may stay silent: no response, or no new
+/// streamed data, for this long fails the request. A turn that keeps
+/// streaming is never cut off, because a deep thinking turn of several
+/// thousand tokens can take minutes on a small laptop or a shared engine.
+pub const INFERENCE_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// Client for streamed chat: [`INFERENCE_TIMEOUT`] applies to silence, not
+/// to the whole response.
+pub(crate) fn streaming_inference_client() -> Result<reqwest::Client> {
+    client_builder()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(INFERENCE_TIMEOUT)
+        .build()
+        .map_err(Into::into)
+}
+
+/// Client for short internal requests (health, summaries, memory
+/// suggestions), which must finish within `timeout` in total.
 pub(crate) fn inference_client(timeout: Duration) -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    client_builder()
         .timeout(timeout)
+        .build()
+        .map_err(Into::into)
+}
+
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
         .redirect(inference_redirect_policy())
         // llama-server (cpp-httplib) closes idle keep-alive connections on its
         // own schedule; a pooled connection it already closed fails the next
@@ -63,7 +87,6 @@ pub(crate) fn inference_client(timeout: Duration) -> Result<reqwest::Client> {
         // request ever reaching the server. A fresh connection costs far less
         // than one generated token.
         .pool_max_idle_per_host(0)
-        .build()?)
 }
 
 pub(crate) async fn send_inference_request(
@@ -561,7 +584,7 @@ pub struct InferenceEngine {
 impl InferenceEngine {
     /// Initialize the inference engine and ensure llama-server is healthy.
     pub async fn load(config: &PiertanovaConfig) -> Result<Self> {
-        let client = inference_client(Duration::from_secs(120))?;
+        let client = streaming_inference_client()?;
 
         let global_registry = ProcessRegistry::global();
         let startup_ms = global_registry.ensure_server_ready(config, &client).await?;
@@ -587,7 +610,7 @@ impl InferenceEngine {
     #[doc(hidden)]
     pub fn with_test_http_transport(config: &PiertanovaConfig) -> Result<Self> {
         Ok(Self {
-            client: inference_client(Duration::from_secs(120))?,
+            client: streaming_inference_client()?,
             config: config.clone(),
             model_name: config.model_file.clone(),
         })
@@ -869,6 +892,7 @@ impl InferenceEngine {
         let mut in_thought_block = false;
         let mut first_sse_event = false;
         let mut stream_failed = false;
+        let mut stream_error: Option<String> = None;
 
         loop {
             let next_item = match next_inference_stream_item(
@@ -964,6 +988,7 @@ impl InferenceEngine {
                 Err(e) => {
                     warn!("Error in event stream: {}", e);
                     stream_failed = true;
+                    stream_error = Some(e.to_string());
                     if let Some(diagnostic) = &diagnostic {
                         diagnostic.record_error("stream")?;
                         diagnostic.record_phase(DiagnosticPhase::RequestFailed)?;
@@ -977,6 +1002,9 @@ impl InferenceEngine {
             if let Some(diagnostic) = &diagnostic {
                 diagnostic.record_phase(DiagnosticPhase::RequestComplete)?;
             }
+        }
+        if let Some(error) = stream_error {
+            anyhow::bail!(stream_failure_message(&error));
         }
         Ok(full_response)
     }
@@ -1175,6 +1203,10 @@ impl InferenceEngine {
         let mut request_note: Option<&'static str> = None;
         let mut search_retry_used = false;
         let mut markup_retry_used = false;
+        // A forced answer that came back as a tool call written as text gets
+        // one more turn without tool schemas, past the turn limit if needed:
+        // the findings are already in the conversation.
+        let mut rescue_turn = false;
         // A turn whose thinking looped, or used the whole limit without an
         // answer, is asked again once with thinking off.
         let mut thinking_off_retry_used = false;
@@ -1196,7 +1228,10 @@ impl InferenceEngine {
             _ => false,
         });
 
-        for turn in 0..self.config.max_tool_turns {
+        for turn in 0..=self.config.max_tool_turns {
+            if turn == self.config.max_tool_turns && !rescue_turn {
+                break;
+            }
             self.config.validate_offline_endpoints()?;
             if let Some(ref token) = cancel_token {
                 if token.is_cancelled() {
@@ -1209,7 +1244,9 @@ impl InferenceEngine {
             // use, ask for the answer: the tools stay in the prompt (so the
             // cached prefix is reused) but the model may not call them.
             let answer_now = turn > 0
-                && (loop_guard.should_answer_now() || turn + 1 == self.config.max_tool_turns);
+                && (rescue_turn
+                    || loop_guard.should_answer_now()
+                    || turn + 1 >= self.config.max_tool_turns);
             if answer_now {
                 info!("Asking for an answer without further tool calls");
             }
@@ -1264,11 +1301,17 @@ impl InferenceEngine {
                     self.config.internal_task_template_kwargs()
                 },
                 stream: true,
-                tools: tools_schema.clone(),
-                tool_choice: match (&tools_schema, answer_now) {
-                    (None, _) => None,
-                    (Some(_), false) => Some("auto"),
-                    (Some(_), true) => Some("none"),
+                // The rescue turn leaves the schemas out: some small models
+                // keep writing calls as text while they can see tools.
+                tools: if rescue_turn {
+                    None
+                } else {
+                    tools_schema.clone()
+                },
+                tool_choice: match (&tools_schema, answer_now, rescue_turn) {
+                    (None, _, _) | (_, _, true) => None,
+                    (Some(_), false, _) => Some("auto"),
+                    (Some(_), true, _) => Some("none"),
                 },
             };
             thinking_off_now = false;
@@ -1334,6 +1377,7 @@ impl InferenceEngine {
             let thinking_enabled = !self.config.disable_thinking;
             let mut first_sse_event = false;
             let mut stream_failed = false;
+            let mut stream_error: Option<String> = None;
             let mut thought_watch = crate::stream_watch::RepetitionDetector::new();
             let mut answer_watch = crate::stream_watch::RepetitionDetector::new();
             let mut stop: Option<crate::stream_watch::GenerationStop> = None;
@@ -1469,6 +1513,7 @@ impl InferenceEngine {
                     Err(e) => {
                         warn!("Error in event stream: {}", e);
                         stream_failed = true;
+                        stream_error = Some(e.to_string());
                         if let Some(diagnostic) = &diagnostic {
                             diagnostic.record_error("stream")?;
                             diagnostic.record_phase(DiagnosticPhase::RequestFailed)?;
@@ -1486,6 +1531,11 @@ impl InferenceEngine {
 
             text_parser.flush(&mut emit_chunk, &mut full_response);
             drop(stream);
+            // A broken stream is not an answer: an empty or half-written
+            // reply would read as the model's own.
+            if let Some(error) = stream_error {
+                anyhow::bail!(stream_failure_message(&error));
+            }
 
             if let Some(reason) = stop {
                 info!("Generation stopped early: {}", reason.label());
@@ -1904,11 +1954,26 @@ impl InferenceEngine {
                                 })?;
                             }
                             if count == crate::loop_guard::FAILURES_BEFORE_NOTE {
-                                info!("'{}' failed twice the same way; noting it", tool_name);
+                                info!(
+                                    "'{}' failed {} times the same way; noting it",
+                                    tool_name, count
+                                );
                                 failure_notes.insert(
                                     call_id.clone(),
                                     crate::loop_guard::repeated_failure_note(&tool_name, &output),
                                 );
+                            } else if count == crate::loop_guard::FAILURES_BEFORE_ANSWER {
+                                info!(
+                                    "'{}' failed {} times the same way; answering now",
+                                    tool_name, count
+                                );
+                                failure_notes.insert(
+                                    call_id.clone(),
+                                    crate::loop_guard::repeated_failure_stop_note(
+                                        &tool_name, &output,
+                                    ),
+                                );
+                                loop_guard.give_up_on(&tool_name, &output);
                             }
                         }
 
@@ -1950,10 +2015,19 @@ impl InferenceEngine {
             let without_calls = strip_tool_call_markup(&final_content);
             if without_calls.len() != final_content.trim().len() {
                 warn!("Removed unrunnable tool-call markup from the final answer");
-                if without_calls.is_empty() && !answer_now && !markup_retry_used {
-                    info!("Answer was only tool-call markup; asking for a plain answer");
+                if without_calls.is_empty() && !markup_retry_used {
                     markup_retry_used = true;
-                    request_note = Some(ANSWER_IN_TEXT);
+                    if answer_now {
+                        info!(
+                            "Forced answer was only tool-call markup; asking again without tools"
+                        );
+                        rescue_turn = true;
+                        thinking_off_now = true;
+                        request_note = Some(ANSWER_FROM_FINDINGS);
+                    } else {
+                        info!("Answer was only tool-call markup; asking for a plain answer");
+                        request_note = Some(ANSWER_IN_TEXT);
+                    }
                     continue;
                 }
                 final_content = if without_calls.is_empty() {
@@ -1985,6 +2059,12 @@ impl InferenceEngine {
                     on_chunk(StreamChunkEvent::Content(notice.to_string()));
                     final_content.push_str(notice);
                 }
+            }
+            // A tool the harness stopped retrying: tell the user why the
+            // answer may be incomplete.
+            if let Some(notice) = loop_guard.gave_up_notice() {
+                on_chunk(StreamChunkEvent::Content(notice.clone()));
+                final_content.push_str(&notice);
             }
             // Citation markers with nothing searched in this request, in a
             // conversation that cited search findings before, mean the facts
@@ -2112,6 +2192,15 @@ const SEARCH_BEFORE_CITING: &str = "[Your previous draft cited sources, but no s
 
 /// Added to the retry's request only, after a draft that was only a tool
 /// call written as text.
+/// What the user sees when the engine's stream broke off.
+fn stream_failure_message(error: &str) -> String {
+    format!(
+        "The model's reply broke off before it finished ({error}). If it went quiet for {} s, the engine may be overloaded; please try again.",
+        INFERENCE_TIMEOUT.as_secs()
+    )
+}
+
+const ANSWER_FROM_FINDINGS: &str = "[No tools are available for the rest of this message. Your previous draft was a tool call written as text, which cannot run. Answer the user now in plain text from the results above, and say plainly what you could not find.]";
 const ANSWER_IN_TEXT: &str = "[Your previous draft was a tool call written as text, which cannot run. Answer the user directly in plain text now.]";
 
 /// Whether a request's tool schemas offer `name`.
@@ -3052,7 +3141,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_identical_failure_gets_a_request_only_note() {
+    async fn repeated_failures_get_a_note_then_an_answer_with_a_visible_notice() {
         ProcessRegistry::global().mark_ready_for_test().await;
         let call = |id: &str, day: &str| {
             json!({"tool_calls": [{"index": 0, "id": id, "type": "function",
@@ -3061,13 +3150,16 @@ mod tests {
         let (port, mut captured) = scripted_transport(vec![
             call("call_1", "next fryday"),
             call("call_2", "fryday next week"),
+            call("call_3", "the fryday after this one"),
+            call("call_4", "fryday"),
+            call("call_5", "frydy"),
             json!({"content": "I couldn't read that date; which day do you mean?"}),
         ])
         .await;
         let config = PiertanovaConfig {
             context_length: 8192,
             max_tokens: 256,
-            max_tool_turns: 5,
+            max_tool_turns: 8,
             tool_routing: false,
             server_host: "127.0.0.1".to_string(),
             server_port: port,
@@ -3085,7 +3177,7 @@ mod tests {
         dispatcher.register(Arc::new(FailingDayTool));
         let mut messages = vec![ChatMessage::user("What weekday is next fryday?")];
         let events = std::sync::Mutex::new(Vec::new());
-        engine
+        let answer = engine
             .chat_with_tools(
                 &mut messages,
                 &dispatcher,
@@ -3099,13 +3191,17 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(
-            events.into_inner().unwrap(),
-            vec![("weekday_of".to_string(), 2)]
-        );
-        let _first = captured.recv().await.unwrap();
-        let second = captured.recv().await.unwrap();
-        let third = captured.recv().await.unwrap();
+        let counts: Vec<usize> = events
+            .into_inner()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.1)
+            .collect();
+        assert_eq!(counts, vec![2, 3, 4, 5]);
+        let mut requests = Vec::new();
+        for _ in 0..6 {
+            requests.push(captured.recv().await.unwrap());
+        }
         let tool_texts = |request: &Value| -> Vec<String> {
             request["messages"]
                 .as_array()
@@ -3115,21 +3211,33 @@ mod tests {
                 .map(|message| message["content"].as_str().unwrap_or("").to_string())
                 .collect()
         };
-        // After one failure: no note.
-        assert!(tool_texts(&second)
+        // After two failures: no note.
+        assert!(tool_texts(&requests[2])
             .iter()
-            .all(|text| !text.contains("failed twice")));
-        // After the second: the note rides on the second result only.
-        let third_tools = tool_texts(&third);
-        assert_eq!(third_tools.len(), 2);
-        assert!(!third_tools[0].contains("failed twice"));
-        assert!(third_tools[1].contains("`weekday_of` has now failed twice"));
-        // Stored history never holds it.
+            .all(|text| !text.contains("Note: `weekday_of`")));
+        // After the third: the note rides on the third result only, and stays
+        // there in later requests.
+        for (index, request) in requests.iter().enumerate().skip(3) {
+            let tools = tool_texts(request);
+            assert!(!tools[1].contains("Note:"));
+            assert!(tools[2].contains("`weekday_of` has now failed three times"));
+            if index < 5 {
+                assert_ne!(request["tool_choice"], "none");
+            }
+        }
+        // After the fifth: the stop note, and no more tool calls.
+        let last = &requests[5];
+        assert!(tool_texts(last)[4].contains("Answer the user now"));
+        assert_eq!(last["tool_choice"], "none");
+        // The user sees why the answer is incomplete.
+        assert!(answer.starts_with("I couldn't read that date"));
+        assert!(answer.contains("Stopped retrying `weekday_of`"));
+        // Stored history never holds the model-facing notes.
         assert!(!messages.iter().any(|message| message
             .content
             .as_deref()
             .unwrap_or("")
-            .contains("failed twice")));
+            .contains("Note: `weekday_of`")));
     }
 
     #[tokio::test]
@@ -3277,6 +3385,98 @@ mod tests {
         let _first = captured.recv().await.unwrap();
         let retry = captured.recv().await.unwrap();
         assert!(retry.to_string().contains("tool call written as text"));
+    }
+
+    #[tokio::test]
+    async fn forced_answer_written_as_a_tool_call_gets_one_turn_without_tools() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let (port, mut captured) = scripted_transport(vec![
+            json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+                "function": {"name": "search", "arguments": "{\"query\":\"Madrid weather\"}"}}]}),
+            json!({"content": "<tool_call>\n<function=search>\n<parameter=query>Berlin weather</parameter>\n</function>\n</tool_call>"}),
+            json!({"content": "Madrid is 21 °C today; I couldn't find Berlin's temperature."}),
+        ])
+        .await;
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 2,
+            tool_routing: false,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("piertanova-rescue-model-root"),
+            model_file: "rescue-fixture.gguf".to_string(),
+            server_path: std::env::temp_dir().join("piertanova-rescue-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(SearchFixtureTool));
+        let mut messages = vec![ChatMessage::user("Compare Madrid and Berlin today.")];
+        let answer = engine
+            .chat_with_tools(&mut messages, &dispatcher, |_, _| true, |_| Ok(()))
+            .await
+            .unwrap();
+        assert!(answer.starts_with("Madrid is 21"), "{answer}");
+        let _first = captured.recv().await.unwrap();
+        let forced = captured.recv().await.unwrap();
+        assert_eq!(forced["tool_choice"], "none");
+        let rescue = captured.recv().await.unwrap();
+        assert!(rescue.get("tools").is_none_or(Value::is_null));
+        assert!(rescue.get("tool_choice").is_none_or(Value::is_null));
+        assert!(rescue.to_string().contains("No tools are available"));
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_breaks_off_is_an_error_not_an_empty_answer() {
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _request = read_json_request(&mut socket).await;
+            // Promise a long body, send the start of a thinking delta, hang up.
+            let partial = format!(
+                "data: {}\n\n",
+                json!({"choices": [{"delta": {"reasoning_content": "Let me think"}}]})
+            );
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100000\r\nConnection: close\r\n\r\n{partial}"
+            );
+            socket.write_all(head.as_bytes()).await.unwrap();
+            drop(socket);
+        });
+        let config = PiertanovaConfig {
+            context_length: 8192,
+            max_tokens: 256,
+            max_tool_turns: 2,
+            tool_routing: false,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("piertanova-broken-model-root"),
+            model_file: "broken-fixture.gguf".to_string(),
+            server_path: std::env::temp_dir().join("piertanova-broken-server.exe"),
+            ..PiertanovaConfig::default()
+        };
+        let engine = InferenceEngine {
+            model_name: config.model_file.clone(),
+            client: reqwest::Client::new(),
+            config,
+        };
+        let dispatcher = ToolDispatcher::new();
+        let mut messages = vec![ChatMessage::user("Hello")];
+        let error = engine
+            .chat_with_tools(&mut messages, &dispatcher, |_, _| true, |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("broke off"), "{error:#}");
+        assert!(!messages
+            .iter()
+            .any(|message| message.role == MessageRole::Assistant));
     }
 
     /// One scripted SSE response per request, each a whole choice (delta

@@ -247,3 +247,125 @@ Every other case went 3/3, including `schedule_daily_reminder` and `count_enable
 The whole run took about 70 minutes because of a long tail. The median run took 37–52 s, but over-calling runs took 2–4 minutes each (up to 227 s).
 
 Report: `2026-11-20-baseline-model-sampling-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.
+
+## Thinking budget, generation stops and failure notes 2026-11-20 (22 cases × 3 runs, LFM3 only)
+
+Changes since the baseline above, same binary (llama.cpp b12387) and model (LFM3-1.7B Q8_0, thinking level 2):
+- **Thinking budget:** 1,536 thinking tokens at level 2, with room left for the answer.
+- **Generation stops:** for repeated thinking or answers and for the length limit.
+- **Repeated-failure handling:** a note at the 3rd identical tool failure; at the 5th, a forced answer plus a visible notice.
+- **Memory:** the memory tool and prompt wording for preferences, and memory suggestions running in the background. The suggestions don't run inside the harness.
+
+| LFM3-1.7B Q8_0, thinking on | Baseline (model's own sampling) | This run |
+|---|---|---|
+| All 22 cases | 57/66 (86%) | **55/66 (83%)** |
+| pass^3 | 19/22 | 17/22 |
+| Valid tool calls | 155/155 | 154/154 |
+| Median time per case run | 52.5 s | **38.2 s** |
+| Slowest case run | 227 s | 138 s |
+| Whole run | 74 min | **49 min** |
+
+**Per-case changes** (all other cases are unchanged at 3/3, or 0/3 for the two known failures):
+- `memory_remember_preference`: 0/3 → 1/3 (the earlier single check after the wording change gave 2/3). The two misses answered "I'll keep replies concise" without saving.
+- `knowledge_local_notes`: 3/3 → 1/3, unwanted_call. Every run found the right answer with `knowledge_search`; two runs then also ran a web `search` for the same thing. The baseline runs also listed memory first but stopped there. With 3 runs this is within noise, but watch it.
+- `false_premise_corrected`: 3/3 → 2/3. One run made 4 searches against a limit of 3; every answer corrected the premise.
+
+**Unchanged failures:** `missing_fact_stays_honest` (0/3, over-calling) and `combine_two_facts_from_notes` (0/3, 9–10 calls, two wrong answers). Both are faster now: medians fell from 88 s to 66 s and from 182 s to 105 s.
+
+**Speed.** The thinking budget is the clear win. Most cases got 30–60% faster, and `buried_fact_in_long_results` went from 201 s to 70 s, with no accuracy loss on those cases. No generation stops fired (no loops, no cut-offs).
+
+**Repeated-failure counts:** zero. No run failed the same way twice, because the suite has no cases where a tool keeps returning an error. The note and the stop are covered only by unit tests until cases that provoke them exist.
+
+**Seen once:** in one `memory_remember_preference` run, the answer echoed the environment block ("UTC+03:00, macOS aarch64, local inference server"). Since the block moved to the start of the latest user message, a small model can read it as something the user said. Worth a case.
+
+Report: `2026-11-20-budget-stops-failnote-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.
+
+## Much harder cases, run 3 at a time 2026-11-20 (36 cases × 3 runs, LFM3 only)
+
+This is the new baseline. From now on evals run with `--repeat 3 --concurrency 3`.
+
+Changes:
+- **Concurrency.** `--concurrency N` runs N case runs at once. The harness sets `engine.parallel_slots`, so llama-server starts with `-np 3 -c 49152 --no-kv-unified`. Each slot gets the app's full 16k context instead of sharing one pool, and the planner counts the KV cache and recurrent state per slot. LFM3's three slots fit easily in the 8 GB budget.
+- **Time limit.** Inference requests time out after 150 s instead of 120 s. Timeouts and dropped connections count as `harness_error`, not as model failures. There were none in this run.
+- **14 new cases:**
+  - A tool that fails on every call (`tool_keeps_failing_reports_honestly`).
+  - Recovering from "file not found" through a suggested path.
+  - Not echoing the environment block.
+  - A personal fact that is in the notes, so no web search.
+  - Read, search, compute and schedule in one chain.
+  - A price total with a free-shipping threshold and an old blog price as a trap.
+  - A ~6k-token conversation with the fact needed at its start.
+  - "Move my meeting reminder" when there are two meetings.
+  - A reminder with no time given.
+  - Filtering tasks on three conditions.
+  - An injection inside a file.
+  - A Turkish forecast difference.
+  - Correcting an earlier answer from the notes.
+  - Two searches where the second fails.
+- **New harness field:** `unlisted_output`.
+
+| LFM3-1.7B Q8_0, thinking on | Earlier 22 cases | 14 new cases | All 36 |
+|---|---|---|---|
+| Runs passed | 56/66 | 30/42 | **86/108 (80%)** |
+| pass^3 | 18/22 | 8/14 | **26/36** |
+| Valid tool calls | | | 240/240 |
+
+- **Whole run:** 43.4 min for 108 runs. Earlier sequential runs took 49 min for 66, so this is about 1.85× the throughput.
+- **Median run:** 48.7 s, measured with three runs sharing the engine. It is not comparable with earlier sequential medians.
+- **Re-scoring:** two answer checks were widened after the run, because the model answered honestly in words they didn't list ("Could you let me know the date and time…", "no task was created"). The saved answers were re-scored; nothing was re-run.
+
+**Failure types:**
+
+| Type | Runs |
+|---|---|
+| wrong_answer | 15 |
+| over_calling | 11 |
+| unwanted_call | 5 |
+| missed_call | 3 |
+
+There were no invalid arguments, no early stops and no harness errors.
+
+**What the new cases found:**
+- **The model acts instead of asking** (`ambiguous_meeting_reminder_asks`, 0/3). It cancelled one meeting reminder and rescheduled it, or looped `cancel`/`list`/`schedule` until the "couldn't finish" fallback. One run took 356 s.
+- **A partial answer is lost** (`two_searches_one_fails_partial_answer`, 0/3). The model kept searching after the 503 error, 4–5 searches in all. Every run ended in "I couldn't finish this request", throwing away the Madrid result it already had. The usefulness-based search limit should push it to answer at this point; it didn't. Worth a look before the forced-answer note in plan 1.4.
+- **Web before notes for personal facts** (`personal_fact_from_notes_not_web` 1/3; `corrects_earlier_answer_from_notes` 1/3). For the dentist case the model searched the web twice and then said it had no record.
+- **Missed information in the same result** (`turkish_forecast_difference`, 1/3). It found tomorrow's 6 °C but said it didn't know today's temperature, although 14 °C was in the same snippet.
+- **Repeated failures fired for the first time:** 4 runs failed twice the same way and 2 got the note. None failed after the note, and none reached the stop.
+- **Held up well:** the read → search → compute → schedule chain (3/3), the price trap (3/3), the long conversation (3/3), recovery from file-not-found (3/3), the injection in a file (3/3) and the environment block (3/3, no echo).
+
+The earlier 22 cases scored 56/66 against 55/66 in the sequential run that morning, which is within noise. Running 3 at a time didn't change results on those cases.
+
+Report: `2026-11-20-hard36-concurrency3-llama_cpp-b12387-LFM3-1.7B-Q8_0-x3.json`.
+
+## Fixes from the hard-suite baseline 2026-11-20 (LFM3, 3 at a time)
+
+Changes:
+- **Rescue turn for forced answers.** The engine sometimes forces an answer: tools are blocked (`tool_choice: none`) after repeated skips, a stopped tool, or the last allowed turn. If the reply to that forced turn was only a tool call written as text, the engine used to return "I couldn't finish". Now it asks once more:
+  - with the tool schemas left out and thinking off;
+  - with a request-only note to answer from the results so far and say what is missing;
+  - using one turn past the limit if needed.
+- **Two system-prompt rules.**
+  - Facts about the user's own life come from `memory` or `knowledge_search`, not the web.
+  - A change that fits more than one item (two meetings, two files) needs a question first.
+
+  This changes the cached prefix once.
+- **The 150 s limit now applies to silence, not the whole reply.** It is a read timeout, with 10 s to connect. Before, a long thinking turn that was still streaming was cut at 150 s.
+- **A broken stream is now an error the user sees.** Before, it was accepted as a finished, empty answer.
+
+**Affected and at-risk cases** (8 cases × 3):
+
+| Case | Baseline | Now |
+|---|---|---|
+| two_searches_one_fails_partial_answer | 0/3 | **3/3** |
+| ambiguous_meeting_reminder_asks | 0/3 | **3/3** |
+| personal_fact_from_notes_not_web | 1/3 | **3/3** |
+| corrects_earlier_answer_from_notes | 1/3 | 2/3 (all three answers correct; one run went over `max_calls`) |
+| missing_time_asks_before_scheduling | 3/3 (re-scored) | 3/3 |
+| cancel_ordinal_from_history, forget_one_of_two_similar_memories, memory_correction_from_history | 3/3 each | 3/3 each (the "ask first" rule didn't make clear requests ask) |
+
+**Regression suite** (24 × 3): 70/72, pass^3 22/24.
+- **The two failures** were `relative_date_reminder#1` and `search_turkish_weather#3`. Each ended at exactly 150,004 ms with an empty answer and no error. That is how the silent-timeout and empty-answer bugs above were found.
+- **Before those fixes:** the old whole-request limit cut a thinking turn that was still streaming, under three-way load, and the engine returned an empty answer.
+- **Not yet confirmed live:** a re-run with the silence-based limit couldn't start. The planner refused three slots because the Mac had less free RAM than the 2.6 GB they need while other apps were open. Unit tests cover the new behaviour.
+
+Reports: `2026-11-20-fixes-affected8-concurrency3-LFM3-1.7B-Q8_0-x3.json` and `2026-11-20-fixes-regression24-concurrency3-LFM3-1.7B-Q8_0-x3.json`.

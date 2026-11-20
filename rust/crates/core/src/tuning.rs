@@ -98,6 +98,9 @@ pub struct TuningPrefs {
     pub cpu_only: bool,
     /// Use a multi-token-prediction companion when one is present.
     pub speculative: bool,
+    /// Requests served at once, each with `context` tokens (1 = llama.cpp's
+    /// default shared pool).
+    pub parallel_slots: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,6 +211,8 @@ struct Estimator<'a> {
     context: u64,
     kv: KvCacheType,
     draft_bytes: u64,
+    /// Parallel slots, each with its own `context` of KV and recurrent state.
+    slots: u64,
 }
 
 impl Estimator<'_> {
@@ -259,14 +264,15 @@ impl Estimator<'_> {
             }
         }
         let bpe = self.kv.bytes_per_element();
-        let kv_total = model.kv_bytes(self.context, bpe);
-        let kv_device = model.kv_bytes_from_layer(self.context, bpe, first_gpu);
+        // Sliding-window layers keep a window per slot, so this rounds up.
+        let kv_total = model.kv_bytes(self.context * self.slots, bpe);
+        let kv_device = model.kv_bytes_from_layer(self.context * self.slots, bpe, first_gpu);
         let compute = self.compute_bytes();
         // Recurrent state is small and fixed; count it where the layers run.
         if gpu_layers > 0 {
-            device += model.recurrent_state_bytes;
+            device += model.recurrent_state_bytes * self.slots;
         } else {
-            host += model.recurrent_state_bytes;
+            host += model.recurrent_state_bytes * self.slots;
         }
         if gpu_layers >= layers && gpu_layers > 0 {
             device += weights.output + self.draft_bytes;
@@ -349,11 +355,18 @@ pub fn plan(
         .map(|metadata| metadata.len())
         .unwrap_or(0);
 
+    // Only builds that list `-np` get separate slots; others keep one.
+    let slots = if prefs.parallel_slots > 1 && caps.is_some_and(|caps| caps.has("-np")) {
+        prefs.parallel_slots as u64
+    } else {
+        1
+    };
     let estimator = Estimator {
         model,
         context,
         kv,
         draft_bytes,
+        slots,
     };
     let host_limit = machine
         .ram_available_mb
@@ -498,7 +511,20 @@ pub fn plan(
             args.extend(["--n-cpu-moe".into(), cpu_moe.to_string()]);
         }
     }
-    args.extend(["-c".into(), context.to_string()]);
+    if slots > 1 {
+        // llama.cpp divides `-c` among slots; give each the full context.
+        args.extend([
+            "-c".into(),
+            (context * slots).to_string(),
+            "-np".into(),
+            slots.to_string(),
+        ]);
+        if has("--no-kv-unified") {
+            args.push("--no-kv-unified".into());
+        }
+    } else {
+        args.extend(["-c".into(), context.to_string()]);
+    }
     if kv != KvCacheType::F16 {
         args.extend([
             "-fa".into(),
@@ -598,6 +624,7 @@ pub fn prefs_for(
         budget_mb: budget_mb(config, machine),
         cpu_only: config.gpu_layers == 0,
         speculative: config.engine.speculative,
+        parallel_slots: config.engine.parallel_slots.unwrap_or(1).max(1),
     }
 }
 

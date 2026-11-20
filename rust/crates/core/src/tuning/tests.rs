@@ -16,7 +16,9 @@ fn caps(with_fit: bool) -> LlamaCapabilities {
          -ctv,  --cache-type-v TYPE   v\n\
          -ncmoe, --n-cpu-moe N   moe\n\
          -md,   --model-draft FNAME   draft\n\
-         --spec-type none,draft-mtp,ngram-mod\n",
+         --spec-type none,draft-mtp,ngram-mod\n\
+         -np,   --parallel N   slots\n\
+         -kvu,  --kv-unified, -no-kvu, --no-kv-unified   unified\n",
     );
     if with_fit {
         help.push_str("-fit,  --fit [on|off]   fit\n-fitt, --fit-target MiB   target\n");
@@ -95,6 +97,7 @@ fn prefs() -> TuningPrefs {
         budget_mb: 3500,
         cpu_only: false,
         speculative: false,
+        parallel_slots: 1,
     }
 }
 
@@ -223,6 +226,43 @@ fn model_larger_than_memory_is_too_big_with_advice() {
     assert_eq!(plan.strategy, Strategy::TooBig);
     assert_eq!(plan.fit, FitClass::TooBig);
     assert!(plan.reasons.last().unwrap().contains("smaller variant"));
+}
+
+#[test]
+fn parallel_slots_each_get_the_full_context_and_count_in_memory() {
+    let one = plan(
+        &dense(26, 45, 1300),
+        &rtx3060(),
+        Some(&caps(true)),
+        &prefs(),
+    );
+    let three = plan(
+        &dense(26, 45, 1300),
+        &rtx3060(),
+        Some(&caps(true)),
+        &TuningPrefs {
+            parallel_slots: 3,
+            ..prefs()
+        },
+    );
+    assert_eq!(arg_after(&three, "-c"), Some("49152"));
+    assert_eq!(arg_after(&three, "-np"), Some("3"));
+    assert!(three.args.iter().any(|arg| arg == "--no-kv-unified"));
+    assert_eq!(three.context, 16_384);
+    assert!(three.device_mb > one.device_mb);
+    // One slot keeps llama.cpp's default arguments.
+    assert!(!one.args.iter().any(|arg| arg == "-np"));
+    // A build without `-np` keeps one slot.
+    let unknown = plan(
+        &dense(26, 45, 1300),
+        &rtx3060(),
+        None,
+        &TuningPrefs {
+            parallel_slots: 3,
+            ..prefs()
+        },
+    );
+    assert_eq!(unknown.args, ["-ngl", "99", "-c", "16384", "--no-warmup"]);
 }
 
 #[test]

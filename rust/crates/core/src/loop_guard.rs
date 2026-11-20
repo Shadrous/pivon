@@ -59,6 +59,8 @@ pub struct LoopGuard {
     seen_urls: BTreeSet<String>,
     /// Identical failures so far, by tool and normalized error.
     failures: BTreeMap<(String, String), usize>,
+    /// The tool the harness stopped retrying, with its last error line.
+    gave_up: Option<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -164,14 +166,34 @@ impl LoopGuard {
         *count
     }
 
-    /// The model kept repeating itself; the next turn should answer.
+    /// The model kept repeating itself, or a tool kept failing the same
+    /// way; the next turn should answer.
     pub fn should_answer_now(&self) -> bool {
-        self.skipped >= SKIPS_BEFORE_ANSWER
+        self.skipped >= SKIPS_BEFORE_ANSWER || self.gave_up.is_some()
+    }
+
+    /// Stop retrying after `tool` failed `FAILURES_BEFORE_ANSWER` times the
+    /// same way: the next turn answers with what it has.
+    pub fn give_up_on(&mut self, tool: &str, output: &str) {
+        if self.gave_up.is_none() {
+            self.gave_up = Some((tool.to_string(), first_error_line(output)));
+        }
+    }
+
+    /// Visible note for the user when a tool was given up on.
+    pub fn gave_up_notice(&self) -> Option<String> {
+        self.gave_up.as_ref().map(|(tool, error)| {
+            format!(
+                "\n\n_(Stopped retrying `{tool}`: it failed {FAILURES_BEFORE_ANSWER} times with the same error: {error})_"
+            )
+        })
     }
 }
 
 /// Identical failures after which the model is told it is repeating itself.
-pub const FAILURES_BEFORE_NOTE: usize = 2;
+pub const FAILURES_BEFORE_NOTE: usize = 3;
+/// Identical failures after which the model must answer with what it has.
+pub const FAILURES_BEFORE_ANSWER: usize = 5;
 
 /// Results the harness writes itself; they are not the model's mistakes.
 const HARNESS_OUTCOMES: [&str; 6] = [
@@ -183,15 +205,29 @@ const HARNESS_OUTCOMES: [&str; 6] = [
     "Tool panic",
 ];
 
-/// The note added to the second identical failure of `tool`.
-pub fn repeated_failure_note(tool: &str, output: &str) -> String {
+/// The first line of an error, at most 200 characters.
+fn first_error_line(output: &str) -> String {
     let first_line = output.trim().lines().next().unwrap_or("").trim();
     let mut error: String = first_line.chars().take(200).collect();
     if error.len() < first_line.len() {
         error.push('…');
     }
+    error
+}
+
+/// The note added to the third identical failure of `tool`.
+pub fn repeated_failure_note(tool: &str, output: &str) -> String {
+    let error = first_error_line(output);
     format!(
-        "Note: `{tool}` has now failed twice with the same problem: {error} Repeating the call the same way will fail again. Fix what the error points to, or answer the user without this tool and say what you could not do."
+        "Note: `{tool}` has now failed three times with the same problem: {error} Repeating the call the same way will fail again. Fix what the error points to, or answer the user without this tool and say what you could not do."
+    )
+}
+
+/// The note added to the identical failure that ends retries of `tool`.
+pub fn repeated_failure_stop_note(tool: &str, output: &str) -> String {
+    let error = first_error_line(output);
+    format!(
+        "Note: `{tool}` has failed {FAILURES_BEFORE_ANSWER} times with the same problem: {error} It will not be called again for this message. Answer the user now with what you have, and say what you could not do and why."
     )
 }
 
@@ -296,6 +332,7 @@ mod failure_tests {
         let first = "Invalid `when`: could not parse \"tomorrow 9am\" as a time (got 2 parts).";
         let second = "Invalid `when`: could not parse \"09:00 next day\" as a time (got 3 parts).";
         assert_eq!(guard.record_failure("schedule_task", first), 1);
+        assert_eq!(guard.record_failure("schedule_task", first), 2);
         assert_eq!(
             guard.record_failure("schedule_task", second),
             FAILURES_BEFORE_NOTE
@@ -307,8 +344,24 @@ mod failure_tests {
             1
         );
         let note = repeated_failure_note("schedule_task", second);
-        assert!(note.contains("`schedule_task` has now failed twice"));
+        assert!(note.contains("`schedule_task` has now failed three times"));
         assert!(note.contains("could not parse"));
+    }
+
+    #[test]
+    fn giving_up_asks_for_an_answer_and_tells_the_user() {
+        let mut guard = LoopGuard::new();
+        assert!(!guard.should_answer_now());
+        assert!(guard.gave_up_notice().is_none());
+        guard.give_up_on("schedule_task", "Invalid `when`: no time given.\ndetails");
+        assert!(guard.should_answer_now());
+        let notice = guard.gave_up_notice().unwrap();
+        assert!(notice.contains("Stopped retrying `schedule_task`"));
+        assert!(notice.contains("5 times"));
+        assert!(notice.contains("no time given."));
+        assert!(!notice.contains("details"));
+        let note = repeated_failure_stop_note("schedule_task", "Invalid `when`.");
+        assert!(note.contains("Answer the user now"));
     }
 
     #[test]

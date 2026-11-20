@@ -168,7 +168,7 @@ struct ChatEngineEmbeddingAccess {
 impl piertanova_memory::SharedEngineAccess for ChatEngineEmbeddingAccess {
     async fn acquire(&self) -> Result<Box<dyn std::any::Any + Send>> {
         let registry = crate::process::ProcessRegistry::global();
-        let client = crate::engine::inference_client(Duration::from_secs(120))?;
+        let client = crate::engine::inference_client(crate::engine::INFERENCE_TIMEOUT)?;
         registry.ensure_server_ready(&self.config, &client).await?;
         let lease = registry.acquire_inference_lease().await?;
         Ok(Box::new(lease))

@@ -113,6 +113,12 @@ pub struct EngineSettings {
     /// Use a multi-token-prediction companion (`mtp-*.gguf`) beside the chat
     /// model for speculative decoding, when the llama.cpp build supports it.
     pub speculative: bool,
+    /// llama.cpp requests served at once, each with the full context
+    /// (`-np N`, `-c N×context`, separate KV per slot). Unset keeps
+    /// llama.cpp's own default, where slots share one context pool. The eval
+    /// harness sets it to run cases concurrently; it is not shown in Settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parallel_slots: Option<u32>,
 }
 
 impl Default for EngineSettings {
@@ -126,6 +132,7 @@ impl Default for EngineSettings {
             embedding_document_prefix: None,
             kv_cache: crate::tuning::KvCacheType::default(),
             speculative: false,
+            parallel_slots: None,
         }
     }
 }

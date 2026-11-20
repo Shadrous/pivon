@@ -9,12 +9,18 @@
 //! ```text
 //! cargo run --release -p piertanova-core --example eval_harness -- \
 //!   --engine omlx --model /abs/data/models/mlx/LFM3-1.7B-MLX-8bit \
-//!   --cases rust/evals/cases.toml [--only id1,id2] [--repeat 1] [--no-routing]
+//!   --cases rust/evals/cases.toml [--only id1,id2] [--repeat 1] [--no-routing] \
+//!   [--concurrency 3]
 //! ```
+//! `--concurrency N` runs N case runs at once. llama.cpp then gets N slots,
+//! each with the full context the app uses, so a run sees the same window as
+//! in the app; per-run latency is measured under that load and is not
+//! comparable with sequential reports (compare `wall_time_s` instead).
 //! Prints a JSON report on stdout and a summary table on stderr.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+use futures_util::StreamExt;
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::engine::{ChatMessage, InferenceEngine, ToolEngineEvent};
 use piertanova_core::engines::EngineKind;
@@ -73,6 +79,8 @@ struct Case {
     expect_args_any: HashMap<String, Map<String, Value>>,
     /// At most this many tool calls in total.
     max_calls: Option<usize>,
+    /// What tools without a fixture return (default "No results returned.").
+    unlisted_output: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -426,6 +434,8 @@ struct CaseOutcome {
     /// Counts reported for repeated identical tool failures: a 2 means the
     /// model got the note, a 3 or more that it failed the same way after it.
     repeated_failures: Vec<usize>,
+    /// The run ended on a timeout or a dropped connection, not the model.
+    harness_error: bool,
 }
 
 impl CaseOutcome {
@@ -477,7 +487,9 @@ impl CaseOutcome {
         {
             types.push("wrong_answer");
         }
-        if self.error.is_some() || failed("non_empty_answer") {
+        if self.harness_error {
+            types.push("harness_error");
+        } else if self.error.is_some() || failed("non_empty_answer") {
             types.push("no_answer");
         }
         // Early stops are causes the other types can hide: a missed call or
@@ -493,7 +505,7 @@ impl CaseOutcome {
 }
 
 /// Failure types in report order.
-const FAILURE_TYPES: [&str; 9] = [
+const FAILURE_TYPES: [&str; 10] = [
     "missed_call",
     "unwanted_call",
     "invalid_arguments",
@@ -503,6 +515,7 @@ const FAILURE_TYPES: [&str; 9] = [
     "no_answer",
     "cut_off",
     "repetition",
+    "harness_error",
 ];
 
 fn evaluate(
@@ -619,6 +632,7 @@ struct Args {
     port: u16,
     repeat: usize,
     routing: bool,
+    concurrency: usize,
 }
 
 fn parse_args() -> Result<Args> {
@@ -630,6 +644,7 @@ fn parse_args() -> Result<Args> {
     let mut port = 8096;
     let mut repeat = 1;
     let mut routing = true;
+    let mut concurrency = 1;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().context(format!("{flag} needs a value"));
@@ -642,6 +657,7 @@ fn parse_args() -> Result<Args> {
             "--port" => port = value()?.parse()?,
             "--repeat" => repeat = value()?.parse()?,
             "--no-routing" => routing = false,
+            "--concurrency" => concurrency = value()?.parse::<usize>()?.max(1),
             other => bail!("unknown argument {other}"),
         }
     }
@@ -654,6 +670,7 @@ fn parse_args() -> Result<Args> {
         port,
         repeat,
         routing,
+        concurrency,
     })
 }
 
@@ -669,6 +686,7 @@ async fn run_case(
             .tools
             .get(tool.name())
             .map(|fixture| fixture.outputs.clone())
+            .or_else(|| case.unlisted_output.clone().map(|output| vec![output]))
             .unwrap_or_default();
         dispatcher.register(Arc::new(CannedTool {
             inner: tool.clone(),
@@ -769,6 +787,7 @@ async fn run_case(
         Ok(answer) => (answer, None),
         Err(error) => (String::new(), Some(format!("{error:#}"))),
     };
+    let harness_error = error.as_deref().is_some_and(is_transport_error);
     let checks = evaluate(case, &calls, &answer, &outputs);
     CaseOutcome {
         id: case.id.clone(),
@@ -781,7 +800,57 @@ async fn run_case(
         retried_to_search,
         stops: stops.into_inner().unwrap(),
         repeated_failures: repeated_failures.into_inner().unwrap(),
+        harness_error,
     }
+}
+
+/// Timeouts and dropped connections say nothing about the model; they are
+/// counted apart so a slow machine or a loaded engine doesn't read as a
+/// model failure.
+fn is_transport_error(error: &str) -> bool {
+    let error = error.to_lowercase();
+    [
+        "timed out",
+        "timeout",
+        "error sending request",
+        "connection closed",
+        "connection refused",
+        "connection reset",
+        "error decoding response body",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
+}
+
+fn print_outcome(outcome: &CaseOutcome, round: usize, failure_types: &[&str]) {
+    let tools: Vec<&str> = outcome
+        .calls
+        .iter()
+        .map(|call| call.tool.as_str())
+        .collect();
+    let failed: Vec<&str> = outcome
+        .checks
+        .iter()
+        .filter(|(_, ok)| !**ok)
+        .map(|(name, _)| *name)
+        .collect();
+    eprintln!(
+        "[{}] {:<34} {:>6.0} ms  tools={:?}{}{}",
+        if outcome.passed() { "PASS" } else { "FAIL" },
+        format!("{}#{}", outcome.id, round + 1),
+        outcome.latency_ms,
+        tools,
+        if failed.is_empty() {
+            String::new()
+        } else {
+            format!("  failed={failed:?} types={failure_types:?}")
+        },
+        outcome
+            .error
+            .as_ref()
+            .map(|error| format!("  error={}", error.lines().next().unwrap_or_default()))
+            .unwrap_or_default()
+    );
 }
 
 #[tokio::main]
@@ -824,6 +893,9 @@ async fn main() -> Result<()> {
     config.gpu_layers = 99;
     config.data_dir = data_dir.clone();
     config.tool_routing = args.routing;
+    if args.concurrency > 1 {
+        config.engine.parallel_slots = Some(args.concurrency as u32);
+    }
 
     // Production tool schemas, from the same runtime owner the app uses.
     let store = MetadataStore::open(&data_dir.join("db").join("eval.db"))?;
@@ -837,53 +909,48 @@ async fn main() -> Result<()> {
     let production_tools = runtime.native_tools();
 
     eprintln!(
-        "eval: {} with {} ({} cases x {}, {} tools)",
+        "eval: {} with {} ({} cases x {}, {} tools, {} at a time)",
         args.engine,
         config.model_file,
         cases.len(),
         args.repeat,
-        production_tools.len()
+        production_tools.len(),
+        args.concurrency
     );
     let engine = InferenceEngine::load(&config)
         .await
         .context("engine failed to start")?;
 
-    let mut outcomes = Vec::new();
-    for round in 0..args.repeat {
-        for case in &cases {
-            let outcome = run_case(&engine, &config, &production_tools, case).await;
-            let failure_types = outcome.failure_types(case);
-            let tools: Vec<&str> = outcome
-                .calls
-                .iter()
-                .map(|call| call.tool.as_str())
-                .collect();
-            let failed: Vec<&str> = outcome
-                .checks
-                .iter()
-                .filter(|(_, ok)| !**ok)
-                .map(|(name, _)| *name)
-                .collect();
-            eprintln!(
-                "[{}] {:<34} {:>6.0} ms  tools={:?}{}{}",
-                if outcome.passed() { "PASS" } else { "FAIL" },
-                format!("{}#{}", outcome.id, round + 1),
-                outcome.latency_ms,
-                tools,
-                if failed.is_empty() {
-                    String::new()
-                } else {
-                    format!("  failed={failed:?} types={failure_types:?}")
-                },
-                outcome
-                    .error
-                    .as_ref()
-                    .map(|error| format!("  error={}", error.lines().next().unwrap_or_default()))
-                    .unwrap_or_default()
-            );
-            outcomes.push((outcome, failure_types));
-        }
-    }
+    // Round-major order, as before; with concurrency the runs overlap and
+    // finish out of order, so results are put back in this order.
+    let jobs: Vec<(usize, usize, &Case)> = (0..args.repeat)
+        .flat_map(|round| cases.iter().map(move |case| (round, case)))
+        .enumerate()
+        .map(|(index, (round, case))| (index, round, case))
+        .collect();
+    let run_started = Instant::now();
+    let mut finished: Vec<(usize, CaseOutcome, Vec<&'static str>)> =
+        futures_util::stream::iter(jobs)
+            .map(|(index, round, case)| {
+                let engine = &engine;
+                let config = &config;
+                let production_tools = &production_tools;
+                async move {
+                    let outcome = run_case(engine, config, production_tools, case).await;
+                    let failure_types = outcome.failure_types(case);
+                    print_outcome(&outcome, round, &failure_types);
+                    (index, outcome, failure_types)
+                }
+            })
+            .buffer_unordered(args.concurrency)
+            .collect()
+            .await;
+    finished.sort_by_key(|(index, _, _)| *index);
+    let wall_time_s = run_started.elapsed().as_secs_f64();
+    let outcomes: Vec<(CaseOutcome, Vec<&'static str>)> = finished
+        .into_iter()
+        .map(|(_, outcome, types)| (outcome, types))
+        .collect();
     let _ = ProcessRegistry::global().unload_server().await;
     let _ = std::fs::remove_dir_all(&data_dir);
 
@@ -966,16 +1033,34 @@ async fn main() -> Result<()> {
         eprintln!("  {:<20} {}", name, per_type[name]);
     }
     eprintln!("generation stops (all runs): {stop_counts:?}");
-    let noted = outcomes
-        .iter()
-        .filter(|outcome| outcome.repeated_failures.contains(&2))
-        .count();
+    eprintln!(
+        "wall time {:.1} min at {} at a time",
+        wall_time_s / 60.0,
+        args.concurrency
+    );
+    use piertanova_core::loop_guard::{FAILURES_BEFORE_ANSWER, FAILURES_BEFORE_NOTE};
+    let reached = |threshold: usize| {
+        outcomes
+            .iter()
+            .filter(|outcome| outcome.repeated_failures.contains(&threshold))
+            .count()
+    };
+    // Runs with two identical failures (no note yet), with the note, and
+    // runs the harness stopped at the fifth.
+    let repeated_twice = reached(2);
+    let noted = reached(FAILURES_BEFORE_NOTE);
     let failed_after_note = outcomes
         .iter()
-        .filter(|outcome| outcome.repeated_failures.iter().any(|count| *count > 2))
+        .filter(|outcome| {
+            outcome
+                .repeated_failures
+                .iter()
+                .any(|count| *count > FAILURES_BEFORE_NOTE)
+        })
         .count();
+    let gave_up = reached(FAILURES_BEFORE_ANSWER);
     eprintln!(
-        "repeated-failure notes: {noted} runs got one, {failed_after_note} failed the same way after it"
+        "repeated failures: {repeated_twice} runs failed twice the same way, {noted} got the note, {failed_after_note} failed the same way after it, {gave_up} were stopped"
     );
 
     let median_latency = {
@@ -988,14 +1073,18 @@ async fn main() -> Result<()> {
         "model": config.model_file,
         "cases_file": args.cases,
         "repeat": args.repeat,
+        "concurrency": args.concurrency,
+        "wall_time_s": wall_time_s,
         "summary": {
             "task_success": rate((passed as usize, total as usize)),
             "pass_all_repeats": rate((all_repeats_passed, per_case.len())),
             "failure_types": per_type,
             "generation_stops": stop_counts,
             "repeated_failure_notes": json!({
+                "runs_repeated_twice": repeated_twice,
                 "runs_noted": noted,
                 "runs_failing_after_note": failed_after_note,
+                "runs_stopped": gave_up,
             }),
             "valid_tool_calls": rate((valid_calls, all_calls.len())),
             "checks": per_check.iter().map(|(name, counts)| (name.to_string(), rate(*counts))).collect::<Map<_, _>>(),
@@ -1013,6 +1102,7 @@ async fn main() -> Result<()> {
             "generation_stops": outcome.stops,
             "repeated_failures": outcome.repeated_failures,
             "error": outcome.error,
+            "harness_error": outcome.harness_error,
             "answer": outcome.answer,
             "calls": outcome.calls.iter().map(|call| json!({
                 "tool": call.tool,

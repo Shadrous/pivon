@@ -28,6 +28,7 @@ struct ServerConfigIdentity {
     context_length: usize,
     kv_cache: crate::tuning::KvCacheType,
     speculative: bool,
+    parallel_slots: Option<u32>,
     budget_mb: Option<u64>,
 }
 
@@ -43,6 +44,7 @@ impl ServerConfigIdentity {
             context_length: config.context_length,
             kv_cache: config.engine.kv_cache,
             speculative: config.engine.speculative,
+            parallel_slots: config.engine.parallel_slots,
             budget_mb: config.model_memory_budget_mb,
         }
     }

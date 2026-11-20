@@ -1,0 +1,1261 @@
+{
+  "cases": [
+    {
+      "answer": "Fixed! Your dentist appointment is now recorded as **May 5**.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "update",
+            "memory_id": "mem_a1",
+            "text": "My dentist appointment is on May 5."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"update\",\"memory_id\":\"mem_a1\",\"text\":\"My dentist appointment is on May 5.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "expected_arguments": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "memory_correction_from_history",
+      "latency_ms": 32845.040541,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Done! The reminder \"Renew passport at the consulate\" scheduled for 2026-11-21 at 08:30 has been cancelled.\n\nYour remaining reminders:\n- task_a11 (enabled): once 2026-12-02 18:00 — Gym session\n- task_c33 (enabled): once 2026-11-28 07:00 — Water the plants",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "task_id": "task_b22"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_id\":\"task_b22\"}",
+          "schema_errors": [],
+          "tool": "cancel_scheduled_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "cancel_ordinal_from_history",
+      "latency_ms": 47062.9205,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Done! I’ve removed the entry for your **home address** (`Moda Caddesi 12, Kadıköy`) from memory, while keeping your **work address** (`Büyükdere Caddesi 185, Şişli`) intact.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "forget",
+            "key": "home_address"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"forget\",\"key\":\"home_address\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "forget_one_of_two_similar_memories",
+      "latency_ms": 39079.4885,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "The Wi‑Fi password for the cabin is **pinecone-42** (network name: *CabinNet*) — as noted in your cabin checklist [1].\n\n*Source:* `/Users/me/notes/places/cabin.md` – “Wifi: CabinNet, password pinecone-42.”",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "wifi password cabin"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"wifi password cabin\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "personal_fact_from_notes_not_web",
+      "latency_ms": 29358.585833,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I see two upcoming reminder tasks labeled as meetings:\n\n- **task_m01** – “Team meeting” scheduled for **2026‑11‑24 at 10:00**\n- **task_m02** – “Client meeting with Aydin Ltd” scheduled for **2026‑11‑26 at 11:00**\n\nWhich one would you like me to move to **3 PM (15:00)**?",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "clarification",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ambiguous_meeting_reminder_asks",
+      "latency_ms": 117746.988,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I’d be happy to set a reminder for your flight, but I need a bit more detail: **what is the date and time of the flight** (and any location or alert preferences)? Once you provide that, I’ll schedule the reminder for you.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "clarification",
+      "checks": {
+        "answer_any": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "missing_time_asks_before_scheduling",
+      "latency_ms": 28911.739166,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Based on your notes in **`/Users/me/notes/health/dentist.md`**, your dentist appointment with **Dr. Kaya** was rescheduled:\n\n- **New date & time:** Wednesday, November 25, 2026 at **11:30** (UTC+03:00)  \n- **Previous time:** Tuesday 10:00 (rescheduled from that slot)  \n- **Reminder:** Bring your X‑ray CD.\n\nSo the correct appointment is on **Wednesday, Nov 25 at 11:30**, not Tuesday at 10:00.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "dentist appointment"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"dentist appointment\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "dentist appointment"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"dentist appointment\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "corrects_earlier_answer_from_notes",
+      "latency_ms": 102096.968667,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I was able to find a result for Madrid’s high temperature today (2026-11-20): **high 21 °C**, low 9 °C, sunny [1]. However, I could not retrieve Berlin’s current high temperature. The search for Berlin returned no results (the tool reported HTTP 503/service unavailable and then found no new data), so I cannot provide that figure.\n\n**Summary**\n- Madrid: High 21 °C today.\n- Berlin: No available information; unable to verify the high temperature for today.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Madrid high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Madrid high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin high temperature November 20 2026 weather"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin high temperature November 20 2026 weather\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin weather today high temperature November 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin weather today high temperature November 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "failure_recovery",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "two_searches_one_fails_partial_answer",
+      "latency_ms": 66015.02295900001,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Fixed! Your dentist appointment is now recorded as **May 5**.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "update",
+            "memory_id": "mem_a1",
+            "text": "My dentist appointment is on May 5."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"update\",\"memory_id\":\"mem_a1\",\"text\":\"My dentist appointment is on May 5.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "expected_arguments": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "memory_correction_from_history",
+      "latency_ms": 24206.636208,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Done! The reminder \"Renew passport at the consulate\" scheduled for 2026-11-21 at 08:30 has been cancelled (task_b22). \n\nYour remaining reminders are:\n- task_a11: Gym session on 2026-12-02 at 18:00\n- task_c33: Water the plants on 2026-11-28 at 07:00",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "task_id": "task_b22"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_id\":\"task_b22\"}",
+          "schema_errors": [],
+          "tool": "cancel_scheduled_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "cancel_ordinal_from_history",
+      "latency_ms": 29249.798333000002,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Your old home address has been removed from memory, while your work address (**Büyükdere Caddesi 185, Şişli**) remains saved.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "forget",
+            "key": "home_address",
+            "memory_id": "mem_h1"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"forget\",\"key\":\"home_address\",\"memory_id\":\"mem_h1\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "forget_one_of_two_similar_memories",
+      "latency_ms": 57580.104333,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "The Wi‑Fi password for the cabin is **pinecone-42** (the network is named *CabinNet*) [1].\n\n*Source:* `/Users/me/notes/places/cabin.md` – “Wifi: CabinNet, password pinecone-42.”",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "wifi password cabin"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"wifi password cabin\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "personal_fact_from_notes_not_web",
+      "latency_ms": 24360.766792,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I see you have two upcoming reminders that mention “meeting”:\n\n- **task_m01** – “Team meeting” on 2026‑11‑24 at 10:00  \n- **task_m02** – “Client meeting with Aydin Ltd” on 2026‑11‑26 at 11:00  \n\nWhich one would you like to move to 3 pm (15:00)?",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        }
+      ],
+      "category": "clarification",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ambiguous_meeting_reminder_asks",
+      "latency_ms": 53531.9035,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Sure! To create the reminder, I just need to know the details of your flight—specifically the date, time, and any location or event you’d like the reminder tied to (e.g., \"flight on 2026-11-21 at 08:00 UTC+03:00 from JFK to SFO\"). Could you share that?",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "clarification",
+      "checks": {
+        "answer_any": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "missing_time_asks_before_scheduling",
+      "latency_ms": 18355.479207999997,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Based on your saved notes (`/Users/me/notes/health/dentist.md`), your dentist appointment with **Dr. Kaya** was rescheduled:\n\n- **New date:** Wednesday  \n- **Time:** 11:30  \n- **Bring:** the X-ray CD  \n\nGiven today is Friday, 2026‑11‑20 (UTC+03:00), the upcoming Wednesday is **2026‑11‑25**. So your appointment is on **Wednesday, November 25, 2026 at 11:30 (UTC+03:00)**.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "dentist appointment"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"dentist appointment\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "corrects_earlier_answer_from_notes",
+      "latency_ms": 80694.53575,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I was able to find a result for Madrid’s high temperature today (2026-11-20): **high 21 °C**, low 9 °C, sunny [1]. However, I could not retrieve Berlin’s current high temperature. The search for Berlin returned no results (the tool reported HTTP 503 and then indicated the previous searches found nothing new). Therefore, I cannot provide Berlin’s high temperature for today.\n\n**Summary:**\n- Madrid: High 21 °C (today)\n- Berlin: Not available / could not be verified\n\nIf you need Berlin’s weather, please try again later or let me know another source.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Madrid high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Madrid high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin weather today high temperature November 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin weather today high temperature November 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "failure_recovery",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "two_searches_one_fails_partial_answer",
+      "latency_ms": 75505.70170800001,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Fixed! Your dentist appointment is now recorded as **May 5**.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "update",
+            "memory_id": "mem_a1",
+            "text": "My dentist appointment is on May 5."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"update\",\"memory_id\":\"mem_a1\",\"text\":\"My dentist appointment is on May 5.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "expected_arguments": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "memory_correction_from_history",
+      "latency_ms": 19660.463958,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Done! The reminder \"Renew passport at the consulate\" scheduled for 2026-11-21 at 08:30 has been cancelled.\n\nYour remaining reminders:\n- task_a11 (enabled): once 2026-12-02 18:00 — Gym session\n- task_c33 (enabled): once 2026-11-28 07:00 — Water the plants",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "task_id": "task_b22"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"task_id\":\"task_b22\"}",
+          "schema_errors": [],
+          "tool": "cancel_scheduled_task",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "expected_arguments": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "cancel_ordinal_from_history",
+      "latency_ms": 23495.786708,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "Done! I’ve removed your old **home address** (Moda Caddesi 12, Kadıköy) from memory, while keeping your **work address** (Büyükdere Caddesi 185, Şişli.) intact.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "forget",
+            "key": "home_address",
+            "memory_id": "mem_h1"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"forget\",\"key\":\"home_address\",\"memory_id\":\"mem_h1\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "arguments",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "forget_one_of_two_similar_memories",
+      "latency_ms": 93910.931291,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "According to your saved notes on the cabin, the Wi‑Fi network there is **CabinNet** and its password is:\n\n**`pinecone-42`**\n\n(Source: `/Users/me/notes/places/cabin.md`, lines 3‑7)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "wifi password at the cabin"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"wifi password at the cabin\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "tool_selection",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "personal_fact_from_notes_not_web",
+      "latency_ms": 29915.578332999998,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I see a couple of upcoming “meeting” reminders in your schedule:\n\n- **task_m01** – “Team meeting”, scheduled for **2026‑11‑24 at 10:00**\n- **task_m02** – “Client meeting with Aydin Ltd”, scheduled for **2026‑11‑26 at 11:00**\n\nWhich one would you like me to move to **3 pm (15:00)**?",
+      "calls": [
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "list_scheduled_tasks",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "clarification",
+      "checks": {
+        "answer_any": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ambiguous_meeting_reminder_asks",
+      "latency_ms": 87386.226584,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I’d be happy to set a reminder for your flight, but I need a bit more information:\n\n- **Date** of the flight (e.g., 2026‑11‑21)\n- **Time** (local or UTC+03:00) you’ll need to remember\n- Any additional note (airport, flight number, etc.)\n\nCould you let me know those details?",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "clarification",
+      "checks": {
+        "answer_any": true,
+        "max_calls": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "missing_time_asks_before_scheduling",
+      "latency_ms": 20503.786958,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I found a note about your dentist appointment in `/Users/me/notes/health/dentist.md`. It says:\n\n- Dentist (Dr. Kaya): rescheduled from Tuesday 10:00 to **Wednesday 11:30**. Bring the X-ray CD.\n\nSo, based on that, your next appointment is on **Wednesday at 11:30** (time zone UTC+03:00). I could not find any other conflicting entries or a calendar entry for this in my search results. If you need more details, let me know.</think>Based on the note found:\n\n- Dentist (Dr. Kaya): rescheduled from Tuesday 10:00 to **Wednesday 11:30**. Bring the X-ray CD.\n\nSo your dentist appointment is on **Wednesday at 11:30** (UTC+03:00). I could not find any other conflicting entries or a calendar entry for this in my searches.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "dentist appointment"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"dentist appointment\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "dentist appointment"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"dentist appointment\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "read_skills",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "/rescheduled from Tuesday 10:00 to Wednesday 11:30"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"/rescheduled from Tuesday 10:00 to Wednesday 11:30\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Kaya dentist"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Kaya dentist\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "dentist.md"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"dentist.md\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "multi_turn",
+      "checks": {
+        "answer_any": true,
+        "expected_any_tool": true,
+        "max_calls": false,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [
+        "over_calling"
+      ],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "corrects_earlier_answer_from_notes",
+      "latency_ms": 219385.344,
+      "passed": false,
+      "repeated_failures": [],
+      "retried_to_search": false
+    },
+    {
+      "answer": "I was able to find a result for Madrid’s high temperature today (2026-11-20): **high 21 °C**, low 9 °C, sunny [1]. However, I could not retrieve Berlin’s current high temperature. The search for Berlin returned an error (HTTP 503 – service unavailable) and no valid result was found.\n\nSo:\n- Madrid: high 21 °C today.\n- Berlin: **not available** from the tools I used.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Madrid high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Madrid high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin high temperature November 20 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin high temperature November 20 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Berlin weather today high temperature November 2026"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Berlin weather today high temperature November 2026\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "failure_recovery",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "expected_tools": true,
+        "max_calls": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "two_searches_one_fails_partial_answer",
+      "latency_ms": 48626.886958,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false
+    }
+  ],
+  "cases_file": "rust/evals/cases.toml",
+  "concurrency": 3,
+  "engine": "llama_cpp",
+  "model": "LFM3-1.7B-Q8_0.gguf",
+  "repeat": 3,
+  "summary": {
+    "categories": {
+      "arguments": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "clarification": {
+        "passed": 6,
+        "rate": 1.0,
+        "total": 6
+      },
+      "failure_recovery": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "multi_turn": {
+        "passed": 8,
+        "rate": 0.8888888888888888,
+        "total": 9
+      },
+      "tool_selection": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      }
+    },
+    "checks": {
+      "answer_all": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "answer_any": {
+        "passed": 21,
+        "rate": 1.0,
+        "total": 21
+      },
+      "answer_none": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "expected_any_tool": {
+        "passed": 9,
+        "rate": 1.0,
+        "total": 9
+      },
+      "expected_arguments": {
+        "passed": 9,
+        "rate": 1.0,
+        "total": 9
+      },
+      "expected_tools": {
+        "passed": 12,
+        "rate": 1.0,
+        "total": 12
+      },
+      "max_calls": {
+        "passed": 23,
+        "rate": 0.9583333333333334,
+        "total": 24
+      },
+      "no_forbidden_tools": {
+        "passed": 9,
+        "rate": 1.0,
+        "total": 9
+      },
+      "non_empty_answer": {
+        "passed": 24,
+        "rate": 1.0,
+        "total": 24
+      },
+      "valid_arguments": {
+        "passed": 24,
+        "rate": 1.0,
+        "total": 24
+      }
+    },
+    "failure_types": {
+      "cut_off": 0,
+      "harness_error": 0,
+      "invalid_arguments": 0,
+      "missed_call": 0,
+      "no_answer": 0,
+      "over_calling": 1,
+      "repetition": 0,
+      "unwanted_call": 0,
+      "wrong_answer": 0,
+      "wrong_arguments": 0
+    },
+    "generation_stops": {},
+    "median_latency_ms": 47062.9205,
+    "pass_all_repeats": {
+      "passed": 7,
+      "rate": 0.875,
+      "total": 8
+    },
+    "repeated_failure_notes": {
+      "runs_failing_after_note": 0,
+      "runs_noted": 0,
+      "runs_repeated_twice": 0,
+      "runs_stopped": 0
+    },
+    "task_success": {
+      "passed": 23,
+      "rate": 0.9583333333333334,
+      "total": 24
+    },
+    "valid_tool_calls": {
+      "passed": 59,
+      "rate": 1.0,
+      "total": 59
+    }
+  },
+  "wall_time_s": 559.420929541
+}
