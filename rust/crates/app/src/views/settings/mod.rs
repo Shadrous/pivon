@@ -7,6 +7,7 @@ mod general;
 mod model;
 mod search_data;
 mod widgets;
+mod workspace;
 
 use super::engine::{EngineCard, EngineCardEvent};
 use crate::assets::Icon;
@@ -34,6 +35,7 @@ use std::time::Duration;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
     General,
+    Workspace,
     Model,
     Resources,
     Search,
@@ -44,8 +46,9 @@ pub enum Section {
     Setup,
 }
 
-const SECTIONS: [(Section, &str); 9] = [
+const SECTIONS: [(Section, &str); 10] = [
     (Section::General, "General"),
+    (Section::Workspace, "Workspace"),
     (Section::Model, "Model and engine"),
     (Section::Resources, "Resources and sleep"),
     (Section::Search, "Search and sources"),
@@ -658,6 +661,7 @@ impl Render for SettingsView {
         let theme = *cx.theme();
         let content: Vec<AnyElement> = match self.section {
             Section::General => self.general(cx),
+            Section::Workspace => self.workspace(cx),
             Section::Model => self.model(cx),
             Section::Resources => self.resources(cx),
             Section::Search => self.search(cx),

@@ -23,9 +23,7 @@ use protocol::{
 };
 use stream_parser::strip_thought_tags;
 
-use crate::config::{
-    current_host_environment, refresh_host_environment_block, HostEnvironment, PivonConfig,
-};
+use crate::config::{refresh_host_environment_block, HostEnvironment, PivonConfig};
 use crate::context::ContextAccounting;
 use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase};
 use crate::tool_dispatch::ToolDispatcher;
@@ -109,7 +107,7 @@ impl InferenceEngine {
 
     /// Prepare chat messages, ensuring grounded environment context, tool guidance, and thinking suppression.
     fn prepare_messages(&self, messages: &[ChatMessage]) -> Vec<ChatMessage> {
-        self.prepare_messages_with_environment(messages, &current_host_environment())
+        self.prepare_messages_with_environment(messages, &self.config.host_environment())
     }
 
     fn prepare_messages_with_environment(

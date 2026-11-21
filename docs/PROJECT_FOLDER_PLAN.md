@@ -1,7 +1,6 @@
 # Project folder (tool confinement) plan
 
-Status: planned 2026-11-21, not started. Start it after the `refactor/manageable-codebase`
-work lands, because it touches the settings view, config, and the engine, which that branch is splitting.
+Status: **implemented & verified on macOS 15 (2026-11-21)** (`PathPolicy`, macOS `sandbox-exec` / Linux `bwrap` OS sandbox, `read_file`/`write_file`/`ripgrep_search`/`shell_exec` + daemon `schedule_task` confinement, Settings → Workspace UI, and offline-sandboxed `shell_exec` policy). Windows and Linux OS-sandbox paths await host/CI verification.
 
 ## Problem
 

@@ -1,6 +1,4 @@
-use crate::config::{
-    current_host_environment, refresh_host_environment_block, HostEnvironmentProvider, PivonConfig,
-};
+use crate::config::{refresh_host_environment_block, HostEnvironmentProvider, PivonConfig};
 use crate::context::budget::ContextBudget;
 use crate::context::explicit_memory::relevant_memories;
 use crate::context::injected_memory::{InjectedChunk, InjectedMemory};
@@ -137,6 +135,7 @@ impl ContextManager {
         pivon_tools::skills::refresh_skill_storage(None);
         let budget = ContextBudget::from_config(config);
 
+        let env_config = config.clone();
         Self {
             metadata_store,
             token_counter,
@@ -147,7 +146,7 @@ impl ContextManager {
             active_leaf_id: Mutex::new(None),
             last_request_accounting: Mutex::new(HashMap::new()),
             system_prompt: config.build_grounded_system_prompt(),
-            environment_provider: Arc::new(current_host_environment),
+            environment_provider: Arc::new(move || env_config.host_environment()),
         }
     }
 

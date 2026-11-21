@@ -12,6 +12,7 @@ pub use pivon_core::thinking::{ThinkingMode, ThinkingTier};
 use pivon_memory::metadata::ScheduledTaskRunRecord;
 use pivon_memory::ScheduledTaskRecord;
 use pivon_tools::ToolExecutionPolicy;
+pub use pivon_tools::{shell_sandbox_status, ShellSandboxStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};

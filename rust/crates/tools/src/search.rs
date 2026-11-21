@@ -1,14 +1,25 @@
+use crate::path_policy::{is_secret_path, Access, PathPolicy};
 use crate::Tool;
 use async_trait::async_trait;
 use regex::RegexBuilder;
 use serde_json::json;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 use walkdir::WalkDir;
 
 /// Fast recursive pattern search across text files in a directory.
-pub struct RipgrepTool;
+#[derive(Default)]
+pub struct RipgrepTool {
+    path_policy: Option<Arc<PathPolicy>>,
+}
+
+impl RipgrepTool {
+    pub fn with_policy(path_policy: Option<Arc<PathPolicy>>) -> Self {
+        Self { path_policy }
+    }
+}
 
 #[async_trait]
 impl Tool for RipgrepTool {
@@ -56,7 +67,10 @@ impl Tool for RipgrepTool {
             .ok_or_else(|| anyhow::anyhow!("Missing 'pattern' (or 'query') parameter"))?;
 
         let search_path_str = args["path"].as_str().unwrap_or(".");
-        let search_path = Path::new(search_path_str);
+        let search_path = match &self.path_policy {
+            Some(policy) => policy.resolve(search_path_str, Access::Read)?,
+            None => PathBuf::from(search_path_str),
+        };
         if !search_path.exists() {
             anyhow::bail!("Search directory not found: '{}'", search_path_str);
         }
@@ -78,16 +92,22 @@ impl Tool for RipgrepTool {
 
         let mut matches = Vec::new();
 
-        // Perform walkdir search
-        for entry in WalkDir::new(search_path)
+        // Perform walkdir search (never follow symlinks that could escape root,
+        // and skip protected secret files).
+        for entry in WalkDir::new(&search_path)
+            .follow_links(false)
             .into_iter()
             .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
                 let name = e.file_name().to_string_lossy();
-                // Skip common noise directories
+                // Skip common noise directories and protected secret paths
                 !name.starts_with('.')
                     && name != "target"
                     && name != "node_modules"
                     && name != "bin"
+                    && !is_secret_path(e.path())
             })
             .filter_map(|e| e.ok())
         {
@@ -96,6 +116,11 @@ impl Tool for RipgrepTool {
             }
 
             let path = entry.path();
+            if let Some(policy) = &self.path_policy {
+                if !policy.allows_existing_read(path) {
+                    continue;
+                }
+            }
 
             // Skip binary or huge files based on extension
             if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
@@ -114,7 +139,7 @@ impl Tool for RipgrepTool {
 
             let reader = BufReader::new(file);
             let display_path = path
-                .strip_prefix(search_path)
+                .strip_prefix(&search_path)
                 .unwrap_or(path)
                 .to_string_lossy();
 
@@ -175,7 +200,7 @@ mod tests {
         )
         .unwrap();
 
-        let tool = RipgrepTool;
+        let tool = RipgrepTool::default();
         let res = tool
             .execute(json!({
                 "pattern": "UniqueKeywordHere",
@@ -191,7 +216,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ripgrep_invalid_regex() {
-        let tool = RipgrepTool;
+        let tool = RipgrepTool::default();
         let res = tool
             .execute(json!({
                 "pattern": "[unclosed bracket",
@@ -207,7 +232,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ripgrep_nonexistent_dir() {
-        let tool = RipgrepTool;
+        let tool = RipgrepTool::default();
         let res = tool
             .execute(json!({
                 "pattern": "test",
@@ -219,5 +244,44 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("Search directory not found"));
+    }
+
+    #[tokio::test]
+    async fn confined_ripgrep_blocks_outside_path_and_skips_secrets() {
+        let root = std::env::temp_dir().join(format!("pivon_rg_root_{}", uuid::Uuid::new_v4()));
+        let outside =
+            std::env::temp_dir().join(format!("pivon_rg_outside_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(root.join("code.rs"), "const FINDME: &str = \"yes\";").unwrap();
+        fs::write(root.join("server.pem"), "FINDME_SECRET_KEY").unwrap();
+        fs::write(outside.join("other.rs"), "FINDME_OUTSIDE").unwrap();
+
+        let policy = Some(Arc::new(PathPolicy::new(root.clone())));
+        let tool = RipgrepTool::with_policy(policy);
+
+        // Default path searches inside project root and skips server.pem.
+        let found = tool
+            .execute(json!({"pattern": "FINDME"}))
+            .await
+            .expect("search in root succeeds");
+        assert!(found.contains("code.rs"));
+        assert!(!found.contains("server.pem"));
+        assert!(!found.contains("FINDME_SECRET_KEY"));
+
+        // Explicit path outside root is rejected.
+        let err = tool
+            .execute(json!({
+                "pattern": "FINDME",
+                "path": outside.to_string_lossy()
+            }))
+            .await
+            .expect_err("search outside root must be rejected");
+        assert!(err
+            .to_string()
+            .contains("outside the allowed project folder"));
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

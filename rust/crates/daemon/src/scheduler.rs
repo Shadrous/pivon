@@ -775,16 +775,23 @@ impl TaskScheduler {
         command_str: &str,
         cancel_token: &CancellationToken,
     ) -> Result<pivon_tools::ToolExecutionResult> {
+        let config = match self.runtime_services.as_ref() {
+            Some(owner) => owner.services().config().clone(),
+            None => self
+                .config
+                .read()
+                .map(|c| c.clone())
+                .map_err(|_| anyhow::anyhow!("scheduler configuration lock poisoned"))?,
+        };
+        let shell_tool = pivon_tools::ShellExecTool::with_policy(config.effective_path_policy());
         let policy = ToolExecutionPolicy::current();
-        if !policy.allows(ToolCapability::UnrestrictedExternal) {
-            return Err(policy.blocked_error(
-                "scheduled system command",
-                ToolCapability::UnrestrictedExternal,
-            ));
+        let required_capability = pivon_tools::Tool::capability(&shell_tool, &json!({}));
+        if !policy.allows(required_capability) {
+            return Err(policy.blocked_error("scheduled system command", required_capability));
         }
 
         let mut dispatcher = ToolDispatcher::with_policy(policy);
-        dispatcher.register(Arc::new(pivon_tools::ShellExecTool::default()));
+        dispatcher.register(Arc::new(shell_tool));
         dispatcher
             .dispatch_with_cancellation_result(
                 "shell_exec",
@@ -850,7 +857,10 @@ impl TaskScheduler {
             .as_ref()
             .map(|runtime| runtime.native_tools())
             .unwrap_or_else(|| {
-                pivon_tools::default_native_tools_with_trust_weight(config.trust_weight)
+                pivon_tools::default_native_tools_with_policy(
+                    config.trust_weight,
+                    config.effective_path_policy(),
+                )
             });
         dispatcher.register_all(native_tools);
 

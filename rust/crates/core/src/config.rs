@@ -467,6 +467,16 @@ pub struct PivonConfig {
     /// Whether an autostarted GUI should begin minimized.
     #[serde(default = "default_false")]
     pub start_minimized: bool,
+
+    /// Optional user-selected project folder for tool confinement. When unset,
+    /// tools default to `<data_dir>/workspace/` (created on first use).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_folder: Option<PathBuf>,
+
+    /// Whether file, search, and shell tools are confined to `project_folder`.
+    /// Enabled by default (fail closed).
+    #[serde(default = "default_true")]
+    pub confine_tools: bool,
 }
 
 fn default_vram_retry_minutes() -> u64 {
@@ -623,6 +633,8 @@ impl Default for PivonConfig {
             heavy_load_threshold_mb: None,
             start_with_windows: false,
             start_minimized: false,
+            project_folder: None,
+            confine_tools: true,
         }
     }
 }
@@ -879,7 +891,43 @@ impl PivonConfig {
     /// Assemble the grounded base prompt with fresh host context and tool
     /// calling scaffolding. Skill metadata remains on-demand in Skill Storage.
     pub fn build_grounded_system_prompt(&self) -> String {
-        self.build_grounded_system_prompt_with_environment(&current_host_environment())
+        self.build_grounded_system_prompt_with_environment(&self.host_environment())
+    }
+
+    /// Build a fresh host environment snapshot reporting this profile's
+    /// effective project folder (never falling back to Finder's `/` cwd).
+    pub fn host_environment(&self) -> HostEnvironment {
+        let mut env = current_host_environment();
+        let folder = self.resolve_project_folder();
+        env.workspace = if self.confine_tools {
+            format!("{} (confined)", folder.display())
+        } else {
+            folder.display().to_string()
+        };
+        env
+    }
+
+    /// Resolve the effective project folder. When `project_folder` is unset or
+    /// empty, falls back to `<resolved_data_dir>/workspace`.
+    pub fn resolve_project_folder(&self) -> PathBuf {
+        if let Some(folder) = self
+            .project_folder
+            .as_ref()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            return self.resolve_path(folder);
+        }
+        self.resolve_data_dir().join("workspace")
+    }
+
+    /// Build the active tool `PathPolicy` when tool confinement is enabled.
+    pub fn effective_path_policy(&self) -> Option<Arc<pivon_tools::PathPolicy>> {
+        if !self.confine_tools {
+            return None;
+        }
+        Some(Arc::new(pivon_tools::PathPolicy::new(
+            self.resolve_project_folder(),
+        )))
     }
 
     pub fn build_grounded_system_prompt_with_environment(

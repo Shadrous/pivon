@@ -23,6 +23,7 @@ chrono.workspace = true
 chrono-tz = "0.10"
 croner = "4.0"
 iana-time-zone = "0.1"
+uuid.workspace = true
 pivon-memory = { path = "../memory" }
 
 [target.'cfg(unix)'.dependencies]

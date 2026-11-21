@@ -35,6 +35,7 @@
   - Usage journal: content-free request telemetry in `data/db/usage-journal.db` (outside backups, 90-day retention).
 - **Security & Policy:**
   - `Tool::mutation_for_args` fails closed; interactive writes, shell commands, and MCP mutations require user approval; safe mode blocks mutations.
+  - Project-folder confinement (`confine_tools`, default on; `project_folder` defaults to `<data_dir>/workspace/`): `read_file`, `write_file`, `ripgrep_search`, `shell_exec`, and daemon scheduled tasks (`system_command` and `agent_prompt`) enforce `PathPolicy` (`tools/src/path_policy.rs`), blocking traversal/symlinks outside root and always blocking secrets (`.env*`, `.ssh`, private keys, keychains) even inside root. On macOS (`sandbox-exec`) and Linux (`bwrap`), `shell_exec` and scheduled `system_command` run inside an OS sandbox with writes confined to the project folder and network denied offline (allowing sandboxed `shell_exec` offline); Windows and unconfined setups remain blocked offline (`UnrestrictedExternal`).
   - Public-network policy is enforced across CLI/GUI/HTTP/MCP and rechecked on redirects and during pending I/O.
   - Managed loopback engines (`llama-server`, CPU embedder, `oMLX`) use a private per-profile `--api-key` sent only to loopback and redacted from logs; inference clients keep `pool_max_idle_per_host(0)` for `llama-server`.
   - Managed children retain a single owner; never adopt or stop a foreign listener.

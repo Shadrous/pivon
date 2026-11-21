@@ -993,6 +993,7 @@ async fn real_engine_dispatch_blocks_public_and_mcp_but_allows_local_reads() {
     store.add_scheduled_task(&task).unwrap();
     let mut config = scheduled_config(true);
     config.server_port = port;
+    config.project_folder = Some(root.clone());
     let tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(CountedExternalTool {
             calls: public_calls.clone(),
@@ -1061,15 +1062,11 @@ async fn production_due_entrypoint_blocks_offline_system_effect() {
     let mut task = scheduled_test_task("offline-system", Some(1));
     task.payload = "echo offline-effect-must-not-run".to_string();
     store.add_scheduled_task(&task).unwrap();
+    let mut config = scheduled_config(false);
+    // Unconfined system commands remain UnrestrictedExternal and must be blocked offline.
+    config.confine_tools = false;
     let scheduler = Arc::new(
-        TaskScheduler::new_with_config(
-            Some(store.clone()),
-            None,
-            None,
-            None,
-            &scheduled_config(false),
-        )
-        .unwrap(),
+        TaskScheduler::new_with_config(Some(store.clone()), None, None, None, &config).unwrap(),
     );
 
     assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
@@ -1092,15 +1089,10 @@ async fn production_due_entrypoint_rejects_revoked_policy_before_effect() {
     let mut task = scheduled_test_task("revoked-policy", Some(1));
     task.payload = "echo revoked-policy-effect-must-not-run".to_string();
     store.add_scheduled_task(&task).unwrap();
+    let mut config = scheduled_config(true);
+    config.confine_tools = false;
     let scheduler = Arc::new(
-        TaskScheduler::new_with_config(
-            Some(store.clone()),
-            None,
-            None,
-            None,
-            &scheduled_config(true),
-        )
-        .unwrap(),
+        TaskScheduler::new_with_config(Some(store.clone()), None, None, None, &config).unwrap(),
     );
 
     // Revoke the live policy after scheduler construction and before the
@@ -1117,6 +1109,43 @@ async fn production_due_entrypoint_rejects_revoked_policy_before_effect() {
         .as_deref()
         .is_some_and(|error| error.contains("internet access is disabled")));
     ToolExecutionPolicy::set_current_internet_enabled(true);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn scheduled_system_command_uses_project_sandbox_offline() {
+    let _lock = s03_test_lock().await;
+    let (project_root, _) = scheduled_test_db("sandboxed-system-root");
+    let (outside_dir, _) = scheduled_test_db("sandboxed-system-outside");
+    let outside_file = outside_dir.join("escape.txt");
+
+    let store = MetadataStore::open_in_memory().unwrap();
+    let mut task = scheduled_test_task("sandboxed-offline-system", Some(1));
+    task.payload = format!(
+        "echo ok > inside.txt && ! (echo bad > '{}')",
+        outside_file.display()
+    );
+    store.add_scheduled_task(&task).unwrap();
+
+    let mut config = scheduled_config(false);
+    config.confine_tools = true;
+    config.project_folder = Some(project_root.clone());
+    let scheduler = Arc::new(
+        TaskScheduler::new_with_config(Some(store.clone()), None, None, None, &config).unwrap(),
+    );
+
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+    let run = store
+        .get_latest_scheduled_task_run(&task.id)
+        .unwrap()
+        .expect("sandboxed run should be durable");
+    assert_eq!(run.status, "success");
+    assert!(project_root.join("inside.txt").is_file());
+    assert!(!outside_file.exists());
+
+    ToolExecutionPolicy::set_current_internet_enabled(true);
+    let _ = std::fs::remove_dir_all(&project_root);
+    let _ = std::fs::remove_dir_all(&outside_dir);
 }
 
 #[tokio::test]

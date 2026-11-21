@@ -186,6 +186,7 @@ pub struct RuntimeServices {
     trust_store: TrustStore,
     rag_pipeline: Arc<RagPipeline>,
     policy: Arc<RuntimePolicyState>,
+    path_policy: Option<Arc<pivon_tools::PathPolicy>>,
 }
 
 impl RuntimeServices {
@@ -215,6 +216,7 @@ impl RuntimeServices {
             trust_store,
             rag_pipeline,
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
+            path_policy: config.effective_path_policy(),
         })
     }
 
@@ -239,6 +241,17 @@ impl RuntimeServices {
             trust_store: self.trust_store.clone(),
             rag_pipeline: self.rag_pipeline.clone(),
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
+            path_policy: self.path_policy.clone(),
+        }
+    }
+
+    pub fn with_path_policy(&self, path_policy: Option<Arc<pivon_tools::PathPolicy>>) -> Self {
+        Self {
+            metadata_store: self.metadata_store.clone(),
+            trust_store: self.trust_store.clone(),
+            rag_pipeline: self.rag_pipeline.clone(),
+            policy: self.policy.clone(),
+            path_policy,
         }
     }
 
@@ -289,7 +302,8 @@ impl RuntimeServices {
                 self.trust_store.clone(),
                 self.trust_weight(),
             )
-            .with_hardware_diagnostics_reader(hardware_reader),
+            .with_hardware_diagnostics_reader(hardware_reader)
+            .with_path_policy(self.path_policy.clone()),
         )
     }
 
@@ -481,6 +495,18 @@ impl RuntimeCoordinator {
                 trust_weight: config.trust_weight,
             }));
             state.active_config.trust_weight = config.trust_weight;
+            state.active_revision = state.saved_revision;
+        }
+        if state.active_config.project_folder != config.project_folder
+            || state.active_config.confine_tools != config.confine_tools
+        {
+            state.services = Arc::new(
+                state
+                    .services
+                    .with_path_policy(config.effective_path_policy()),
+            );
+            state.active_config.project_folder = config.project_folder.clone();
+            state.active_config.confine_tools = config.confine_tools;
             state.active_revision = state.saved_revision;
         }
         state.active_config.internet_enabled = config.internet_enabled;

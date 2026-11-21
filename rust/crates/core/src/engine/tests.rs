@@ -2661,7 +2661,7 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
         let mut dispatcher =
             ToolDispatcher::with_policy(pivon_tools::ToolExecutionPolicy::new(true));
         match tool_name {
-            "write_file" => dispatcher.register(Arc::new(pivon_tools::FileWriteTool)),
+            "write_file" => dispatcher.register(Arc::new(pivon_tools::FileWriteTool::default())),
             "shell_exec" => dispatcher.register(Arc::new(pivon_tools::ShellExecTool::default())),
             "mcp_fixture" => dispatcher.register(Arc::new(ExternalMutationFixture {
                 calls: mcp_calls.clone(),
@@ -2755,7 +2755,7 @@ async fn approved_file_and_shell_mutations_execute_requested_effects() {
         };
         let mut dispatcher = ToolDispatcher::new();
         match tool_name {
-            "write_file" => dispatcher.register(Arc::new(pivon_tools::FileWriteTool)),
+            "write_file" => dispatcher.register(Arc::new(pivon_tools::FileWriteTool::default())),
             "shell_exec" => dispatcher.register(Arc::new(pivon_tools::ShellExecTool::default())),
             _ => unreachable!(),
         }

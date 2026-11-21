@@ -13,7 +13,7 @@ use super::stream_parser::{
     StreamTextParser,
 };
 use super::InferenceEngine;
-use crate::config::{current_host_environment, PivonConfig};
+use crate::config::PivonConfig;
 use crate::context::{ContextAccounting, TokenCounter};
 use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase};
 use crate::tool_dispatch::{CleanupStatus, ToolCleanupError, ToolDispatcher, TOOL_CLEANUP_TIMEOUT};
@@ -104,7 +104,7 @@ impl InferenceEngine {
         // One environment snapshot for every turn of this request: a system
         // prompt that changes between tool turns stops the engine reusing the
         // prompt it already processed.
-        let environment = current_host_environment();
+        let environment = self.config.host_environment();
         // Set when a draft answer needs one retry (it cited sources without
         // searching, or was only tool-call markup): the retry's request
         // carries this note, never stored. Each kind of retry happens once.

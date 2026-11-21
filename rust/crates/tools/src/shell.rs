@@ -6,7 +6,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
@@ -380,6 +380,7 @@ async fn cleanup_uncontained_child(
 pub struct ShellExecTool {
     pub default_timeout_secs: u64,
     pub blocklist: Vec<String>,
+    pub path_policy: Option<Arc<crate::path_policy::PathPolicy>>,
 }
 
 impl Default for ShellExecTool {
@@ -397,7 +398,23 @@ impl Default for ShellExecTool {
                 "> /dev/sda".to_string(),
                 "dd if=".to_string(),
             ],
+            path_policy: None,
         }
+    }
+}
+
+impl ShellExecTool {
+    pub fn with_policy(path_policy: Option<Arc<crate::path_policy::PathPolicy>>) -> Self {
+        Self {
+            path_policy,
+            ..Self::default()
+        }
+    }
+
+    /// Returns true when this shell tool is confined to a project folder AND
+    /// backed by an OS sandbox capable of denying network access offline.
+    pub fn can_run_offline(&self) -> bool {
+        self.path_policy.is_some() && crate::sandbox::shell_sandbox_status().available
     }
 }
 
@@ -437,7 +454,11 @@ impl Tool for ShellExecTool {
     }
 
     fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
-        ToolCapability::UnrestrictedExternal
+        if self.can_run_offline() {
+            ToolCapability::LocalOnly
+        } else {
+            ToolCapability::UnrestrictedExternal
+        }
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
@@ -446,8 +467,9 @@ impl Tool for ShellExecTool {
 
     async fn execute_result(&self, args: serde_json::Value) -> anyhow::Result<ToolExecutionResult> {
         let policy = crate::ToolExecutionPolicy::current();
-        if !policy.allows(ToolCapability::UnrestrictedExternal) {
-            return Err(policy.blocked_error(self.name(), ToolCapability::UnrestrictedExternal));
+        let required_capability = self.capability(&args);
+        if !policy.allows(required_capability) {
+            return Err(policy.blocked_error(self.name(), required_capability));
         }
 
         let cmd_str = args["command"]
@@ -471,13 +493,57 @@ impl Tool for ShellExecTool {
                 .unwrap_or(self.default_timeout_secs),
         );
 
-        let mut cmd = if cfg!(target_os = "windows") {
-            let mut c = Command::new("cmd");
-            c.args(["/C", cmd_str]);
-            c
+        let mut _sandbox_guard: Option<crate::sandbox::SandboxTempGuard> = None;
+        let mut cmd = if let Some(path_policy) = &self.path_policy {
+            let canonical_root = path_policy.canonical_root()?;
+            let effective_cwd = if let Some(cwd_str) = args["cwd"].as_str() {
+                let resolved = path_policy.resolve(cwd_str, crate::path_policy::Access::Read)?;
+                if !resolved.is_dir() {
+                    anyhow::bail!("Working directory not found: '{}'", cwd_str);
+                }
+                resolved
+            } else {
+                canonical_root.clone()
+            };
+
+            if let Some((sandboxed_cmd, guard)) = crate::sandbox::build_sandboxed_command(
+                cmd_str,
+                &canonical_root,
+                &effective_cwd,
+                policy.internet_enabled(),
+            )? {
+                _sandbox_guard = Some(guard);
+                sandboxed_cmd
+            } else {
+                let mut c = if cfg!(target_os = "windows") {
+                    let mut c = Command::new("cmd");
+                    c.args(["/C", cmd_str]);
+                    c
+                } else {
+                    let mut c = Command::new("sh");
+                    c.args(["-c", cmd_str]);
+                    c
+                };
+                c.current_dir(&effective_cwd);
+                c
+            }
         } else {
-            let mut c = Command::new("sh");
-            c.args(["-c", cmd_str]);
+            let mut c = if cfg!(target_os = "windows") {
+                let mut c = Command::new("cmd");
+                c.args(["/C", cmd_str]);
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.args(["-c", cmd_str]);
+                c
+            };
+            if let Some(cwd_str) = args["cwd"].as_str() {
+                let cwd = Path::new(cwd_str);
+                if !cwd.exists() {
+                    anyhow::bail!("Working directory not found: '{}'", cwd_str);
+                }
+                c.current_dir(cwd);
+            }
             c
         };
         cmd.kill_on_drop(true);
@@ -490,14 +556,6 @@ impl Tool for ShellExecTool {
 
         #[cfg(not(windows))]
         cmd.process_group(0);
-
-        if let Some(cwd_str) = args["cwd"].as_str() {
-            let cwd = Path::new(cwd_str);
-            if !cwd.exists() {
-                anyhow::bail!("Working directory not found: '{}'", cwd_str);
-            }
-            cmd.current_dir(cwd);
-        }
 
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let cancellation = args
@@ -1052,5 +1110,41 @@ Start-Process -FilePath powershell.exe -WorkingDirectory $env:TEMP -ArgumentList
             .unwrap_err()
             .to_string()
             .contains("Working directory not found"));
+    }
+
+    #[tokio::test]
+    async fn confined_shell_rejects_outside_cwd_and_respects_sandbox_offline_policy() {
+        let root = std::env::temp_dir().join(format!("pivon_shell_root_{}", uuid::Uuid::new_v4()));
+        let outside =
+            std::env::temp_dir().join(format!("pivon_shell_outside_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let policy = Arc::new(crate::path_policy::PathPolicy::new(root.clone()));
+        let tool = ShellExecTool::with_policy(Some(policy));
+
+        if crate::sandbox::shell_sandbox_status().available {
+            assert_eq!(tool.capability(&json!({})), ToolCapability::LocalOnly);
+        } else {
+            assert_eq!(
+                tool.capability(&json!({})),
+                ToolCapability::UnrestrictedExternal
+            );
+        }
+
+        // cwd outside project folder is always rejected.
+        let err = tool
+            .execute(json!({
+                "command": "echo hi",
+                "cwd": outside.to_string_lossy()
+            }))
+            .await
+            .expect_err("cwd outside project folder must be rejected");
+        assert!(err
+            .to_string()
+            .contains("outside the allowed project folder"));
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

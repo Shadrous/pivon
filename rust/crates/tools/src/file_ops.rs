@@ -1,11 +1,22 @@
+use crate::path_policy::{Access, PathPolicy};
 use crate::Tool;
 use async_trait::async_trait;
 use serde_json::json;
-use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::fs;
 
 /// Tool to read file contents from disk with optional line offsets and limits.
-pub struct FileReadTool;
+#[derive(Default)]
+pub struct FileReadTool {
+    path_policy: Option<Arc<PathPolicy>>,
+}
+
+impl FileReadTool {
+    pub fn with_policy(path_policy: Option<Arc<PathPolicy>>) -> Self {
+        Self { path_policy }
+    }
+}
 
 #[async_trait]
 impl Tool for FileReadTool {
@@ -43,12 +54,15 @@ impl Tool for FileReadTool {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'path' parameter"))?;
 
-        let path = Path::new(path_str);
+        let path = match &self.path_policy {
+            Some(policy) => policy.resolve(path_str, Access::Read)?,
+            None => PathBuf::from(path_str),
+        };
         if !path.exists() {
             anyhow::bail!("File not found: {}", path_str);
         }
 
-        let content = fs::read_to_string(path)
+        let content = fs::read_to_string(&path)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", path_str, e))?;
 
@@ -84,7 +98,16 @@ impl Tool for FileReadTool {
 }
 
 /// Tool to write content to a file on disk, automatically creating parent directories.
-pub struct FileWriteTool;
+#[derive(Default)]
+pub struct FileWriteTool {
+    path_policy: Option<Arc<PathPolicy>>,
+}
+
+impl FileWriteTool {
+    pub fn with_policy(path_policy: Option<Arc<PathPolicy>>) -> Self {
+        Self { path_policy }
+    }
+}
 
 #[async_trait]
 impl Tool for FileWriteTool {
@@ -126,7 +149,10 @@ impl Tool for FileWriteTool {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'content' parameter"))?;
 
-        let path = Path::new(path_str);
+        let path = match &self.path_policy {
+            Some(policy) => policy.resolve(path_str, Access::Write)?,
+            None => PathBuf::from(path_str),
+        };
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 fs::create_dir_all(parent).await.map_err(|e| {
@@ -139,7 +165,7 @@ impl Tool for FileWriteTool {
             }
         }
 
-        fs::write(path, content)
+        fs::write(&path, content)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to write to '{}': {}", path_str, e))?;
 
@@ -161,7 +187,7 @@ mod tests {
         let test_file = temp_dir.join("subfolder").join("test_write.txt");
         let file_path = test_file.to_string_lossy().to_string();
 
-        let write_tool = FileWriteTool;
+        let write_tool = FileWriteTool::default();
         let write_res = write_tool
             .execute(json!({
                 "path": file_path,
@@ -171,7 +197,7 @@ mod tests {
             .expect("file write should create subfolder and succeed");
         assert!(write_res.contains("Successfully wrote"));
 
-        let read_tool = FileReadTool;
+        let read_tool = FileReadTool::default();
         let read_res = read_tool
             .execute(json!({
                 "path": file_path
@@ -199,7 +225,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_file_read_nonexistent_fails() {
-        let read_tool = FileReadTool;
+        let read_tool = FileReadTool::default();
         let res = read_tool
             .execute(json!({
                 "path": "non_existent_file_xyz_987654.txt"
@@ -211,13 +237,60 @@ mod tests {
 
     #[tokio::test]
     async fn test_file_missing_args() {
-        let read_tool = FileReadTool;
+        let read_tool = FileReadTool::default();
         assert!(read_tool.execute(json!({})).await.is_err());
 
-        let write_tool = FileWriteTool;
+        let write_tool = FileWriteTool::default();
         assert!(write_tool
             .execute(json!({"path": "foo.txt"}))
             .await
             .is_err());
+    }
+
+    #[tokio::test]
+    async fn confined_file_tools_block_outside_root_and_allow_inside() {
+        let root =
+            std::env::temp_dir().join(format!("pivon_confined_ops_{}", uuid::Uuid::new_v4()));
+        let outside =
+            std::env::temp_dir().join(format!("pivon_confined_outside_{}", uuid::Uuid::new_v4()));
+        let _ = fs::create_dir_all(&root).await;
+        let _ = fs::create_dir_all(&outside).await;
+        let outside_file = outside.join("secret.txt");
+        let _ = fs::write(&outside_file, "do not read").await;
+
+        let policy = Some(Arc::new(PathPolicy::new(root.clone())));
+        let read_tool = FileReadTool::with_policy(policy.clone());
+        let write_tool = FileWriteTool::with_policy(policy);
+
+        // Relative write inside project folder succeeds.
+        write_tool
+            .execute(json!({"path": "notes/hello.txt", "content": "hi"}))
+            .await
+            .expect("write inside root succeeds");
+        let read_back = read_tool
+            .execute(json!({"path": "notes/hello.txt"}))
+            .await
+            .expect("read inside root succeeds");
+        assert_eq!(read_back, "hi");
+
+        // Reading or writing outside project folder fails with guidance.
+        let read_err = read_tool
+            .execute(json!({"path": outside_file.to_string_lossy()}))
+            .await
+            .expect_err("read outside root must fail");
+        assert!(read_err
+            .to_string()
+            .contains("outside the allowed project folder"));
+
+        let write_err = write_tool
+            .execute(json!({"path": "../escape.txt", "content": "nope"}))
+            .await
+            .expect_err("write traversal must fail");
+        assert!(write_err
+            .to_string()
+            .contains("outside the allowed project folder"));
+
+        let _ = fs::remove_dir_all(&root).await;
+        let _ = fs::remove_dir_all(&outside).await;
     }
 }

@@ -39,6 +39,11 @@ system_prompt = "You are Pivon, a fast, accurate AI assistant with local inferen
 # Relative paths are resolved from the workspace root.
 data_dir = "data"
 
+# Project folder for tool confinement. Leave unset to confine tools to
+# <data_dir>/workspace/ (created on first use).
+# project_folder = ""
+confine_tools = true
+
 # --- RAG & Vector Knowledge Base Settings ---
 rag_enabled = true
 embedding_server_port = 8081

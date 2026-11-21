@@ -3,8 +3,10 @@ pub mod file_ops;
 pub mod hardware_diagnostics;
 pub mod memory;
 pub mod page_reader;
+pub mod path_policy;
 pub mod rag;
 pub mod repair;
+pub mod sandbox;
 pub mod schedule;
 pub mod search;
 pub mod search_adapter;
@@ -23,10 +25,12 @@ pub use hardware_diagnostics::{
     HardwareDiagnostics, HardwareDiagnosticsReader, HardwareDiagnosticsTool,
 };
 pub use memory::MemoryTool;
+pub use path_policy::{Access, PathPolicy};
 pub use rag::{
     default_rag_pipeline, rag_pipeline_for_paths, rag_pipeline_for_store, IndexFolderTool,
     RagSearchTool,
 };
+pub use sandbox::{shell_sandbox_status, ShellSandboxStatus};
 pub use schedule::{CancelScheduledTaskTool, ListScheduledTasksTool, ScheduleTaskTool};
 pub use search::RipgrepTool;
 pub use search_adapter::{KnowledgeSearchTool, SearchTool};
@@ -357,6 +361,7 @@ pub struct NativeToolContext {
     pub trust_store: TrustStore,
     pub trust_weight: f64,
     pub hardware_diagnostics_reader: Option<HardwareDiagnosticsReader>,
+    pub path_policy: Option<Arc<PathPolicy>>,
 }
 
 impl NativeToolContext {
@@ -372,11 +377,17 @@ impl NativeToolContext {
             trust_store,
             trust_weight: trust_weight.clamp(0.0, 1.0),
             hardware_diagnostics_reader: None,
+            path_policy: None,
         }
     }
 
     pub fn with_hardware_diagnostics_reader(mut self, reader: HardwareDiagnosticsReader) -> Self {
         self.hardware_diagnostics_reader = Some(reader);
+        self
+    }
+
+    pub fn with_path_policy(mut self, path_policy: Option<Arc<PathPolicy>>) -> Self {
+        self.path_policy = path_policy;
         self
     }
 }
@@ -388,13 +399,21 @@ pub fn default_native_tools() -> Vec<Arc<dyn Tool>> {
 
 /// Returns the default model-facing native tool registry.
 pub fn default_native_tools_with_trust_weight(trust_weight: f64) -> Vec<Arc<dyn Tool>> {
+    default_native_tools_with_policy(trust_weight, None)
+}
+
+/// Returns the default model-facing native tool registry with optional project-folder confinement.
+pub fn default_native_tools_with_policy(
+    trust_weight: f64,
+    path_policy: Option<Arc<PathPolicy>>,
+) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(SearchTool::with_default_trust_weight(trust_weight)),
         Arc::new(KnowledgeSearchTool::unconfigured()),
-        Arc::new(FileReadTool),
-        Arc::new(FileWriteTool),
-        Arc::new(ShellExecTool::default()),
-        Arc::new(RipgrepTool),
+        Arc::new(FileReadTool::with_policy(path_policy.clone())),
+        Arc::new(FileWriteTool::with_policy(path_policy.clone())),
+        Arc::new(ShellExecTool::with_policy(path_policy.clone())),
+        Arc::new(RipgrepTool::with_policy(path_policy)),
         Arc::new(ScheduleTaskTool::default()),
         Arc::new(ListScheduledTasksTool::default()),
         Arc::new(CancelScheduledTaskTool::default()),
@@ -407,7 +426,8 @@ pub fn default_native_tools_with_trust_weight(trust_weight: f64) -> Vec<Arc<dyn 
 
 /// Construct native tools with one shared configured runtime storage owner.
 pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Tool>> {
-    let mut tools = default_native_tools_with_trust_weight(context.trust_weight);
+    let mut tools =
+        default_native_tools_with_policy(context.trust_weight, context.path_policy.clone());
     tools.retain(|tool| {
         !matches!(
             tool.name(),
