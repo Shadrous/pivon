@@ -139,8 +139,7 @@ gateway. Always launch Hermes through that wrapper during tests.
 **Pivon** today:
 
 - File writes and every shell command need your approval, and safe mode blocks all mutations.
-- **Gap:** `read_file` reads any path without asking, and there is no project-folder setting. The fix
-  is planned in `docs/PROJECT_FOLDER_PLAN.md`. Until it lands, use Layer A.
+- Project-folder confinement (`confine_tools = true`, configurable in **Settings → Workspace** or `project_folder` in config, defaulting to `<data_dir>/workspace/`) confines `read_file`, `write_file`, `ripgrep_search`, `shell_exec`, and scheduled tasks to the project folder, blocks secret files (`.env*`, `.ssh`, private keys, keychains) even inside it, and runs `shell_exec` under macOS `sandbox-exec` (with network denied offline). Layer A can still be used on top for strict like-for-like A/B parity with Hermes.
 
 ### Layer C: a separate macOS user (strongest, no tooling)
 
