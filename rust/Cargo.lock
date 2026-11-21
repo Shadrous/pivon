@@ -4968,6 +4968,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "pivon-xtask"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "walkdir",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"

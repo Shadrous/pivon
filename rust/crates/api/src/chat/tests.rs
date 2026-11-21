@@ -890,6 +890,18 @@ fn denied_approval_duplicate_observations_remain_one_identity_bound_record() {
 
 #[tokio::test]
 async fn test_cancelled_stream_does_not_start_inference() {
+    if !crate::test_support::in_isolated_process(
+        "chat::tests::test_cancelled_stream_does_not_start_inference",
+    ) {
+        return;
+    }
+    // Keep this unit test offline so host-cached external MCP servers
+    // (e.g. uvx mcp-server-git) are not spawned during cancellation checks.
+    crate::settings::get_cached_config()
+        .lock()
+        .unwrap()
+        .internet_enabled = false;
+    ToolExecutionPolicy::set_current_internet_enabled(false);
     let stream_id = allocate_stream_id();
     get_active_streams()
         .lock()

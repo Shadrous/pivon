@@ -123,8 +123,13 @@ impl RuntimePaths {
     fn for_root(root: PathBuf, private_settings_dir: PathBuf) -> Self {
         let searxng_dir = root.join("bin").join("searxng");
         let app_dir = searxng_dir.join("app");
+        let python = if cfg!(windows) {
+            searxng_dir.join("python").join("python.exe")
+        } else {
+            searxng_dir.join("python").join("bin").join("python3")
+        };
         Self {
-            python: searxng_dir.join("python").join("python.exe"),
+            python,
             runner: app_dir.join("run_server.py"),
             settings_template: app_dir.join("settings.yml"),
             app_dir,
@@ -173,10 +178,19 @@ impl ChildLauncher for BundledLauncher {
             .env("SEARXNG_SECRET", &settings.secret)
             .env("PIVON_SEARXNG_READY_TOKEN", readiness_token)
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("PYTHONNOUSERSITE", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(not(windows))]
+        {
+            command.env("PYTHONPATH", paths.app_dir.join("site-packages"));
+        }
+        #[cfg(unix)]
+        {
+            command.process_group(0);
+        }
         #[cfg(windows)]
         {
             // Assign the process while suspended so closing the job handle on

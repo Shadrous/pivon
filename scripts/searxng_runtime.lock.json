@@ -69,5 +69,60 @@
     "typing_extensions-4.16.0.dist-info", "typing_extensions.py", "tzdata", "tzdata-2026.3.dist-info",
     "valkey", "valkey-6.1.1.dist-info", "waitress", "waitress-3.0.2.dist-info", "werkzeug",
     "werkzeug-3.1.8.dist-info", "whitenoise", "whitenoise-6.12.0.dist-info", "yaml"
-  ]
+  ],
+  "platforms": {
+    "windows-x64": {
+      "source": {
+        "repository": "https://github.com/Shadrous/searxng-windows.git",
+        "commit": "2664e5018252a114cb6f0717e974b57ec1f9408d",
+        "version": "2026.8.28+a30b2d4"
+      },
+      "pythonVersion": "3.14.4",
+      "requirementsFile": "scripts/searxng_runtime_requirements.txt",
+      "assemblyScript": "scripts/prepare_searxng_runtime.ps1",
+      "runtimeInventorySha256": "d7a4f0c4054fe4705d477767ec1e6de162734b067cf935525125604326cefa3a"
+    },
+    "macos-arm64": {
+      "source": {
+        "repository": "https://github.com/searxng/searxng.git",
+        "commit": "c6ee3e9fd0235004a694e63720efc869bb1e3594"
+      },
+      "pythonVersion": "3.14.10",
+      "pythonStandalone": {
+        "repository": "astral-sh/python-build-standalone",
+        "tag": "20261110",
+        "asset": "cpython-3.14.10+20261110-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "f15ec3d15460dd66c2eb88639b152cd9040e7d1ece11e38bf89e8f53f0171e02"
+      },
+      "requirementsFile": "scripts/searxng_runtime_requirements_unix.txt"
+    },
+    "linux-x64": {
+      "source": {
+        "repository": "https://github.com/searxng/searxng.git",
+        "commit": "c6ee3e9fd0235004a694e63720efc869bb1e3594"
+      },
+      "pythonVersion": "3.14.10",
+      "pythonStandalone": {
+        "repository": "astral-sh/python-build-standalone",
+        "tag": "20261110",
+        "asset": "cpython-3.14.10+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "c2ff2e97422f5d3896a16e0317fd212ba977bbf2688d93a6f7a03d817506bd30"
+      },
+      "requirementsFile": "scripts/searxng_runtime_requirements_unix.txt"
+    },
+    "linux-arm64": {
+      "source": {
+        "repository": "https://github.com/searxng/searxng.git",
+        "commit": "c6ee3e9fd0235004a694e63720efc869bb1e3594"
+      },
+      "pythonVersion": "3.14.10",
+      "pythonStandalone": {
+        "repository": "astral-sh/python-build-standalone",
+        "tag": "20261110",
+        "asset": "cpython-3.14.10+20261110-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "38fd50f07170adc29d481913d1c30b17ecb538fbe290315fe1f83d84fdd5b694"
+      },
+      "requirementsFile": "scripts/searxng_runtime_requirements_unix.txt"
+    }
+  }
 }

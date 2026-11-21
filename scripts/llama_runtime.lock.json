@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "repository": "ggml-org/llama.cpp",
+  "tag": "b12387",
+  "build": 12387,
+  "platforms": {
+    "windows-x64": {
+      "installDir": "bin/llama",
+      "executable": "llama-server.exe",
+      "assets": [
+        {
+          "name": "llama-b12387-bin-win-cuda-13.5-x64.zip",
+          "sha256": "451b353723c8ef9788ed0b6757010500f01d89ffac6f9d7dc910997847f0361d"
+        },
+        {
+          "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
+          "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"
+        }
+      ],
+      "requiredFiles": [
+        "llama-server.exe",
+        "llama-server-impl.dll",
+        "llama.dll",
+        "llama-common.dll",
+        "mtmd.dll",
+        "ggml.dll",
+        "ggml-base.dll",
+        "ggml-cuda.dll",
+        "ggml-rpc.dll",
+        "ggml-cpu-x64.dll",
+        "cudart64_13.dll",
+        "cublas64_13.dll",
+        "cublasLt64_13.dll",
+        "libomp.dll",
+        "LICENSE-LLVM-OpenMP"
+      ]
+    },
+    "macos-arm64": {
+      "installDir": "bin/llama-macos-arm64-b12387",
+      "executable": "llama-server",
+      "assets": [
+        {
+          "name": "llama-b12387-bin-macos-arm64.tar.gz",
+          "sha256": "a654e6020f85d71274f1cf29460caec6537db31decc95a1a9e2f91ce05e648d7"
+        }
+      ],
+      "requiredFiles": [
+        "llama-server",
+        "libllama-server-impl.dylib",
+        "libllama.dylib",
+        "libllama-common.dylib",
+        "libmtmd.dylib",
+        "libggml.dylib",
+        "libggml-base.dylib",
+        "libggml-metal.dylib",
+        "libggml-cpu.dylib"
+      ]
+    },
+    "linux-x64": {
+      "installDir": "bin/llama",
+      "executable": "llama-server",
+      "assets": [
+        {
+          "name": "llama-b12387-bin-ubuntu-vulkan-x64.tar.gz",
+          "sha256": "e75a1996f918e94515c6e2f156693c310dd7b0666f635252e8a32d8bb8b9a382"
+        }
+      ],
+      "cpuFallbackAssets": [
+        {
+          "name": "llama-b12387-bin-ubuntu-x64.tar.gz",
+          "sha256": "9c58ebcd5a704e879cfadf2bbcb1fb1ec8ad4a5bec761fc58b3515864dd5e37a"
+        }
+      ],
+      "requiredFiles": [
+        "llama-server"
+      ]
+    },
+    "linux-arm64": {
+      "installDir": "bin/llama",
+      "executable": "llama-server",
+      "assets": [
+        {
+          "name": "llama-b12387-bin-ubuntu-vulkan-arm64.tar.gz",
+          "sha256": "a30d146ce6178481f66d40f2e9f87cf3ef47d254fcbd5e4d9f330f2f8ae40711"
+        }
+      ],
+      "requiredFiles": [
+        "llama-server"
+      ]
+    }
+  }
+}
