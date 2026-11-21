@@ -1,6 +1,6 @@
 mod auto_thinking;
 mod catalog;
-mod download;
+pub(crate) mod download;
 mod probe;
 
 pub use auto_thinking::{auto_thinking_status, start_auto_thinking_install, AutoThinkingStatusDto};

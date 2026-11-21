@@ -7,8 +7,8 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
@@ -41,16 +41,13 @@ pub struct ModelDownloadStatusDto {
     pub detail: Option<String>,
 }
 
-struct ModelDownloadOperation {
+pub(crate) struct ModelDownloadOperation {
     status: Arc<Mutex<ModelDownloadStatusDto>>,
     cancellation: CancellationToken,
 }
 
-static NEXT_MODEL_DOWNLOAD_ID: AtomicU64 = AtomicU64::new(1);
-static MODEL_DOWNLOADS: OnceLock<Mutex<HashMap<u64, ModelDownloadOperation>>> = OnceLock::new();
-
 fn model_downloads() -> &'static Mutex<HashMap<u64, ModelDownloadOperation>> {
-    MODEL_DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
+    &crate::state::api_state().model_downloads
 }
 
 /// Start a managed download for one fixed curated model ID. The caller only
@@ -83,7 +80,9 @@ pub fn start_model_download(preset_id: &str) -> Result<ModelDownloadStatusDto> {
 pub(super) fn register_download(
     preset: &ModelPreset,
 ) -> Result<(Arc<Mutex<ModelDownloadStatusDto>>, CancellationToken)> {
-    let operation_id = NEXT_MODEL_DOWNLOAD_ID.fetch_add(1, Ordering::Relaxed);
+    let operation_id = crate::state::api_state()
+        .next_model_download_id
+        .fetch_add(1, Ordering::Relaxed);
     let status = Arc::new(Mutex::new(ModelDownloadStatusDto {
         operation_id,
         preset_id: preset.id.to_string(),

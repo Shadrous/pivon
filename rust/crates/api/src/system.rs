@@ -5,33 +5,33 @@ use pivon_daemon::{
     set_autostart_registry as daemon_set_autostart, JournalEntry, PivonDaemon, VramSnapshot,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
-static GLOBAL_DAEMON: OnceLock<Mutex<PivonDaemon>> = OnceLock::new();
-static DAEMON_INITIALIZATION: Mutex<()> = Mutex::new(());
 #[cfg(test)]
-static DAEMON_INIT_BARRIER: OnceLock<std::sync::Barrier> = OnceLock::new();
+static DAEMON_INIT_BARRIER: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
 #[cfg(test)]
 static DAEMON_CONSTRUCTIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 /// Access the global daemon instance.
 pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PivonDaemon>> {
-    if let Some(daemon) = GLOBAL_DAEMON.get() {
+    let state = crate::state::api_state();
+    if let Some(daemon) = state.daemon.get() {
         return Ok(daemon);
     }
 
     // Resolve the coordinator before taking this lock: first publication may
-    // acquire CONFIG_TRANSITION, whose save path can also apply daemon settings.
+    // acquire config_transition, whose save path can also apply daemon settings.
     let runtime_services = crate::chat::get_runtime_coordinator()?;
     #[cfg(test)]
     if let Some(barrier) = DAEMON_INIT_BARRIER.get() {
         barrier.wait();
     }
-    let _initialization = DAEMON_INITIALIZATION
+    let _initialization = state
+        .daemon_init
         .lock()
         .map_err(|_| anyhow::anyhow!("daemon initialization lock poisoned"))?;
-    if let Some(daemon) = GLOBAL_DAEMON.get() {
+    if let Some(daemon) = state.daemon.get() {
         return Ok(daemon);
     }
     let config = get_config();
@@ -57,15 +57,16 @@ pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PivonDaemon>> {
     controller.set_inactivity_timeout(std::time::Duration::from_secs(
         config.sleep_inactivity_minutes.saturating_mul(60),
     ));
-    let _ = GLOBAL_DAEMON.set(Mutex::new(daemon));
-    GLOBAL_DAEMON
+    let _ = state.daemon.set(Mutex::new(daemon));
+    state
+        .daemon
         .get()
         .ok_or_else(|| anyhow::anyhow!("global daemon initialization did not publish"))
 }
 
 /// Stop the process-owned daemon without constructing it if it was never used.
 pub fn stop_daemon() -> anyhow::Result<()> {
-    if let Some(daemon) = GLOBAL_DAEMON.get() {
+    if let Some(daemon) = crate::state::api_state().daemon.get() {
         daemon
             .lock()
             .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?
@@ -151,7 +152,7 @@ pub fn get_system_status() -> SystemStatus {
 
 /// Query real-time GPU VRAM snapshot and compute load.
 pub fn get_vram_snapshot() -> Result<VramSnapshot> {
-    if let Some(daemon) = GLOBAL_DAEMON.get() {
+    if let Some(daemon) = crate::state::api_state().daemon.get() {
         let daemon_lock = daemon
             .lock()
             .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
@@ -204,7 +205,8 @@ pub async fn trigger_wake() -> Result<u64> {
 
 /// Check if the assistant's managed inference server is unloaded.
 pub fn is_daemon_sleeping() -> bool {
-    GLOBAL_DAEMON
+    crate::state::api_state()
+        .daemon
         .get()
         .and_then(|daemon| daemon.lock().ok())
         .map(|daemon| daemon.sleep_wake_controller().is_sleeping())
@@ -281,8 +283,9 @@ pub fn schedule_task(
     } else {
         None
     };
-    static TASK_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let count = TASK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let count = crate::state::api_state()
+        .task_counter
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let task_id = format!("task_{}_{}", chrono::Utc::now().timestamp_millis(), count);
 
     let record = pivon_memory::ScheduledTaskRecord {
@@ -491,7 +494,7 @@ mod tests {
             .storage_error
             .as_deref()
             .is_some_and(|error| error.contains("storage is unavailable")));
-        assert!(GLOBAL_DAEMON.get().is_none());
+        assert!(crate::state::api_state().daemon.get().is_none());
     }
 
     #[test]

@@ -11,12 +11,10 @@ use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use tracing::info;
 
-static NEXT_RESTORE_STAGE: AtomicU64 = AtomicU64::new(1);
-static NEXT_BACKUP_OPERATION: AtomicU64 = AtomicU64::new(1);
 const MAX_RECORDED_BACKUP_OPERATIONS: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -49,20 +47,22 @@ pub struct BackupOperationStatus {
     pub error_message: Option<String>,
 }
 
-struct BackupOperationRegistry {
+pub(crate) struct BackupOperationRegistry {
     active_operation_id: Option<u64>,
     statuses: VecDeque<BackupOperationStatus>,
 }
 
-static BACKUP_OPERATIONS: OnceLock<Mutex<BackupOperationRegistry>> = OnceLock::new();
-
-fn backup_operations() -> &'static Mutex<BackupOperationRegistry> {
-    BACKUP_OPERATIONS.get_or_init(|| {
-        Mutex::new(BackupOperationRegistry {
+impl BackupOperationRegistry {
+    pub(crate) fn new() -> Self {
+        Self {
             active_operation_id: None,
             statuses: VecDeque::new(),
-        })
-    })
+        }
+    }
+}
+
+fn backup_operations() -> &'static Mutex<BackupOperationRegistry> {
+    &crate::state::api_state().backup_operations
 }
 
 fn record_restore_publication_failure(
@@ -188,7 +188,9 @@ pub(crate) fn begin_backup_operation(kind: BackupOperationKind) -> Result<Backup
     if registry.active_operation_id.is_some() {
         anyhow::bail!("another backup operation is already in progress");
     }
-    let operation_id = NEXT_BACKUP_OPERATION.fetch_add(1, Ordering::Relaxed);
+    let operation_id = crate::state::api_state()
+        .next_backup_operation
+        .fetch_add(1, Ordering::Relaxed);
     registry.statuses.push_back(BackupOperationStatus {
         operation_id,
         kind,
@@ -529,7 +531,7 @@ pub(crate) fn run_full_backup_restore(
         // Parse and validate the whole input before staging or acquiring active state.
         let validation = validate_full_backup_json(&bytes)?;
         let coordinator = crate::chat::get_runtime_coordinator()?;
-        let _transition = crate::settings::CONFIG_TRANSITION
+        let _transition = crate::settings::config_transition()
             .lock()
             .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
         let status = coordinator.status();
@@ -538,7 +540,9 @@ pub(crate) fn run_full_backup_restore(
         let stage_path = database_directory.join(format!(
             ".pivon-restore-{}-{}.sqlite",
             std::process::id(),
-            NEXT_RESTORE_STAGE.fetch_add(1, Ordering::Relaxed)
+            crate::state::api_state()
+                .next_restore_stage
+                .fetch_add(1, Ordering::Relaxed)
         ));
         let stage = RestoreStage(stage_path);
         operation.set_phase(BackupOperationPhase::Staging)?;

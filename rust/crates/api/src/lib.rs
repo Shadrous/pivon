@@ -8,7 +8,10 @@ pub mod searxng;
 pub mod settings;
 pub mod setup;
 pub mod skills;
+pub mod state;
 pub mod system;
+
+pub use state::ApiState;
 
 #[cfg(test)]
 mod test_support;

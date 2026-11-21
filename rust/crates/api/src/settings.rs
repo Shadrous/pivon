@@ -5,15 +5,14 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use tracing::info;
 #[cfg(not(test))]
 use tracing::warn;
 
-static CURRENT_CONFIG: OnceLock<Mutex<PivonConfig>> = OnceLock::new();
-// Covers persistence, cached settings and first runtime publication as one
-// transition. Lock order: transition -> cached config -> runtime coordinator.
-pub(crate) static CONFIG_TRANSITION: Mutex<()> = Mutex::new(());
+pub(crate) fn config_transition() -> &'static Mutex<()> {
+    &crate::state::api_state().config_transition
+}
 
 #[cfg(test)]
 fn test_config_root() -> PathBuf {
@@ -27,7 +26,7 @@ fn test_data_dir() -> PathBuf {
 
 /// Global configuration access.
 pub fn get_cached_config() -> &'static Mutex<PivonConfig> {
-    CURRENT_CONFIG.get_or_init(|| {
+    crate::state::api_state().config.get_or_init(|| {
         #[cfg(test)]
         let mut config = {
             let source_path = if Path::new("rust/config/default.toml").exists() {
@@ -217,7 +216,7 @@ pub fn get_config() -> PivonConfig {
 
 /// Save updated configuration to disk and update cached memory state.
 pub fn save_config(config: PivonConfig) -> Result<()> {
-    let _transition = CONFIG_TRANSITION
+    let _transition = config_transition()
         .lock()
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
     save_config_under_transition(config)
@@ -228,7 +227,7 @@ pub fn save_config(config: PivonConfig) -> Result<()> {
 pub(crate) fn update_config(
     update: impl FnOnce(&mut PivonConfig) -> Result<()>,
 ) -> Result<PivonConfig> {
-    let _transition = CONFIG_TRANSITION
+    let _transition = config_transition()
         .lock()
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
     let mut config = get_config();

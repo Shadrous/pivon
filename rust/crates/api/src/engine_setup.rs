@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -390,16 +390,13 @@ pub struct EngineInstallStatusDto {
     pub installed_path: Option<String>,
 }
 
-struct InstallOperation {
+pub(crate) struct InstallOperation {
     status: Arc<Mutex<EngineInstallStatusDto>>,
     cancel: CancellationToken,
 }
 
-static NEXT_INSTALL_ID: AtomicU64 = AtomicU64::new(1);
-static INSTALLS: OnceLock<Mutex<HashMap<u64, InstallOperation>>> = OnceLock::new();
-
 fn installs() -> &'static Mutex<HashMap<u64, InstallOperation>> {
-    INSTALLS.get_or_init(|| Mutex::new(HashMap::new()))
+    &crate::state::api_state().installs
 }
 
 /// Start installing an engine. The UI calls this only after the user
@@ -433,7 +430,9 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
         }
     }
 
-    let operation_id = NEXT_INSTALL_ID.fetch_add(1, Ordering::SeqCst);
+    let operation_id = crate::state::api_state()
+        .next_install_id
+        .fetch_add(1, Ordering::SeqCst);
     let status = Arc::new(Mutex::new(EngineInstallStatusDto {
         operation_id,
         engine: kind,

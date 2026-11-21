@@ -965,8 +965,8 @@ fn offline_policy_immediately_clears_cached_mcp_tools() {
     let probe = Arc::new(CachedExternalProbe {
         shutdowns: shutdowns.clone(),
     });
-    MCP_TOOLS
-        .get_or_init(|| Mutex::new(None))
+    crate::state::api_state()
+        .mcp_tools
         .lock()
         .expect("MCP cache lock")
         .replace(vec![probe]);
@@ -974,9 +974,11 @@ fn offline_policy_immediately_clears_cached_mcp_tools() {
     ensure_mcp_policy_hook();
     ToolExecutionPolicy::set_current_internet_enabled(false);
     assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
-    assert!(MCP_TOOLS
-        .get()
-        .and_then(|cache| cache.lock().ok().and_then(|cached| cached.clone()))
+    assert!(crate::state::api_state()
+        .mcp_tools
+        .lock()
+        .ok()
+        .and_then(|cached| cached.clone())
         .is_none());
     ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }

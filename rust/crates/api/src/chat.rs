@@ -18,24 +18,15 @@ use pivon_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-static CONTEXT_MGR: OnceLock<Mutex<ContextManager>> = OnceLock::new();
-static RUNTIME_COORDINATOR: OnceLock<Arc<RuntimeCoordinator>> = OnceLock::new();
 #[cfg(test)]
 static INITIALIZATION_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
-static TOOL_APPROVALS: OnceLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> = OnceLock::new();
-static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLock::new();
-static FOREGROUND_CHAT: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
-static ACTIVE_DEBUG: OnceLock<Mutex<DebugRecorder>> = OnceLock::new();
-static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
-type McpToolList = Vec<Arc<dyn pivon_tools::Tool>>;
-static MCP_TOOLS: OnceLock<Mutex<Option<McpToolList>>> = OnceLock::new();
-static MCP_POLICY_HOOK_REGISTERED: OnceLock<()> = OnceLock::new();
+pub(crate) type McpToolList = Vec<Arc<dyn pivon_tools::Tool>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionDeleteResult {
@@ -59,9 +50,11 @@ fn remove_tool_approvals_for_stream(stream_id: u64) {
 /// The cache stores trait objects rather than a registry, so revocation must
 /// explicitly invoke the lifecycle hook before the last wrapper is dropped.
 fn clear_cached_mcp_tools() {
-    let cached = MCP_TOOLS
-        .get()
-        .and_then(|cache| cache.lock().ok().and_then(|mut cached| cached.take()));
+    let cached = crate::state::api_state()
+        .mcp_tools
+        .lock()
+        .ok()
+        .and_then(|mut cached| cached.take());
     if let Some(tools) = cached {
         for tool in tools {
             tool.shutdown();
@@ -70,14 +63,17 @@ fn clear_cached_mcp_tools() {
 }
 
 fn ensure_mcp_policy_hook() {
-    if MCP_POLICY_HOOK_REGISTERED.set(()).is_ok() {
+    if crate::state::api_state()
+        .mcp_policy_hook_registered
+        .set(())
+        .is_ok()
+    {
         pivon_tools::register_policy_revocation_hook(Arc::new(clear_cached_mcp_tools));
     }
 }
 
 fn cache_mcp_tools_if_online(tools: McpToolList) -> McpToolList {
-    let cache = MCP_TOOLS.get_or_init(|| Mutex::new(None));
-    let Ok(mut cached) = cache.lock() else {
+    let Ok(mut cached) = crate::state::api_state().mcp_tools.lock() else {
         for tool in &tools {
             tool.shutdown();
         }
@@ -103,9 +99,11 @@ fn cached_mcp_tools() -> Option<McpToolList> {
         return None;
     }
 
-    MCP_TOOLS
-        .get()
-        .and_then(|cache| cache.lock().ok().and_then(|cached| cached.clone()))
+    crate::state::api_state()
+        .mcp_tools
+        .lock()
+        .ok()
+        .and_then(|cached| cached.clone())
 }
 
 pub(crate) fn get_runtime_services() -> Result<RuntimeLease> {
@@ -113,13 +111,14 @@ pub(crate) fn get_runtime_services() -> Result<RuntimeLease> {
 }
 
 pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
-    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+    let state = crate::state::api_state();
+    if let Some(coordinator) = state.runtime_coordinator.get() {
         return Ok(coordinator.clone());
     }
-    let _transition = crate::settings::CONFIG_TRANSITION
+    let _transition = crate::settings::config_transition()
         .lock()
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
-    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+    if let Some(coordinator) = state.runtime_coordinator.get() {
         return Ok(coordinator.clone());
     }
     let config = crate::settings::get_config();
@@ -136,8 +135,9 @@ pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
         },
     )?;
     let coordinator = Arc::new(RuntimeCoordinator::new(config, services));
-    let _ = RUNTIME_COORDINATOR.set(coordinator);
-    RUNTIME_COORDINATOR
+    let _ = state.runtime_coordinator.set(coordinator);
+    state
+        .runtime_coordinator
         .get()
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("runtime coordinator initialization did not publish"))
@@ -149,36 +149,34 @@ pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
 /// in the API owner so bridge callers cannot bypass runtime cleanup by closing
 /// the window directly.
 pub(crate) async fn shutdown_runtime() -> Result<()> {
-    if let Ok(streams) = get_active_streams().lock() {
-        for token in streams.values() {
-            token.cancel();
-        }
-    }
+    let state = crate::state::api_state();
+    state.cancel_all_streams();
     clear_cached_mcp_tools();
-    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+    if let Some(coordinator) = state.runtime_coordinator.get() {
         coordinator.shutdown().await;
     }
     Ok(())
 }
 
 fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
-    if let Some(mgr) = CONTEXT_MGR.get() {
+    let state = crate::state::api_state();
+    if let Some(mgr) = state.context_manager.get() {
         return Ok(mgr);
     }
 
     let coordinator = get_runtime_coordinator()?;
     let runtime = coordinator.services();
     let manager = ContextManager::new_with_runtime(runtime.metadata_store(), coordinator);
-    let _ = CONTEXT_MGR.set(Mutex::new(manager));
+    let _ = state.context_manager.set(Mutex::new(manager));
 
-    Ok(CONTEXT_MGR.get().unwrap())
+    Ok(state.context_manager.get().unwrap())
 }
 
 /// Clear cached foreground/session material after a committed database restore.
 /// The caller must hold the runtime maintenance lease so no request can admit
 /// against the old in-memory context while this reset runs.
 pub(crate) fn reset_context_after_restore() -> Result<()> {
-    if let Some(manager) = CONTEXT_MGR.get() {
+    if let Some(manager) = crate::state::api_state().context_manager.get() {
         manager
             .lock()
             .map_err(|_| anyhow::anyhow!("context manager mutex poisoned"))?
@@ -189,14 +187,15 @@ pub(crate) fn reset_context_after_restore() -> Result<()> {
 
 /// Apply prompt changes to the live context manager after settings persist.
 pub fn update_runtime_config(config: &PivonConfig) -> Result<()> {
+    let state = crate::state::api_state();
     ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
     if let Ok(mut recorder) = get_active_debug().lock() {
         recorder.set_enabled(config.debug_mode);
     }
-    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+    if let Some(coordinator) = state.runtime_coordinator.get() {
         coordinator.apply_config(config.clone())?;
     }
-    if let Some(manager) = CONTEXT_MGR.get() {
+    if let Some(manager) = state.context_manager.get() {
         if let Ok(mut manager) = manager.lock() {
             manager.update_system_prompt(config);
         }
@@ -205,7 +204,7 @@ pub fn update_runtime_config(config: &PivonConfig) -> Result<()> {
 }
 
 pub fn runtime_config_status() -> RuntimeConfigStatus {
-    if let Some(coordinator) = RUNTIME_COORDINATOR.get() {
+    if let Some(coordinator) = crate::state::api_state().runtime_coordinator.get() {
         return coordinator.status();
     }
 
@@ -232,15 +231,15 @@ pub fn runtime_config_status() -> RuntimeConfigStatus {
 }
 
 fn get_tool_approvals() -> &'static Mutex<HashMap<String, oneshot::Sender<bool>>> {
-    TOOL_APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
+    &crate::state::api_state().tool_approvals
 }
 
 fn get_active_streams() -> &'static Mutex<HashMap<u64, CancellationToken>> {
-    ACTIVE_STREAMS.get_or_init(|| Mutex::new(HashMap::new()))
+    &crate::state::api_state().active_streams
 }
 
 fn get_foreground_chat() -> &'static Mutex<Option<u64>> {
-    FOREGROUND_CHAT.get_or_init(|| Mutex::new(None))
+    &crate::state::api_state().foreground_chat
 }
 
 struct ForegroundChatGuard(u64);
@@ -270,7 +269,7 @@ fn try_admit_foreground_chat(stream_id: u64) -> Result<ForegroundChatGuard> {
 }
 
 fn get_active_debug() -> &'static Mutex<DebugRecorder> {
-    ACTIVE_DEBUG.get_or_init(|| Mutex::new(DebugRecorder::new()))
+    &crate::state::api_state().active_debug
 }
 
 pub(crate) fn begin_debug_snapshot(stream_id: u64, session_id: &str) {
@@ -521,7 +520,9 @@ pub fn cancel_stream(stream_id: u64) -> Result<()> {
 
 /// Allocate a cancellable stream ID before starting asynchronous FFI work.
 pub fn allocate_stream_id() -> u64 {
-    let stream_id = STREAM_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let stream_id = crate::state::api_state()
+        .stream_counter
+        .fetch_add(1, Ordering::SeqCst);
     get_active_streams()
         .lock()
         .unwrap()
