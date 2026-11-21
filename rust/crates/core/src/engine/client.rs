@@ -3,17 +3,8 @@ use futures_util::StreamExt;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-}
-
-fn is_loopback_url(url: &reqwest::Url) -> bool {
-    url.host_str().is_some_and(is_loopback_host)
-}
+pub(crate) use piertanova_memory::is_loopback_host;
+use piertanova_memory::is_loopback_url;
 
 /// Validate inference redirect destinations synchronously before reqwest
 /// forwards a request to them. Local inference may remain loopback-only while

@@ -1374,12 +1374,7 @@ fn validate_loopback_endpoint(endpoint_url: &str) -> Result<()> {
     Ok(())
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-}
+use crate::net::is_loopback_host;
 
 #[cfg(any(test, feature = "test-helpers"))]
 /// Deterministic provider available only to tests and test-helper builds.

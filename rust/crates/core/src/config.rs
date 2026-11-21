@@ -4,9 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -979,12 +977,7 @@ impl PiertanovaConfig {
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || IpAddr::from_str(host.trim_matches(['[', ']']))
-            .map(|address| address.is_loopback())
-            .unwrap_or(false)
-}
+use piertanova_memory::is_loopback_host;
 
 pub(crate) fn host_environment_block(environment: &HostEnvironment) -> String {
     format!(

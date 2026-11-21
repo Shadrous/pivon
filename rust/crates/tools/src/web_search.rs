@@ -24,16 +24,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-fn is_loopback_url(url: &reqwest::Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .parse::<std::net::IpAddr>()
-            .map(|address| address.is_loopback())
-            .unwrap_or(false),
-        None => false,
-    }
-}
+use piertanova_memory::is_loopback_url;
 
 /// Native web search tool powered by SearXNG and supported JSON APIs with structured source evidence.
 pub struct WebSearchTool {

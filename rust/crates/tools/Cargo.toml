@@ -4,29 +4,29 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-async-trait = "0.1"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 serde_yaml = "0.9"
-anyhow = "1.0"
-tokio = { version = "1", features = ["full", "process"] }
-walkdir = "2.5"
-regex = "1.10"
-dirs = "6.0"
-tracing = "0.1"
-reqwest = { version = "0.12", features = ["json"] }
-urlencoding = "2.1"
+anyhow.workspace = true
+tokio = { workspace = true, features = ["process"] }
+walkdir.workspace = true
+regex.workspace = true
+dirs.workspace = true
+tracing.workspace = true
+reqwest.workspace = true
+urlencoding.workspace = true
 url = "2.5"
 scraper = "0.23"
-futures-util = "0.3"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures-util.workspace = true
+chrono.workspace = true
 chrono-tz = "0.10"
 croner = "4.0"
 iana-time-zone = "0.1"
 piertanova-memory = { path = "../memory" }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.189"
+libc.workspace = true
 
 [dev-dependencies]
 piertanova-memory = { path = "../memory", features = ["test-helpers"] }

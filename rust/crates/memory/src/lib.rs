@@ -1,10 +1,13 @@
 pub mod embedder;
 pub mod journal;
 pub mod metadata;
+pub mod net;
 pub mod retriever;
 pub mod search_graph;
 pub mod trust;
 pub mod vector_store;
+
+pub use net::{is_loopback_host, is_loopback_url};
 
 #[cfg(any(test, feature = "test-helpers"))]
 pub use embedder::DeterministicTestEmbedder;
