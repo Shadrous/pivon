@@ -410,3 +410,7 @@ Reports: `2026-11-21-batch-cases43-â€¦json` and `2026-11-21-batch-regression24-â
 - Auto thinking model (`examples/auto_thinking_build.rs`): cross-validated 83% on 296 training rows. Held-out: en 77%, tr 57%. 4 held-out messages got Quick instead of the chosen level; none had thinking turned off when it was needed. 0.011 ms per decision.
   - Retrained the same day with 424 rows (128 more Turkish): CV 85%, held-out en 80%, tr 54%; 2 held-out messages under-thought (Quick instead of the chosen level), none turned off. Most Turkish misses over-think. Averaged static word pieces limit Turkish; no further tuning against the held-out set.
 - Do not tune either on this set.
+
+## Pending for the next batch run
+
+- **Environment snapshot as labelled background (2026-11-22, not yet evaluated).** The date/time/workspace block now follows the user's text in the latest user message instead of preceding it, starts with a line saying the Pivon app added it, and the system prompt has a byte-stable rule saying the app, not the user, writes it. Before, LFM3 answered "hi" with "Thanks for sharing your environment details" or recited the OS and workspace path. Spot check with `pivon-cli --prompt "hi"` (LFM3-1.7B Q8_0, b12387, thinking on, fresh session each run): 6 of 8 runs echoed the environment before ("I see you've shared your local environment details (UTC+03:00, macOS aarch64, etc.)"), 0 of 8 after. The batch run should check that date questions (`next Friday`, scheduling cases) still read the block and that no answer mentions it unprompted.

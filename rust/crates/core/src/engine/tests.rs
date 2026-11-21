@@ -429,9 +429,9 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
     assert!(system.starts_with("Keep these system rules."));
     assert_eq!(early[1].content.as_deref(), Some("first question"));
     let latest = late[3].content.as_deref().unwrap();
-    assert!(latest.starts_with("<host_environment>"));
+    assert!(latest.starts_with("what time is it?\n\n<host_environment>\n"));
     assert!(latest.contains("2026-09-27 09:07"));
-    assert!(latest.ends_with("\n\nwhat time is it?"));
+    assert!(latest.ends_with("</host_environment>"));
 
     let make_call = || ToolCall {
         id: "call_0".to_string(),
@@ -448,6 +448,66 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
     assert_ne!(first_call[0].id, second_call[0].id);
     assert!(first_call[0].id.starts_with("call_"));
     assert!(second_call[0].id.starts_with("call_"));
+}
+
+#[test]
+fn environment_follows_the_user_text_as_labelled_background() {
+    let config = PivonConfig::default();
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        model_name: config.model_file.clone(),
+        config,
+    };
+    let environment = |time: &str| crate::config::HostEnvironment {
+        local_datetime: time.into(),
+        timezone_name: "UTC".into(),
+        utc_offset: "+00:00".into(),
+        operating_system: "macos".into(),
+        architecture: "aarch64".into(),
+        workspace: "/work".into(),
+    };
+    // No stored system message: the grounded prompt is added, and its
+    // source rule stays while the block itself moves.
+    let first = engine.prepare_messages_with_environment(
+        &[ChatMessage::user("hi")],
+        &environment("2026-11-22 09:00"),
+    );
+    let second = engine.prepare_messages_with_environment(
+        &[
+            ChatMessage::user("hi"),
+            ChatMessage::assistant("Hello!"),
+            ChatMessage::user("what day is it?"),
+        ],
+        &environment("2026-11-22 09:05"),
+    );
+    let system = first[0].content.as_deref().unwrap();
+    assert_eq!(first[0].role, MessageRole::System);
+    assert_eq!(second[0].content.as_deref(), Some(system));
+    assert!(system.contains(crate::config::HOST_ENVIRONMENT_RULE));
+    assert!(!system.contains("<host_environment>"));
+    assert!(!crate::config::HOST_ENVIRONMENT_RULE.contains("<host_environment>"));
+
+    let expected_block = crate::config::host_environment_block(&environment("2026-11-22 09:00"));
+    assert!(expected_block.starts_with(&format!(
+        "<host_environment>\n{}\n",
+        crate::config::HOST_ENVIRONMENT_LABEL
+    )));
+    assert_eq!(
+        first[1].content.as_deref(),
+        Some(format!("hi\n\n{expected_block}").as_str())
+    );
+    // Earlier turns stay as stored; only the latest user turn carries it.
+    assert_eq!(second[1].content.as_deref(), Some("hi"));
+    let latest = second[3].content.as_deref().unwrap();
+    assert!(latest.starts_with("what day is it?\n\n<host_environment>"));
+    assert_eq!(latest.matches("<host_environment>").count(), 1);
+
+    // An empty user turn carries the block alone, without leading blanks.
+    let empty = engine.prepare_messages_with_environment(
+        &[ChatMessage::user("")],
+        &environment("2026-11-22 09:00"),
+    );
+    assert_eq!(empty[1].content.as_deref(), Some(expected_block.as_str()));
 }
 
 struct ConcurrentCancellationTool {

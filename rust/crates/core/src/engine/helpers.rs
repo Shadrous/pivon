@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use tracing::info;
 
 /// Move the host environment block (date, time, OS) from the system message
-/// to the start of the latest user message, in the outgoing request only.
+/// to the end of the latest user message, in the outgoing request only.
 ///
 /// The engine reuses the prompt it already processed only up to the first
 /// changed token. In the system message the clock would change that prefix
@@ -16,6 +16,12 @@ use tracing::info;
 /// on an M1). Next to the latest message only that exchange is re-read. The
 /// same text moves, so request accounting is unchanged. Without a user
 /// message the block stays in the system message.
+///
+/// The user's words come first and the block follows, labelled as app-added
+/// background (see `config::HOST_ENVIRONMENT_LABEL` and the stable rule in
+/// the system prompt). Placed first and unlabelled, small models read it as
+/// the user's message and answer it ("Thanks for sharing your environment
+/// details").
 pub(super) fn move_environment_to_latest_user_message(
     messages: &mut [ChatMessage],
     environment: &HostEnvironment,
@@ -37,7 +43,11 @@ pub(super) fn move_environment_to_latest_user_message(
     let block = crate::config::host_environment_block(environment);
     let user = &mut messages[latest_user];
     let text = user.content.take().unwrap_or_default();
-    user.content = Some(format!("{block}\n\n{text}"));
+    user.content = Some(if text.is_empty() {
+        block
+    } else {
+        format!("{text}\n\n{block}")
+    });
 }
 
 /// Repair common argument mistakes before validation, approval and dispatch,
