@@ -63,7 +63,8 @@ fn persist_cli_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>)
         }
         ToolEngineEvent::CallingTool { .. }
         | ToolEngineEvent::GenerationStopped { .. }
-        | ToolEngineEvent::RepeatedToolFailure { .. } => {}
+        | ToolEngineEvent::RepeatedToolFailure { .. }
+        | ToolEngineEvent::Decision { .. } => {}
     }
     Ok(())
 }
@@ -181,6 +182,7 @@ async fn run_cli() -> Result<()> {
     let active_session = context_manager.ensure_active_session()?;
 
     piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
+    piertanova_tools::page_reader::set_enabled(config.search_page_reading);
 
     // 2. Initialize ToolDispatcher with Native Tools
     let mut dispatcher =
@@ -279,6 +281,7 @@ async fn run_cli() -> Result<()> {
             ToolEngineEvent::RepeatedToolFailure { name, count } => {
                 println!("\x1b[90m↻ [{name} failed the same way {count} times]\x1b[0m");
             }
+            ToolEngineEvent::Decision { .. } => {}
             ToolEngineEvent::AssistantToolCalls { calls } => {
                 println!(
                     "\n\x1b[90m🧾 [Assistant Tool Turn] {} call(s)\x1b[0m",
@@ -679,29 +682,28 @@ async fn run_cli() -> Result<()> {
                 .unwrap_or("")
                 .trim()
                 .to_lowercase();
-            let level = match args.as_str() {
-                "low" | "1" => Some(1),
-                "medium" | "balanced" | "2" => Some(2),
-                "deep" | "high" | "3" => Some(3),
-                "off" | "disabled" => None,
+            use piertanova_core::thinking::ThinkingMode;
+            const USAGE: &str = "Usage: /thinking on|off|auto|low|medium|deep\n";
+            match args.as_str() {
+                "low" | "1" => config.thinking_level = 1,
+                "medium" | "balanced" | "2" => config.thinking_level = 2,
+                "deep" | "high" | "3" => config.thinking_level = 3,
+                "on" | "enabled" => config.set_thinking_mode(ThinkingMode::On),
+                "off" | "disabled" => config.set_thinking_mode(ThinkingMode::Off),
+                "auto" => config.set_thinking_mode(ThinkingMode::Auto),
                 "" => {
                     println!(
-                        "Thinking: {} (level {})\nUsage: /thinking off|low|medium|deep\n",
-                        if config.disable_thinking { "OFF" } else { "ON" },
-                        config.normalized_thinking_level()
+                        "Thinking: {} (level {}, budgets {:?} tokens)\n{USAGE}",
+                        config.thinking_mode().label(),
+                        config.normalized_thinking_level(),
+                        config.thinking_presets(),
                     );
                     continue;
                 }
                 _ => {
-                    println!("Usage: /thinking off|low|medium|deep\n");
+                    println!("{USAGE}");
                     continue;
                 }
-            };
-            if let Some(level) = level {
-                config.disable_thinking = false;
-                config.thinking_level = level;
-            } else {
-                config.disable_thinking = true;
             }
             save_cli_config(&config_path, &config)?;
             if engine.is_loaded() {
@@ -713,11 +715,7 @@ async fn run_cli() -> Result<()> {
             }
             println!(
                 "✅ Thinking {} (level {}) applied to the live engine.\n",
-                if config.disable_thinking {
-                    "disabled"
-                } else {
-                    "enabled"
-                },
+                config.thinking_mode().label(),
                 config.normalized_thinking_level()
             );
             continue;

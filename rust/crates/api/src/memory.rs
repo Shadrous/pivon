@@ -50,14 +50,18 @@ pub fn accept_memory_candidate(
     correction: Option<MemoryCandidateCorrection>,
     supersedes_memory_id: Option<String>,
 ) -> Result<MemoryRecord> {
-    with_configured_memory_store(|store| {
+    let record = with_configured_memory_store(|store| {
         store.accept_memory_candidate(&id, scope, correction, supersedes_memory_id.as_deref())
-    })
+    })?;
+    crate::chat::count_usage_signal("memory_review", "memory_candidate_saved");
+    Ok(record)
 }
 
 /// Reject a pending conversation candidate and erase its proposed fact text.
 pub fn reject_memory_candidate(id: String) -> Result<MemoryRecord> {
-    with_configured_memory_store(|store| store.reject_memory_candidate(&id))
+    let record = with_configured_memory_store(|store| store.reject_memory_candidate(&id))?;
+    crate::chat::count_usage_signal("memory_review", "memory_candidate_dismissed");
+    Ok(record)
 }
 
 /// Return the bounded, content-free outcomes of recent detached extraction

@@ -56,6 +56,8 @@ pub struct Root {
     /// Expanded disclosure ids (thoughts, sources, tool details).
     pub(crate) expanded: HashSet<String>,
     pub(crate) show_context: bool,
+    /// The composer's thinking menu (mode and level) is open.
+    pub(crate) show_thinking_menu: bool,
     focus: FocusHandle,
     dock_label: String,
     _subscriptions: Vec<Subscription>,
@@ -101,6 +103,7 @@ impl Root {
             library: library::Library::default(),
             expanded: HashSet::new(),
             show_context: false,
+            show_thinking_menu: false,
             focus: cx.focus_handle(),
             dock_label,
             _subscriptions: subscriptions,

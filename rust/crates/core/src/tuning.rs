@@ -101,6 +101,10 @@ pub struct TuningPrefs {
     /// Requests served at once, each with `context` tokens (1 = llama.cpp's
     /// default shared pool).
     pub parallel_slots: u32,
+    /// System memory set aside for helper models that are not loaded yet
+    /// (the processor embedding server, the Auto thinking model), in MiB.
+    /// Loaded helpers are already missing from the measured free memory.
+    pub aux_host_mb: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +154,10 @@ pub struct LaunchPlan {
     /// says "graphics chip" and "shared memory" instead of a card.
     #[serde(default)]
     pub unified_memory: bool,
+    /// Too big only because other programs hold memory right now; it fits
+    /// this computer when it is less busy.
+    #[serde(default)]
+    pub busy: bool,
     /// One sentence per decision, for people.
     pub reasons: Vec<String>,
     /// llama-server arguments other than model, host and port.
@@ -194,6 +202,7 @@ impl LaunchPlan {
                 self.gpu_layers, self.total_layers, words.gpu
             ),
             Strategy::Cpu => "Runs on the processor only.".into(),
+            Strategy::TooBig if self.busy => "Not enough free memory right now.".into(),
             Strategy::TooBig => "Too big for this computer.".into(),
         }
     }
@@ -370,7 +379,13 @@ pub fn plan(
     };
     let host_limit = machine
         .ram_available_mb
-        .map(|available| available.saturating_sub(RAM_RESERVE_MB) * MIB);
+        .map(|available| available.saturating_sub(RAM_RESERVE_MB + prefs.aux_host_mb) * MIB);
+    if prefs.aux_host_mb > 0 {
+        reasons.push(format!(
+            "About {} MB of system memory is kept for the document-search and Auto thinking models.",
+            prefs.aux_host_mb
+        ));
+    }
     let device_limit = machine
         .gpu
         .as_ref()
@@ -464,11 +479,40 @@ pub fn plan(
             ),
         );
     }
+    let mut busy = false;
     if strategy == Strategy::TooBig {
-        reasons.push(format!(
-            "It needs about {} MB of memory, more than this computer can spare. A smaller variant (fewer parameters or a lower quantization) would fit better.",
-            (footprint.device + footprint.host) / MIB
-        ));
+        // Would it fit on this machine when other programs are not holding
+        // memory? Then the machine is busy, not too small.
+        let idle_host = machine
+            .ram_total_mb
+            .map(|total| total.saturating_sub(RAM_RESERVE_MB + prefs.aux_host_mb) * MIB);
+        let idle_device = machine
+            .gpu
+            .as_ref()
+            .map(|gpu| gpu.total_mb.min(prefs.budget_mb) * MIB);
+        let fits_idle = |footprint: Footprint| {
+            let device_ok = footprint.device == 0
+                || (!prefs.cpu_only && idle_device.is_some_and(|limit| footprint.device <= limit));
+            let host_need = if machine.unified_memory {
+                footprint.host + footprint.device
+            } else {
+                footprint.host
+            };
+            device_ok && idle_host.is_some_and(|limit| host_need <= limit)
+        };
+        let fits_when_idle = (0..=layers).any(|n| fits_idle(estimator.footprint(n, 0)));
+        let needed_mb = (footprint.device + footprint.host) / MIB;
+        busy = fits_when_idle;
+        if fits_when_idle {
+            reasons.push(format!(
+                "It needs about {needed_mb} MB of memory and other programs are using most of it right now ({} MB free). Close some programs and try again; the model fits this computer when it is less busy.",
+                machine.ram_available_mb.unwrap_or(0)
+            ));
+        } else {
+            reasons.push(format!(
+                "It needs about {needed_mb} MB of memory, more than this computer can spare. A smaller variant (fewer parameters or a lower quantization) would fit better."
+            ));
+        }
     }
 
     // llama.cpp's own fitter knows exact buffer sizes; let it choose the
@@ -559,6 +603,7 @@ pub fn plan(
         host_mb: footprint.host.div_ceil(MIB),
         device_limit_mb: device_limit.unwrap_or(0) / MIB,
         unified_memory: machine.unified_memory,
+        busy,
         reasons,
         args,
     }
@@ -625,7 +670,38 @@ pub fn prefs_for(
         cpu_only: config.gpu_layers == 0,
         speculative: config.engine.speculative,
         parallel_slots: config.engine.parallel_slots.unwrap_or(1).max(1),
+        aux_host_mb: aux_host_mb(config),
     }
+}
+
+/// System memory for helper models that are configured but not loaded:
+/// the managed processor embedding server (its weights plus about 15% for
+/// its buffers, an estimate) and the Auto thinking model (its file size).
+pub fn aux_host_mb(config: &crate::config::PiertanovaConfig) -> u64 {
+    let file_mb = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .ok()
+            .filter(|metadata| metadata.is_file())
+            .map(|metadata| metadata.len().div_ceil(MIB))
+    };
+    let mut total = 0;
+    if config.engine.embedding_kind == crate::engines::EngineKind::LlamaCpp
+        && !piertanova_memory::embedder::managed_embedding_server_running()
+    {
+        if let Some(mb) = file_mb(&config.resolve_embedding_model_path()) {
+            total += mb + mb.div_ceil(100) * 15;
+        }
+    }
+    if config.thinking_mode() == crate::thinking::ThinkingMode::Auto
+        && !crate::thinking::auto_model_loaded()
+    {
+        let folder = crate::auto_thinking::folder_for(config);
+        total += ["vocab.txt", "embeddings.bin"]
+            .iter()
+            .filter_map(|name| file_mb(&folder.join(name)))
+            .sum::<u64>();
+    }
+    total
 }
 
 /// Plan the configured llama.cpp chat model on this machine right now.

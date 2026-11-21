@@ -14,8 +14,9 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, FontWeight, PathPromptOptions, SharedString,
     Subscription, Task, Window,
 };
-use piertanova_api::desktop::{self, AppFolder};
+use piertanova_api::desktop::{self, AppFolder, ThinkingMode, ThinkingTier};
 use piertanova_api::export::{BackupOperationKind, BackupOperationPhase, BackupOperationStatus};
+use piertanova_api::setup::{AutoThinkingStatusDto, ModelDownloadPhase, ModelDownloadStatusDto};
 use piertanova_core::config::PiertanovaConfig;
 use piertanova_core::hardware::VramSnapshot;
 use piertanova_core::runtime::RuntimeConfigStatus;
@@ -90,6 +91,10 @@ pub struct SettingsView {
     confirm: Option<Confirm>,
     /// The selected model's own sampling, keyed by its path.
     recommended_sampling: Option<(std::path::PathBuf, SamplingSettings)>,
+    /// The Auto thinking model's install state and its running install.
+    auto_model: AutoThinkingStatusDto,
+    auto_download: Option<ModelDownloadStatusDto>,
+    auto_error: Option<String>,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -169,6 +174,9 @@ impl SettingsView {
             validated_path: None,
             confirm: None,
             recommended_sampling: None,
+            auto_model: piertanova_api::setup::auto_thinking_status(),
+            auto_download: None,
+            auto_error: None,
             _poll: poll,
             _subs: subs,
         };
@@ -695,6 +703,188 @@ impl SettingsView {
         setting_row("Model memory budget", Some(help.into()), controls, cx)
     }
 
+    /// Thinking tokens per level: the preset for this machine's graphics
+    /// memory, or the user's own values.
+    /// Install state of the Auto thinking model, with a consented download.
+    fn auto_model_row(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use super::setup::{download_text, format_bytes, terminal};
+        let running = self
+            .auto_download
+            .as_ref()
+            .is_some_and(|d| !terminal(d.phase));
+        let help: SharedString = if self.auto_model.installed {
+            format!(
+                "Installed ({}). Auto decides per message on this computer.",
+                format_bytes(self.auto_model.installed_bytes)
+            )
+            .into()
+        } else {
+            format!(
+                "Not installed, so Auto thinks on every answer. Installing downloads {} once from Hugging Face, converts it to {} on this computer and deletes the download.",
+                format_bytes(self.auto_model.download_bytes),
+                format_bytes(self.auto_model.installed_bytes)
+            )
+            .into()
+        };
+        let mut control = div().flex().flex_col().gap(SPACE_2);
+        if running {
+            let id = self.auto_download.as_ref().map(|d| d.operation_id);
+            control = control.child(
+                Button::new("auto-model-cancel", "Cancel")
+                    .subtle()
+                    .small()
+                    .on_click(move |_, _, _| {
+                        if let Some(id) = id {
+                            let _ = piertanova_api::setup::cancel_model_download(id);
+                        }
+                    }),
+            );
+        } else if !self.auto_model.installed {
+            let this = cx.entity().downgrade();
+            control = control.child(
+                Button::new(
+                    "auto-model-install",
+                    format!("Download {}", format_bytes(self.auto_model.download_bytes)),
+                )
+                .small()
+                .on_click(move |_, _, cx| {
+                    let _ = this.update(cx, |v, cx| v.install_auto_model(cx));
+                }),
+            );
+        }
+        if let Some(download) = &self.auto_download {
+            control = control.child(caption(
+                match download.phase {
+                    ModelDownloadPhase::Selecting => "Converting on this computer…".to_string(),
+                    ModelDownloadPhase::Completed => "Installed and in use.".to_string(),
+                    _ => download_text(download),
+                },
+                cx,
+            ));
+        }
+        if let Some(error) = &self.auto_error {
+            control = control.child(caption(error.clone(), cx));
+        }
+        setting_row("Auto thinking model", Some(help), control, cx)
+    }
+
+    fn install_auto_model(&mut self, cx: &mut Context<Self>) {
+        self.auto_error = None;
+        let status = match piertanova_api::setup::start_auto_thinking_install() {
+            Ok(status) => status,
+            Err(error) => {
+                self.auto_error = Some(format!("Could not start the download: {error:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        let id = status.operation_id;
+        self.auto_download = Some(status);
+        cx.notify();
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(400))
+                .await;
+            let status =
+                runtime::blocking(move || piertanova_api::setup::get_model_download_status(id))
+                    .await;
+            let done = this
+                .update(cx, |view, cx| {
+                    let done = match status {
+                        Ok(status) => {
+                            let done = status.phase == ModelDownloadPhase::Completed
+                                || status.phase == ModelDownloadPhase::Canceled
+                                || status.phase == ModelDownloadPhase::Failed;
+                            view.auto_download = Some(status);
+                            if done {
+                                view.auto_model = piertanova_api::setup::auto_thinking_status();
+                            }
+                            done
+                        }
+                        Err(error) => {
+                            view.auto_error =
+                                Some(format!("Could not check download progress: {error:#}"));
+                            true
+                        }
+                    };
+                    cx.notify();
+                    done
+                })
+                .unwrap_or(true);
+            if done {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn thinking_budgets_row(
+        &self,
+        d: &PiertanovaConfig,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        const STEP: usize = 256;
+        let presets = d.thinking_presets();
+        let help = if d.thinking_budgets.is_some() {
+            format!(
+                "Set by hand. The preset for this machine ({} graphics memory) is {}.",
+                ThinkingTier::detected().label(),
+                ThinkingTier::detected()
+                    .budgets()
+                    .map(|t| t.to_string())
+                    .join(" / ")
+            )
+        } else {
+            format!(
+                "The preset for this machine ({} graphics memory). Long context limits may shorten Deep.",
+                ThinkingTier::detected().label()
+            )
+        };
+        let mut controls = div().flex().flex_wrap().items_center().gap(SPACE_2);
+        for (index, name) in ["Quick", "Balanced", "Deep"].into_iter().enumerate() {
+            let dec = cx.entity().downgrade();
+            let inc = dec.clone();
+            let current = presets[index];
+            let set = move |c: &mut PiertanovaConfig, value: usize| {
+                let mut budgets = c.thinking_presets();
+                budgets[index] = value;
+                c.thinking_budgets = Some(piertanova_core::thinking::clamp_budgets(budgets));
+            };
+            controls = controls.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_1)
+                    .child(caption(name, cx))
+                    .child(stepper(
+                        SharedString::from(format!("thinking-budget-{index}")),
+                        current.to_string().into(),
+                        move |_, cx| {
+                            let _ = dec.update(cx, |v, cx| {
+                                v.edit(cx, |c| set(c, current.saturating_sub(STEP)))
+                            });
+                        },
+                        move |_, cx| {
+                            let _ = inc.update(cx, |v, cx| v.edit(cx, |c| set(c, current + STEP)));
+                        },
+                        cx,
+                    )),
+            );
+        }
+        if d.thinking_budgets.is_some() {
+            let reset = cx.entity().downgrade();
+            controls = controls.child(
+                Button::new("thinking-budgets-auto", "Automatic")
+                    .subtle()
+                    .small()
+                    .on_click(move |_, _, cx| {
+                        let _ = reset.update(cx, |v, cx| v.edit(cx, |c| c.thinking_budgets = None));
+                    }),
+            );
+        }
+        setting_row("Thinking tokens per level", Some(help.into()), controls, cx)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn choice_row<T: Clone + PartialEq + 'static>(
         &self,
@@ -801,18 +991,49 @@ impl SettingsView {
                 |c, v| c.latch_position = v,
                 cx,
             ))));
+        let mut thinking_modes = vec![(ThinkingMode::On, "On"), (ThinkingMode::Off, "Off")];
+        if d.auto_thinking_available {
+            thinking_modes.push((ThinkingMode::Auto, "Auto"));
+        }
+        let level_labels: Vec<String> = ["Quick", "Balanced", "Deep"]
+            .iter()
+            .zip(d.thinking_presets())
+            .map(|(name, tokens)| format!("{name} · {}", crate::views::bar::short_tokens(tokens)))
+            .collect();
         out.push(any(card(cx)
-            .child(self.switch_row("thinking", "Thinking", "Let the model reason before answering. You can inspect its reasoning.", !d.disable_thinking, |c, v| c.disable_thinking = !v, cx))
+            .child(self.choice_row(
+                "thinking-mode",
+                "Thinking",
+                Some("On reasons before every answer. Auto lets a small local model decide per message. You can inspect the reasoning."),
+                thinking_modes,
+                d.thinking_mode(),
+                |c, v| c.set_thinking_mode(v),
+                cx,
+            ))
+            .child(divider(cx))
+            .child(self.switch_row(
+                "auto-thinking",
+                "Offer Auto thinking",
+                "Off removes Auto entirely; a saved Auto choice then thinks on every answer.",
+                d.auto_thinking_available,
+                |c, v| c.auto_thinking_available = v,
+                cx,
+            ))
+            .when(d.auto_thinking_available, |el| {
+                el.child(divider(cx)).child(self.auto_model_row(cx))
+            })
             .child(divider(cx))
             .child(self.choice_row(
                 "depth",
-                "Reasoning depth",
+                "Thinking level",
                 None,
-                vec![(1u8, "Quick"), (2, "Balanced"), (3, "Deep")],
+                level_labels.iter().zip(1u8..).map(|(label, level)| (level, label.as_str())).collect(),
                 d.thinking_level.clamp(1, 3),
                 |c, v| c.thinking_level = v,
                 cx,
             ))
+            .child(divider(cx))
+            .child(self.thinking_budgets_row(&d, cx))
             .child(divider(cx))
             .child(self.switch_row(
                 "internet",
@@ -820,6 +1041,24 @@ impl SettingsView {
                 "Off keeps everything local and also blocks online skills and network MCP servers.",
                 d.internet_enabled,
                 |c, v| c.internet_enabled = v,
+                cx,
+            ))
+            .child(divider(cx))
+            .child(self.switch_row(
+                "page-reading",
+                "Read the top pages after a web search",
+                "Adds the passages that match your question from the first two pages (three for deep searches). Pages are read on this computer.",
+                d.search_page_reading,
+                |c, v| c.search_page_reading = v,
+                cx,
+            ))
+            .child(divider(cx))
+            .child(self.switch_row(
+                "usage-journal",
+                "Keep a usage journal",
+                "Records which tools and harness rules each request used, errors by type and timings, on this computer only. Never what you or the model said.",
+                d.usage_journal_enabled,
+                |c, v| c.usage_journal_enabled = v,
                 cx,
             ))
             .child(divider(cx))

@@ -1,5 +1,5 @@
 use anyhow::Result;
-#[cfg(feature = "nvml")]
+#[cfg(any(feature = "nvml", target_os = "macos"))]
 use piertanova_core::process::ProcessRegistry;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -19,6 +19,10 @@ pub struct HeavyLoadObservation {
     pub threshold_mb: u64,
     pub gpu_utilization_pct: Option<u32>,
     pub consecutive_polls: u32,
+    /// The macOS memory-pressure level behind this observation (2 warning,
+    /// 4 critical); `None` where the memory threshold decided.
+    #[serde(default)]
+    pub memory_pressure: Option<u32>,
 }
 
 /// Hardware Resource Monitor tracking GPU VRAM pressure and gaming load.
@@ -29,6 +33,16 @@ pub struct ResourceMonitor {
     consecutive_heavy_polls: Arc<AtomicU32>,
     #[cfg(test)]
     mock_snapshot: Arc<Mutex<Option<VramSnapshot>>>,
+    #[cfg(test)]
+    mock_pressure: AtomicU32,
+}
+
+#[cfg(any(feature = "nvml", target_os = "macos"))]
+fn llama_pid() -> Option<u32> {
+    match ProcessRegistry::global().get_server_process().try_lock() {
+        Ok(guard) => guard.as_ref().and_then(|process| process.pid()),
+        Err(_) => None,
+    }
 }
 
 impl ResourceMonitor {
@@ -42,6 +56,8 @@ impl ResourceMonitor {
             consecutive_heavy_polls: Arc::new(AtomicU32::new(0)),
             #[cfg(test)]
             mock_snapshot: Arc::new(Mutex::new(None)),
+            #[cfg(test)]
+            mock_pressure: AtomicU32::new(0),
         }
     }
 
@@ -87,17 +103,36 @@ impl ResourceMonitor {
             }
         }
 
-        #[cfg(feature = "nvml")]
+        #[cfg(target_os = "macos")]
         {
-            let llama_pid = match ProcessRegistry::global().get_server_process().try_lock() {
-                Ok(guard) => guard.as_ref().and_then(|process| process.pid()),
-                Err(_) => None,
-            };
-            piertanova_core::hardware::poll_gpu_vram_snapshot(llama_pid)
+            piertanova_core::hardware::unified_memory_snapshot(llama_pid())
+                .ok_or_else(|| anyhow::anyhow!("shared memory telemetry unavailable"))
         }
 
-        #[cfg(not(feature = "nvml"))]
+        #[cfg(all(feature = "nvml", not(target_os = "macos")))]
+        {
+            piertanova_core::hardware::poll_gpu_vram_snapshot(llama_pid())
+        }
+
+        #[cfg(all(not(feature = "nvml"), not(target_os = "macos")))]
         anyhow::bail!("GPU VRAM telemetry unavailable: NVML support is disabled")
+    }
+
+    /// The macOS memory-pressure level, or a test value.
+    fn memory_pressure_level(&self) -> Option<u32> {
+        // Tests see only the mock, so they behave the same on every machine.
+        #[cfg(test)]
+        {
+            Some(self.mock_pressure.load(Ordering::Relaxed)).filter(|level| *level > 0)
+        }
+        #[cfg(not(test))]
+        piertanova_core::hardware::macos_memory_pressure_level()
+    }
+
+    /// Set a synthetic macOS pressure level for unit tests (0 clears it).
+    #[cfg(test)]
+    pub fn set_mock_pressure(&self, level: u32) {
+        self.mock_pressure.store(level, Ordering::Relaxed);
     }
     /// Return an attributed heavy-load observation after three consecutive polls.
     pub fn observe_heavy_load(&self) -> Result<Option<HeavyLoadObservation>> {
@@ -118,23 +153,33 @@ impl ResourceMonitor {
             return Ok(None);
         };
 
-        let Some(threshold_mb) = self
-            .vram_pressure_threshold_mb()
-            .or_else(|| automatic_heavy_load_threshold_mb(snapshot.total_mb))
-        else {
-            // No card size to work from: never guess heavy load.
-            self.reset_debounce();
-            return Ok(None);
+        // Shared memory without a hand-set threshold: the OS pressure level
+        // decides (warning or critical), since other programs holding half of
+        // the memory is normal there.
+        let pressure = (self.vram_pressure_threshold_mb().is_none())
+            .then(|| self.memory_pressure_level())
+            .flatten();
+        let (is_heavy, threshold_mb, memory_pressure) = if let Some(level) = pressure {
+            (level >= 2, 0, Some(level))
+        } else {
+            let Some(threshold_mb) = self
+                .vram_pressure_threshold_mb()
+                .or_else(|| automatic_heavy_load_threshold_mb(snapshot.total_mb))
+            else {
+                // No card size to work from: never guess heavy load.
+                self.reset_debounce();
+                return Ok(None);
+            };
+            // Utilization without process attribution is intentionally not
+            // enough to label external gaming or heavy load.
+            (external_used_mb > threshold_mb, threshold_mb, None)
         };
-        // Utilization without process attribution is intentionally not enough
-        // to label external gaming or heavy load.
-        let is_heavy = external_used_mb > threshold_mb;
 
         if is_heavy {
             let count = self.consecutive_heavy_polls.fetch_add(1, Ordering::SeqCst) + 1;
             debug!(
-                "Heavy external load detected ({}/3 polls): external_vram={}MB (limit {}MB), gpu_util={:?}%",
-                count, external_used_mb, threshold_mb, snapshot.gpu_utilization_pct
+                "Heavy external load detected ({}/3 polls): external={}MB (limit {}MB), pressure={:?}, gpu_util={:?}%",
+                count, external_used_mb, threshold_mb, memory_pressure, snapshot.gpu_utilization_pct
             );
             if count >= 3 {
                 return Ok(Some(HeavyLoadObservation {
@@ -142,6 +187,7 @@ impl ResourceMonitor {
                     threshold_mb,
                     gpu_utilization_pct: snapshot.gpu_utilization_pct,
                     consecutive_polls: count,
+                    memory_pressure,
                 }));
             }
         } else {
@@ -219,6 +265,31 @@ mod tests {
         monitor.set_vram_pressure_threshold_mb(Some(4000));
         assert_eq!(monitor.vram_pressure_threshold_mb(), Some(4000));
         monitor.set_mock_snapshot(Some(external(4096, 2500))).await;
+        for _ in 0..3 {
+            assert!(!monitor.is_gaming_or_heavy_load());
+        }
+    }
+
+    #[tokio::test]
+    async fn shared_memory_uses_the_pressure_level() {
+        let monitor = ResourceMonitor::new(1000, None);
+        // 12 GB of other programs on a 16 GB Mac is normal at level 1.
+        monitor
+            .set_mock_snapshot(Some(external(16_384, 12_000)))
+            .await;
+        monitor.set_mock_pressure(1);
+        for _ in 0..3 {
+            assert!(!monitor.is_gaming_or_heavy_load());
+        }
+        // Warning pressure for three polls is heavy load.
+        monitor.set_mock_pressure(2);
+        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(!monitor.is_gaming_or_heavy_load());
+        let observation = monitor.observe_heavy_load().unwrap().unwrap();
+        assert_eq!(observation.memory_pressure, Some(2));
+        // A hand-set threshold replaces the pressure level.
+        monitor.reset_debounce();
+        monitor.set_vram_pressure_threshold_mb(Some(13_000));
         for _ in 0..3 {
             assert!(!monitor.is_gaming_or_heavy_load());
         }

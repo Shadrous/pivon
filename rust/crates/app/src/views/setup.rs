@@ -22,7 +22,7 @@ use piertanova_core::engines::EngineKind;
 use std::time::Duration;
 
 /// Download sizes in decimal units, as Hugging Face and browsers show them.
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const GB: f64 = 1_000_000_000.0;
     const MB: f64 = 1_000_000.0;
     let b = bytes as f64;
@@ -759,7 +759,17 @@ impl SetupView {
 }
 
 fn download_progress(download: &ModelDownloadStatusDto, cx: &mut Context<SetupView>) -> Div {
-    let text = match download.phase {
+    let text = download_text(download);
+    let fraction = download
+        .total_bytes
+        .filter(|t| *t > 0)
+        .map(|t| download.received_bytes as f32 / t as f32);
+    download_progress_body(download, text, fraction, cx)
+}
+
+/// A download's state in words.
+pub(crate) fn download_text(download: &ModelDownloadStatusDto) -> String {
+    match download.phase {
         ModelDownloadPhase::Starting => "Preparing download…".to_string(),
         ModelDownloadPhase::Downloading => match download.total_bytes {
             Some(total) => format!(
@@ -784,11 +794,15 @@ fn download_progress(download: &ModelDownloadStatusDto, cx: &mut Context<SetupVi
                 .map(|d| format!(": {d}"))
                 .unwrap_or_else(|| ".".into())
         ),
-    };
-    let fraction = download
-        .total_bytes
-        .filter(|t| *t > 0)
-        .map(|t| download.received_bytes as f32 / t as f32);
+    }
+}
+
+fn download_progress_body(
+    download: &ModelDownloadStatusDto,
+    text: String,
+    fraction: Option<f32>,
+    cx: &mut Context<SetupView>,
+) -> Div {
     div()
         .flex()
         .flex_col()
@@ -812,7 +826,7 @@ fn download_progress(download: &ModelDownloadStatusDto, cx: &mut Context<SetupVi
         .child(caption(text, cx))
 }
 
-fn terminal(phase: ModelDownloadPhase) -> bool {
+pub(crate) fn terminal(phase: ModelDownloadPhase) -> bool {
     matches!(
         phase,
         ModelDownloadPhase::Completed | ModelDownloadPhase::Canceled | ModelDownloadPhase::Failed

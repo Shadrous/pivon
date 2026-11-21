@@ -225,8 +225,91 @@ struct ManagedEmbeddingServer {
     client: reqwest::Client,
     child: std::sync::Mutex<ManagedEmbeddingLifecycle>,
     status: watch::Sender<EmbeddingBackendStatus>,
+    /// Embedding requests between `ensure_ready` and their response; an
+    /// idle unload waits for none.
+    in_flight: std::sync::atomic::AtomicUsize,
+    /// When the last request finished (or the server was created).
+    last_used: std::sync::Mutex<std::time::Instant>,
     #[cfg(test)]
     startup_gate: std::sync::Mutex<Option<Arc<StartupGate>>>,
+}
+
+/// Live managed embedding servers, for sleep (`unload_idle_embedding_servers`).
+static MANAGED_SERVERS: std::sync::Mutex<Vec<std::sync::Weak<ManagedEmbeddingServer>>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn register_managed_server(server: &Arc<ManagedEmbeddingServer>) {
+    if let Ok(mut servers) = MANAGED_SERVERS.lock() {
+        servers.retain(|weak| weak.strong_count() > 0);
+        servers.push(Arc::downgrade(server));
+    }
+}
+
+/// Stop every managed embedding server that has had no request for at
+/// least `min_idle`, as sleep does for the chat server. The server is not
+/// shut down for good: the next embedding request starts it again. A server
+/// with a request in flight is left running. Returns how many were stopped.
+pub async fn unload_idle_embedding_servers(min_idle: Duration) -> usize {
+    let servers: Vec<Arc<ManagedEmbeddingServer>> = MANAGED_SERVERS
+        .lock()
+        .map(|servers| {
+            servers
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut stopped = 0;
+    for server in servers {
+        if server.unload_if_idle(min_idle).await {
+            stopped += 1;
+        }
+    }
+    stopped
+}
+
+/// True while a managed embedding server process is running (its memory is
+/// then already in use, not something the planner must set aside).
+pub fn managed_embedding_server_running() -> bool {
+    MANAGED_SERVERS
+        .lock()
+        .map(|servers| {
+            servers
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .any(|server| {
+                    server
+                        .child
+                        .lock()
+                        .map(|child| child.process.is_some())
+                        .unwrap_or(false)
+                })
+        })
+        .unwrap_or(false)
+}
+
+/// Counts one request for `ManagedEmbeddingServer::in_flight` and stamps
+/// `last_used` when it ends.
+struct InFlight<'a>(&'a ManagedEmbeddingServer);
+
+impl<'a> InFlight<'a> {
+    fn enter(server: &'a ManagedEmbeddingServer) -> Self {
+        server
+            .in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(server)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut last_used) = self.0.last_used.lock() {
+            *last_used = std::time::Instant::now();
+        }
+        self.0
+            .in_flight
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl ManagedEmbeddingServer {
@@ -259,6 +342,8 @@ impl ManagedEmbeddingServer {
                 shutdown_requested: false,
             }),
             status,
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            last_used: std::sync::Mutex::new(std::time::Instant::now()),
             #[cfg(test)]
             startup_gate: std::sync::Mutex::new(None),
         })
@@ -611,6 +696,36 @@ impl ManagedEmbeddingServer {
         }
     }
 
+    /// Stop the process when no request is in flight and no start is under
+    /// way, leaving the server restartable. Requests count themselves before
+    /// taking the lifecycle lock, so one that arrives after this check starts
+    /// the server again.
+    async fn unload_if_idle(&self, min_idle: Duration) -> bool {
+        let idle_for = self
+            .last_used
+            .lock()
+            .map(|last_used| last_used.elapsed())
+            .unwrap_or_default();
+        let process = self.child.lock().ok().and_then(|mut child_guard| {
+            if child_guard.shutdown_requested
+                || idle_for < min_idle
+                || self.in_flight.load(std::sync::atomic::Ordering::SeqCst) > 0
+                || !matches!(self.status(), EmbeddingBackendStatus::Ready)
+            {
+                return None;
+            }
+            let process = child_guard.process.take()?;
+            self.set_status(initial_managed_status(&self.config));
+            Some(process)
+        });
+        let stopped = process.is_some();
+        if stopped {
+            info!("Stopped the idle managed embedding server; it starts again on the next request");
+        }
+        terminate_process(process).await;
+        stopped
+    }
+
     async fn shutdown(&self) {
         let process = self.child.lock().ok().and_then(|mut child_guard| {
             child_guard.shutdown_requested = true;
@@ -748,10 +863,12 @@ impl CpuEmbedder {
             .default_headers(headers)
             .build()
             .context("failed to construct embedding client")?;
+        let managed_server = Arc::new(managed_server);
+        register_managed_server(&managed_server);
         Ok(Self {
             client,
             config,
-            managed_server: Some(Arc::new(managed_server)),
+            managed_server: Some(managed_server),
             shared_engine: None,
             unavailable_reason: None,
             model_fingerprint,
@@ -917,6 +1034,10 @@ impl CpuEmbedder {
             })?),
             None => None,
         };
+        let _in_flight = self
+            .managed_server
+            .as_ref()
+            .map(|server| InFlight::enter(server));
         self.ensure_ready()
             .await
             .map_err(|error| anyhow::Error::new(EmbeddingError::Unavailable(error.to_string())))?;
@@ -1692,6 +1813,28 @@ mod tests {
             embedder.backend_status().await,
             EmbeddingBackendStatus::Ready
         ));
+        // Sleep stops the idle server; the next request starts it again.
+        let server = Arc::clone(embedder.managed_server.as_ref().expect("managed server"));
+        assert!(
+            !server.unload_if_idle(Duration::from_secs(3600)).await,
+            "just used"
+        );
+        assert!(server.unload_if_idle(Duration::ZERO).await);
+        assert!(server.child.lock().unwrap().process.is_none());
+        assert!(!matches!(
+            embedder.backend_status().await,
+            EmbeddingBackendStatus::Ready
+        ));
+        assert!(
+            !server.unload_if_idle(Duration::ZERO).await,
+            "nothing left to stop"
+        );
+        assert_eq!(
+            embedder.embed_documents(&["after sleep"]).await.unwrap(),
+            vec![vec![0.6, 0.8]]
+        );
+        assert!(server.child.lock().unwrap().process.is_some());
+        drop(server);
         embedder
             .managed_server
             .as_ref()

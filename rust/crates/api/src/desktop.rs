@@ -8,6 +8,7 @@
 use crate::chat::{self, EventEmitter, StreamEvent};
 use anyhow::{bail, Result};
 use piertanova_core::config::PiertanovaConfig;
+pub use piertanova_core::thinking::{ThinkingMode, ThinkingTier};
 use piertanova_memory::metadata::ScheduledTaskRunRecord;
 use piertanova_memory::ScheduledTaskRecord;
 use piertanova_tools::ToolExecutionPolicy;
@@ -99,7 +100,7 @@ pub async fn toggle_sleep() -> Result<SleepToggle> {
 /// Per-request overrides chosen in the frontend's quick toggles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChatOptions {
-    pub enable_thinking: Option<bool>,
+    pub thinking_mode: Option<ThinkingMode>,
     pub thinking_level: Option<u8>,
     pub enable_internet: Option<bool>,
 }
@@ -108,7 +109,7 @@ impl ChatOptions {
     /// Options that mirror the saved quick settings.
     pub fn from_config(config: &PiertanovaConfig) -> Self {
         Self {
-            enable_thinking: Some(!config.disable_thinking),
+            thinking_mode: Some(config.thinking_mode()),
             thinking_level: Some(config.thinking_level),
             enable_internet: Some(config.internet_enabled),
         }
@@ -119,12 +120,13 @@ impl ChatOptions {
 /// internet switch also updates the shared network policy immediately.
 pub fn effective_config(options: &ChatOptions) -> PiertanovaConfig {
     let mut config = crate::settings::get_config();
-    if let Some(enable_thinking) = options.enable_thinking {
-        config.disable_thinking = !enable_thinking;
+    if let Some(mode) = options.thinking_mode {
+        config.set_thinking_mode(mode);
     }
     if let Some(thinking_level) = options.thinking_level {
         config.thinking_level = thinking_level.clamp(1, 3);
     }
+    piertanova_tools::page_reader::set_enabled(config.search_page_reading);
     if let Some(enable_internet) = options.enable_internet {
         config.internet_enabled = enable_internet;
         ToolExecutionPolicy::set_current_internet_enabled(enable_internet);
@@ -857,7 +859,7 @@ mod tests {
     fn chat_options_apply_thinking_level_and_internet_policy() {
         let previous_policy = ToolExecutionPolicy::current().internet_enabled();
         let config = effective_config(&ChatOptions {
-            enable_thinking: Some(true),
+            thinking_mode: Some(ThinkingMode::On),
             thinking_level: Some(3),
             enable_internet: Some(false),
         });
@@ -872,7 +874,7 @@ mod tests {
     #[test]
     fn chat_options_clamp_invalid_thinking_levels() {
         let config = effective_config(&ChatOptions {
-            enable_thinking: Some(true),
+            thinking_mode: Some(ThinkingMode::On),
             thinking_level: Some(255),
             enable_internet: None,
         });

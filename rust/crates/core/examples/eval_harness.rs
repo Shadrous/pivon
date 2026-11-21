@@ -10,8 +10,11 @@
 //! cargo run --release -p piertanova-core --example eval_harness -- \
 //!   --engine omlx --model /abs/data/models/mlx/LFM3-1.7B-MLX-8bit \
 //!   --cases rust/evals/cases.toml [--only id1,id2] [--repeat 1] [--no-routing] \
-//!   [--concurrency 3]
+//!   [--concurrency 3] [--no-page-reading]
 //! ```
+//! `--no-page-reading` leaves search fixtures as snippets only, as before
+//! the page reader existed; otherwise a case's `[case.pages]` HTML is read
+//! with the production page reader.
 //! `--concurrency N` runs N case runs at once. llama.cpp then gets N slots,
 //! each with the full context the app uses, so a run sees the same window as
 //! in the app; per-run latency is measured under that load and is not
@@ -81,6 +84,10 @@ struct Case {
     max_calls: Option<usize>,
     /// What tools without a fixture return (default "No results returned.").
     unlisted_output: Option<String>,
+    /// Page HTML by finding URL: search results get the production page
+    /// reader's excerpts from it unless `--no-page-reading` is given.
+    #[serde(default)]
+    pages: HashMap<String, String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -102,6 +109,8 @@ struct CannedTool {
     inner: Arc<dyn Tool>,
     outputs: Vec<String>,
     calls: Mutex<usize>,
+    /// Page HTML by URL, read like live search results.
+    pages: HashMap<String, String>,
 }
 
 #[async_trait]
@@ -127,7 +136,9 @@ impl Tool for CannedTool {
         ToolCapability::LocalOnly
     }
     async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
-        let output = self.execute(args).await?;
+        let query = args["query"].as_str().unwrap_or_default().to_string();
+        let deep = args["effort"].as_str() == Some("deep");
+        let mut output = self.execute(args).await?;
         // Live search attaches SourceEvidence for the numbered findings; the
         // canned search fixtures carry the same evidence parsed from the text.
         let sources = if self.inner.name() == "search" {
@@ -135,6 +146,25 @@ impl Tool for CannedTool {
         } else {
             Vec::new()
         };
+        // The same page reading live search does, on the fixture's HTML.
+        if piertanova_tools::page_reader::enabled() && !self.pages.is_empty() {
+            use piertanova_tools::page_reader::{self as reader, EXCERPT_CHARS};
+            let limit = if deep {
+                reader::DEEP_PAGES
+            } else {
+                reader::QUICK_PAGES
+            };
+            let excerpts: Vec<(String, String)> = sources
+                .iter()
+                .take(limit)
+                .filter_map(|source| {
+                    let html = self.pages.get(&source.url)?;
+                    reader::read_page_text(html, &query, EXCERPT_CHARS)
+                        .map(|text| (source.url.clone(), text))
+                })
+                .collect();
+            output = reader::insert_page_excerpts(&output, &excerpts);
+        }
         Ok(ToolExecutionResult {
             output,
             exit_code: None,
@@ -301,11 +331,13 @@ struct Call {
 }
 
 /// Case-insensitive, with no-break and thin spaces read as plain spaces
-/// (models write "May\u{202f}5").
+/// (models write "May\u{202f}5") and typographic apostrophes as plain ones
+/// ("can’t" matches "can't").
 fn contains_ci(haystack: &str, needle: &str) -> bool {
     let normalize = |text: &str| {
         text.to_lowercase()
             .replace(['\u{00a0}', '\u{202f}', '\u{2009}', '\u{2007}'], " ")
+            .replace(['\u{2019}', '\u{2018}', '\u{02bc}'], "'")
             // Markdown emphasis: "**2** enabled" reads as "2 enabled".
             .replace(['*', '`'], "")
     };
@@ -436,6 +468,10 @@ struct CaseOutcome {
     repeated_failures: Vec<usize>,
     /// The run ended on a timeout or a dropped connection, not the model.
     harness_error: bool,
+    /// Harness rule decisions in this run (`ToolEngineEvent::Decision`).
+    decisions: Vec<&'static str>,
+    /// Expected tools the router did not offer (empty with routing off).
+    router_missed: Vec<String>,
 }
 
 impl CaseOutcome {
@@ -657,6 +693,7 @@ fn parse_args() -> Result<Args> {
             "--port" => port = value()?.parse()?,
             "--repeat" => repeat = value()?.parse()?,
             "--no-routing" => routing = false,
+            "--no-page-reading" => piertanova_tools::page_reader::set_enabled(false),
             "--concurrency" => concurrency = value()?.parse::<usize>()?.max(1),
             other => bail!("unknown argument {other}"),
         }
@@ -692,6 +729,11 @@ async fn run_case(
             inner: tool.clone(),
             outputs,
             calls: Mutex::new(0),
+            pages: if tool.name() == "search" {
+                case.pages.clone()
+            } else {
+                HashMap::new()
+            },
         }));
     }
     let schemas: HashMap<String, Value> = production_tools
@@ -713,6 +755,27 @@ async fn run_case(
     let streamed = Mutex::new(String::new());
     let stops: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
     let repeated_failures: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let decisions: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    // Router recall: every tool the case expects must be offered.
+    let router_missed: Vec<String> = if config.tool_routing {
+        let names: Vec<String> = production_tools
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        let route = piertanova_core::routing::route_tools(&messages, &names);
+        case.expect_tools
+            .iter()
+            .filter(|tool| !route.allows(tool))
+            .cloned()
+            .chain(
+                (!case.expect_any_tool.is_empty()
+                    && !case.expect_any_tool.iter().any(|tool| route.allows(tool)))
+                .then(|| case.expect_any_tool.join("|")),
+            )
+            .collect()
+    } else {
+        Vec::new()
+    };
     let started = Instant::now();
     let result = engine
         .chat_with_tools_async_approval_streaming(
@@ -765,6 +828,9 @@ async fn run_case(
                     ToolEngineEvent::RepeatedToolFailure { count, .. } => {
                         repeated_failures.lock().unwrap().push(count);
                     }
+                    ToolEngineEvent::Decision { code } => {
+                        decisions.lock().unwrap().push(code);
+                    }
                 }
                 Ok(())
             },
@@ -801,6 +867,8 @@ async fn run_case(
         stops: stops.into_inner().unwrap(),
         repeated_failures: repeated_failures.into_inner().unwrap(),
         harness_error,
+        decisions: decisions.into_inner().unwrap(),
+        router_missed,
     }
 }
 
@@ -1062,6 +1130,15 @@ async fn main() -> Result<()> {
     eprintln!(
         "repeated failures: {repeated_twice} runs failed twice the same way, {noted} got the note, {failed_after_note} failed the same way after it, {gave_up} were stopped"
     );
+    let routed: Vec<&CaseOutcome> = outcomes
+        .iter()
+        .filter(|o| !o.decisions.is_empty() || !o.router_missed.is_empty())
+        .collect();
+    let recalled = routed.iter().filter(|o| o.router_missed.is_empty()).count();
+    eprintln!(
+        "router recall: {recalled}/{} runs offered every expected tool",
+        routed.len()
+    );
 
     let median_latency = {
         let mut latencies: Vec<f64> = outcomes.iter().map(|outcome| outcome.latency_ms).collect();
@@ -1074,6 +1151,11 @@ async fn main() -> Result<()> {
         "cases_file": args.cases,
         "repeat": args.repeat,
         "concurrency": args.concurrency,
+        "router_recall": {
+            "runs": outcomes.iter().filter(|o| !o.decisions.is_empty()).count(),
+            "missed": outcomes.iter().filter(|o| !o.router_missed.is_empty()).count(),
+        },
+        "page_reading": piertanova_tools::page_reader::enabled(),
         "wall_time_s": wall_time_s,
         "summary": {
             "task_success": rate((passed as usize, total as usize)),
@@ -1101,6 +1183,8 @@ async fn main() -> Result<()> {
             "retried_to_search": outcome.retried_to_search,
             "generation_stops": outcome.stops,
             "repeated_failures": outcome.repeated_failures,
+            "decisions": outcome.decisions,
+            "router_missed": outcome.router_missed,
             "error": outcome.error,
             "harness_error": outcome.harness_error,
             "answer": outcome.answer,

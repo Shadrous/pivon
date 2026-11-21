@@ -45,31 +45,62 @@ Dropped after review: capturing failing requests as eval cases for users, and au
 
 Details are in `docs/evals/README.md`.
 
-**Proposed action plan (awaiting the user's decisions; it combines this plan, [Harness learning from daily use](research/reports/Harness%20learning%20from%20daily%20use.md), [Specialized decision models vs rules](research/reports/Specialized%20decision%20models%20vs%20rules.md) and [Lightweight decision model selection](research/reports/Lightweight%20decision%20model%20selection.md))**
+**Accepted batch (decided 2026-11-20; combines this plan, [Harness learning from daily use](research/reports/Harness%20learning%20from%20daily%20use.md), [Specialized decision models vs rules](research/reports/Specialized%20decision%20models%20vs%20rules.md) and [Lightweight decision model selection](research/reports/Lightweight%20decision%20model%20selection.md))**
 
-1. **Finish the open fixes:**
-   - Re-run the two regression cases that timed out, once there is free RAM.
-   - Make "too big for this computer" tell apart a model that never fits from a machine that is busy right now.
-   - Add a test for the rescue turn to the eval suite.
-2. **Content-free journal.** It is the first step of all three research reports (plan 2.2, decision-model Stage 0).
-   - **Records:** reason codes for every rule decision, the thinking level per message, retries and stops, `GenerationStopped`, `RepeatedToolFailure`, memory Save/Dismiss, and latency.
-   - **Labelled sets:** a held-out English/Turkish decision set, and router recall in the eval report.
-3. **Structural thinking rules** (decision-model Stage 1, section 3's thinking experiments).
-   - **When thinking is minimal or off:** routed small talk, arithmetic and follow-ups after tool results.
-   - **User control:** a visible "Auto" with a one-click "think deeper", never overriding an explicit setting. Measured with the eval harness: tokens and seconds saved, and accuracy.
-4. **Resource hygiene** for the "gets out of the way" story:
-   - an `aux_models_mb` line in the planner;
-   - stop the embedding server on sleep;
-   - a rule that the decision layer never takes an inference lease;
-   - a macOS heavy-load signal (heavy-load sleep reads only NVML today).
-5. **Learned aliases** (2.3.1), with hints defaulting from evals and alternating on the device only to switch off on harm.
-6. **Reading pages for deep search.**
-   - **The gap:** search gives the model snippets only.
-   - **Proposal:** extract the top 1–3 pages in-process with a Rust readability crate, trimmed to the query.
-   - **Option:** Firecrawl Local as a user-run page reader. Its search goes to Firecrawl Cloud and it is AGPL, so it can't be bundled as a library.
-7. **System 1 decision layer:** a static Model2Vec embedding with heads, run in shadow mode first. It starts after 2 and 3, once the journal and the decision set exist; Turkish accuracy decides the backbone.
-8. **Developer-side search:** a Harness²/GEPA-style propose-and-test loop over `rust/evals`, gated on pass^3 and the regression suite, checked on LFM3 and Qwen3.5-4B.
-9. **Then:** plan items 1.3, the rest of 1.4, 1.9 and 1.10, as before.
+User decisions:
+- Built-in page reading, not Firecrawl.
+- Turkish preferred for decision models, all languages welcome.
+- No developer-side optimization loop on a cloud model API.
+- Learned fixes (aliases, hints) are shelved until this batch is tested.
+- No Qwen3.5-4B download yet.
+- One eval run for the whole batch, not one per change.
+- Auto thinking uses the vector model only, never fixed rules: "Is it good?" can follow heavy work.
+
+Status:
+1. **Page reading: done.** `tools/src/page_reader.rs`:
+   - After each search, reads the top pages (2 for quick, 3 for deep): public HTTP(S) only, 6 s timeout, 2 MiB cap.
+   - Keeps the readable blocks: drops nav/header/footer/scripts/hidden elements/cookie notices; table rows become "a | b".
+   - Puts up to 1,200 characters of query-matching passages under each finding as "Page text".
+   - Controlled by `search_page_reading` (default on).
+   - Eval cases: 7 `page_reading` cases with `[case.pages]` HTML; the harness runs the same reader, and `--no-page-reading` turns it off.
+   - Snippets-only baseline: 3/21 runs, pass^3 1/7 (`docs/evals/2026-11-20-page7-snippets-only-…json`).
+   - Not yet measured with the reader. Live fetching is untested against real sites.
+2. **Thinking modes: done.** On (default), Off, Auto.
+   - Settings: an "Offer Auto thinking" switch removes Auto entirely.
+   - The composer's thinking pop-out holds the mode and "Thinking Level:".
+   - The summon bar is too short for a menu, so there the chip steps On → Auto → Off.
+   - Three token presets by graphics memory (`core/src/thinking.rs`), set automatically; the user can set their own in Settings:
+     - under 8 GB: 384/1,024/2,048;
+     - 8–12 GB, including a 16 GB Mac: 512/1,536/3,072;
+     - 12 GB and up: 1,024/2,048/4,096.
+   - UI built and compiled, not yet looked at in the running app.
+3. **Auto thinking model: built, first version.** `core/src/auto_thinking.rs`:
+   - Embedding: static-similarity-mrl-multilingual-v1 (Apache-2.0), first 256 dims as int8, 27.5 MB plus vocabulary. Own WordPiece tokenizer; 0.011 ms per decision.
+   - Head: a softmax head over the message, the reply before it and their product; it chooses off, Quick or the chosen level.
+   - Training: `examples/auto_thinking_build.rs` on `rust/evals/auto_thinking_train.toml` (424 rows: tr 276, en 148). Thresholds come from 5-fold CV against a cost table where under-thinking costs most.
+   - Results after the Turkish rows (2026-11-21): CV 85%. Held-out `rust/evals/decisions.toml` (58 rows): en 80% (was 77%), tr 54% (was 57%). Two held-out messages got Quick instead of the chosen level; none had thinking turned off when they needed it. Most Turkish misses think more than needed (Quick wanted, chosen level given), the safe direction.
+   - Limit: averaged static word pieces lose Turkish suffix meaning, so more rows stopped helping. The next step is a better encoder, not more tuning against the held-out set, which has now been looked at several times and is optimistic.
+   - Shipping (decided 2026-11-21, the legally simplest route): the app downloads the Apache-2.0 original from Hugging Face on the user's machine (pinned commit, SHA-256 per file, 436 MB, with consent in Settings), converts it to 28 MB, deletes the original and loads it. Only our trained head ships (`rust/config/auto_thinking_head.json`, embedded).
+   - Without the model folder, Auto thinks as On.
+4. **Usage journal: done.**
+   - Content-free records in `data/db/usage-journal.db`, written per request by the API from `ToolEngineEvent::Decision` codes and other events; memory Save/Dismiss counted.
+   - 90-day detail rows, then daily counts. Settings switch `usage_journal_enabled`.
+   - Router recall is in eval reports; `examples/decision_report.rs` scores routing on the held-out set.
+5. **Resource and loop fixes: partly done.**
+   - Done: the planner tells a busy machine from a model that is too big (`busy`, "Not enough free memory right now"), and free memory on macOS is read from VM statistics.
+   - Done 2026-11-21: sleep stops the CPU embedding server and the next request starts it again (idle-only, restartable); macOS heavy-load sleep uses the kernel memory-pressure level; the planner sets aside memory for helper models not loaded yet (`tuning::aux_host_mb`, replacing the planned `aux_models_mb`).
+   - Not done:
+     - a rescue-turn eval case (it can't be triggered on purpose);
+     - the A-B-A-B and stricter repetition detectors (repeat skips and failure counts already cover them).
+6. **Full eval: done 2026-11-21** (`docs/evals/README.md`, "Batch run").
+   - Page reading 3/21 → 20/21.
+   - Hard suite 80% → 89%.
+   - Regression 72/72 after checker fixes.
+
+**Next**
+- Look at the thinking UI and the Auto model install row in the running app; run the install once end to end (436 MB download).
+- Check the embedding sleep/restart and the memory-pressure trigger with the real servers.
+- Then the shelved learned fixes (2.3), reading the journal.
 
 **Known problems outside this plan**
 - **Competing RAG indexing (r06 test):** a second process that indexes while another has an unpersisted publication gets "requires rebuild". Failing closed is documented behaviour, but a live owner could be waited on instead. This needs a decision about the publication lock (`memory/src/retriever.rs`).

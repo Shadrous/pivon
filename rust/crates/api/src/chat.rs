@@ -539,6 +539,40 @@ pub fn active_stream_count() -> usize {
 
 pub(crate) type EventEmitter = Arc<Mutex<Box<dyn FnMut(StreamEvent) + Send>>>;
 
+/// Store a content-free journal record; failures are logged, never shown.
+fn record_usage_journal(
+    config: &PiertanovaConfig,
+    record: piertanova_memory::journal::RequestRecord,
+) {
+    let path = config
+        .resolve_data_dir()
+        .join("db")
+        .join("usage-journal.db");
+    if let Err(error) = piertanova_memory::journal::UsageJournal::open(&path)
+        .and_then(|journal| journal.record(&record))
+    {
+        tracing::warn!("Usage journal not updated: {error:#}");
+    }
+}
+
+/// Count a journal signal outside a request (memory Save/Dismiss).
+pub(crate) fn count_usage_signal(route: &str, signal: &str) {
+    let config = crate::settings::get_config();
+    if !config.usage_journal_enabled {
+        return;
+    }
+    let path = config
+        .resolve_data_dir()
+        .join("db")
+        .join("usage-journal.db");
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    if let Err(error) = piertanova_memory::journal::UsageJournal::open(&path)
+        .and_then(|journal| journal.count_signal(&day, &config.model_file, route, signal))
+    {
+        tracing::warn!("Usage journal not updated: {error:#}");
+    }
+}
+
 fn emit_event(emitter: &EventEmitter, event: StreamEvent) {
     if let Ok(mut callback) = emitter.lock() {
         callback(event);
@@ -571,7 +605,8 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
         }),
         ToolEngineEvent::AssistantToolCalls { .. }
         | ToolEngineEvent::GenerationStopped { .. }
-        | ToolEngineEvent::RepeatedToolFailure { .. } => None,
+        | ToolEngineEvent::RepeatedToolFailure { .. }
+        | ToolEngineEvent::Decision { .. } => None,
     }
 }
 
@@ -655,7 +690,8 @@ fn persist_tool_engine_event(
             })?,
         ToolEngineEvent::CallingTool { .. }
         | ToolEngineEvent::GenerationStopped { .. }
-        | ToolEngineEvent::RepeatedToolFailure { .. } => {
+        | ToolEngineEvent::RepeatedToolFailure { .. }
+        | ToolEngineEvent::Decision { .. } => {
             return Ok(());
         }
     };
@@ -734,6 +770,9 @@ pub(crate) async fn send_message_stream_to_emitter(
     if let Some(options) = config_override {
         config.disable_thinking = options.disable_thinking;
         config.thinking_level = options.thinking_level;
+        config.thinking_auto = options.thinking_auto;
+        config.auto_thinking_available = options.auto_thinking_available;
+        config.thinking_budgets = options.thinking_budgets;
         config.internet_enabled = options.internet_enabled;
     }
     config.validate_explicit_memory_token_cap()?;
@@ -838,12 +877,24 @@ pub(crate) async fn send_message_stream_to_emitter(
     };
 
     let mut streamed_content = String::new();
-    let final_content = match engine
+    let journal = config.usage_journal_enabled.then(|| {
+        Mutex::new(piertanova_core::journal::JournalBuilder::start(
+            &config,
+            &chat_messages,
+            &dispatcher.list_tools(),
+        ))
+    });
+    let engine_result = engine
         .chat_with_tools_async_approval_streaming_with_request_preparation(
             &mut chat_messages,
             &dispatcher,
             should_approve,
             |evt| -> anyhow::Result<()> {
+                if let Some(journal) = &journal {
+                    if let Ok(mut journal) = journal.lock() {
+                        journal.observe(&evt);
+                    }
+                }
                 persist_tool_engine_event(mgr, &stream_context, stream_id, &evt)?;
                 if let Some(stream_event) = stream_event_for_tool_engine_event(&evt) {
                     emit_event(&emitter, stream_event);
@@ -870,7 +921,8 @@ pub(crate) async fn send_message_stream_to_emitter(
                     // The visible notice arrives as content; the stop itself
                     // is for evaluation and the future usage journal.
                     ToolEngineEvent::GenerationStopped { .. }
-                    | ToolEngineEvent::RepeatedToolFailure { .. } => {}
+                    | ToolEngineEvent::RepeatedToolFailure { .. }
+                    | ToolEngineEvent::Decision { .. } => {}
                 }
                 Ok(())
             },
@@ -919,8 +971,16 @@ pub(crate) async fn send_message_stream_to_emitter(
             },
             Some(cancel_token.clone()),
         )
-        .await
-    {
+        .await;
+    if let Some(journal) = journal.and_then(|journal| journal.into_inner().ok()) {
+        let outcome = match &engine_result {
+            Ok(_) => "answered",
+            Err(_) if cancel_token.is_cancelled() => "cancelled",
+            Err(_) => "error",
+        };
+        record_usage_journal(&config, journal.finish(outcome));
+    }
+    let final_content = match engine_result {
         Ok(content) => {
             // Compatibility fallback for servers that close a stream without
             // yielding content chunks; normal streamed output is not duplicated.

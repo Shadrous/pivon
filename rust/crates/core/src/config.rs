@@ -381,6 +381,17 @@ pub struct PiertanovaConfig {
     #[serde(default = "default_true")]
     pub internet_enabled: bool,
 
+    /// After a web search, read the top pages (two for quick, three for
+    /// deep) and add the passages that match the query under each finding.
+    #[serde(default = "default_true")]
+    pub search_page_reading: bool,
+
+    /// Keep the content-free usage journal (`data/db/usage-journal.db`):
+    /// tool names, rule decision codes, error categories and timings per
+    /// request, never what was said. Learning from use stops with it.
+    #[serde(default = "default_true")]
+    pub usage_journal_enabled: bool,
+
     /// Whether detailed diagnostic capture is enabled for the debug settings panel.
     #[serde(default = "default_false")]
     pub debug_mode: bool,
@@ -396,6 +407,28 @@ pub struct PiertanovaConfig {
     /// GUI/CLI-selected reasoning depth (1 = quick, 2 = balanced, 3 = deep).
     #[serde(default = "default_thinking_level")]
     pub thinking_level: u8,
+
+    /// Auto thinking: decided per request from the message's structure
+    /// (`crate::thinking`). Used only while thinking is on and Auto is
+    /// available; see `thinking_mode`.
+    #[serde(default = "default_false")]
+    pub thinking_auto: bool,
+
+    /// Settings switch that turns Auto off entirely: Auto is no longer
+    /// offered and a saved Auto choice thinks as On.
+    #[serde(default = "default_true")]
+    pub auto_thinking_available: bool,
+
+    /// The user's own thinking budgets for Quick, Balanced and Deep. `None`
+    /// uses the preset for this machine's graphics memory
+    /// (`crate::thinking::ThinkingTier`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budgets: Option<[usize; 3]>,
+
+    /// Folder of the Auto thinking model (`crate::auto_thinking`). `None`
+    /// uses `<model_path>/auto-thinking`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_thinking_dir: Option<PathBuf>,
 
     /// Whether the user explicitly permits context values above the safe limit.
     #[serde(default = "default_false")]
@@ -559,10 +592,16 @@ impl Default for PiertanovaConfig {
             chunk_size_chars: default_chunk_chars(),
             chunk_overlap_chars: default_overlap_chars(),
             internet_enabled: true,
+            search_page_reading: true,
+            usage_journal_enabled: true,
             debug_mode: false,
             trust_weight: default_trust_weight(),
             scheduled_task_vram_retry_minutes: 15,
             thinking_level: default_thinking_level(),
+            thinking_auto: false,
+            auto_thinking_available: true,
+            thinking_budgets: None,
+            auto_thinking_dir: None,
             allow_experimental_override: false,
             latch_position: default_latch_position(),
             hotkey_summon: default_hotkey_summon(),
@@ -635,6 +674,33 @@ impl PiertanovaConfig {
         self.thinking_level.clamp(1, 3)
     }
 
+    /// On, Off or Auto. Off wins; Auto applies only while it is available.
+    pub fn thinking_mode(&self) -> crate::thinking::ThinkingMode {
+        use crate::thinking::ThinkingMode;
+        if self.disable_thinking {
+            ThinkingMode::Off
+        } else if self.thinking_auto && self.auto_thinking_available {
+            ThinkingMode::Auto
+        } else {
+            ThinkingMode::On
+        }
+    }
+
+    /// Save a thinking mode choice.
+    pub fn set_thinking_mode(&mut self, mode: crate::thinking::ThinkingMode) {
+        use crate::thinking::ThinkingMode;
+        self.disable_thinking = mode == ThinkingMode::Off;
+        self.thinking_auto = mode == ThinkingMode::Auto;
+    }
+
+    /// Thinking budgets for Quick, Balanced and Deep: the user's own, or the
+    /// preset for this machine.
+    pub fn thinking_presets(&self) -> [usize; 3] {
+        self.thinking_budgets
+            .map(crate::thinking::clamp_budgets)
+            .unwrap_or_else(|| crate::thinking::ThinkingTier::detected().budgets())
+    }
+
     /// The user's sampling overrides for the selected model.
     pub fn sampling_overrides(&self) -> crate::sampling::SamplingSettings {
         self.sampling
@@ -672,11 +738,7 @@ impl PiertanovaConfig {
     /// The thinking budget the selected level asks for, before the context
     /// cap.
     fn level_thinking_budget(&self) -> usize {
-        match self.normalized_thinking_level() {
-            1 => 512,
-            2 => 1536,
-            _ => 4096,
-        }
+        self.thinking_presets()[usize::from(self.normalized_thinking_level()) - 1]
     }
 
     /// Tokens kept for the answer after thinking: half of `max_tokens`, at
@@ -715,9 +777,13 @@ impl PiertanovaConfig {
     /// context manager reserves this much, so a request that turns thinking
     /// on or up never overruns the history it assembled.
     pub fn completion_ceiling(&self) -> usize {
+        let presets = self.thinking_presets();
+        let deepest_level = (1..=3u8)
+            .max_by_key(|level| presets[usize::from(*level) - 1])
+            .unwrap_or(3);
         let deepest = Self {
             disable_thinking: false,
-            thinking_level: 3,
+            thinking_level: deepest_level,
             ..self.clone()
         };
         deepest.effective_max_tokens().max(self.max_tokens)
@@ -1365,9 +1431,16 @@ mod tests {
 
     #[test]
     fn thinking_level_changes_runtime_request_parameters() {
+        // Without custom budgets the machine's preset applies (tests use
+        // the 8–12 GB set); these custom budgets exercise the caps.
+        assert_eq!(
+            PiertanovaConfig::default().thinking_presets(),
+            crate::thinking::ThinkingTier::Moderate.budgets()
+        );
         let mut config = PiertanovaConfig {
             disable_thinking: false,
             max_tokens: 4096,
+            thinking_budgets: Some([512, 1536, 4096]),
             ..PiertanovaConfig::default()
         };
 

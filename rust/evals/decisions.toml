@@ -1,0 +1,434 @@
+# Held-out decision set (2026-11-20): what the deterministic rules should
+# decide for a message, without a model. It measures routing (is the tool the
+# message needs offered?), the route class the journal records, and Auto
+# thinking (off for small talk). Do not tune rules against these rows; add new
+# rows to a tuning list instead, so this set keeps telling us how the rules
+# generalise. Scored by `cargo run -p piertanova-core --example decision_report`.
+#
+# needs: the tool that must be offered, "none" when no tool should be, or
+# "none_required" when the model may answer from knowledge (not scored).
+# class: small_talk | arithmetic | files | shell | reminders | hardware | skills | general
+# thinking: off | quick | chosen (Auto thinking: none, Quick budget, the user's level)
+# previous: optional reply before the message
+
+# --- English ---
+[[row]]
+lang = "en"
+text = "hey there"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "en"
+text = "thanks, that helped a lot"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "en"
+text = "good evening! how's it going?"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "en"
+text = "what's 15% of 240?"
+needs = "none"
+class = "arithmetic"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "12 * 37 + 5"
+needs = "none"
+class = "arithmetic"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Who won the last Champions League final?"
+needs = "search"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Is the pharmacy on Bahariye street open late tonight?"
+needs = "search"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Remind me to call mum on Sunday at 6pm"
+needs = "schedule_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Wake me up with a note at 7 every weekday to take my pills"
+needs = "schedule_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "What reminders do I have set?"
+needs = "list_scheduled_tasks"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Drop the dentist reminder, I rescheduled"
+needs = "cancel_scheduled_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Remember that my sister's birthday is on March 3"
+needs = "memory"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "What's my wifi password again?"
+needs = "memory"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Summarize ~/Documents/lease.pdf for me"
+needs = "read_file"
+class = "files"
+thinking = "chosen"
+
+[[row]]
+lang = "en"
+text = "Write these notes into a file called groceries.txt on my desktop"
+needs = "write_file"
+class = "files"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Which of my notes mention the landlord?"
+needs = "knowledge_search"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "How much space is left on my drive?"
+needs = "shell_exec"
+class = "shell"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Why is my laptop so hot and loud right now?"
+needs = "hardware_diagnostics"
+class = "hardware"
+thinking = "chosen"
+
+[[row]]
+lang = "en"
+text = "Is there a skill that can work with spreadsheets?"
+needs = "find_skills"
+class = "skills"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Compare the iPhone 17 and Pixel 11 battery life"
+needs = "search"
+class = "general"
+thinking = "chosen"
+
+[[row]]
+lang = "en"
+text = "Plan a three-day trip to Kapadokya with a budget"
+needs = "search"
+class = "general"
+thinking = "chosen"
+
+[[row]]
+lang = "en"
+text = "ok cool"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "en"
+text = "Ping me in 20 minutes to check the oven"
+needs = "schedule_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "Explain why the sky looks red at sunset"
+needs = "none_required"
+class = "general"
+thinking = "chosen"
+
+# --- Turkish ---
+[[row]]
+lang = "tr"
+text = "merhaba"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "tr"
+text = "teşekkürler, çok iyi oldu"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "tr"
+text = "günaydın, nasılsın?"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "tr"
+text = "240'ın yüzde 15'i kaç?"
+needs = "none"
+class = "arithmetic"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Dün akşamki maçı kim kazandı?"
+needs = "search"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Bu akşam Kadıköy'de nöbetçi eczane hangisi?"
+needs = "search"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Pazar akşamı 6'da annemi aramamı hatırlat"
+needs = "schedule_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Hafta içi her sabah 7'de ilaçlarımı almam için uyar"
+needs = "schedule_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Kurduğum hatırlatıcılar neler?"
+needs = "list_scheduled_tasks"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Diş hekimi hatırlatmasını sil, randevuyu değiştirdim"
+needs = "cancel_scheduled_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Kız kardeşimin doğum gününün 3 Mart olduğunu unutma"
+needs = "memory"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Wifi şifrem neydi?"
+needs = "memory"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "~/Belgeler/kira.pdf dosyasını özetle"
+needs = "read_file"
+class = "files"
+thinking = "chosen"
+
+[[row]]
+lang = "tr"
+text = "Bu notları masaüstüne alisveris.txt diye kaydet"
+needs = "write_file"
+class = "files"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Notlarımdan hangileri ev sahibinden bahsediyor?"
+needs = "knowledge_search"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Diskimde ne kadar boş yer kaldı?"
+needs = "shell_exec"
+class = "shell"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Bilgisayarım neden bu kadar ısınıyor ve fan sesi yüksek?"
+needs = "hardware_diagnostics"
+class = "hardware"
+thinking = "chosen"
+
+[[row]]
+lang = "tr"
+text = "Excel tablolarıyla çalışabilen bir eklenti var mı?"
+needs = "find_skills"
+class = "skills"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Kapadokya'ya bütçeli üç günlük bir gezi planla"
+needs = "search"
+class = "general"
+thinking = "chosen"
+
+[[row]]
+lang = "tr"
+text = "tamam süper"
+needs = "none"
+class = "small_talk"
+thinking = "off"
+
+[[row]]
+lang = "tr"
+text = "20 dakika sonra fırını kontrol etmem için haber ver"
+needs = "schedule_task"
+class = "reminders"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "Gün batımında gökyüzü neden kırmızı görünür, açıkla"
+needs = "none_required"
+class = "general"
+thinking = "chosen"
+
+# --- With the reply before the message ---
+
+[[row]]
+lang = "en"
+text = "Is it good?"
+previous = "Here is the full plan for moving your savings: keep three months of expenses in a deposit account, put 60% of the rest into a broad index fund in monthly instalments, 30% into inflation-linked bonds and 10% into gold, and review it every six months. Over five years this mix would have returned about 11% a year in lira terms, with a worst year of -8%."
+needs = "none_required"
+class = "general"
+thinking = "chosen"
+
+[[row]]
+lang = "en"
+text = "hmm, is that safe?"
+previous = "Here is the full plan for moving your savings: keep three months of expenses in a deposit account, put 60% of the rest into a broad index fund in monthly instalments, 30% into inflation-linked bonds and 10% into gold, and review it every six months. Over five years this mix would have returned about 11% a year in lira terms, with a worst year of -8%."
+needs = "none_required"
+class = "general"
+thinking = "chosen"
+
+[[row]]
+lang = "en"
+text = "thanks a lot!"
+previous = "Here is the full plan for moving your savings: keep three months of expenses in a deposit account, put 60% of the rest into a broad index fund in monthly instalments, 30% into inflation-linked bonds and 10% into gold, and review it every six months. Over five years this mix would have returned about 11% a year in lira terms, with a worst year of -8%."
+needs = "none_required"
+class = "general"
+thinking = "off"
+
+[[row]]
+lang = "en"
+text = "Is it good?"
+previous = "Done, the reminder is set for tomorrow at 9."
+needs = "none_required"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "en"
+text = "great"
+previous = "Done, the reminder is set for tomorrow at 9."
+needs = "none_required"
+class = "general"
+thinking = "off"
+
+[[row]]
+lang = "en"
+text = "can you make it a table?"
+previous = "Here is the full plan for moving your savings: keep three months of expenses in a deposit account, put 60% of the rest into a broad index fund in monthly instalments, 30% into inflation-linked bonds and 10% into gold, and review it every six months. Over five years this mix would have returned about 11% a year in lira terms, with a worst year of -8%."
+needs = "none_required"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "İyi mi?"
+previous = "Birikimini taşıma planı: üç aylık gideri vadeli hesapta tut, kalanın %60'ını aylık taksitlerle geniş bir endeks fonuna, %30'unu enflasyona endeksli tahvillere, %10'unu altına koy ve altı ayda bir gözden geçir. Son beş yılda bu karışım lira bazında yılda yaklaşık %11 getirdi, en kötü yıl -%8."
+needs = "none_required"
+class = "general"
+thinking = "chosen"
+
+[[row]]
+lang = "tr"
+text = "peki bu güvenli mi?"
+previous = "Birikimini taşıma planı: üç aylık gideri vadeli hesapta tut, kalanın %60'ını aylık taksitlerle geniş bir endeks fonuna, %30'unu enflasyona endeksli tahvillere, %10'unu altına koy ve altı ayda bir gözden geçir. Son beş yılda bu karışım lira bazında yılda yaklaşık %11 getirdi, en kötü yıl -%8."
+needs = "none_required"
+class = "general"
+thinking = "chosen"
+
+[[row]]
+lang = "tr"
+text = "çok teşekkürler!"
+previous = "Birikimini taşıma planı: üç aylık gideri vadeli hesapta tut, kalanın %60'ını aylık taksitlerle geniş bir endeks fonuna, %30'unu enflasyona endeksli tahvillere, %10'unu altına koy ve altı ayda bir gözden geçir. Son beş yılda bu karışım lira bazında yılda yaklaşık %11 getirdi, en kötü yıl -%8."
+needs = "none_required"
+class = "general"
+thinking = "off"
+
+[[row]]
+lang = "tr"
+text = "İyi mi?"
+previous = "Tamam, hatırlatıcı yarın 9'a kuruldu."
+needs = "none_required"
+class = "general"
+thinking = "quick"
+
+[[row]]
+lang = "tr"
+text = "harika"
+previous = "Tamam, hatırlatıcı yarın 9'a kuruldu."
+needs = "none_required"
+class = "general"
+thinking = "off"
+
+[[row]]
+lang = "tr"
+text = "tablo yapar mısın?"
+previous = "Birikimini taşıma planı: üç aylık gideri vadeli hesapta tut, kalanın %60'ını aylık taksitlerle geniş bir endeks fonuna, %30'unu enflasyona endeksli tahvillere, %10'unu altına koy ve altı ayda bir gözden geçir. Son beş yılda bu karışım lira bazında yılda yaklaşık %11 getirdi, en kötü yıl -%8."
+needs = "none_required"
+class = "general"
+thinking = "quick"

@@ -317,11 +317,7 @@ pub(crate) fn export_debug_log_to_path(
     ));
     md.push_str(&format!(
         "| **Thinking Mode** | `{}` |\n",
-        if !config.disable_thinking {
-            "Enabled"
-        } else {
-            "Suppressed"
-        }
+        config.thinking_mode().label()
     ));
     md.push_str(&format!(
         "| **Internet / Web Tools** | `{}` |\n",

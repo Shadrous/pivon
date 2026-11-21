@@ -98,6 +98,7 @@ fn prefs() -> TuningPrefs {
         cpu_only: false,
         speculative: false,
         parallel_slots: 1,
+        aux_host_mb: 0,
     }
 }
 
@@ -226,6 +227,66 @@ fn model_larger_than_memory_is_too_big_with_advice() {
     assert_eq!(plan.strategy, Strategy::TooBig);
     assert_eq!(plan.fit, FitClass::TooBig);
     assert!(plan.reasons.last().unwrap().contains("smaller variant"));
+    assert!(!plan.busy);
+    assert_eq!(plan.headline(), "Too big for this computer.");
+}
+
+#[test]
+fn a_busy_machine_is_not_called_too_small() {
+    // A Mac with 16 GB whose other programs leave 2 GB free: a 2.5 GB model
+    // fits the machine, just not right now.
+    let busy_mac = MachineFacts {
+        gpu: Some(GpuFacts {
+            name: None,
+            total_mb: 11_468,
+            free_mb: 2_000,
+        }),
+        unified_memory: true,
+        ram_total_mb: Some(16_384),
+        ram_available_mb: Some(2_000),
+        physical_cores: Some(8),
+    };
+    let prefs = TuningPrefs {
+        budget_mb: 8192,
+        ..prefs()
+    };
+    let plan = plan(&dense(28, 80, 300), &busy_mac, Some(&caps(true)), &prefs);
+    assert_eq!(plan.strategy, Strategy::TooBig);
+    assert!(plan.busy);
+    assert_eq!(plan.headline(), "Not enough free memory right now.");
+    assert!(plan.reasons.last().unwrap().contains("Close some programs"));
+}
+
+#[test]
+fn helper_models_are_kept_out_of_system_memory() {
+    // A processor-only plan with just enough free memory for the model...
+    let cpu = TuningPrefs {
+        cpu_only: true,
+        ..prefs()
+    };
+    let roomy = plan(&dense(28, 80, 300), &rtx3060(), Some(&caps(true)), &cpu);
+    let tight = MachineFacts {
+        ram_available_mb: Some(roomy.host_mb + 1536 + 200),
+        ..rtx3060()
+    };
+    let alone = plan(&dense(28, 80, 300), &tight, Some(&caps(true)), &cpu);
+    assert_eq!(alone.strategy, Strategy::Cpu);
+    // ...but not beside a not-yet-started 400 MB embedding server.
+    let with_helpers = plan(
+        &dense(28, 80, 300),
+        &tight,
+        Some(&caps(true)),
+        &TuningPrefs {
+            aux_host_mb: 400,
+            ..cpu
+        },
+    );
+    assert_eq!(with_helpers.strategy, Strategy::TooBig);
+    assert!(with_helpers.busy);
+    assert!(with_helpers
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("400 MB of system memory is kept")));
 }
 
 #[test]

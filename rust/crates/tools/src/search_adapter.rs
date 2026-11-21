@@ -104,18 +104,35 @@ impl Tool for SearchTool {
     }
     async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
         let (query, deep, language) = Self::parse(&args)?;
-        if deep {
+        let mut result = if deep {
             self.deep
                 .execute_result_with_language(
                     json!({"query": query, "trust_weight": self.trust_weight}),
                     &language,
                 )
-                .await
+                .await?
         } else {
             self.quick
                 .execute_result_with_language(json!({"query": query}), &language)
-                .await
+                .await?
+        };
+        if crate::page_reader::enabled() && !result.sources.is_empty() {
+            let urls: Vec<String> = result
+                .sources
+                .iter()
+                .map(|source| source.url.clone())
+                .collect();
+            let limit = if deep {
+                crate::page_reader::DEEP_PAGES
+            } else {
+                crate::page_reader::QUICK_PAGES
+            };
+            let excerpts = crate::page_reader::read_pages(&urls, &query, limit).await;
+            if !excerpts.is_empty() {
+                result.output = crate::page_reader::insert_page_excerpts(&result.output, &excerpts);
+            }
         }
+        Ok(result)
     }
 }
 

@@ -23,6 +23,7 @@ dirs = "6.0"
 chrono = "0.4"
 nvml-wrapper = "0.10"
 sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+unicode-normalization = "0.1"
 
 reqwest = { version = "0.12", features = ["json", "stream"] }
 eventsource-stream = "0.2"

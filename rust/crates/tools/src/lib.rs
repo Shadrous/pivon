@@ -2,6 +2,7 @@ pub mod deep_search;
 pub mod file_ops;
 pub mod hardware_diagnostics;
 pub mod memory;
+pub mod page_reader;
 pub mod rag;
 pub mod repair;
 pub mod schedule;

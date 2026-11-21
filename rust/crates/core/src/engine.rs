@@ -417,6 +417,10 @@ pub enum ToolEngineEvent<'a> {
     /// A tool failed with the same error as before in this request; `count`
     /// is how many times. From the second, the model is told so.
     RepeatedToolFailure { name: &'a str, count: usize },
+    /// A harness rule decided something (routing, a retry, a skip, an Auto
+    /// thinking choice). Codes are fixed strings with no request content;
+    /// the usage journal counts them.
+    Decision { code: &'static str },
 }
 
 struct ToolExecutionRecord {
@@ -1173,6 +1177,13 @@ impl InferenceEngine {
                 route.tools.len(),
                 dispatcher.len()
             );
+            on_event(ToolEngineEvent::Decision {
+                code: match route.reason {
+                    "small talk" => "route_small_talk",
+                    "arithmetic" => "route_arithmetic",
+                    _ => "route_intent_cues",
+                },
+            })?;
             let definitions = dispatcher.openai_tools_definitions_where(|name| route.allows(name));
             definitions
                 .as_array()
@@ -1211,6 +1222,45 @@ impl InferenceEngine {
         // answer, is asked again once with thinking off.
         let mut thinking_off_retry_used = false;
         let mut thinking_off_now = false;
+        // Auto thinking: the vector model decides once per request from the
+        // latest message and the reply before it. Without the model, Auto
+        // thinks as On.
+        let auto_thinking = (self.config.thinking_mode() == crate::thinking::ThinkingMode::Auto)
+            .then(|| {
+                crate::auto_thinking::install_from_config(&self.config);
+                let latest_user = messages
+                    .iter()
+                    .rposition(|message| message.role == MessageRole::User);
+                let text = latest_user
+                    .and_then(|index| messages[index].content.as_deref())
+                    .unwrap_or("");
+                let previous_reply = latest_user.and_then(|index| {
+                    messages[..index]
+                        .iter()
+                        .rev()
+                        .find(|message| {
+                            message.role == MessageRole::Assistant
+                                && message.content.as_deref().is_some_and(|c| !c.is_empty())
+                        })
+                        .and_then(|message| message.content.as_deref())
+                });
+                crate::thinking::auto_decision(text, previous_reply)
+            })
+            .flatten();
+        if self.config.thinking_mode() == crate::thinking::ThinkingMode::Auto {
+            on_event(ToolEngineEvent::Decision {
+                code: match auto_thinking {
+                    None => "auto_thinking_unavailable",
+                    Some(crate::thinking::AutoThinking::Off) => "auto_thinking_off",
+                    Some(crate::thinking::AutoThinking::Quick) => "auto_thinking_quick",
+                    Some(crate::thinking::AutoThinking::Chosen) => "auto_thinking_chosen",
+                },
+            })?;
+        }
+        let auto_quick_config = PiertanovaConfig {
+            thinking_level: 1,
+            ..self.config.clone()
+        };
         // Notes for repeated failures, by tool call id. They ride on that
         // tool result in every later request of this one (so the prompt
         // prefix stays the same) and are never stored.
@@ -1249,6 +1299,7 @@ impl InferenceEngine {
                     || turn + 1 >= self.config.max_tool_turns);
             if answer_now {
                 info!("Asking for an answer without further tool calls");
+                on_event(ToolEngineEvent::Decision { code: "answer_now" })?;
             }
 
             if let Some(refreshed) = prepare_request(turn, messages)? {
@@ -1281,22 +1332,29 @@ impl InferenceEngine {
                 );
             }
 
-            let thinking_this_turn = !self.config.disable_thinking && !thinking_off_now;
+            let thinking_this_turn = !self.config.disable_thinking
+                && !thinking_off_now
+                && auto_thinking != Some(crate::thinking::AutoThinking::Off);
+            let turn_config = if auto_thinking == Some(crate::thinking::AutoThinking::Quick) {
+                &auto_quick_config
+            } else {
+                &self.config
+            };
             let req_body = ChatCompletionRequest {
                 model: &self.config.model_file,
                 messages: &prepared_messages,
                 extra: if thinking_this_turn {
-                    self.config.generation_request_fields()
+                    turn_config.generation_request_fields()
                 } else {
                     self.config.sampling_request_fields()
                 },
                 max_tokens: if thinking_this_turn {
-                    self.config.effective_max_tokens()
+                    turn_config.effective_max_tokens()
                 } else {
                     self.config.max_tokens
                 },
                 chat_template_kwargs: if thinking_this_turn {
-                    self.config.chat_template_kwargs()
+                    turn_config.chat_template_kwargs()
                 } else {
                     self.config.internal_task_template_kwargs()
                 },
@@ -1554,6 +1612,9 @@ impl InferenceEngine {
                 && partial_tool_calls.iter().all(|call| call.name.is_empty())
             {
                 info!("Thinking went in circles; asking again with thinking off");
+                on_event(ToolEngineEvent::Decision {
+                    code: "thinking_off_retry",
+                })?;
                 thinking_off_retry_used = true;
                 thinking_off_now = true;
                 continue;
@@ -1585,6 +1646,9 @@ impl InferenceEngine {
             if answer_now {
                 if detected_tool_calls.is_some() {
                     warn!("Ignored tool calls on a turn that asked for an answer");
+                    on_event(ToolEngineEvent::Decision {
+                        code: "ignored_forced_calls",
+                    })?;
                 }
                 detected_tool_calls = None;
             } else if detected_tool_calls.as_ref().is_none_or(|v| v.is_empty()) {
@@ -1647,6 +1711,9 @@ impl InferenceEngine {
 
                         if let Some(note) = loop_guard.check(&tool_name, &args_val) {
                             info!("Skipped a repeated '{}' call", tool_name);
+                            on_event(ToolEngineEvent::Decision {
+                                code: "skipped_repeat",
+                            })?;
                             repeated_calls.push((idx, call.id, tool_name, note));
                             continue;
                         }
@@ -1662,6 +1729,9 @@ impl InferenceEngine {
 
                         if is_safe_mode {
                             info!("Safe mode active: skipped mutating tool '{}'", tool_name);
+                            on_event(ToolEngineEvent::Decision {
+                                code: "safe_mode_skip",
+                            })?;
                         } else if is_mutating {
                             let approved = if let Some(ref token) = cancel_token {
                                 tokio::select! {
@@ -1686,6 +1756,9 @@ impl InferenceEngine {
                             }
                             if !approved {
                                 info!("User rejected execution of tool '{}'", tool_name);
+                                on_event(ToolEngineEvent::Decision {
+                                    code: "user_rejected",
+                                })?;
                                 rejected = true;
                             }
                         }
@@ -2015,17 +2088,26 @@ impl InferenceEngine {
             let without_calls = strip_tool_call_markup(&final_content);
             if without_calls.len() != final_content.trim().len() {
                 warn!("Removed unrunnable tool-call markup from the final answer");
+                on_event(ToolEngineEvent::Decision {
+                    code: "markup_removed",
+                })?;
                 if without_calls.is_empty() && !markup_retry_used {
                     markup_retry_used = true;
                     if answer_now {
                         info!(
                             "Forced answer was only tool-call markup; asking again without tools"
                         );
+                        on_event(ToolEngineEvent::Decision {
+                            code: "rescue_turn",
+                        })?;
                         rescue_turn = true;
                         thinking_off_now = true;
                         request_note = Some(ANSWER_FROM_FINDINGS);
                     } else {
                         info!("Answer was only tool-call markup; asking for a plain answer");
+                        on_event(ToolEngineEvent::Decision {
+                            code: "markup_retry",
+                        })?;
                         request_note = Some(ANSWER_IN_TEXT);
                     }
                     continue;
@@ -2043,6 +2125,9 @@ impl InferenceEngine {
                 if final_content.trim().is_empty() {
                     if can_retry_without_thinking {
                         info!("No answer before the generation stopped; asking again with thinking off");
+                        on_event(ToolEngineEvent::Decision {
+                            code: "thinking_off_retry",
+                        })?;
                         thinking_off_retry_used = true;
                         thinking_off_now = true;
                         continue;
@@ -2081,6 +2166,9 @@ impl InferenceEngine {
                 && !crate::citations::citation_markers(&final_content).is_empty()
             {
                 info!("Answer cited sources without a search; retrying with a search");
+                on_event(ToolEngineEvent::Decision {
+                    code: "citation_search_retry",
+                })?;
                 on_chunk(StreamChunkEvent::Content(CITED_WITHOUT_SEARCH.to_string()));
                 search_retry_used = true;
                 request_note = Some(SEARCH_BEFORE_CITING);
@@ -2092,6 +2180,9 @@ impl InferenceEngine {
                 numbered_sources,
             ) {
                 info!("Appended a citation addendum");
+                on_event(ToolEngineEvent::Decision {
+                    code: "citation_addendum",
+                })?;
                 on_chunk(StreamChunkEvent::Content(addendum.clone()));
                 final_content.push_str(&addendum);
             }
@@ -2099,6 +2190,9 @@ impl InferenceEngine {
                 crate::honesty::unsupported_action_correction(&final_content, &request_outcomes)
             {
                 info!("Appended a correction for an unsupported action claim");
+                on_event(ToolEngineEvent::Decision {
+                    code: "honesty_correction",
+                })?;
                 on_chunk(StreamChunkEvent::Content(correction.clone()));
                 final_content.push_str(&correction);
             }
@@ -3576,6 +3670,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn auto_thinking_follows_the_installed_model() {
+        struct Fixed;
+        impl crate::thinking::AutoThinkingModel for Fixed {
+            fn decide(&self, text: &str, _: Option<&str>) -> crate::thinking::AutoThinking {
+                if text == "thanks!" {
+                    crate::thinking::AutoThinking::Off
+                } else {
+                    crate::thinking::AutoThinking::Chosen
+                }
+            }
+        }
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let (port, mut captured) = scripted_choice_transport(vec![
+            json!({"delta": {"content": "You're welcome!"}, "finish_reason": "stop"}),
+            json!({"delta": {"content": "There are 17 primes below 60."}, "finish_reason": "stop"}),
+        ])
+        .await;
+        let mut engine = stop_test_engine(port, "auto-thinking");
+        engine
+            .config
+            .set_thinking_mode(crate::thinking::ThinkingMode::Auto);
+        crate::thinking::set_auto_model(Some(std::sync::Arc::new(Fixed)));
+        let dispatcher = ToolDispatcher::new();
+        for prompt in ["thanks!", "How many primes are below 60?"] {
+            let mut messages = vec![ChatMessage::user(prompt)];
+            engine
+                .chat_with_tools(&mut messages, &dispatcher, |_, _| true, |_| Ok(()))
+                .await
+                .unwrap();
+        }
+        crate::thinking::set_auto_model(None);
+        let skipped = captured.recv().await.unwrap();
+        let thought = captured.recv().await.unwrap();
+        assert_eq!(skipped["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(skipped.get("thinking_budget_tokens").is_none());
+        assert_eq!(thought["chat_template_kwargs"]["enable_thinking"], true);
+        assert!(thought.get("thinking_budget_tokens").is_some());
+    }
+
+    #[tokio::test]
     async fn a_looping_answer_is_trimmed_and_marked() {
         ProcessRegistry::global().mark_ready_for_test().await;
         let sentence = "The primes below sixty are listed in the table above. ";
@@ -4197,6 +4331,8 @@ mod tests {
                         ToolEngineEvent::RepeatedToolFailure { name, count } => {
                             format!("repeated_failure:{name}:{count}")
                         }
+                        // Rule decisions are checked by their own tests.
+                        ToolEngineEvent::Decision { .. } => return Ok(()),
                     };
                     event_sink.lock().unwrap().push(label);
                     Ok(())
@@ -4409,7 +4545,8 @@ mod tests {
                         }
                         ToolEngineEvent::CallingTool { .. }
                         | ToolEngineEvent::GenerationStopped { .. }
-                        | ToolEngineEvent::RepeatedToolFailure { .. } => {}
+                        | ToolEngineEvent::RepeatedToolFailure { .. }
+                        | ToolEngineEvent::Decision { .. } => {}
                     }
                     Ok(())
                 },

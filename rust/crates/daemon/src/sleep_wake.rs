@@ -86,6 +86,13 @@ impl SleepWakeController {
             "Initiating managed llama-server shutdown",
         );
         let result = ProcessRegistry::global().unload_server().await;
+        // The CPU embedding server sleeps too; the next search or index
+        // request starts it again.
+        let embeddings =
+            piertanova_memory::embedder::unload_idle_embedding_servers(Duration::ZERO).await;
+        if embeddings > 0 {
+            info!("Stopped {embeddings} idle embedding server(s) for sleep.");
+        }
         match result {
             Ok(duration_ms) => {
                 self.journal.record_event(
@@ -150,8 +157,19 @@ impl SleepWakeController {
                             break;
                         }
                         _ = tokio::time::sleep(poll_interval) => {
-                            // 1. Skip if already sleeping or actively generating tokens
-                            if self.is_sleeping() || ProcessRegistry::global().is_generating() {
+                            // 1. Skip if already sleeping or actively generating tokens.
+                            // While asleep, an embedding server started later (indexing,
+                            // knowledge search) still stops after the inactivity timeout.
+                            if self.is_sleeping() {
+                                if self.is_auto_sleep_enabled() {
+                                    let _ = piertanova_memory::embedder::unload_idle_embedding_servers(
+                                        self.inactivity_timeout(),
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
+                            if ProcessRegistry::global().is_generating() {
                                 continue;
                             }
 
@@ -162,11 +180,18 @@ impl SleepWakeController {
                                         JournalEventType::GamingDetected {
                                             gpu_util_pct: observation.gpu_utilization_pct,
                                         },
-                                        format!(
-                                            "Attributed external GPU pressure reached {} MB across {} polls; auto-sleep requested.",
-                                            observation.external_used_mb,
-                                            observation.consecutive_polls,
-                                        ),
+                                        match observation.memory_pressure {
+                                            Some(level) => format!(
+                                                "macOS memory pressure stayed at level {level} across {} polls (other programs {} MB); auto-sleep requested.",
+                                                observation.consecutive_polls,
+                                                observation.external_used_mb,
+                                            ),
+                                            None => format!(
+                                                "Attributed external GPU pressure reached {} MB across {} polls; auto-sleep requested.",
+                                                observation.external_used_mb,
+                                                observation.consecutive_polls,
+                                            ),
+                                        },
                                     );
                                     let _ = self.sleep().await;
                                     continue;

@@ -1,0 +1,163 @@
+//! Builds the content-free usage journal record for one request
+//! (`piertanova_memory::journal`). It reads engine events and keeps only
+//! names, codes, counts and categories: never prompts, answers, argument
+//! values or tool output.
+
+use crate::config::PiertanovaConfig;
+use crate::engine::{ChatMessage, ToolEngineEvent};
+use crate::thinking::ThinkingMode;
+use piertanova_memory::journal::RequestRecord;
+use std::time::Instant;
+
+pub struct JournalBuilder {
+    record: RequestRecord,
+    started: Instant,
+}
+
+impl JournalBuilder {
+    pub fn start(
+        config: &PiertanovaConfig,
+        messages: &[ChatMessage],
+        available_tools: &[String],
+    ) -> Self {
+        let route = crate::routing::route_tools(messages, available_tools).class();
+        let level = config.normalized_thinking_level();
+        let thinking = match config.thinking_mode() {
+            ThinkingMode::Off => "off".to_string(),
+            ThinkingMode::On => format!("on:{level}"),
+            ThinkingMode::Auto => format!("auto:{level}"),
+        };
+        let now = chrono::Local::now();
+        Self {
+            record: RequestRecord {
+                at_unix_ms: now.timestamp_millis(),
+                day: now.format("%Y-%m-%d").to_string(),
+                model: config.model_file.clone(),
+                engine: format!("{:?}", config.engine.kind).to_lowercase(),
+                route: route.to_string(),
+                thinking,
+                turns: 1,
+                ..Default::default()
+            },
+            started: Instant::now(),
+        }
+    }
+
+    pub fn observe(&mut self, event: &ToolEngineEvent<'_>) {
+        let record = &mut self.record;
+        match event {
+            ToolEngineEvent::AssistantToolCalls { .. } => record.turns += 1,
+            ToolEngineEvent::CallingTool {
+                name, arguments, ..
+            } => {
+                record.tools.push((*name).to_string());
+                let mut keys: Vec<&str> = arguments
+                    .as_object()
+                    .map(|object| object.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                keys.sort_unstable();
+                record
+                    .argument_keys
+                    .push(format!("{name}:{}", keys.join(",")));
+            }
+            ToolEngineEvent::ToolResult {
+                success, output, ..
+            } => {
+                if !success {
+                    record
+                        .error_categories
+                        .push(error_category(output).to_string());
+                }
+            }
+            ToolEngineEvent::GenerationStopped { reason } => {
+                record.signals.push(format!("stopped:{}", reason.label()));
+            }
+            ToolEngineEvent::RepeatedToolFailure { count, .. } => {
+                record.signals.push(format!("repeated_failure:{count}"));
+            }
+            ToolEngineEvent::Decision { code } => record.signals.push((*code).to_string()),
+        }
+    }
+
+    /// The finished record; `outcome` is answered, error or cancelled.
+    pub fn finish(mut self, outcome: &str) -> RequestRecord {
+        self.record.latency_ms = self.started.elapsed().as_millis() as u64;
+        self.record.outcome = outcome.to_string();
+        self.record
+    }
+}
+
+/// A fixed category for a failed tool call; the error text is not kept.
+pub fn error_category(output: &str) -> &'static str {
+    let lower = output.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    if has(&["denied", "rejected", "not approved", "safe mode"]) {
+        "denied"
+    } else if has(&["not found", "no such", "does not exist", "missing file"]) {
+        "not_found"
+    } else if has(&[
+        "unknown",
+        "invalid",
+        "missing",
+        "must be",
+        "expected",
+        "parameter",
+        "argument",
+    ]) {
+        "invalid_arguments"
+    } else if has(&[
+        "timed out",
+        "timeout",
+        "network",
+        "connection",
+        "unavailable",
+        "internet",
+    ]) {
+        "unavailable"
+    } else {
+        "other"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn records_names_and_codes_but_no_content() {
+        let config = PiertanovaConfig::default();
+        let messages = vec![ChatMessage::user(
+            "Remind me to call Ayşe at 6, my PIN is 4817",
+        )];
+        let tools = vec!["search".to_string(), "schedule_task".to_string()];
+        let mut builder = JournalBuilder::start(&config, &messages, &tools);
+        builder.observe(&ToolEngineEvent::CallingTool {
+            call_id: "1",
+            name: "schedule_task",
+            arguments: &json!({"description": "call Ayşe", "schedule_expr": "18:00"}),
+        });
+        builder.observe(&ToolEngineEvent::ToolResult {
+            call_id: "1",
+            name: "schedule_task",
+            output: "Invalid schedule_expr '18:00' for Ayşe",
+            success: false,
+            sources: &[],
+        });
+        builder.observe(&ToolEngineEvent::Decision {
+            code: "skipped_repeat",
+        });
+        let record = builder.finish("answered");
+        assert_eq!(record.route, "reminders");
+        assert_eq!(
+            record.argument_keys,
+            vec!["schedule_task:description,schedule_expr"]
+        );
+        assert_eq!(record.error_categories, vec!["invalid_arguments"]);
+        assert_eq!(record.signals, vec!["skipped_repeat"]);
+        let stored = serde_json::to_string(&record).unwrap();
+        for secret in ["Ayşe", "4817", "18:00", "call"] {
+            assert!(!stored.contains(secret), "{secret} leaked into {stored}");
+        }
+    }
+}

@@ -95,6 +95,100 @@ pub struct GpuFacts {
 /// (`recommendedMaxWorkingSetSize` is ~70% on 16 GB Macs).
 const UNIFIED_GPU_SHARE_PERCENT: u64 = 70;
 
+/// Memory macOS can hand to a new process without swapping: free,
+/// inactive and speculative pages. `sysinfo` counts much less on macOS
+/// (3.9 GB where Activity Monitor and `vm_stat` show about 7 GB on a 16 GB
+/// M1), which made the planner call a busy-looking but healthy machine full.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc marks mach_host_self deprecated in favour of mach2.
+fn macos_reclaimable_mb() -> Option<u64> {
+    let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: host_statistics64 writes at most `count` integers into `stats`,
+    // which is a zeroed vm_statistics64 of exactly that size.
+    let status = unsafe {
+        libc::host_statistics64(
+            libc::mach_host_self(),
+            libc::HOST_VM_INFO64,
+            &mut stats as *mut libc::vm_statistics64 as *mut libc::integer_t,
+            &mut count,
+        )
+    };
+    if status != libc::KERN_SUCCESS {
+        return None;
+    }
+    // SAFETY: vm_page_size is a process-wide constant set by the kernel.
+    let page = unsafe { libc::vm_page_size } as u64;
+    let pages =
+        stats.free_count as u64 + stats.inactive_count as u64 + stats.speculative_count as u64;
+    Some(pages * page / (1024 * 1024))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn macos_reclaimable_mb() -> Option<u64> {
+    None
+}
+
+/// The macOS memory-pressure level: 1 normal, 2 warning, 4 critical. The
+/// kernel raises it when memory runs short for what is running (it weighs
+/// compression and swapping), so it is the OS's own heavy-load signal on
+/// shared memory, where "other programs use half" is an ordinary day.
+#[cfg(target_os = "macos")]
+pub fn macos_memory_pressure_level() -> Option<u32> {
+    let mut level: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is NUL-terminated and `level`/`size` describe a
+    // c_int buffer the kernel writes at most `size` bytes into.
+    let status = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_vm_pressure_level".as_ptr(),
+            &mut level as *mut libc::c_int as *mut libc::c_void,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (status == 0 && level > 0).then_some(level as u32)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn macos_memory_pressure_level() -> Option<u32> {
+    None
+}
+
+/// A shared-memory (Apple Silicon) snapshot in the same shape as the NVML
+/// one: total system memory, memory macOS can hand out (free, inactive and
+/// speculative pages) and what our engine holds, so the rest counts as
+/// other programs. `None` off macOS.
+pub fn unified_memory_snapshot(server_pid: Option<u32>) -> Option<VramSnapshot> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let mib = 1024 * 1024;
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let total_mb = system.total_memory() / mib;
+    let free_mb = macos_reclaimable_mb()?.min(total_mb);
+    let used_mb = total_mb.saturating_sub(free_mb);
+    let llama_server_used_mb = server_pid.and_then(|pid| {
+        let pid = sysinfo::Pid::from_u32(pid);
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
+        system.process(pid).map(|process| process.memory() / mib)
+    });
+    Some(VramSnapshot {
+        total_mb,
+        used_mb,
+        free_mb,
+        external_used_mb: Some(used_mb.saturating_sub(llama_server_used_mb.unwrap_or(0))),
+        llama_server_used_mb,
+        gpu_utilization_pct: None,
+        sampled_at_unix_ms: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or_default(),
+    })
+}
+
 /// Sample the machine. `server_pid` lets VRAM held by our own running
 /// engine count as available to it.
 pub fn machine_facts(server_pid: Option<u32>) -> MachineFacts {
@@ -102,7 +196,9 @@ pub fn machine_facts(server_pid: Option<u32>) -> MachineFacts {
     system.refresh_memory();
     let mib = 1024 * 1024;
     let ram_total_mb = Some(system.total_memory() / mib).filter(|mb| *mb > 0);
-    let ram_available_mb = Some(system.available_memory() / mib).filter(|mb| *mb > 0);
+    let ram_available_mb = macos_reclaimable_mb()
+        .or(Some(system.available_memory() / mib))
+        .filter(|mb| *mb > 0);
     let physical_cores = system.physical_core_count().map(|cores| cores as u32);
     let unified_memory = cfg!(all(target_os = "macos", target_arch = "aarch64"));
     let gpu = if unified_memory {

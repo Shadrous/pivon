@@ -6,6 +6,7 @@ use crate::components::*;
 use crate::state::Mode;
 use crate::theme::*;
 use gpui::{div, prelude::*, px, Context, Div, MouseButton, SharedString, Window};
+use piertanova_api::desktop::{ThinkingMode, ThinkingTier};
 
 /// Drag handle that moves the window.
 pub(crate) fn grip(id: &'static str, vertical: bool, cx: &Context<Root>) -> impl IntoElement {
@@ -73,27 +74,63 @@ pub(crate) fn chip(
 }
 
 impl Root {
-    pub(crate) fn mode_toggles(&self, cx: &Context<Self>) -> Div {
+    /// Thinking and Web chips. `compact` is the summon bar: its window is
+    /// too short for the thinking menu, so the chip steps through the modes
+    /// there; the tray and dock open the menu with the mode and level.
+    pub(crate) fn mode_toggles(&self, compact: bool, cx: &Context<Self>) -> Div {
         let config = &self.state.read(cx).config;
-        let thinking = !config.disable_thinking;
+        let mode = config.thinking_mode();
+        let auto_available = config.auto_thinking_available;
         let web = config.internet_enabled;
         let s1 = self.state.clone();
         let s2 = self.state.clone();
+        let label: &'static str = match mode {
+            ThinkingMode::On => "Thinking",
+            ThinkingMode::Off => "Thinking off",
+            ThinkingMode::Auto => "Thinking: Auto",
+        };
+        let toggle_menu = cx.listener(|root, _: &gpui::ClickEvent, _, cx| {
+            root.show_thinking_menu = !root.show_thinking_menu;
+            cx.notify();
+        });
+        let thinking_chip = chip(
+            "toggle-thinking",
+            Icon::Thinking,
+            label,
+            mode != ThinkingMode::Off,
+            move |cx| {
+                if compact {
+                    let next = match mode {
+                        ThinkingMode::On if auto_available => ThinkingMode::Auto,
+                        ThinkingMode::On | ThinkingMode::Auto => ThinkingMode::Off,
+                        ThinkingMode::Off => ThinkingMode::On,
+                    };
+                    s1.update(cx, |s, cx| {
+                        s.update_quick_config(|c| c.set_thinking_mode(next), cx)
+                    })
+                }
+            },
+            cx,
+        );
         div()
             .flex()
             .gap(SPACE_1)
-            .child(chip(
-                "toggle-thinking",
-                Icon::Thinking,
-                "Thinking",
-                thinking,
-                move |cx| {
-                    s1.update(cx, |s, cx| {
-                        s.update_quick_config(|c| c.disable_thinking = thinking, cx)
+            .child(
+                div()
+                    .relative()
+                    .child(if compact {
+                        thinking_chip.into_any_element()
+                    } else {
+                        div()
+                            .id("thinking-menu-anchor")
+                            .on_click(toggle_menu)
+                            .child(thinking_chip)
+                            .into_any_element()
                     })
-                },
-                cx,
-            ))
+                    .when(!compact && self.show_thinking_menu, |el| {
+                        el.child(self.thinking_menu(cx))
+                    }),
+            )
             .child(chip(
                 "toggle-web",
                 Icon::Globe,
@@ -106,6 +143,87 @@ impl Root {
                 },
                 cx,
             ))
+    }
+
+    /// Mode (On, Off, Auto) and "Thinking Level:" with this machine's token
+    /// presets. Opens upward from the composer.
+    fn thinking_menu(&self, cx: &Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let config = &self.state.read(cx).config;
+        let presets = config.thinking_presets();
+        let mut modes = vec![
+            (ThinkingMode::On, SharedString::from("On")),
+            (ThinkingMode::Off, SharedString::from("Off")),
+        ];
+        if config.auto_thinking_available {
+            modes.push((ThinkingMode::Auto, SharedString::from("Auto")));
+        }
+        let levels: Vec<(u8, SharedString)> = ["Quick", "Balanced", "Deep"]
+            .iter()
+            .zip(presets)
+            .zip(1u8..)
+            .map(|((name, tokens), level)| {
+                (level, format!("{name} · {}", short_tokens(tokens)).into())
+            })
+            .collect();
+        let preset_note = if config.thinking_budgets.is_some() {
+            "Your own token budgets. Change them in Settings.".to_string()
+        } else {
+            format!(
+                "Token budgets for this machine ({} graphics memory). Change them in Settings.",
+                ThinkingTier::detected().label()
+            )
+        };
+        let mode_help = match config.thinking_mode() {
+            ThinkingMode::On => "Reasons before every answer.",
+            ThinkingMode::Off => "Answers straight away.",
+            ThinkingMode::Auto => "A small local model decides per message how much to reason.",
+        };
+        let set_mode = self.state.clone();
+        let set_level = self.state.clone();
+        let off = config.disable_thinking;
+        div()
+            .absolute()
+            .bottom(px(30.))
+            .left_0()
+            .w(px(300.))
+            .p(SPACE_3)
+            .flex()
+            .flex_col()
+            .gap(SPACE_2)
+            .rounded(RADIUS_MD)
+            .bg(theme.surface_raised)
+            .border_1()
+            .border_color(theme.stroke)
+            .shadow_lg()
+            .child(strong("Thinking"))
+            .child(segmented(
+                "thinking-mode",
+                modes,
+                &config.thinking_mode(),
+                move |mode, _, cx| {
+                    set_mode.update(cx, |s, cx| {
+                        s.update_quick_config(|c| c.set_thinking_mode(mode), cx)
+                    })
+                },
+                cx,
+            ))
+            .child(caption(mode_help, cx))
+            .when(!off, |el| {
+                el.child(div().text_size(TEXT_CAPTION).child("Thinking Level:"))
+                    .child(segmented(
+                        "thinking-level",
+                        levels,
+                        &config.normalized_thinking_level(),
+                        move |level, _, cx| {
+                            set_level.update(cx, |s, cx| {
+                                s.update_quick_config(|c| c.thinking_level = level, cx)
+                            })
+                        },
+                        cx,
+                    ))
+                    .child(caption(preset_note, cx))
+            })
     }
 
     /// Send, or Stop while the displayed session is generating.
@@ -151,7 +269,7 @@ impl Root {
                     .flex()
                     .items_center()
                     .gap(SPACE_2)
-                    .child(self.mode_toggles(cx))
+                    .child(self.mode_toggles(false, cx))
                     .child(div().flex_1())
                     .child(self.send_button(cx)),
             )
@@ -232,7 +350,7 @@ impl Root {
                 .shadow_lg()
                 .child(grip("bar-grip", true, cx))
                 .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                .child(self.mode_toggles(cx))
+                .child(self.mode_toggles(true, cx))
                 .when(generating, |el| {
                     el.child(
                         Button::icon("show-working", Icon::ChevronRight)
@@ -355,6 +473,20 @@ impl Root {
                         )),
                 )
             })
+    }
+}
+
+/// "1.5K tokens" style label for a thinking budget.
+pub(crate) fn short_tokens(tokens: usize) -> String {
+    if tokens >= 1000 {
+        let thousands = tokens as f64 / 1000.0;
+        if (thousands.fract() * 10.0).round() == 0.0 {
+            format!("{thousands:.0}K")
+        } else {
+            format!("{thousands:.1}K")
+        }
+    } else {
+        tokens.to_string()
     }
 }
 

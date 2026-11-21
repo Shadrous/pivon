@@ -949,7 +949,8 @@ impl TaskScheduler {
                             }
                             ToolEngineEvent::CallingTool { .. }
                             | ToolEngineEvent::GenerationStopped { .. }
-                            | ToolEngineEvent::RepeatedToolFailure { .. } => {}
+                            | ToolEngineEvent::RepeatedToolFailure { .. }
+                            | ToolEngineEvent::Decision { .. } => {}
                         }
                         Ok(())
                     },

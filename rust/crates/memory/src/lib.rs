@@ -1,4 +1,5 @@
 pub mod embedder;
+pub mod journal;
 pub mod metadata;
 pub mod retriever;
 pub mod search_graph;

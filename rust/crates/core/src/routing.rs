@@ -176,6 +176,28 @@ pub struct ToolRoute {
 }
 
 impl ToolRoute {
+    /// The route class the usage journal records: no-tool routes by their
+    /// reason, otherwise the first specialised group offered.
+    pub fn class(&self) -> &'static str {
+        match self.reason {
+            "small talk" => return "small_talk",
+            "arithmetic" => return "arithmetic",
+            _ => {}
+        }
+        const CLASSES: &[(&str, &str)] = &[
+            ("schedule_task", "reminders"),
+            ("read_file", "files"),
+            ("shell_exec", "shell"),
+            ("hardware_diagnostics", "hardware"),
+            ("find_skills", "skills"),
+        ];
+        CLASSES
+            .iter()
+            .find(|(tool, _)| self.tools.contains(*tool))
+            .map(|(_, class)| *class)
+            .unwrap_or("general")
+    }
+
     pub fn allows(&self, name: &str) -> bool {
         self.tools.contains(name)
     }
