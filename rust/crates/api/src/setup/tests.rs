@@ -1,5 +1,20 @@
-use super::*;
+#[allow(unused_imports)]
+use super::catalog::*;
+#[allow(unused_imports)]
+use super::download::*;
+#[allow(unused_imports)]
+use super::probe::*;
+use anyhow::{anyhow, bail};
+use piertanova_core::config::PiertanovaConfig;
+use piertanova_core::engines::EngineKind;
+use reqwest::Client;
+use sha2::{Digest, Sha256};
+use std::env;
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 fn test_root(label: &str) -> PathBuf {
     env::temp_dir().join(format!(

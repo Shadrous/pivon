@@ -48,8 +48,8 @@ To build and run the Rust CLI separately:
 
 ```powershell
 Set-Location rust
-cargo run -p piertanova-core --bin piertanova-cli -- --help
-cargo run -p piertanova-core --bin piertanova-cli
+cargo run -p piertanova-cli -- --help
+cargo run -p piertanova-cli
 ```
 
 The CLI accepts `--config <path.toml>` for a specific configuration file and `--prompt <text>` for a single prompt. The interactive command list is shown at startup. The GUI is the primary setup flow.

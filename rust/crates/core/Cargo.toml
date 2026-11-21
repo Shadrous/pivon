@@ -44,7 +44,3 @@ test-helpers = ["piertanova-memory/test-helpers"]
 
 [dev-dependencies]
 piertanova-memory = { path = "../memory", features = ["test-helpers"] }
-
-[[bin]]
-name = "piertanova-cli"
-path = "src/main.rs"

@@ -4750,7 +4750,7 @@ dependencies = [
  "async-trait",
  "base64",
  "chrono",
- "dirs 5.0.1",
+ "dirs 6.0.0",
  "libc",
  "piertanova-core",
  "piertanova-daemon",
@@ -4789,6 +4789,25 @@ dependencies = [
  "tray-icon",
  "unicode-segmentation",
  "winresource",
+]
+
+[[package]]
+name = "piertanova-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 6.0.0",
+ "nvml-wrapper",
+ "piertanova-core",
+ "piertanova-memory",
+ "piertanova-tools",
+ "serde_json",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

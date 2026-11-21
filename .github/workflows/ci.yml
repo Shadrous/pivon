@@ -100,3 +100,8 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: cargo test --manifest-path rust/Cargo.toml -p piertanova-app --locked --no-fail-fast
+
+      - name: cargo test (cli)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-cli --locked --no-fail-fast
