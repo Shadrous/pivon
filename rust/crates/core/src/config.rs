@@ -502,8 +502,24 @@ fn default_sleep_inactivity_minutes() -> u64 {
     5
 }
 
+/// llama.cpp release pinned by `scripts/update_llama.ps1`. macOS dev builds
+/// live in `bin/llama-macos-arm64-<tag>/`.
+pub const PINNED_LLAMA_TAG: &str = "b12387";
+
+/// The Windows default, which configs written before per-platform defaults
+/// carry on every OS.
+const WINDOWS_SERVER_PATH: &str = "bin/llama/llama-server.exe";
+
 fn default_server_path() -> PathBuf {
-    PathBuf::from("bin/llama/llama-server.exe")
+    if cfg!(windows) {
+        PathBuf::from(WINDOWS_SERVER_PATH)
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        PathBuf::from(format!(
+            "bin/llama-macos-arm64-{PINNED_LLAMA_TAG}/llama-server"
+        ))
+    } else {
+        PathBuf::from("bin/llama/llama-server")
+    }
 }
 
 fn default_server_host() -> String {
@@ -941,6 +957,10 @@ impl PivonConfig {
 
     /// Resolve llama-server executable path.
     pub fn resolve_server_path(&self) -> PathBuf {
+        if !cfg!(windows) && self.server_path == Path::new(WINDOWS_SERVER_PATH) {
+            // A saved Windows default never exists here; use this platform's.
+            return self.resolve_path(&default_server_path());
+        }
         self.resolve_path(&self.server_path)
     }
 
@@ -1077,6 +1097,21 @@ pub(crate) fn refresh_host_environment_block(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_windows_server_path_uses_platform_default_elsewhere() {
+        let config = PivonConfig {
+            server_path: PathBuf::from(WINDOWS_SERVER_PATH),
+            ..PivonConfig::default()
+        };
+        let resolved = config.resolve_server_path();
+        if cfg!(windows) {
+            assert!(resolved.ends_with("bin/llama/llama-server.exe"));
+        } else {
+            assert!(!resolved.to_string_lossy().ends_with(".exe"));
+            assert_eq!(resolved, config.resolve_path(&default_server_path()));
+        }
+    }
+
     use super::*;
 
     #[test]

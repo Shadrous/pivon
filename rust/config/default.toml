@@ -9,8 +9,9 @@ model_path = "data/models"
 # Which GGUF file to load from the model directory.
 model_file = "Qwen3.5-4B-UD-Q4_K_XL.gguf"
 
-# llama-server executable path
-server_path = "bin/llama/llama-server.exe"
+# llama-server executable path. Leave unset for this platform's bundled build
+# (Windows: bin/llama/llama-server.exe, Apple Silicon: bin/llama-macos-arm64-<pin>/llama-server).
+# server_path = "bin/llama/llama-server.exe"
 server_host = "127.0.0.1"
 server_port = 8080
 gpu_layers = 99
