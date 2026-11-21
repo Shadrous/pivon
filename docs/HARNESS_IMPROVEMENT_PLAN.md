@@ -2,22 +2,23 @@
 
 > Unified active plan (merged `AUTO_TUNING_PLAN.md` into Section 4 on 2026-11-21; `AUTO_TUNING_PLAN.md` archived in `docs/archive/legacy-docs-and-evals-2026-11.zip`).
 
-**Viability audit (2026-11-21) — what is actually worth building next:**
-- **High/medium-high promise:**
-  - `1.3` Carry `reasoning_content` across tool turns within one request (vendor-recommended for Qwen3.5/LFM3/Gemma 4; zero storage cost).
-  - `1.4` Turns-left (`≤2`) and forced-answer request-only notes (cheap, stops wasted final tool turns).
-  - `4.2` Pre-download fit labels on catalog entries (prevents multi-GB downloads that won't fit).
-  - `2.3` (narrowed) Learned per-model tool/arg aliases + routing recall from the existing usage journal.
-- **Conditional / defer until measured:**
-  - `1.1` Mode-specific sampling presets (only if Qwen3.5 A/B shows a gap); `1.10` honesty prompt line (cheap A/B).
-  - `4.1` Per-model calibration from `llama-server -lv 4` (header estimates are already within ~10 MiB on M1; mainly useful for Windows/CUDA variance).
-  - `4.3` MTP speculative decoding & Windows RTX 3060 CUDA measurements (wait for benchmarks / NVIDIA tester).
-  - `4.4` Server API contract tests when bumping the llama.cpp pin.
-- **Demoted / dropped as low-value or brittle:**
-  - `1.9` Post-hoc number/date/price checker: high false-positive risk across English/Turkish rounding, units, and dates; moved to Section 3 (on hold unless A/B shows fabricated numbers are a top failure after page reading).
-  - `2.3` A/B alternating targeted hints: too little statistical power at desktop request volumes; over-engineered.
-  - `3` "Thinking off for small talk" & "adaptive thinking level": superseded by `core/src/auto_thinking.rs`.
-  - `4.4` Two-channel "latest" llama.cpp shipping & automated release watcher: unnecessary while `scripts/llama_runtime.lock.json` + `cargo xtask prepare-runtimes` already give one-command pin updates.
+**Viability audit (2026-11-21, confirmed with user) — active roadmap:**
+- **Priority / worth building:**
+  - `1.3` **(Top priority)** Carry `reasoning_content` across tool turns within one request (vendor-recommended for Qwen3.5/LFM3/Gemma 4; zero storage cost).
+  - `1.4` Turns-left (`≤2` internal tool turns within one request) and forced-answer request-only notes (prevents wasted final tool turns).
+  - `1.11` Long-conversation quality warning: let users keep chatting indefinitely, but show a non-blocking warning once a conversation passes a turn/compaction threshold that answer quality drops measurably (suggesting a fresh session).
+  - `4.2` Pre-download fit labels on catalog entries via HTTP Range header read (prevents multi-GB downloads that won't fit).
+  - `4.1` Per-model calibration from `llama-server -lv 4` actual memory breakdown & warm-up timing (no hurry, solid addition — especially for Windows/CUDA GPUs and new architectures).
+  - `2.3` (narrowed) Learned per-model tool/arg aliases + routing recall from the existing usage journal (hints stay developer-curated from our own evals, never auto-toggled on user machines).
+- **Awaits testing / deferred until measured:**
+  - `1.1` Mode-specific sampling presets & `1.10` honesty prompt line (await A/B testing).
+  - `4.3` MTP speculative decoding & Windows RTX 3060 CUDA buffer measurements.
+  - `4.4` Server API contract tests when bumping the `llama.cpp` pin.
+- **Dropped / superseded:**
+  - `1.9` Post-hoc number/date/price checker: **dropped** (unacceptable false-positive risk).
+  - `2.3` On-device A/B alternating targeted hints: **dropped** (hints are eval-driven only).
+  - `3` "Thinking off for small talk" & "adaptive thinking level": **superseded** by `core/src/auto_thinking.rs`.
+  - `4.4` Two-channel "latest" `llama.cpp` shipping & automated release watcher: **dropped** (non-issue with `scripts/llama_runtime.lock.json` + `cargo xtask prepare-runtimes`).
 
 **Status (2026-11-21):**
 - **Done:** `1.1` (default model-native sampling + oMLX `generation_config.json`), `1.2` (failure types, pass^k), `1.4` (3/5 failing-repeat nudge), `1.5` (repetition + length watchdog), `1.6` (hardware-tiered native thinking budgets), `1.7` (`q8_q4` KV, native XML tool calls, Q8_0 <2B), `1.8` (background memory pass + wording), Page reading, Thinking modes (On/Off/Auto + int8 Auto model), `2.2` Usage journal, Auto-tuning Phases A–D + hardware-derived budgets + loopback `--api-key`.
@@ -267,19 +268,18 @@ Forcing a tool call on "remember that…" was dropped: the harness shouldn't pus
 3. **A separate memory-decision call per turn** (LibreChat). Folded into 1: it is the same call with a different prompt.
 4. **The model offers to save** (Goose style). It is the weakest option, because it depends on the same model noticing what it already missed.
 
-### 1.9 Number check (new idea)
+### 1.9 ~~Number check~~ (dropped 2026-11-21)
+Dropped: unacceptable false-positive risk across multilingual rounding, units, and date formats.
 
-- After a request where tools ran, every number, date and price in the answer must be traceable. It must appear in the user's message, the environment block or a tool result, or follow from simple arithmetic on them: a difference, a sum of numbers from one result, a percentage, a ratio or a date offset.
-- Otherwise the harness appends a visible note, as the honesty check does. It never changes model text.
-- **Matching** tolerates thousands separators, rounding ("about 3 million"), number words and date formats.
-- **Gate:** zero notes on passing cases in the regression suite.
-- **Catches:** invented prices and statistics, and wrong arithmetic.
-- **Misses:** a wrong number that is itself in the sources (a distractor line), and answers that used no tools.
-
-### 1.10 Liquid's honesty line
+### 1.10 Liquid's honesty line (awaits A/B testing)
 
 - Add "Do not claim that an action has completed without a tool result." to the system prompt. The honesty check stays as the enforcement.
 - This changes the cached prefix once. Ship only if the regression suite holds.
+
+### 1.11 Long-conversation quality warning (new 2026-11-21)
+
+- Never force-stop a user's conversation; let them continue as long as they want.
+- Once a session crosses a turn or context-compaction threshold where small-model answer quality measurably degrades, show a subtle, non-blocking warning in the UI noting that quality drops in long threads and offering a one-click "New session" action.
 
 ---
 
@@ -396,8 +396,8 @@ The eval suite stays the place where the developer checks that the fixed options
 - Hardware telemetry (`core/src/hardware.rs`), runtime capability probe (`core/src/engine_caps.rs`), pure launch planner (`core/src/tuning.rs`, hardware-derived `automatic_budget_mb`, `q8_0` KV default), and per-profile loopback `--api-key` auth.
 - Accuracy check on M1 (`LFM3-1.7B-Q8_0`, 16K context): predicted device weights 1,752 MiB vs actual 1,752 MiB; KV 207 vs 209 MiB; compute buffer 94 vs 84 MiB.
 
-### 4.1 Phase E: Verify & learn (conditional — mainly Windows/CUDA)
-- Parse `llama-server -lv 4` actual memory breakdown after launch and time a warm-up; store per-model calibration for later plans.
+### 4.1 Phase E: Verify & learn (solid addition, no hurry)
+- Parse `llama-server -lv 4` actual memory breakdown after launch and time a warm-up; store per-model calibration for later plans (especially helpful for Windows/CUDA GPUs and new model architectures).
 - Automatic OOM step-down waits on more GPU incident data.
 
 ### 4.2 Phase F: Remaining UI (viable UX win)
@@ -416,7 +416,7 @@ The eval suite stays the place where the developer checks that the fixed options
 
 ## Suggested order
 
-1. `1.3` reasoning across tool turns + `1.4` turns-left/forced-answer notes.
-2. `4.2` pre-download fit labels on catalog entries.
-3. `2.3` learned per-model aliases & routing recall (skip A/B hint alternation), then `2.4` model health view.
-4. `4.4` server API contract tests and `4.1`/`4.3` measurements once Windows/NVIDIA test data is available.
+1. `1.3` reasoning across tool turns (top priority), `1.4` turns-left/forced-answer notes, and `1.11` long-conversation quality warning.
+2. `4.2` pre-download fit labels on catalog entries and `4.1` per-model calibration from `llama-server -lv 4`.
+3. `2.3` learned per-model aliases & routing recall (eval-driven hints only), then `2.4` model health view.
+4. `1.1` mode-specific presets / `1.10` honesty line (after A/B testing), plus `4.3` measurements and `4.4` server API contract tests.
