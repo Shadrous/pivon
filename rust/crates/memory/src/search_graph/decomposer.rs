@@ -76,7 +76,11 @@ impl QueryDecomposer {
     }
 
     fn try_decompose_comparison(query: &str) -> Option<Vec<(String, String, f64)>> {
-        let vs_re = Regex::new(r"(?i)^(?:compare\s+)?(.+?)\s+(?:vs\.?|versus|compared\s+to|difference\s+between)\s+(.+?)(?:\s+in\s+(\d{4}))?$").ok()?;
+        static VS_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+        let vs_re = VS_RE.get_or_init(|| {
+            Regex::new(r"(?i)^(?:compare\s+)?(.+?)\s+(?:vs\.?|versus|compared\s+to|difference\s+between)\s+(.+?)(?:\s+in\s+(\d{4}))?$")
+                .expect("comparison regex must compile")
+        });
 
         if let Some(caps) = vs_re.captures(query) {
             let entity_a = caps.get(1)?.as_str().trim();
