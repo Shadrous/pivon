@@ -1,10 +1,27 @@
-# Harness improvement plan (2026-11-20)
+# Harness & Auto-Tuning Improvement Plan
 
-**Status (2026-11-20, end of day):**
-- **Done:** 1.1, 1.2 (in part), 1.5, 1.6 and 1.7, the 1.4 failing-repeat nudge, and 1.8 options 1 and 2.
-- **Committed:** in 26a0762, 3286f9d and a633f81 on `port`.
-- **Not committed:** the 3/5 repeated-failure thresholds, the eval report counts, this handoff and the eval results; then the concurrency runner, the 150 s limit, the 14 new cases, the new baseline and the research report. The user reviews these before they are committed.
-- **Still plan:** everything else below.
+> Unified active plan (merged `AUTO_TUNING_PLAN.md` into Section 4 on 2026-11-21; `AUTO_TUNING_PLAN.md` archived in `docs/archive/legacy-docs-and-evals-2026-11.zip`).
+
+**Viability audit (2026-11-21) — what is actually worth building next:**
+- **High/medium-high promise:**
+  - `1.3` Carry `reasoning_content` across tool turns within one request (vendor-recommended for Qwen3.5/LFM3/Gemma 4; zero storage cost).
+  - `1.4` Turns-left (`≤2`) and forced-answer request-only notes (cheap, stops wasted final tool turns).
+  - `4.2` Pre-download fit labels on catalog entries (prevents multi-GB downloads that won't fit).
+  - `2.3` (narrowed) Learned per-model tool/arg aliases + routing recall from the existing usage journal.
+- **Conditional / defer until measured:**
+  - `1.1` Mode-specific sampling presets (only if Qwen3.5 A/B shows a gap); `1.10` honesty prompt line (cheap A/B).
+  - `4.1` Per-model calibration from `llama-server -lv 4` (header estimates are already within ~10 MiB on M1; mainly useful for Windows/CUDA variance).
+  - `4.3` MTP speculative decoding & Windows RTX 3060 CUDA measurements (wait for benchmarks / NVIDIA tester).
+  - `4.4` Server API contract tests when bumping the llama.cpp pin.
+- **Demoted / dropped as low-value or brittle:**
+  - `1.9` Post-hoc number/date/price checker: high false-positive risk across English/Turkish rounding, units, and dates; moved to Section 3 (on hold unless A/B shows fabricated numbers are a top failure after page reading).
+  - `2.3` A/B alternating targeted hints: too little statistical power at desktop request volumes; over-engineered.
+  - `3` "Thinking off for small talk" & "adaptive thinking level": superseded by `core/src/auto_thinking.rs`.
+  - `4.4` Two-channel "latest" llama.cpp shipping & automated release watcher: unnecessary while `scripts/llama_runtime.lock.json` + `cargo xtask prepare-runtimes` already give one-command pin updates.
+
+**Status (2026-11-21):**
+- **Done:** `1.1` (default model-native sampling + oMLX `generation_config.json`), `1.2` (failure types, pass^k), `1.4` (3/5 failing-repeat nudge), `1.5` (repetition + length watchdog), `1.6` (hardware-tiered native thinking budgets), `1.7` (`q8_q4` KV, native XML tool calls, Q8_0 <2B), `1.8` (background memory pass + wording), Page reading, Thinking modes (On/Off/Auto + int8 Auto model), `2.2` Usage journal, Auto-tuning Phases A–D + hardware-derived budgets + loopback `--api-key`.
+- **Still open:** items marked viable above (`1.3`, `1.4` turns-left/forced-answer, `2.3` aliases/routing recall, `2.4` health view, `4.1`–`4.4`).
 
 It turns the two research reports into work:
 [Open source agent harness techniques](research/reports/Open%20source%20agent%20harness%20techniques.md) and
@@ -370,10 +387,36 @@ The eval suite stays the place where the developer checks that the fixed options
 
 ---
 
+---
+
+## 4. Auto-tuning & engine lifecycle (merged from `AUTO_TUNING_PLAN.md`)
+
+**Already landed (Phases A–D + part of F, 2026-11-14–15):**
+- GGUF header/tensor inspector (`core/src/model_info.rs`, including hybrid SSM/attention models like Qwen3.5) and MLX `config.json` reader.
+- Hardware telemetry (`core/src/hardware.rs`), runtime capability probe (`core/src/engine_caps.rs`), pure launch planner (`core/src/tuning.rs`, hardware-derived `automatic_budget_mb`, `q8_0` KV default), and per-profile loopback `--api-key` auth.
+- Accuracy check on M1 (`LFM3-1.7B-Q8_0`, 16K context): predicted device weights 1,752 MiB vs actual 1,752 MiB; KV 207 vs 209 MiB; compute buffer 94 vs 84 MiB.
+
+### 4.1 Phase E: Verify & learn (conditional — mainly Windows/CUDA)
+- Parse `llama-server -lv 4` actual memory breakdown after launch and time a warm-up; store per-model calibration for later plans.
+- Automatic OOM step-down waits on more GPU incident data.
+
+### 4.2 Phase F: Remaining UI (viable UX win)
+- Pre-download fit labels on catalog entries (via HTTP Range read of the GGUF header) so users know before downloading whether a model fits their hardware.
+- Larger curated catalog entries (e.g. Qwen3-30B-A3B low-bit, Gemma MTP companions) once measured.
+
+### 4.3 Phase G: Measure (conditional — waits on benchmarks / NVIDIA tester)
+- Measure MTP speculative decoding (`--spec-type draft-mtp -md`) on Gemma 4 before promoting it from off-by-default.
+- Measure CUDA compute buffer sizes on RTX 3060 Mobile (6 GB VRAM) on Windows.
+
+### 4.4 Engine pin hygiene
+- **Keep:** server API contract tests (`/health`, `/v1/chat/completions` streaming, `reasoning_content`, `chat_template_kwargs`, `thinking_budget_tokens`, tool calls) to run when bumping `scripts/llama_runtime.lock.json`.
+- **Deferred/dropped:** automated release watcher and two-channel ("latest") shipping; manual pin updates via `scripts/llama_runtime.lock.json` + `cargo xtask prepare-runtimes` are sufficient.
+
+---
+
 ## Suggested order
 
-1. ~~1.1 sampling and 1.2 eval reports~~ (done; baseline 57/66, pass^3 19/22, in `docs/evals/`).
-2. 1.3 reasoning across tool turns, and 1.4 turns-left and forced-answer notes. ~~1.5–1.7~~ and the failing-repeat nudge (done).
-3. ~~**1.8 options 1 and 2**~~ (done: background memory pass on by default, memory wording), then **1.9–1.10:** number check and honesty line. Each is gated by the eval.
-4. **2.2 journal**, then **2.3 learned fixes** (aliases first), then **2.4 health view**.
-5. **Section 3 experiments**, starting with the thinking arms, once 1.2 and 1.6 exist.
+1. `1.3` reasoning across tool turns + `1.4` turns-left/forced-answer notes.
+2. `4.2` pre-download fit labels on catalog entries.
+3. `2.3` learned per-model aliases & routing recall (skip A/B hint alternation), then `2.4` model health view.
+4. `4.4` server API contract tests and `4.1`/`4.3` measurements once Windows/NVIDIA test data is available.

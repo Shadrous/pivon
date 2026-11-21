@@ -20,7 +20,7 @@
 |---|---|---|
 | `rust/crates/{core,memory,tools,daemon,mcp-client,api,app,cli}` | Workspace source | Rust owns all logic; `app` holds view state only (no inference, storage, policy, or process logic). |
 | `rust/config/`, `rust/evals/` | Embedded config & eval suites | Active harness evals (`cases.toml`, `regression.toml`, `decisions.toml`, `auto_thinking_train.toml`). |
-| `docs/` | Active plans, benchmarks, evals, research | Active docs: [`HARNESS_IMPROVEMENT_PLAN.md`](docs/HARNESS_IMPROVEMENT_PLAN.md), [`PORTING_PLAN.md`](docs/PORTING_PLAN.md), [`AUTO_TUNING_PLAN.md`](docs/AUTO_TUNING_PLAN.md), [`USER_ACCEPTANCE.md`](docs/USER_ACCEPTANCE.md), [`docs/evals/README.md`](docs/evals/README.md). Legacy history lives in `docs/archive/*.zip`. |
+| `docs/` | Active plans, benchmarks, evals, research | Active docs: [`HARNESS_IMPROVEMENT_PLAN.md`](docs/HARNESS_IMPROVEMENT_PLAN.md) (includes merged auto-tuning), [`PORTING_PLAN.md`](docs/PORTING_PLAN.md), [`USER_ACCEPTANCE.md`](docs/USER_ACCEPTANCE.md), [`AB_TESTING_GUIDE.md`](docs/AB_TESTING_GUIDE.md), [`docs/evals/README.md`](docs/evals/README.md). Legacy history lives in `docs/archive/*.zip`. |
 | `bin/llama/` | Vendored `llama-server` binaries | Update only via `scripts/update_llama.ps1` (pinned tag + SHA-256). macOS dev builds live in `bin/llama-macos-arm64-<build>/`. |
 | `data/` | User runtime data & weights | Never commit or wipe in tests. Local test models live in `~/Projects/local-model-storage`. |
 
