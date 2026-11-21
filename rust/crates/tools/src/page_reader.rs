@@ -348,7 +348,7 @@ fn page_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
         .connect_timeout(Duration::from_secs(4))
-        .user_agent("Mozilla/5.0 (compatible; PiertanovaPageReader/1.0)")
+        .user_agent("Mozilla/5.0 (compatible; PivonPageReader/1.0)")
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
                 return attempt.error("too many redirects");

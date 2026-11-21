@@ -13,7 +13,7 @@ pub mod skills;
 pub mod web_search;
 
 use async_trait::async_trait;
-use piertanova_memory::{MetadataStore, RagPipeline, TrustStore};
+use pivon_memory::{MetadataStore, RagPipeline, TrustStore};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -336,7 +336,7 @@ pub trait Tool: Send + Sync {
 pub struct ToolExecutionResult {
     pub output: String,
     pub exit_code: Option<i32>,
-    pub sources: Vec<piertanova_memory::search_graph::models::SourceEvidence>,
+    pub sources: Vec<pivon_memory::search_graph::models::SourceEvidence>,
 }
 
 impl ToolExecutionResult {

@@ -6,7 +6,7 @@ use crate::components::*;
 use crate::state::Mode;
 use crate::theme::*;
 use gpui::{div, prelude::*, px, Context, Div, MouseButton, SharedString, Window};
-use piertanova_api::desktop::{ThinkingMode, ThinkingTier};
+use pivon_api::desktop::{ThinkingMode, ThinkingTier};
 
 /// Drag handle that moves the window.
 pub(crate) fn grip(id: &'static str, vertical: bool, cx: &Context<Root>) -> impl IntoElement {

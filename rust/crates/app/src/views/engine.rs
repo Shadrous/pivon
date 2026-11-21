@@ -9,11 +9,11 @@ use crate::theme::*;
 use gpui::{
     div, prelude::*, px, Context, Entity, EventEmitter, PathPromptOptions, SharedString, Window,
 };
-use piertanova_api::engine_setup::{
+use pivon_api::engine_setup::{
     self as engines, CompatibilityIssueDto, EngineInstallPhase, EngineInstallStatusDto,
     EngineOptionDto, EngineSelectionDto, EngineSetupDto,
 };
-use piertanova_core::engines::{EngineKind, ModelRole, Resolution};
+use pivon_core::engines::{EngineKind, ModelRole, Resolution};
 use std::time::Duration;
 
 pub enum EngineCardEvent {
@@ -414,7 +414,7 @@ impl Render for EngineCard {
                         callout(Tone::Caution, cx)
                             .child(strong(format!("Install {}?", option.display_name)))
                             .child(body_muted(
-                                "Piertanova will run these commands to download and install it:",
+                                "Pivon will run these commands to download and install it:",
                                 cx,
                             ))
                             .children(install.commands.iter().map(|c| mono(c.clone())))

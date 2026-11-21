@@ -3,8 +3,8 @@ use futures_util::StreamExt;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) use piertanova_memory::is_loopback_host;
-use piertanova_memory::is_loopback_url;
+pub(crate) use pivon_memory::is_loopback_host;
+use pivon_memory::is_loopback_url;
 
 /// Validate inference redirect destinations synchronously before reqwest
 /// forwards a request to them. Local inference may remain loopback-only while
@@ -18,8 +18,8 @@ pub(super) fn inference_redirect_policy() -> reqwest::redirect::Policy {
             return attempt.error("loopback inference cannot redirect to a public host");
         }
         if !destination_is_loopback
-            && !piertanova_tools::ToolExecutionPolicy::current()
-                .allows(piertanova_tools::ToolCapability::PublicNetwork)
+            && !pivon_tools::ToolExecutionPolicy::current()
+                .allows(pivon_tools::ToolCapability::PublicNetwork)
         {
             return attempt.error("remote inference redirect revoked by application policy");
         }
@@ -77,7 +77,7 @@ pub(crate) async fn send_inference_request(
             .await
             .context("Failed to send chat completion request to the inference server")
     } else {
-        piertanova_tools::run_with_public_policy(
+        pivon_tools::run_with_public_policy(
             async move { request.send().await.map_err(anyhow::Error::from) },
             "remote inference",
         )
@@ -96,7 +96,7 @@ pub(crate) async fn read_inference_response_body(
             .context("Failed to read local inference response")?
             .to_vec())
     } else {
-        piertanova_tools::read_public_response_body(response, "remote inference").await
+        pivon_tools::read_public_response_body(response, "remote inference").await
     }
 }
 
@@ -113,7 +113,7 @@ where
 {
     let next_item = async {
         if remote {
-            piertanova_tools::run_with_public_policy(
+            pivon_tools::run_with_public_policy(
                 async { Ok::<_, anyhow::Error>(stream.next().await) },
                 "remote inference",
             )

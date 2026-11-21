@@ -1,4 +1,4 @@
-use crate::config::PiertanovaConfig;
+use crate::config::PivonConfig;
 use crate::engines::{EngineCompatibilityError, EngineKind, ModelRole};
 use crate::native_diagnostics::{
     drain_output, runtime_diagnostic, DiagnosticPhase, NativeDiagnostic,
@@ -33,7 +33,7 @@ struct ServerConfigIdentity {
 }
 
 impl ServerConfigIdentity {
-    fn from_config(config: &PiertanovaConfig) -> Self {
+    fn from_config(config: &PivonConfig) -> Self {
         Self {
             engine: config.engine.kind,
             model_path: config.resolve_model_path(),
@@ -62,7 +62,7 @@ struct EngineLaunch {
 
 impl EngineLaunch {
     fn for_config(
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         model_path: &std::path::Path,
         plan: Option<&crate::tuning::LaunchPlan>,
     ) -> Result<Self> {
@@ -109,7 +109,7 @@ impl EngineLaunch {
                 ))
             }
             EngineKind::OpenaiCompatible => {
-                anyhow::bail!("external servers are not launched by Piertanova")
+                anyhow::bail!("external servers are not launched by Pivon")
             }
         }
     }
@@ -117,7 +117,7 @@ impl EngineLaunch {
     /// The model, the tuning plan's arguments, the listen address, then the
     /// API key when the build supports one.
     fn llama_cpp(
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         program: std::path::PathBuf,
         model_path: &std::path::Path,
         plan_args: &[String],
@@ -148,7 +148,7 @@ impl EngineLaunch {
     /// Headless oMLX with private state, a per-process API key (its HTTP
     /// layer allows any web origin) and loopback binding from config.
     fn omlx(
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         program: std::path::PathBuf,
         model_dir: &std::path::Path,
         base_path: &std::path::Path,
@@ -173,7 +173,7 @@ impl EngineLaunch {
         Self {
             program,
             args,
-            // Model downloads happen through Piertanova's own consented flow.
+            // Model downloads happen through Pivon's own consented flow.
             env: vec![("HF_HUB_OFFLINE".to_string(), "1".to_string())],
             secret_values: vec![api_key.to_string()],
         }
@@ -199,7 +199,7 @@ impl EngineLaunch {
     }
 }
 
-/// API key for the engines Piertanova starts (llama-server, its embedding
+/// API key for the engines Pivon starts (llama-server, its embedding
 /// server and oMLX). Both servers allow every web origin, so without a key
 /// any page in a browser could call them on loopback. Requests to a loopback
 /// engine send it as a bearer token.
@@ -317,11 +317,11 @@ pub struct LlamaServerProcess {
 
 impl LlamaServerProcess {
     /// Launch llama-server.exe as a managed background child process.
-    pub async fn spawn(config: &PiertanovaConfig) -> Result<Self> {
+    pub async fn spawn(config: &PivonConfig) -> Result<Self> {
         let model_full_path = config.resolve_model_path();
         let engine = config.engine.kind;
         if !engine.is_managed() {
-            anyhow::bail!("{engine} is not started by Piertanova; start it yourself and retry");
+            anyhow::bail!("{engine} is not started by Pivon; start it yourself and retry");
         }
 
         if engine == EngineKind::LlamaCpp && !model_full_path.exists() {
@@ -491,7 +491,7 @@ impl LlamaServerProcess {
 
     /// Adopt an already-running configured llama-server process so the
     /// supervisor can control its lifecycle after a previous owner exited.
-    pub async fn adopt_existing(config: &PiertanovaConfig) -> Result<Option<Self>> {
+    pub async fn adopt_existing(config: &PivonConfig) -> Result<Option<Self>> {
         // Only llama.cpp has a verified identity check; other engines are
         // owned children only and a foreign listener is never adopted.
         if config.engine.kind != EngineKind::LlamaCpp {
@@ -543,7 +543,7 @@ impl LlamaServerProcess {
     /// Internal test helper for a process whose configured identity is known.
     #[cfg(any(test, feature = "test-helpers"))]
     #[doc(hidden)]
-    pub fn mock_configured(config: &PiertanovaConfig, pid: Option<u32>) -> Self {
+    pub fn mock_configured(config: &PivonConfig, pid: Option<u32>) -> Self {
         let mut process = Self::mock(pid);
         process.identity = Some(ServerConfigIdentity::from_config(config));
         process
@@ -759,7 +759,7 @@ impl Drop for LlamaServerProcess {
     }
 }
 
-async fn find_configured_server_pid(config: &PiertanovaConfig) -> Result<Option<u32>> {
+async fn find_configured_server_pid(config: &PivonConfig) -> Result<Option<u32>> {
     #[cfg(windows)]
     {
         let output = tokio::process::Command::new("netstat")
@@ -1037,7 +1037,7 @@ async fn process_exists(_pid: u32) -> Result<bool> {
     Ok(false)
 }
 
-async fn is_healthy(client: &reqwest::Client, config: &PiertanovaConfig) -> bool {
+async fn is_healthy(client: &reqwest::Client, config: &PivonConfig) -> bool {
     client
         .get(format!(
             "http://{}:{}{}",
@@ -1057,7 +1057,7 @@ async fn is_healthy(client: &reqwest::Client, config: &PiertanovaConfig) -> bool
 async fn wait_for_owned_health(
     process: &mut LlamaServerProcess,
     client: &reqwest::Client,
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     timeout: Duration,
 ) -> Result<bool> {
     let deadline = tokio::time::Instant::now() + timeout;
@@ -1269,7 +1269,7 @@ impl ProcessRegistry {
     /// Concurrent callers wait for the one owner performing startup.
     pub async fn ensure_server_ready(
         &self,
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         client: &reqwest::Client,
     ) -> Result<u64> {
         let desired_identity = ServerConfigIdentity::from_config(config);
@@ -1356,11 +1356,7 @@ impl ProcessRegistry {
         }
     }
 
-    async fn start_server(
-        &self,
-        config: &PiertanovaConfig,
-        client: &reqwest::Client,
-    ) -> Result<()> {
+    async fn start_server(&self, config: &PivonConfig, client: &reqwest::Client) -> Result<()> {
         if is_healthy(client, config).await && self.ensure_server_registered(config).await? {
             return Ok(());
         }
@@ -1506,7 +1502,7 @@ impl ProcessRegistry {
     /// Returns `true` when the registry has a live controllable server after
     /// this call. A healthy HTTP endpoint alone is not sufficient because the
     /// sleep path must be able to terminate the backing process.
-    pub async fn ensure_server_registered(&self, config: &PiertanovaConfig) -> Result<bool> {
+    pub async fn ensure_server_registered(&self, config: &PivonConfig) -> Result<bool> {
         if !config.engine.kind.is_managed() {
             // An external server is ready when it answers; there is no owned
             // process to register. Record it so leases know not to require one.
@@ -1719,7 +1715,7 @@ mod tests {
 
     #[test]
     fn llama_cpp_launch_places_plan_arguments_between_model_and_address() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let model = std::path::Path::new("models/chat.gguf");
         let plan_args: Vec<String> = ["-ngl", "99", "-c", "16384", "--no-warmup"]
             .map(String::from)
@@ -1752,7 +1748,7 @@ mod tests {
 
     #[test]
     fn llama_cpp_launch_adds_and_redacts_the_api_key() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let launch = EngineLaunch::llama_cpp(
             &config,
             "llama-server".into(),
@@ -1774,7 +1770,7 @@ mod tests {
     #[test]
     fn engine_api_key_is_created_once_private_and_reused() {
         let folder = std::env::temp_dir().join(format!(
-            "piertanova-engine-key-{}",
+            "pivon-engine-key-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let path = folder.join("profile").join(ENGINE_API_KEY_FILE);
@@ -1805,7 +1801,7 @@ mod tests {
 
     #[test]
     fn omlx_launch_is_headless_private_and_redacts_its_key() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let launch = EngineLaunch::omlx(
             &config,
             "omlx".into(),
@@ -1845,18 +1841,18 @@ mod tests {
     #[tokio::test]
     async fn incompatible_model_is_refused_before_any_launch() {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-engine-refusal-{}",
+            "pivon-engine-refusal-{}",
             uuid::Uuid::new_v4().simple()
         ));
         let mlx = root.join("LFM3-MLX");
         std::fs::create_dir_all(&mlx).unwrap();
         std::fs::write(mlx.join("config.json"), b"{}").unwrap();
         std::fs::write(mlx.join("model.safetensors"), b"").unwrap();
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             model_path: root.clone(),
             model_file: "LFM3-MLX".into(),
             server_path: root.join("no-llama-server"),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
 
         let error = match LlamaServerProcess::spawn(&config).await {
@@ -1877,13 +1873,13 @@ mod tests {
 
     #[tokio::test]
     async fn external_engine_is_never_spawned() {
-        let mut config = PiertanovaConfig::default();
+        let mut config = PivonConfig::default();
         config.engine.kind = EngineKind::OpenaiCompatible;
         let error = match LlamaServerProcess::spawn(&config).await {
             Ok(_) => panic!("external servers are not spawned"),
             Err(error) => error,
         };
-        assert!(error.to_string().contains("not started by Piertanova"));
+        assert!(error.to_string().contains("not started by Pivon"));
         assert!(LlamaServerProcess::adopt_existing(&config)
             .await
             .unwrap()
@@ -1984,7 +1980,7 @@ mod tests {
     #[tokio::test]
     async fn active_lease_blocks_idle_model_replacement() {
         let registry = ProcessRegistry::new();
-        let current = PiertanovaConfig::default();
+        let current = PivonConfig::default();
         let mut replacement = current.clone();
         replacement.model_file = "replacement.gguf".to_string();
         *registry.get_server_process().lock().await =
@@ -2014,13 +2010,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn adopted_identity_rejects_pid_reuse_with_different_arguments() {
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             model_path: std::path::PathBuf::from(r"C:\models"),
             model_file: "model.gguf".to_string(),
             server_path: std::path::PathBuf::from(r"C:\llama\llama-server.exe"),
             gpu_layers: 24,
             context_length: 8192,
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let identity = ServerConfigIdentity::from_config(&config);
         let matching = r#""C:\llama\llama-server.exe" -m "C:\models\model.gguf" -ngl 24 -c 8192 --host 127.0.0.1 --port 8080"#;

@@ -1,10 +1,10 @@
-use crate::config::PiertanovaConfig;
+use crate::config::PivonConfig;
 use anyhow::{bail, Context, Result};
-use piertanova_memory::{
+use pivon_memory::{
     ChunkerConfig, CpuEmbedder, EmbedderConfig, ManagedEmbeddingServerConfig, MetadataStore,
     RagPipeline, TrustStore,
 };
-use piertanova_tools::{
+use pivon_tools::{
     native_tools_with_context, HardwareDiagnostics, HardwareDiagnosticsReader, NativeToolContext,
     Tool,
 };
@@ -63,13 +63,13 @@ pub struct RuntimeConfigStatus {
 ///
 /// An incompatible embedding selection never blocks chat: RAG reports the
 /// compatibility issue (reason and choices) until the user fixes it.
-fn build_embedder(config: &PiertanovaConfig) -> Result<CpuEmbedder> {
+fn build_embedder(config: &PivonConfig) -> Result<CpuEmbedder> {
     use crate::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
 
     let settings = &config.engine;
     let embedding_model_path = config.resolve_embedding_model_path();
     let model_name = config.embedding_model_file.clone();
-    let profile = piertanova_memory::EmbeddingProfile::for_model_name(&model_name);
+    let profile = pivon_memory::EmbeddingProfile::for_model_name(&model_name);
     let mut embedding_config = EmbedderConfig {
         endpoint_url: String::new(),
         model_name,
@@ -161,11 +161,11 @@ fn build_embedder(config: &PiertanovaConfig) -> Result<CpuEmbedder> {
 /// Starts (or reuses) the configured chat engine and holds an inference lease
 /// for the duration of one embedding request.
 struct ChatEngineEmbeddingAccess {
-    config: PiertanovaConfig,
+    config: PivonConfig,
 }
 
 #[async_trait::async_trait]
-impl piertanova_memory::SharedEngineAccess for ChatEngineEmbeddingAccess {
+impl pivon_memory::SharedEngineAccess for ChatEngineEmbeddingAccess {
     async fn acquire(&self) -> Result<Box<dyn std::any::Any + Send>> {
         let registry = crate::process::ProcessRegistry::global();
         let client = crate::engine::inference_client(crate::engine::INFERENCE_TIMEOUT)?;
@@ -191,7 +191,7 @@ pub struct RuntimeServices {
 impl RuntimeServices {
     /// Build services from resolved configuration and an already-open metadata store.
     pub fn new(
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         metadata_store: MetadataStore,
         policy: RuntimePolicy,
     ) -> Result<Self> {
@@ -221,7 +221,7 @@ impl RuntimeServices {
     /// Rebuild only the storage/embedding owner while preserving the shared
     /// metadata connection. The caller swaps the returned owner atomically,
     /// so existing `Arc` snapshots continue using their original identity.
-    pub fn reconfigure(&self, config: &PiertanovaConfig) -> Result<Self> {
+    pub fn reconfigure(&self, config: &PivonConfig) -> Result<Self> {
         Self::new(
             config,
             self.metadata_store.clone(),
@@ -300,8 +300,8 @@ impl RuntimeServices {
 
 struct RuntimeState {
     services: Arc<RuntimeServices>,
-    active_config: PiertanovaConfig,
-    saved_config: PiertanovaConfig,
+    active_config: PivonConfig,
+    saved_config: PivonConfig,
     active_revision: u64,
     saved_revision: u64,
     pending_reason: Option<String>,
@@ -312,7 +312,7 @@ struct RuntimeState {
 /// all awaits and tool execution; dropping it releases admission on cancellation.
 pub struct RuntimeLease {
     services: Arc<RuntimeServices>,
-    config: PiertanovaConfig,
+    config: PivonConfig,
     // Fields drop in declaration order; release the snapshot before admission.
     _admission: RuntimeAdmission,
 }
@@ -323,7 +323,7 @@ pub struct RuntimeLease {
 pub struct RuntimeMaintenanceLease<'a> {
     // Drop the OS exclusive admission before allowing new same-process
     // runtime admissions through the coordinator mutex.
-    profile_admission: Option<piertanova_memory::metadata::ProfileMaintenanceGuard>,
+    profile_admission: Option<pivon_memory::metadata::ProfileMaintenanceGuard>,
     state: MutexGuard<'a, RuntimeState>,
 }
 
@@ -344,7 +344,7 @@ impl RuntimeMaintenanceLease<'_> {
         self.state.services.rag_pipeline()
     }
 
-    pub fn config(&self) -> &PiertanovaConfig {
+    pub fn config(&self) -> &PivonConfig {
         &self.state.active_config
     }
 
@@ -363,7 +363,7 @@ impl std::ops::Deref for RuntimeLease {
 }
 
 impl RuntimeLease {
-    pub fn config(&self) -> &PiertanovaConfig {
+    pub fn config(&self) -> &PivonConfig {
         &self.config
     }
 }
@@ -383,7 +383,7 @@ pub struct RuntimeCoordinator {
 }
 
 impl RuntimeCoordinator {
-    pub fn new(config: PiertanovaConfig, services: RuntimeServices) -> Self {
+    pub fn new(config: PivonConfig, services: RuntimeServices) -> Self {
         Self {
             state: Mutex::new(RuntimeState {
                 services: Arc::new(services),
@@ -468,7 +468,7 @@ impl RuntimeCoordinator {
     /// Apply a persisted configuration. Immediate policy fields are applied
     /// without changing storage ownership; model/embedding/chunk changes are
     /// swapped only when the coordinator has no admitted operations.
-    pub fn apply_config(&self, config: PiertanovaConfig) -> Result<RuntimeConfigStatus> {
+    pub fn apply_config(&self, config: PivonConfig) -> Result<RuntimeConfigStatus> {
         let mut state = self
             .state
             .lock()
@@ -548,7 +548,7 @@ impl RuntimeCoordinator {
     }
 }
 
-fn validate_runtime_config(config: &PiertanovaConfig) -> Result<()> {
+fn validate_runtime_config(config: &PivonConfig) -> Result<()> {
     if config.embedding_server_port == 0 {
         bail!("embedding server port must be non-zero");
     }
@@ -565,11 +565,11 @@ fn validate_runtime_config(config: &PiertanovaConfig) -> Result<()> {
     Ok(())
 }
 
-fn same_data_root(left: &PiertanovaConfig, right: &PiertanovaConfig) -> bool {
+fn same_data_root(left: &PivonConfig, right: &PivonConfig) -> bool {
     left.resolve_data_dir() == right.resolve_data_dir()
 }
 
-fn owner_config_changed(left: &PiertanovaConfig, right: &PiertanovaConfig) -> bool {
+fn owner_config_changed(left: &PivonConfig, right: &PivonConfig) -> bool {
     left.model_path != right.model_path
         || left.model_file != right.model_file
         || left.server_path != right.server_path
@@ -610,8 +610,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn test_config() -> PiertanovaConfig {
-        PiertanovaConfig {
+    fn test_config() -> PivonConfig {
+        PivonConfig {
             data_dir: std::env::temp_dir().join("nonexistent-r09-data-root"),
             model_path: std::env::temp_dir().join("nonexistent-r09-model-root"),
             server_path: std::env::temp_dir().join("nonexistent-r09-server.exe"),
@@ -644,7 +644,7 @@ mod tests {
             .expect("runtime tools include web search");
         assert_eq!(
             web_search.capability(&serde_json::json!({})),
-            piertanova_tools::ToolCapability::PublicNetwork
+            pivon_tools::ToolCapability::PublicNetwork
         );
         assert!(!tools.iter().any(|tool| tool.name() == "rate_source_trust"));
         let trust_store = TrustStore::from_metadata_store(&metadata_store).unwrap();
@@ -772,14 +772,14 @@ mod tests {
     #[test]
     fn restore_maintenance_requires_independent_profile_owners_to_close() {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-runtime-profile-owner-{}-{}",
+            "pivon-runtime-profile-owner-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let database = root.join("db").join("piertanova.sqlite");
+        let database = root.join("db").join("pivon.sqlite");
         let mut config = test_config();
         config.data_dir = root.clone();
         let store = MetadataStore::open(&database).unwrap();

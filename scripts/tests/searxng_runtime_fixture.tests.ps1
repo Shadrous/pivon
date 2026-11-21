@@ -26,7 +26,7 @@ $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $listener.Start()
 $port = $listener.LocalEndpoint.Port
 $listener.Stop()
-$instanceName = 'Piertanova-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+$instanceName = 'Pivon-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $token = [Guid]::NewGuid().ToString('N')
 $userData = Join-Path $fixturePath 'private-user-settings'
 [void][IO.Directory]::CreateDirectory($userData)
@@ -34,7 +34,7 @@ $settingsPath = Join-Path $userData 'settings.yml'
 $stdoutPath = Join-Path $fixturePath 'searxng.stdout.log'
 $stderrPath = Join-Path $fixturePath 'searxng.stderr.log'
 $savedEnvironment = @{}
-foreach ($name in @('PATH', 'PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV', 'PYTHONDONTWRITEBYTECODE', 'SEARXNG_SETTINGS_PATH', 'SEARXNG_SECRET', 'PIERTANOVA_SEARXNG_READY_TOKEN', 'SEARXNG_DISABLE_ETC_SETTINGS', 'NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')) {
+foreach ($name in @('PATH', 'PYTHONHOME', 'PYTHONPATH', 'VIRTUAL_ENV', 'PYTHONDONTWRITEBYTECODE', 'SEARXNG_SETTINGS_PATH', 'SEARXNG_SECRET', 'PIVON_SEARXNG_READY_TOKEN', 'SEARXNG_DISABLE_ETC_SETTINGS', 'NO_PROXY', 'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy')) {
     $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 $process = $null
@@ -106,7 +106,7 @@ server.serve_forever()
         $settings -match '(?m)^\s+- (?:duckduckgo|wikipedia)\s*$') {
         throw 'Relocated startup fixture must use the shipped default-engine template with Wikidata removed.'
     }
-    $settings = $settings.Replace('Piertanova-SearXNG', $instanceName)
+    $settings = $settings.Replace('Pivon-SearXNG', $instanceName)
     $settings = $settings.Replace('port: 8888', "port: $port")
     $settings = $settings.Replace('http://127.0.0.1:8888/', "http://127.0.0.1:$port/")
     $settings = $settings.TrimEnd("`r", "`n") + "`r`noutgoing:`r`n  proxies:`r`n    all://:`r`n      - http://127.0.0.1:$proxyPort`r`n"
@@ -120,7 +120,7 @@ server.serve_forever()
     $env:PYTHONDONTWRITEBYTECODE = '1'
     $env:SEARXNG_SETTINGS_PATH = $settingsPath
     $env:SEARXNG_SECRET = [Guid]::NewGuid().ToString('N')
-    $env:PIERTANOVA_SEARXNG_READY_TOKEN = $token
+    $env:PIVON_SEARXNG_READY_TOKEN = $token
     $env:SEARXNG_DISABLE_ETC_SETTINGS = '1'
     $env:NO_PROXY = '127.0.0.1,localhost'
     $env:no_proxy = $env:NO_PROXY
@@ -144,7 +144,7 @@ server.serve_forever()
     if (-not $process.Start()) { throw 'Could not start relocated SearXNG.' }
     $stdoutTask = $process.StandardOutput.ReadLineAsync()
     $stderrTask = $process.StandardError.ReadLineAsync()
-    $expectedMarker = "PIERTANOVA_SEARXNG_READY:$token"
+    $expectedMarker = "PIVON_SEARXNG_READY:$token"
     $deadline = [DateTime]::UtcNow.AddSeconds(18)
     $sawMarker = $false
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -195,7 +195,7 @@ server.serve_forever()
     [IO.File]::WriteAllText((Join-Path $fixturePath 'health-config.result'), "port=$port; listener_pid=$($listenerPid[0]); child_pid=$($process.Id); health=$([int]$healthResponse.StatusCode); health_body_length=$($healthBody.Length); config=$([int]$configurationResponse.StatusCode); config_body_length=$($configurationBody.Length); instance=$($configuration.instance_name)", [Text.UTF8Encoding]::new($false))
     Write-Output "Relocated SearXNG passed /healthz (HTTP $([int]$healthResponse.StatusCode)) and /config (HTTP $([int]$configurationResponse.StatusCode)) with 0 outbound startup requests; listener PID $($listenerPid[0]) matches child PID $($process.Id)."
     if ($HealthConfigOnly) { return }
-    $searchResponse = $httpClient.GetAsync("http://127.0.0.1:$port/search?q=portable-runtime&format=json&engines=piertanova_fixture_no_remote_engine").GetAwaiter().GetResult()
+    $searchResponse = $httpClient.GetAsync("http://127.0.0.1:$port/search?q=portable-runtime&format=json&engines=pivon_fixture_no_remote_engine").GetAwaiter().GetResult()
     $searchBody = $searchResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
     $searchJson = $searchBody | ConvertFrom-Json
     if (-not $searchResponse.IsSuccessStatusCode -or

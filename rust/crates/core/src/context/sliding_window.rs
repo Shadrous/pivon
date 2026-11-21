@@ -4,7 +4,7 @@ use crate::context::smart_truncator::SmartTruncator;
 use crate::context::token_counter::TokenCounter;
 use crate::engine::{ChatMessage, MessageRole, ToolCall};
 use anyhow::Result;
-use piertanova_memory::{MemoryRecord, MessageRecord, SummaryRecord};
+use pivon_memory::{MemoryRecord, MessageRecord, SummaryRecord};
 use serde_json::Value;
 use std::collections::HashSet;
 

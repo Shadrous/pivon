@@ -17,7 +17,7 @@ fn unique_test_root(label: &str) -> TestRoot {
 
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
     let path = std::env::temp_dir().join(format!(
-        "piertanova-tools-{label}-{}-{}",
+        "pivon-tools-{label}-{}-{}",
         std::process::id(),
         NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -265,7 +265,7 @@ async fn malformed_frontmatter_preserves_the_previous_install_and_cleans_staging
     let leftovers: Vec<_> = fs::read_dir(&target_root)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_string_lossy().starts_with(".piertanova-"))
+        .filter(|name| name.to_string_lossy().starts_with(".pivon-"))
         .collect();
     assert!(leftovers.is_empty(), "owned staging leaked: {leftovers:?}");
 }

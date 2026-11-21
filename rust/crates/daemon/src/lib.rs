@@ -14,15 +14,15 @@ pub use sleep_wake::SleepWakeController;
 pub use windows::{is_autostart_enabled, is_start_minimized_enabled, set_autostart_registry};
 
 use anyhow::{Context, Result};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::RuntimeCoordinator;
-use piertanova_memory::MetadataStore;
+use pivon_core::config::PivonConfig;
+use pivon_core::RuntimeCoordinator;
+use pivon_memory::MetadataStore;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 /// Master Daemon Coordinator managing hardware telemetry, sleep/wake transitions, background watchdog, and task scheduling.
-pub struct PiertanovaDaemon {
+pub struct PivonDaemon {
     resource_monitor: Arc<ResourceMonitor>,
     sleep_wake_controller: Arc<SleepWakeController>,
     task_scheduler: Arc<TaskScheduler>,
@@ -32,10 +32,10 @@ pub struct PiertanovaDaemon {
     scheduler_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
-impl PiertanovaDaemon {
-    /// Construct a new PiertanovaDaemon coordinator instance.
+impl PivonDaemon {
+    /// Construct a new PivonDaemon coordinator instance.
     pub fn new(poll_interval_ms: u64, inactivity_timeout_secs: u64) -> Result<Self> {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         Self::new_with_config(poll_interval_ms, inactivity_timeout_secs, &config)
     }
 
@@ -43,7 +43,7 @@ impl PiertanovaDaemon {
     pub fn new_with_config(
         poll_interval_ms: u64,
         inactivity_timeout_secs: u64,
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
     ) -> Result<Self> {
         Self::new_with_config_and_store(poll_interval_ms, inactivity_timeout_secs, config, None)
     }
@@ -56,7 +56,7 @@ impl PiertanovaDaemon {
     pub fn new_with_config_and_store(
         poll_interval_ms: u64,
         inactivity_timeout_secs: u64,
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         scheduler_store: Option<MetadataStore>,
     ) -> Result<Self> {
         Self::new_with_config_and_store_and_runtime(
@@ -72,7 +72,7 @@ impl PiertanovaDaemon {
     pub fn new_with_config_and_store_and_runtime(
         poll_interval_ms: u64,
         inactivity_timeout_secs: u64,
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         scheduler_store: Option<MetadataStore>,
         runtime_services: Option<Arc<RuntimeCoordinator>>,
     ) -> Result<Self> {
@@ -85,7 +85,7 @@ impl PiertanovaDaemon {
             inactivity_timeout_secs,
             journal.clone(),
         ));
-        let scheduler_db_path = config.resolve_data_dir().join("db").join("piertanova.db");
+        let scheduler_db_path = config.resolve_data_dir().join("db").join("pivon.db");
         let scheduler_store = match scheduler_store {
             Some(store) => store,
             None => match runtime_services.as_ref() {
@@ -143,7 +143,7 @@ impl PiertanovaDaemon {
     }
 
     /// Start the background resource monitor, auto-sleep watchdog, and scheduled task loop.
-    pub fn start(&mut self, config: &PiertanovaConfig) {
+    pub fn start(&mut self, config: &PivonConfig) {
         if self.watchdog_handle.is_some() {
             info!("Daemon watchdog is already running.");
             return;
@@ -151,7 +151,7 @@ impl PiertanovaDaemon {
 
         self.journal.record_event(
             JournalEventType::DaemonStarted,
-            "Piertanova daemon watchdog service started.",
+            "Pivon daemon watchdog service started.",
         );
 
         self.resource_monitor
@@ -183,13 +183,13 @@ impl PiertanovaDaemon {
         }
         self.journal.record_event(
             JournalEventType::DaemonStopped,
-            "Piertanova daemon watchdog service stopped.",
+            "Pivon daemon watchdog service stopped.",
         );
         info!("Daemon stopped.");
     }
 }
 
-impl Drop for PiertanovaDaemon {
+impl Drop for PivonDaemon {
     fn drop(&mut self) {
         self.stop();
     }
@@ -209,8 +209,7 @@ mod tests {
             let Ok(target) = self.0.canonicalize() else {
                 return;
             };
-            let expected_prefix =
-                format!("piertanova-test-package-journal-{}-", std::process::id());
+            let expected_prefix = format!("pivon-test-package-journal-{}-", std::process::id());
             let has_expected_prefix = target
                 .file_name()
                 .and_then(std::ffi::OsStr::to_str)
@@ -223,20 +222,20 @@ mod tests {
 
     #[test]
     fn daemon_journal_uses_configured_root_when_package_has_flutter_data() {
-        const FIXTURE_ROOT_ENV: &str = "PIERTANOVA_DAEMON_JOURNAL_TEST_ROOT";
+        const FIXTURE_ROOT_ENV: &str = "PIVON_DAEMON_JOURNAL_TEST_ROOT";
 
         if let Some(fixture_root) = std::env::var_os(FIXTURE_ROOT_ENV) {
             let fixture_root = std::path::PathBuf::from(fixture_root);
             let package_data = std::env::current_dir()
                 .expect("read isolated package directory")
                 .join("data");
-            let configured_data_root = fixture_root.join("LocalAppData/Piertanova/data");
-            let config = PiertanovaConfig {
+            let configured_data_root = fixture_root.join("LocalAppData/Pivon/data");
+            let config = PivonConfig {
                 data_dir: configured_data_root.clone(),
-                ..PiertanovaConfig::default()
+                ..PivonConfig::default()
             };
             let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
-            let daemon = PiertanovaDaemon::new_with_config_and_store(100, 10, &config, Some(store))
+            let daemon = PivonDaemon::new_with_config_and_store(100, 10, &config, Some(store))
                 .expect("construct daemon with configured data root");
 
             daemon.journal.record_event(
@@ -262,7 +261,7 @@ mod tests {
             .expect("clock after epoch")
             .as_nanos();
         let fixture_root = std::env::temp_dir().join(format!(
-            "piertanova-test-package-journal-{}-{unique}",
+            "pivon-test-package-journal-{}-{unique}",
             std::process::id()
         ));
         std::fs::create_dir_all(fixture_root.join("package/data/flutter_assets"))
@@ -293,9 +292,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_daemon_lifecycle() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
-        let mut daemon = PiertanovaDaemon::new_with_config_and_store(100, 10, &config, Some(store))
+        let mut daemon = PivonDaemon::new_with_config_and_store(100, 10, &config, Some(store))
             .expect("construct isolated daemon");
 
         daemon.start(&config);

@@ -32,8 +32,8 @@ fn tool_call_markup_is_not_an_answer() {
 }
 
 use async_trait::async_trait;
-use piertanova_memory::{MemoryProvenance, MemoryScope, MetadataStore, NewMemory, SummaryRecord};
-use piertanova_tools::{Tool, ToolCapability};
+use pivon_memory::{MemoryProvenance, MemoryScope, MetadataStore, NewMemory, SummaryRecord};
+use pivon_tools::{Tool, ToolCapability};
 use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -46,10 +46,10 @@ static INFERENCE_POLICY_TEST_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 
 #[tokio::test]
 async fn gui_tool_stream_diagnostics_precede_send_and_exclude_private_content() {
-    const CHILD_ENV: &str = "PIERTANOVA_DIAGNOSTICS_ENGINE_CHILD";
+    const CHILD_ENV: &str = "PIVON_DIAGNOSTICS_ENGINE_CHILD";
     if std::env::var_os(CHILD_ENV).is_none() {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-engine-diagnostics-{}-{}",
+            "pivon-engine-diagnostics-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -64,7 +64,7 @@ async fn gui_tool_stream_diagnostics_precede_send_and_exclude_private_content() 
                 "--nocapture",
             ])
             .env(CHILD_ENV, "1")
-            .env("PIERTANOVA_DIAGNOSTICS_DIR", &root)
+            .env("PIVON_DIAGNOSTICS_DIR", &root)
             .output()
             .unwrap();
         assert!(
@@ -88,7 +88,7 @@ async fn gui_tool_stream_diagnostics_precede_send_and_exclude_private_content() 
         return;
     }
 
-    let diagnostics_dir = std::env::var_os("PIERTANOVA_DIAGNOSTICS_DIR")
+    let diagnostics_dir = std::env::var_os("PIVON_DIAGNOSTICS_DIR")
         .expect("child has isolated diagnostics directory");
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -129,13 +129,13 @@ async fn gui_tool_stream_diagnostics_precede_send_and_exclude_private_content() 
     });
 
     ProcessRegistry::global().mark_ready_for_test().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-diagnostic-fixture-models"),
+        model_path: std::env::temp_dir().join("pivon-diagnostic-fixture-models"),
         model_file: "fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-diagnostic-fixture-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-diagnostic-fixture-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -214,12 +214,12 @@ impl Tool for EvidenceFixtureTool {
     async fn execute(&self, _args: Value) -> Result<String> {
         Ok("evidence result".to_string())
     }
-    async fn execute_result(&self, _args: Value) -> Result<piertanova_tools::ToolExecutionResult> {
+    async fn execute_result(&self, _args: Value) -> Result<pivon_tools::ToolExecutionResult> {
         let index = self.calls.fetch_add(1, Ordering::SeqCst);
-        Ok(piertanova_tools::ToolExecutionResult {
+        Ok(pivon_tools::ToolExecutionResult {
             output: format!("evidence result {index}"),
             exit_code: None,
-            sources: vec![piertanova_memory::search_graph::models::SourceEvidence {
+            sources: vec![pivon_memory::search_graph::models::SourceEvidence {
                 source_id: format!("source-{index}"),
                 url: format!("https://example.test/{index}"),
                 title: format!("Evidence {index}"),
@@ -241,16 +241,16 @@ impl Tool for EvidenceFixtureTool {
 async fn reused_or_missing_model_ids_are_normalized_before_envelopes_and_results() {
     ProcessRegistry::global().mark_ready_for_test().await;
     let (port, mut captured) = repeated_tool_call_transport().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 3,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-source-id-model-root"),
+        model_path: std::env::temp_dir().join("pivon-source-id-model-root"),
         model_file: "source-id-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-source-id-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-source-id-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -360,7 +360,7 @@ async fn reused_or_missing_model_ids_are_normalized_before_envelopes_and_results
 
 #[test]
 fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests() {
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let engine = InferenceEngine {
         client: reqwest::Client::new(),
         model_name: config.model_file.clone(),
@@ -619,17 +619,17 @@ async fn repeated_failures_get_a_note_then_an_answer_with_a_visible_notice() {
         json!({"content": "I couldn't read that date; which day do you mean?"}),
     ])
     .await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 8,
         tool_routing: false,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-failnote-model-root"),
+        model_path: std::env::temp_dir().join("pivon-failnote-model-root"),
         model_file: "failnote-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-failnote-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-failnote-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -713,17 +713,17 @@ async fn answer_citing_sources_without_a_search_is_retried_with_one() {
         json!({"content": "Porto had 231,800 residents [1]."}),
     ])
     .await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 5,
         tool_routing: false,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-nudge-model-root"),
+        model_path: std::env::temp_dir().join("pivon-nudge-model-root"),
         model_file: "nudge-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-nudge-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-nudge-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -787,17 +787,17 @@ async fn habitual_markers_without_earlier_citations_are_not_retried() {
         json!({"content": "[1] Photosynthesis turns light into sugar."}),
     ])
     .await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 5,
         tool_routing: false,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-habit-model-root"),
+        model_path: std::env::temp_dir().join("pivon-habit-model-root"),
         model_file: "habit-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-habit-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-habit-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -822,16 +822,16 @@ async fn markup_only_draft_is_retried_for_a_plain_answer() {
         json!({"content": "17 × 23 = 391."}),
     ])
     .await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 5,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-markup-model-root"),
+        model_path: std::env::temp_dir().join("pivon-markup-model-root"),
         model_file: "markup-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-markup-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-markup-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -860,17 +860,17 @@ async fn forced_answer_written_as_a_tool_call_gets_one_turn_without_tools() {
         json!({"content": "Madrid is 21 °C today; I couldn't find Berlin's temperature."}),
     ])
     .await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 2,
         tool_routing: false,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-rescue-model-root"),
+        model_path: std::env::temp_dir().join("pivon-rescue-model-root"),
         model_file: "rescue-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-rescue-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-rescue-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -913,17 +913,17 @@ async fn a_stream_that_breaks_off_is_an_error_not_an_empty_answer() {
         socket.write_all(head.as_bytes()).await.unwrap();
         drop(socket);
     });
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 2,
         tool_routing: false,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-broken-model-root"),
+        model_path: std::env::temp_dir().join("pivon-broken-model-root"),
         model_file: "broken-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-broken-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-broken-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -971,16 +971,16 @@ async fn scripted_choice_transport(
 }
 
 fn stop_test_engine(port: u16, label: &str) -> InferenceEngine {
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 5,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join(format!("piertanova-{label}-model-root")),
+        model_path: std::env::temp_dir().join(format!("pivon-{label}-model-root")),
         model_file: format!("{label}-fixture.gguf"),
-        server_path: std::env::temp_dir().join(format!("piertanova-{label}-server.exe")),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join(format!("pivon-{label}-server.exe")),
+        ..PivonConfig::default()
     };
     InferenceEngine {
         model_name: config.model_file.clone(),
@@ -1298,17 +1298,17 @@ async fn cancellation_during_concurrent_tools_drains_tasks_and_persists_outcomes
     ProcessRegistry::global().mark_ready_for_test().await;
 
     let (port, server) = two_tool_cancellation_transport().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 2,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
         require_tool_confirmation: true,
-        model_path: std::env::temp_dir().join("piertanova-c05-model-root"),
+        model_path: std::env::temp_dir().join("pivon-c05-model-root"),
         model_file: "c05-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-c05-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-c05-server.exe"),
+        ..PivonConfig::default()
     };
 
     let fast_finished = Arc::new(Notify::new());
@@ -1401,13 +1401,13 @@ async fn cancellation_during_concurrent_tools_drains_tasks_and_persists_outcomes
 }
 
 fn isolated_remote_engine(port: u16) -> InferenceEngine {
-    let config = PiertanovaConfig {
-        model_path: std::env::temp_dir().join("piertanova-missing-model-root"),
+    let config = PivonConfig {
+        model_path: std::env::temp_dir().join("pivon-missing-model-root"),
         model_file: "deliberately-missing-model.gguf".to_string(),
         server_path: std::env::temp_dir().join("deliberately-missing-llama.exe"),
         server_host: "inference.test".to_string(),
         server_port: port,
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let client = reqwest::Client::builder()
@@ -1494,8 +1494,8 @@ fn test_chat_message_constructors() {
 #[test]
 fn test_try_extract_embedded_tool_call() {
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register_all(piertanova_tools::default_native_tools());
-    dispatcher.register(Arc::new(piertanova_tools::MemoryTool::new(
+    dispatcher.register_all(pivon_tools::default_native_tools());
+    dispatcher.register(Arc::new(pivon_tools::MemoryTool::new(
         MetadataStore::open_in_memory().unwrap(),
     )));
 
@@ -1545,10 +1545,9 @@ fn test_try_extract_embedded_tool_call() {
 
 #[test]
 fn test_chat_completion_request_payload_contains_tools() {
-    let mut dispatcher =
-        ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::new(true));
-    dispatcher.register_all(piertanova_tools::default_native_tools());
-    dispatcher.register(Arc::new(piertanova_tools::MemoryTool::new(
+    let mut dispatcher = ToolDispatcher::with_policy(pivon_tools::ToolExecutionPolicy::new(true));
+    dispatcher.register_all(pivon_tools::default_native_tools());
+    dispatcher.register(Arc::new(pivon_tools::MemoryTool::new(
         MetadataStore::open_in_memory().unwrap(),
     )));
 
@@ -1586,16 +1585,16 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
     ProcessRegistry::global().mark_ready_for_test().await;
 
     let (port, mut captured) = accounting_transport().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 3,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-accounting-model-root"),
+        model_path: std::env::temp_dir().join("pivon-accounting-model-root"),
         model_file: "accounting-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-accounting-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-accounting-server.exe"),
+        ..PivonConfig::default()
     };
 
     let store = MetadataStore::open_in_memory().unwrap();
@@ -1805,7 +1804,7 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
     ProcessRegistry::global().mark_ready_for_test().await;
 
     let root = std::env::temp_dir().join(format!(
-        "piertanova-m02-request-memory-{}-{}",
+        "pivon-m02-request-memory-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1814,7 +1813,7 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
     ));
     let database = root.join("db").join("sessions.sqlite");
     let (port, mut captured) = accounting_transport().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 2,
@@ -1824,7 +1823,7 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
         model_path: root.join("models"),
         model_file: "m02-memory-fixture.gguf".to_string(),
         server_path: root.join("llama-server.exe"),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let store = MetadataStore::open(&database).unwrap();
@@ -2035,15 +2034,15 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
 #[tokio::test]
 async fn request_boundary_returns_capacity_error_before_sending_overflow() {
     ProcessRegistry::global().mark_ready_for_test().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 128,
         max_tokens: 64,
         server_host: "127.0.0.1".to_string(),
         server_port: 9,
-        model_path: std::env::temp_dir().join("piertanova-capacity-model-root"),
+        model_path: std::env::temp_dir().join("pivon-capacity-model-root"),
         model_file: "capacity-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-capacity-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-capacity-server.exe"),
+        ..PivonConfig::default()
     };
 
     let engine = InferenceEngine {
@@ -2077,7 +2076,7 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
     ProcessRegistry::global().mark_ready_for_test().await;
 
     let root = std::env::temp_dir().join(format!(
-        "piertanova-c01-boundary-{}-{}",
+        "pivon-c01-boundary-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2086,7 +2085,7 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
     ));
     let database = root.join("db").join("sessions.sqlite");
     let (port, mut captured) = single_response_transport().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 2048,
         max_tokens: 256,
         max_tool_turns: 1,
@@ -2095,7 +2094,7 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
         model_path: root.join("models"),
         model_file: "c01-fixture.gguf".to_string(),
         server_path: root.join("llama-server.exe"),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let (session_id, all_message_ids, snapshot) = {
@@ -2242,7 +2241,7 @@ async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let root = std::env::temp_dir().join(format!(
-        "piertanova-c01-overflow-{}-{}",
+        "pivon-c01-overflow-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2250,7 +2249,7 @@ async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
             .as_nanos()
     ));
     let database = root.join("db").join("sessions.sqlite");
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 2048,
         max_tokens: 512,
         server_host: "127.0.0.1".to_string(),
@@ -2258,7 +2257,7 @@ async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
         model_path: root.join("models"),
         model_file: "c01-overflow.gguf".to_string(),
         server_path: root.join("llama-server.exe"),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let store = MetadataStore::open(&database).unwrap();
@@ -2288,15 +2287,15 @@ async fn assistant_tool_event_failure_stops_before_tool_results_or_next_turn() {
         .await;
     ProcessRegistry::global().mark_ready_for_test().await;
     let (port, mut captured) = accounting_transport().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-c02-event-model-root"),
+        model_path: std::env::temp_dir().join("pivon-c02-event-model-root"),
         model_file: "c02-event-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-c02-event-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-c02-event-server.exe"),
+        ..PivonConfig::default()
     };
 
     let engine = InferenceEngine {
@@ -2345,7 +2344,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
     ProcessRegistry::global().mark_ready_for_test().await;
 
     let root = std::env::temp_dir().join(format!(
-        "piertanova-memory-denied-approval-{}-{}",
+        "pivon-memory-denied-approval-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2353,7 +2352,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let database = root.join("piertanova.db");
+    let database = root.join("pivon.db");
     let store = MetadataStore::open(&database).unwrap();
     let (port, mut captured) = tool_approval_transport(
         "memory".to_string(),
@@ -2367,7 +2366,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
     )
     .await;
 
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 2,
@@ -2379,7 +2378,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
         model_path: root.join("models"),
         model_file: "private-fixture.gguf".to_string(),
         server_path: root.join("llama-server.exe"),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let engine = InferenceEngine {
@@ -2388,7 +2387,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
         config,
     };
     let mut dispatcher = ToolDispatcher::new();
-    let memory_tool = piertanova_tools::MemoryTool::new(store.clone());
+    let memory_tool = pivon_tools::MemoryTool::new(store.clone());
     assert!(memory_tool
         .mutation_for_args(&serde_json::json!({
             "action": "remember", "key": "approval_probe", "text": "must not persist when denied",
@@ -2427,7 +2426,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
         .expect("engine continued after recording the denial")
         .expect("private fixture stays available");
     assert!(store
-        .list_memories(piertanova_memory::MemoryFilter::default())
+        .list_memories(pivon_memory::MemoryFilter::default())
         .unwrap()
         .is_empty());
 
@@ -2435,7 +2434,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
     drop(store);
     let reopened = MetadataStore::open(&database).unwrap();
     assert!(reopened
-        .list_memories(piertanova_memory::MemoryFilter::default())
+        .list_memories(pivon_memory::MemoryFilter::default())
         .unwrap()
         .is_empty());
     drop(reopened);
@@ -2455,7 +2454,7 @@ async fn memory_loop_fixture(
 ) {
     ProcessRegistry::global().mark_ready_for_test().await;
     let root = std::env::temp_dir().join(format!(
-        "piertanova-{label}-{}-{}",
+        "pivon-{label}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2463,10 +2462,10 @@ async fn memory_loop_fixture(
             .as_nanos()
     ));
     std::fs::create_dir_all(&root).unwrap();
-    let store = MetadataStore::open(&root.join("piertanova.db")).unwrap();
+    let store = MetadataStore::open(&root.join("pivon.db")).unwrap();
     let (port, captured) =
         tool_approval_transport("memory".to_string(), arguments, final_answer.to_string()).await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 8192,
         max_tokens: 256,
         max_tool_turns: 2,
@@ -2476,7 +2475,7 @@ async fn memory_loop_fixture(
         model_path: root.join("models"),
         model_file: "private-fixture.gguf".to_string(),
         server_path: root.join("llama-server.exe"),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -2484,7 +2483,7 @@ async fn memory_loop_fixture(
         config,
     };
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register(Arc::new(piertanova_tools::MemoryTool::new(store.clone())));
+    dispatcher.register(Arc::new(pivon_tools::MemoryTool::new(store.clone())));
     (engine, dispatcher, store, captured, root)
 }
 
@@ -2526,7 +2525,7 @@ async fn repaired_arguments_are_what_approval_sees_and_dispatch_runs() {
         "a backed claim is untouched"
     );
     let stored = store
-        .list_memories(piertanova_memory::MemoryFilter::default())
+        .list_memories(pivon_memory::MemoryFilter::default())
         .unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].text.as_deref(), Some("My birthday is on May 3."));
@@ -2595,7 +2594,7 @@ async fn success_claim_after_a_failed_call_gets_a_visible_correction() {
         "the model is told the failed call had no effect"
     );
     assert!(store
-        .list_memories(piertanova_memory::MemoryFilter::default())
+        .list_memories(pivon_memory::MemoryFilter::default())
         .unwrap()
         .is_empty());
     drop(dispatcher);
@@ -2607,7 +2606,7 @@ async fn success_claim_after_a_failed_call_gets_a_visible_correction() {
 async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
     ProcessRegistry::global().mark_ready_for_test().await;
     let root = std::env::temp_dir().join(format!(
-        "piertanova-denied-effects-{}-{}",
+        "pivon-denied-effects-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2641,7 +2640,7 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
             "approval was denied".to_string(),
         )
         .await;
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             context_length: 8192,
             max_tokens: 256,
             max_tool_turns: 2,
@@ -2652,7 +2651,7 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
             model_path: root.join("models"),
             model_file: "private-fixture.gguf".to_string(),
             server_path: root.join("llama-server.exe"),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let engine = InferenceEngine {
             model_name: config.model_file.clone(),
@@ -2660,12 +2659,10 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
             config,
         };
         let mut dispatcher =
-            ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::new(true));
+            ToolDispatcher::with_policy(pivon_tools::ToolExecutionPolicy::new(true));
         match tool_name {
-            "write_file" => dispatcher.register(Arc::new(piertanova_tools::FileWriteTool)),
-            "shell_exec" => {
-                dispatcher.register(Arc::new(piertanova_tools::ShellExecTool::default()))
-            }
+            "write_file" => dispatcher.register(Arc::new(pivon_tools::FileWriteTool)),
+            "shell_exec" => dispatcher.register(Arc::new(pivon_tools::ShellExecTool::default())),
             "mcp_fixture" => dispatcher.register(Arc::new(ExternalMutationFixture {
                 calls: mcp_calls.clone(),
             })),
@@ -2708,7 +2705,7 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
 async fn approved_file_and_shell_mutations_execute_requested_effects() {
     ProcessRegistry::global().mark_ready_for_test().await;
     let root = std::env::temp_dir().join(format!(
-        "piertanova-approved-effects-{}-{}",
+        "pivon-approved-effects-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2738,7 +2735,7 @@ async fn approved_file_and_shell_mutations_execute_requested_effects() {
             "approved fixture answer".to_string(),
         )
         .await;
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             context_length: 8192,
             max_tokens: 256,
             max_tool_turns: 2,
@@ -2749,7 +2746,7 @@ async fn approved_file_and_shell_mutations_execute_requested_effects() {
             model_path: root.join("models"),
             model_file: "private-fixture.gguf".to_string(),
             server_path: root.join("llama-server.exe"),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let engine = InferenceEngine {
             model_name: config.model_file.clone(),
@@ -2758,10 +2755,8 @@ async fn approved_file_and_shell_mutations_execute_requested_effects() {
         };
         let mut dispatcher = ToolDispatcher::new();
         match tool_name {
-            "write_file" => dispatcher.register(Arc::new(piertanova_tools::FileWriteTool)),
-            "shell_exec" => {
-                dispatcher.register(Arc::new(piertanova_tools::ShellExecTool::default()))
-            }
+            "write_file" => dispatcher.register(Arc::new(pivon_tools::FileWriteTool)),
+            "shell_exec" => dispatcher.register(Arc::new(pivon_tools::ShellExecTool::default())),
             _ => unreachable!(),
         }
         let mut messages = vec![ChatMessage::user("perform the approved action")];
@@ -2841,8 +2836,8 @@ impl Tool for ExternalMutationFixture {
     fn is_mutating(&self) -> bool {
         true
     }
-    fn capability(&self, _args: &Value) -> piertanova_tools::ToolCapability {
-        piertanova_tools::ToolCapability::UnrestrictedExternal
+    fn capability(&self, _args: &Value) -> pivon_tools::ToolCapability {
+        pivon_tools::ToolCapability::UnrestrictedExternal
     }
     async fn execute(&self, _args: Value) -> Result<String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
@@ -2856,7 +2851,7 @@ async fn policy_revocation_interrupts_both_stalled_inference_streams() {
         .get_or_init(|| AsyncMutex::new(()))
         .lock()
         .await;
-    let policy = piertanova_tools::ToolExecutionPolicy::current();
+    let policy = pivon_tools::ToolExecutionPolicy::current();
     let previous_policy = policy.internet_enabled();
     policy.set_internet_enabled(true);
     ProcessRegistry::global().mark_ready_for_test().await;
@@ -2893,7 +2888,7 @@ async fn policy_revocation_interrupts_both_stalled_inference_streams() {
             .expect("stream task should not panic");
         let error = result.expect_err("revoked remote stream must fail");
         assert!(
-            piertanova_tools::is_policy_revoked(&error),
+            pivon_tools::is_policy_revoked(&error),
             "unexpected stream error: {error:#}"
         );
         let _ = release.send(());
@@ -2907,13 +2902,13 @@ async fn policy_revocation_interrupts_both_stalled_inference_streams() {
 async fn cancellation_interrupts_stalled_http_stream() {
     ProcessRegistry::global().mark_ready_for_test().await;
     let (port, ready, release) = stalled_inference_fixture().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        model_path: std::env::temp_dir().join("piertanova-c05-http-model-root"),
+        model_path: std::env::temp_dir().join("pivon-c05-http-model-root"),
         model_file: "c05-http-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-c05-http-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-c05-http-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -2953,14 +2948,14 @@ async fn cancellation_during_approval_persists_rejected_tool_result() {
         .await;
     ProcessRegistry::global().mark_ready_for_test().await;
     let (port, mut captured) = accounting_transport().await;
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         server_host: "127.0.0.1".to_string(),
         server_port: port,
         require_tool_confirmation: true,
-        model_path: std::env::temp_dir().join("piertanova-c05-approval-model-root"),
+        model_path: std::env::temp_dir().join("pivon-c05-approval-model-root"),
         model_file: "c05-approval-fixture.gguf".to_string(),
-        server_path: std::env::temp_dir().join("piertanova-c05-approval-server.exe"),
-        ..PiertanovaConfig::default()
+        server_path: std::env::temp_dir().join("pivon-c05-approval-server.exe"),
+        ..PivonConfig::default()
     };
     let engine = InferenceEngine {
         model_name: config.model_file.clone(),
@@ -3025,7 +3020,7 @@ async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
         .get_or_init(|| AsyncMutex::new(()))
         .lock()
         .await;
-    let policy = piertanova_tools::ToolExecutionPolicy::current();
+    let policy = pivon_tools::ToolExecutionPolicy::current();
     let previous_policy = policy.internet_enabled();
     policy.set_internet_enabled(false);
     ProcessRegistry::global().mark_ready_for_test().await;
@@ -3056,13 +3051,13 @@ async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
         let _ = release_rx.await;
     });
 
-    let config = PiertanovaConfig {
-        model_path: std::env::temp_dir().join("piertanova-missing-redirect-model-root"),
+    let config = PivonConfig {
+        model_path: std::env::temp_dir().join("pivon-missing-redirect-model-root"),
         model_file: "deliberately-missing-redirect-model.gguf".to_string(),
         server_path: std::env::temp_dir().join("deliberately-missing-redirect-llama.exe"),
         server_host: "127.0.0.1".to_string(),
         server_port: source_port,
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let client = reqwest::Client::builder()

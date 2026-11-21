@@ -1,4 +1,4 @@
-# Piertanova SLM evaluation cases.
+# Pivon SLM evaluation cases.
 #
 # Each case runs through the production engine loop with the production system
 # prompt and tool schemas. Tool execution is replaced by the canned outputs

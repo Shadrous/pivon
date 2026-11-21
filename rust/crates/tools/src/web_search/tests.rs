@@ -112,10 +112,8 @@ impl PrivateDatabaseDirectory {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock after epoch")
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "piertanova-search-trust-{}-{nonce}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("pivon-search-trust-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&path).expect("create private search trust directory");
         Self(path)
     }
@@ -189,7 +187,7 @@ async fn contextual_search_emits_explicit_preference_from_private_store() {
     let root = PrivateDatabaseDirectory::new();
     let database = root.database_path();
     let metadata =
-        piertanova_memory::MetadataStore::open(&database).expect("open private metadata database");
+        pivon_memory::MetadataStore::open(&database).expect("open private metadata database");
     let trust_store =
         TrustStore::from_metadata_store(&metadata).expect("share private metadata trust store");
     trust_store

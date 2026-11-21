@@ -1,6 +1,6 @@
 use crate::Tool;
 use async_trait::async_trait;
-use piertanova_memory::{ChunkerConfig, CpuEmbedder, MetadataStore, RagPipeline};
+use pivon_memory::{ChunkerConfig, CpuEmbedder, MetadataStore, RagPipeline};
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
@@ -213,7 +213,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_rag_tools_execution() {
-        let temp_dir = std::env::temp_dir().join("piertanova_rag_tools_test");
+        let temp_dir = std::env::temp_dir().join("pivon_rag_tools_test");
         let _ = fs::remove_dir_all(&temp_dir);
         fs::create_dir_all(&temp_dir).unwrap();
 
@@ -224,7 +224,7 @@ mod tests {
         )
         .unwrap();
 
-        let embedder = piertanova_memory::DeterministicTestEmbedder::new(768);
+        let embedder = pivon_memory::DeterministicTestEmbedder::new(768);
         let pipeline =
             Arc::new(RagPipeline::new(None, None, embedder, ChunkerConfig::default()).unwrap());
 

@@ -1,13 +1,13 @@
 use crate::settings::get_config;
 use anyhow::Result;
-use piertanova_daemon::{
+use pivon_daemon::{
     is_autostart_enabled as daemon_is_autostart, is_start_minimized_enabled as daemon_is_minimized,
-    set_autostart_registry as daemon_set_autostart, JournalEntry, PiertanovaDaemon, VramSnapshot,
+    set_autostart_registry as daemon_set_autostart, JournalEntry, PivonDaemon, VramSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 
-static GLOBAL_DAEMON: OnceLock<Mutex<PiertanovaDaemon>> = OnceLock::new();
+static GLOBAL_DAEMON: OnceLock<Mutex<PivonDaemon>> = OnceLock::new();
 static DAEMON_INITIALIZATION: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 static DAEMON_INIT_BARRIER: OnceLock<std::sync::Barrier> = OnceLock::new();
@@ -16,7 +16,7 @@ static DAEMON_CONSTRUCTIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 /// Access the global daemon instance.
-pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PiertanovaDaemon>> {
+pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PivonDaemon>> {
     if let Some(daemon) = GLOBAL_DAEMON.get() {
         return Ok(daemon);
     }
@@ -37,7 +37,7 @@ pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PiertanovaDaemon>> {
     let config = get_config();
     #[cfg(test)]
     DAEMON_CONSTRUCTIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let daemon = PiertanovaDaemon::new_with_config_and_store_and_runtime(
+    let daemon = PivonDaemon::new_with_config_and_store_and_runtime(
         2000,
         300,
         &config,
@@ -75,9 +75,7 @@ pub fn stop_daemon() -> anyhow::Result<()> {
 }
 
 /// Apply persisted daemon preferences to the live Rust daemon.
-pub fn apply_daemon_config(
-    config: &piertanova_core::config::PiertanovaConfig,
-) -> anyhow::Result<()> {
+pub fn apply_daemon_config(config: &pivon_core::config::PivonConfig) -> anyhow::Result<()> {
     let daemon = get_global_daemon()?
         .lock()
         .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
@@ -117,10 +115,10 @@ pub fn get_system_status() -> SystemStatus {
     let storage_error = crate::chat::get_runtime_coordinator()
         .err()
         .map(|error| format!("configured storage is unavailable: {error:#}"));
-    let registry = piertanova_core::process::ProcessRegistry::global();
+    let registry = pivon_core::process::ProcessRegistry::global();
     let lifecycle_state = registry.lifecycle_state();
-    let is_sleeping = lifecycle_state == piertanova_core::process::LifecycleState::Unloaded;
-    let is_model_loaded = lifecycle_state == piertanova_core::process::LifecycleState::Ready;
+    let is_sleeping = lifecycle_state == pivon_core::process::LifecycleState::Unloaded;
+    let is_model_loaded = lifecycle_state == pivon_core::process::LifecycleState::Ready;
     let vram_mb = get_vram_snapshot()
         .ok()
         .and_then(|snapshot| snapshot.llama_server_used_mb.map(|value| value as usize));
@@ -161,14 +159,14 @@ pub fn get_vram_snapshot() -> Result<VramSnapshot> {
     }
 
     let config = get_config();
-    piertanova_daemon::ResourceMonitor::new(0, config.heavy_load_threshold_mb).poll_gpu_vram()
+    pivon_daemon::ResourceMonitor::new(0, config.heavy_load_threshold_mb).poll_gpu_vram()
 }
 
 /// Ensure a healthy configured llama-server is represented by the process
 /// registry so lifecycle controls can act on the real OS process.
 pub async fn ensure_server_registered() -> Result<bool> {
     let config = get_config();
-    piertanova_core::process::ProcessRegistry::global()
+    pivon_core::process::ProcessRegistry::global()
         .ensure_server_registered(&config)
         .await
 }
@@ -240,9 +238,7 @@ pub fn get_daemon_journal_entries(limit: usize) -> Vec<JournalEntry> {
 }
 
 /// List scheduled background tasks.
-pub fn list_scheduled_tasks(
-    enabled_only: bool,
-) -> Result<Vec<piertanova_memory::ScheduledTaskRecord>> {
+pub fn list_scheduled_tasks(enabled_only: bool) -> Result<Vec<pivon_memory::ScheduledTaskRecord>> {
     let daemon_lock = get_global_daemon()?
         .lock()
         .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
@@ -254,7 +250,7 @@ pub fn list_scheduled_tasks(
 
 /// List active scheduled tasks specifically assigned to the agent (task_type == "agent_prompt").
 /// Used to warn the user before application shutdown.
-pub fn get_active_agent_tasks() -> Result<Vec<piertanova_memory::ScheduledTaskRecord>> {
+pub fn get_active_agent_tasks() -> Result<Vec<pivon_memory::ScheduledTaskRecord>> {
     let tasks = list_scheduled_tasks(true)?;
     Ok(tasks
         .into_iter()
@@ -278,9 +274,8 @@ pub fn schedule_task(
     description: &str,
 ) -> Result<String> {
     let persisted_expr =
-        piertanova_tools::schedule::persisted_schedule_expression(schedule_type, schedule_expr);
-    let next_run_at =
-        piertanova_tools::schedule::compute_next_run_at(schedule_type, &persisted_expr)?;
+        pivon_tools::schedule::persisted_schedule_expression(schedule_type, schedule_expr);
+    let next_run_at = pivon_tools::schedule::compute_next_run_at(schedule_type, &persisted_expr)?;
     let max_runs = if schedule_type == "once" {
         Some(1)
     } else {
@@ -290,7 +285,7 @@ pub fn schedule_task(
     let count = TASK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let task_id = format!("task_{}_{}", chrono::Utc::now().timestamp_millis(), count);
 
-    let record = piertanova_memory::ScheduledTaskRecord {
+    let record = pivon_memory::ScheduledTaskRecord {
         id: task_id.clone(),
         task_type: task_type.to_string(),
         schedule_type: schedule_type.to_string(),
@@ -304,8 +299,7 @@ pub fn schedule_task(
         last_status: None,
         run_count: 0,
         max_runs,
-        permission_policy: piertanova_tools::schedule::default_permission_policy(task_type)
-            .to_string(),
+        permission_policy: pivon_tools::schedule::default_permission_policy(task_type).to_string(),
     };
 
     with_task_control_runtime(|| {
@@ -376,17 +370,17 @@ mod tests {
             return None;
         }
         Some(PathBuf::from(
-            std::env::var("PIERTANOVA_TEST_DATA_DIR").expect("isolated storage test data root"),
+            std::env::var("PIVON_TEST_DATA_DIR").expect("isolated storage test data root"),
         ))
     }
 
     fn prepare_isolated_storage_root(test_name: &str) -> Option<PathBuf> {
-        if std::env::var("PIERTANOVA_ISOLATED_TEST").as_deref() == Ok(test_name) {
+        if std::env::var("PIVON_ISOLATED_TEST").as_deref() == Ok(test_name) {
             return isolated_storage_root(test_name);
         }
 
         let root = std::env::temp_dir().join(format!(
-            "piertanova-r10-{}-{}",
+            "pivon-r10-{}-{}",
             test_name.replace("::", "-"),
             std::process::id()
         ));
@@ -489,7 +483,7 @@ mod tests {
         };
         let blocked_root = root.join("data-file");
         std::fs::write(&blocked_root, b"not a directory").expect("create blocked root fixture");
-        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &blocked_root);
+        std::env::set_var("PIVON_TEST_DATA_DIR", &blocked_root);
 
         let status = get_system_status();
 
@@ -509,7 +503,7 @@ mod tests {
         };
         let blocked_root = root.join("data-file");
         std::fs::write(&blocked_root, b"not a directory").expect("create blocked root fixture");
-        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &blocked_root);
+        std::env::set_var("PIVON_TEST_DATA_DIR", &blocked_root);
 
         let mut invalid = crate::settings::get_config();
         invalid.data_dir = blocked_root;
@@ -532,7 +526,7 @@ mod tests {
         ) else {
             return;
         };
-        let db_path = root.join("db").join("piertanova.db");
+        let db_path = root.join("db").join("pivon.db");
         std::fs::create_dir_all(db_path.parent().expect("database parent"))
             .expect("create db root");
         let lock = rusqlite::Connection::open(&db_path).expect("open lock fixture");
@@ -628,8 +622,8 @@ mod tests {
         );
         assert_eq!(evaluation.await.unwrap().unwrap(), 1);
 
-        let database = root.join("db").join("piertanova.db");
-        let reopened = piertanova_memory::MetadataStore::open(&database)
+        let database = root.join("db").join("pivon.db");
+        let reopened = pivon_memory::MetadataStore::open(&database)
             .expect("reopen isolated scheduler database");
         let run = reopened
             .get_latest_scheduled_task_run(&task_id)
@@ -658,7 +652,7 @@ mod tests {
             b"a file cannot contain the database directory",
         )
         .expect("create unwritable root fixture");
-        std::env::set_var("PIERTANOVA_TEST_DATA_DIR", &blocked_root);
+        std::env::set_var("PIVON_TEST_DATA_DIR", &blocked_root);
 
         let error = schedule_task(
             "reminder",

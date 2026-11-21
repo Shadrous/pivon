@@ -4743,188 +4743,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
-name = "piertanova-api"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64",
- "chrono",
- "dirs 6.0.0",
- "libc",
- "piertanova-core",
- "piertanova-daemon",
- "piertanova-mcp-client",
- "piertanova-memory",
- "piertanova-tools",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tokio-util",
- "toml 0.8.23",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "piertanova-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "futures",
- "global-hotkey",
- "gpui",
- "piertanova-api",
- "piertanova-core",
- "piertanova-memory",
- "piertanova-tools",
- "pulldown-cmark",
- "serde",
- "serde_json",
- "tokio",
- "tray-icon",
- "unicode-segmentation",
- "winresource",
-]
-
-[[package]]
-name = "piertanova-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs 6.0.0",
- "nvml-wrapper",
- "piertanova-core",
- "piertanova-memory",
- "piertanova-tools",
- "serde_json",
- "tokio",
- "toml 0.8.23",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "piertanova-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "dirs 6.0.0",
- "eventsource-stream",
- "futures-core",
- "futures-util",
- "libc",
- "nvml-wrapper",
- "piertanova-mcp-client",
- "piertanova-memory",
- "piertanova-tools",
- "reqwest",
- "serde",
- "serde_json",
- "sysinfo",
- "tokio",
- "tokio-util",
- "toml 0.8.23",
- "tracing",
- "tracing-subscriber",
- "unicode-normalization",
- "uuid",
- "winreg 0.52.0",
-]
-
-[[package]]
-name = "piertanova-daemon"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "base64",
- "chrono",
- "dirs 6.0.0",
- "nvml-wrapper",
- "piertanova-core",
- "piertanova-memory",
- "piertanova-tools",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "piertanova-mcp-client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "piertanova-tools",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "piertanova-memory"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "byteorder",
- "fs2",
- "libc",
- "regex",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 1.0.69",
- "tokio",
- "tracing",
- "urlencoding",
- "walkdir",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "piertanova-tools"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "chrono-tz",
- "croner",
- "dirs 6.0.0",
- "futures-util",
- "iana-time-zone",
- "libc",
- "piertanova-memory",
- "regex",
- "reqwest",
- "scraper",
- "serde",
- "serde_json",
- "serde_yaml",
- "tokio",
- "tracing",
- "url",
- "urlencoding",
- "walkdir",
-]
-
-[[package]]
 name = "pin-project"
 version = "1.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4965,6 +4783,188 @@ dependencies = [
  "atomic-waker",
  "fastrand 2.5.0",
  "futures-io",
+]
+
+[[package]]
+name = "pivon-api"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64",
+ "chrono",
+ "dirs 6.0.0",
+ "libc",
+ "pivon-core",
+ "pivon-daemon",
+ "pivon-mcp-client",
+ "pivon-memory",
+ "pivon-tools",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "pivon-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "futures",
+ "global-hotkey",
+ "gpui",
+ "pivon-api",
+ "pivon-core",
+ "pivon-memory",
+ "pivon-tools",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tray-icon",
+ "unicode-segmentation",
+ "winresource",
+]
+
+[[package]]
+name = "pivon-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 6.0.0",
+ "nvml-wrapper",
+ "pivon-core",
+ "pivon-memory",
+ "pivon-tools",
+ "serde_json",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "pivon-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "dirs 6.0.0",
+ "eventsource-stream",
+ "futures-core",
+ "futures-util",
+ "libc",
+ "nvml-wrapper",
+ "pivon-mcp-client",
+ "pivon-memory",
+ "pivon-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tokio-util",
+ "toml 0.8.23",
+ "tracing",
+ "tracing-subscriber",
+ "unicode-normalization",
+ "uuid",
+ "winreg 0.52.0",
+]
+
+[[package]]
+name = "pivon-daemon"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64",
+ "chrono",
+ "dirs 6.0.0",
+ "nvml-wrapper",
+ "pivon-core",
+ "pivon-memory",
+ "pivon-tools",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "pivon-mcp-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "pivon-tools",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "pivon-memory"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "byteorder",
+ "fs2",
+ "libc",
+ "regex",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "urlencoding",
+ "walkdir",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "pivon-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "chrono-tz",
+ "croner",
+ "dirs 6.0.0",
+ "futures-util",
+ "iana-time-zone",
+ "libc",
+ "pivon-memory",
+ "regex",
+ "reqwest",
+ "scraper",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tracing",
+ "url",
+ "urlencoding",
+ "walkdir",
 ]
 
 [[package]]

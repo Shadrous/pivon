@@ -612,7 +612,7 @@ pub fn plan(
 /// Graphics memory the model may use on this machine, in MiB: the user's
 /// `model_memory_budget_mb`, otherwise [`automatic_budget_mb`]. Zero when the
 /// machine reports no graphics memory at all, which plans on the processor.
-pub fn budget_mb(config: &crate::config::PiertanovaConfig, machine: &MachineFacts) -> u64 {
+pub fn budget_mb(config: &crate::config::PivonConfig, machine: &MachineFacts) -> u64 {
     config
         .model_memory_budget_mb
         .or_else(|| automatic_budget_mb(machine))
@@ -659,7 +659,7 @@ fn round_down(mb: u64) -> u64 {
 
 /// The user's tuning choices from configuration, at `context` tokens.
 pub fn prefs_for(
-    config: &crate::config::PiertanovaConfig,
+    config: &crate::config::PivonConfig,
     machine: &MachineFacts,
     context: u64,
 ) -> TuningPrefs {
@@ -677,7 +677,7 @@ pub fn prefs_for(
 /// System memory for helper models that are configured but not loaded:
 /// the managed processor embedding server (its weights plus about 15% for
 /// its buffers, an estimate) and the Auto thinking model (its file size).
-pub fn aux_host_mb(config: &crate::config::PiertanovaConfig) -> u64 {
+pub fn aux_host_mb(config: &crate::config::PivonConfig) -> u64 {
     let file_mb = |path: &std::path::Path| {
         std::fs::metadata(path)
             .ok()
@@ -686,7 +686,7 @@ pub fn aux_host_mb(config: &crate::config::PiertanovaConfig) -> u64 {
     };
     let mut total = 0;
     if config.engine.embedding_kind == crate::engines::EngineKind::LlamaCpp
-        && !piertanova_memory::embedder::managed_embedding_server_running()
+        && !pivon_memory::embedder::managed_embedding_server_running()
     {
         if let Some(mb) = file_mb(&config.resolve_embedding_model_path()) {
             total += mb + mb.div_ceil(100) * 15;
@@ -708,7 +708,7 @@ pub fn aux_host_mb(config: &crate::config::PiertanovaConfig) -> u64 {
 /// `server_pid` lets graphics memory held by our running engine count as
 /// available to it.
 pub fn plan_for_config(
-    config: &crate::config::PiertanovaConfig,
+    config: &crate::config::PivonConfig,
     server_pid: Option<u32>,
 ) -> Result<LaunchPlan, String> {
     plan_for_config_with(
@@ -719,7 +719,7 @@ pub fn plan_for_config(
 }
 
 pub fn plan_for_config_with(
-    config: &crate::config::PiertanovaConfig,
+    config: &crate::config::PivonConfig,
     machine: &MachineFacts,
     context: u64,
 ) -> Result<LaunchPlan, String> {

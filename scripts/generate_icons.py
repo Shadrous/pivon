@@ -2,7 +2,7 @@ import math
 from PIL import Image, ImageDraw, ImageFilter
 import os
 
-def render_piertanova_icon(size=1024):
+def render_pivon_icon(size=1024):
     # Render at high resolution with super-sampling (2x)
     render_size = size * 2
     img = Image.new("RGBA", (render_size, render_size), (0, 0, 0, 0))
@@ -94,7 +94,7 @@ def render_piertanova_icon(size=1024):
 ASSET_DIR = os.path.join("rust", "crates", "app", "assets")
 
 def main():
-    base_img = render_piertanova_icon(512)
+    base_img = render_pivon_icon(512)
     
     # Save standard PNGs
     os.makedirs(ASSET_DIR, exist_ok=True)

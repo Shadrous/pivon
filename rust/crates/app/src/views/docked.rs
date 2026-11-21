@@ -55,7 +55,7 @@ pub(crate) fn frame(content: AnyElement, root: &Root, cx: &mut Context<Root>) ->
                     div()
                         .text_size(TEXT_BODY)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Piertanova"),
+                        .child("Pivon"),
                 )
                 .child(div().flex_1())
                 .child(

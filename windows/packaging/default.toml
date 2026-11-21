@@ -1,4 +1,4 @@
-# Piertanova packaged first-run defaults.
+# Pivon packaged first-run defaults.
 # Keep paths relative to the portable application or the writable user profile.
 # Do not add machine-specific paths, credentials, local MCP commands, or captured prompts.
 
@@ -12,7 +12,7 @@ disable_thinking = true
 context_length = 16384
 active_vram_budget_mb = 3500
 temperature = 0.7
-system_prompt = "You are Piertanova, a helpful local AI assistant. Use available tools directly when current information or an action is needed. Do not describe tool planning before using a tool."
+system_prompt = "You are Pivon, a helpful local AI assistant. Use available tools directly when current information or an action is needed. Do not describe tool planning before using a tool."
 data_dir = "data"
 max_tokens = 4096
 explicit_memory_token_cap = 512

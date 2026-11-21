@@ -69,39 +69,39 @@ jobs:
       - name: cargo test (api)
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-api --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-api --locked --no-fail-fast
 
       - name: cargo test (core)
         if: ${{ !cancelled() }}
         timeout-minutes: 20
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-core --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-core --locked --no-fail-fast
 
       - name: cargo test (memory)
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-memory --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-memory --locked --no-fail-fast
 
       - name: cargo test (tools)
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-tools --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-tools --locked --no-fail-fast
 
       - name: cargo test (mcp-client)
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-mcp-client --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-mcp-client --locked --no-fail-fast
 
       - name: cargo test (daemon)
         if: ${{ !cancelled() }}
         timeout-minutes: 15
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-daemon --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-daemon --locked --no-fail-fast
 
       - name: cargo test (app)
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-app --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-app --locked --no-fail-fast
 
       - name: cargo test (cli)
         if: ${{ !cancelled() }}
         timeout-minutes: 10
-        run: cargo test --manifest-path rust/Cargo.toml -p piertanova-cli --locked --no-fail-fast
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-cli --locked --no-fail-fast

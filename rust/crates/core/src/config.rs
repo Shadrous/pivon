@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use piertanova_tools::ToolExecutionPolicy;
+use pivon_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
@@ -68,7 +68,7 @@ fn fallback_timezone_name(abbreviation: &str, utc_offset: &str) -> String {
     }
 }
 
-/// Resolve Piertanova's writable, per-user profile root without consulting the
+/// Resolve Pivon's writable, per-user profile root without consulting the
 /// process working directory or the executable's (possibly read-only) folder.
 pub fn user_profile_root() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
@@ -85,7 +85,7 @@ pub fn user_profile_root() -> PathBuf {
             })
         })
         .unwrap_or_else(std::env::temp_dir);
-    base.join("Piertanova")
+    base.join("Pivon")
 }
 
 /// Return the mutable user configuration path shared by the GUI and CLI.
@@ -144,7 +144,7 @@ pub fn initialize_user_config_file(
             )
         })?
     } else {
-        toml::to_string_pretty(&PiertanovaConfig::default())
+        toml::to_string_pretty(&PivonConfig::default())
             .context("could not serialize default configuration")?
             .into_bytes()
     };
@@ -238,10 +238,7 @@ fn existing_legacy_data_root(data_dir: &Path, application_roots: &[PathBuf]) -> 
     }
     application_roots.iter().find_map(|root| {
         let candidate = root.join(data_dir);
-        candidate
-            .join("db/piertanova.db")
-            .is_file()
-            .then_some(candidate)
+        candidate.join("db/pivon.db").is_file().then_some(candidate)
     })
 }
 
@@ -258,12 +255,12 @@ fn resolve_relative_path(relative: &Path, application_roots: &[PathBuf]) -> Path
         .unwrap_or_else(|| relative.to_path_buf())
 }
 
-/// Top-level configuration for Piertanova.
+/// Top-level configuration for Pivon.
 ///
 /// Loaded from a TOML file. All fields have sensible defaults so the
 /// app can start without any configuration file present.
 #[derive(Serialize, Deserialize, Debug, Clone)]
-pub struct PiertanovaConfig {
+pub struct PivonConfig {
     /// Path to the model directory.
     pub model_path: PathBuf,
 
@@ -463,7 +460,7 @@ pub struct PiertanovaConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heavy_load_threshold_mb: Option<u64>,
 
-    /// Whether Windows should launch Piertanova at user logon.
+    /// Whether Windows should launch Pivon at user logon.
     #[serde(default = "default_false")]
     pub start_with_windows: bool,
 
@@ -555,7 +552,7 @@ fn default_overlap_chars() -> usize {
     200
 }
 
-impl Default for PiertanovaConfig {
+impl Default for PivonConfig {
     fn default() -> Self {
         Self {
             model_path: PathBuf::from("data/models"),
@@ -570,7 +567,7 @@ impl Default for PiertanovaConfig {
             model_memory_budget_mb: None,
             sampling: std::collections::BTreeMap::new(),
             system_prompt: concat!(
-                "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
+                "You are Pivon, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
                 "When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. ",
                 "NEVER narrate your planning steps or explain what you plan to do before calling a tool. ",
                 "Provide your conversational response only after receiving tool results.",
@@ -614,7 +611,7 @@ impl Default for PiertanovaConfig {
     }
 }
 
-impl PiertanovaConfig {
+impl PivonConfig {
     /// Keep user-configured persistent-memory injection bounded independently
     /// of the overall request context.
     pub fn validate_explicit_memory_token_cap(&self) -> anyhow::Result<()> {
@@ -833,7 +830,7 @@ impl PiertanovaConfig {
     /// Load configuration from a TOML file.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)?;
-        let mut config: PiertanovaConfig = toml::from_str(&content)?;
+        let mut config: PivonConfig = toml::from_str(&content)?;
         config.require_tool_confirmation = true;
         info!("Loaded config from {}", path.display());
         Ok(config)
@@ -977,7 +974,7 @@ impl PiertanovaConfig {
     }
 }
 
-use piertanova_memory::is_loopback_host;
+use pivon_memory::is_loopback_host;
 
 pub(crate) fn host_environment_block(environment: &HostEnvironment) -> String {
     format!(
@@ -1100,14 +1097,14 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "piertanova-config-{label}-{}-{nonce}",
+            "pivon-config-{label}-{}-{nonce}",
             std::process::id()
         ))
     }
 
     #[test]
     fn test_default_config() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         assert_eq!(config.context_length, 16384);
         assert_eq!(config.max_tokens, 4096);
         assert_eq!(config.explicit_memory_token_cap, 512);
@@ -1120,15 +1117,13 @@ mod tests {
         let root = private_test_root("confirmation-policy");
         fs::create_dir_all(&root).unwrap();
         let path = root.join("config.toml");
-        let legacy = toml::to_string(&PiertanovaConfig::default())
-            .unwrap()
-            .replace(
-                "require_tool_confirmation = true",
-                "require_tool_confirmation = false",
-            );
+        let legacy = toml::to_string(&PivonConfig::default()).unwrap().replace(
+            "require_tool_confirmation = true",
+            "require_tool_confirmation = false",
+        );
         fs::write(&path, legacy).unwrap();
 
-        let config = PiertanovaConfig::load(&path).unwrap();
+        let config = PivonConfig::load(&path).unwrap();
         assert!(config.require_tool_confirmation);
         let prompt = config.build_grounded_system_prompt();
         for current in ["`search`", "`knowledge_search`", "`memory`"] {
@@ -1158,18 +1153,18 @@ mod tests {
         fs::write(package.join("config/default.toml"), b"package").unwrap();
         fs::write(source.join("rust/config/default.toml"), b"source").unwrap();
 
-        let roots = application_root_candidates_at(&package.join("piertanova.exe"), &source);
+        let roots = application_root_candidates_at(&package.join("pivon.exe"), &source);
         assert_eq!(roots, vec![package, source]);
         fs::remove_dir_all(fixture).unwrap();
     }
 
     #[test]
     fn relative_data_and_default_model_paths_use_writable_profile_root() {
-        let root = private_test_root("paths").join("LocalAppData/Piertanova");
-        let mut config = PiertanovaConfig {
+        let root = private_test_root("paths").join("LocalAppData/Pivon");
+        let mut config = PivonConfig {
             data_dir: PathBuf::from("data"),
             model_path: PathBuf::from("data/models"),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let application_roots = Vec::new();
 
@@ -1193,18 +1188,18 @@ mod tests {
     #[test]
     fn relative_embedding_model_prefers_profile_then_bundled_path() {
         let fixture = private_test_root("embedding-model-path");
-        let profile_root = fixture.join("LocalAppData/Piertanova");
+        let profile_root = fixture.join("LocalAppData/Pivon");
         let package_root = fixture.join("package");
         let embedding_name = "nomic-embed-text-v2-moe.Q4_K_M.gguf";
         let bundled_model = package_root.join("data/models").join(embedding_name);
         fs::create_dir_all(bundled_model.parent().unwrap()).unwrap();
         fs::write(&bundled_model, b"bundled fixture model").unwrap();
 
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             data_dir: PathBuf::from("data"),
             model_path: PathBuf::from("data/models"),
             embedding_model_file: embedding_name.into(),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let application_roots = vec![package_root.clone()];
         assert_eq!(
@@ -1228,13 +1223,13 @@ mod tests {
         let fixture = private_test_root("legacy-data");
         let package_root = fixture.join("portable");
         let prior_data = package_root.join("data");
-        let profile_root = fixture.join("LocalAppData/Piertanova");
+        let profile_root = fixture.join("LocalAppData/Pivon");
         fs::create_dir_all(prior_data.join("db")).unwrap();
-        fs::write(prior_data.join("db/piertanova.db"), b"fixture database").unwrap();
+        fs::write(prior_data.join("db/pivon.db"), b"fixture database").unwrap();
 
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             data_dir: PathBuf::from("data"),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         assert_eq!(
             config.resolve_data_dir_at_roots(&profile_root, std::slice::from_ref(&package_root)),
@@ -1249,7 +1244,7 @@ mod tests {
     fn read_only_package_keeps_bundled_model_resolution_independent_of_cwd() {
         let fixture = private_test_root("packaged-model");
         let package_root = fixture.join("package");
-        let profile_root = fixture.join("LocalAppData/Piertanova");
+        let profile_root = fixture.join("LocalAppData/Pivon");
         let package_model = package_root
             .join("data/models")
             .join("Qwen3.5-4B-UD-Q4_K_XL.gguf");
@@ -1261,10 +1256,10 @@ mod tests {
         fs::create_dir_all(misleading_cwd_model.parent().unwrap()).unwrap();
         fs::write(&misleading_cwd_model, b"wrong model").unwrap();
 
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             data_dir: PathBuf::from("data"),
             model_path: PathBuf::from("data/models"),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         assert_eq!(
             config.resolve_model_path_at_roots(&profile_root, std::slice::from_ref(&package_root)),
@@ -1284,7 +1279,7 @@ mod tests {
     fn user_config_initialization_preserves_legacy_settings_or_uses_read_only_template() {
         let root = private_test_root("config-init");
         let package = root.join("package");
-        let user = root.join("LocalAppData/Piertanova/config/default.toml");
+        let user = root.join("LocalAppData/Pivon/config/default.toml");
         let legacy = package.join("rust/config/default.toml");
         let template = package.join("config/default.toml");
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
@@ -1302,7 +1297,7 @@ mod tests {
 
         let root = private_test_root("readonly-template");
         let package = root.join("package");
-        let user = root.join("LocalAppData/Piertanova/config/default.toml");
+        let user = root.join("LocalAppData/Pivon/config/default.toml");
         let legacy = package.join("rust/config/default.toml");
         let template = package.join("config/default.toml");
         fs::create_dir_all(legacy.parent().unwrap()).unwrap();
@@ -1326,9 +1321,9 @@ mod tests {
 
     #[test]
     fn test_toml_roundtrip() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let serialized = toml::to_string(&config).expect("failed to serialize config");
-        let deserialized: PiertanovaConfig =
+        let deserialized: PivonConfig =
             toml::from_str(&serialized).expect("failed to deserialize config");
         assert_eq!(config.model_file, deserialized.model_file);
         assert_eq!(config.context_length, deserialized.context_length);
@@ -1344,25 +1339,25 @@ mod tests {
 
     #[test]
     fn configs_without_the_setting_turn_conversation_memory_learning_on() {
-        let serialized = toml::to_string(&PiertanovaConfig::default()).unwrap();
+        let serialized = toml::to_string(&PivonConfig::default()).unwrap();
         let legacy = serialized
             .lines()
             .filter(|line| !line.starts_with("conversation_memory_learning_enabled ="))
             .collect::<Vec<_>>()
             .join("\n");
-        let legacy: PiertanovaConfig = toml::from_str(&legacy).unwrap();
+        let legacy: PivonConfig = toml::from_str(&legacy).unwrap();
         assert!(legacy.conversation_memory_learning_enabled);
     }
 
     #[test]
     fn legacy_toml_defaults_memory_token_cap_and_invalid_caps_are_rejected() {
-        let serialized = toml::to_string(&PiertanovaConfig::default()).unwrap();
+        let serialized = toml::to_string(&PivonConfig::default()).unwrap();
         let legacy = serialized
             .lines()
             .filter(|line| !line.starts_with("explicit_memory_token_cap ="))
             .collect::<Vec<_>>()
             .join("\n");
-        let legacy: PiertanovaConfig = toml::from_str(&legacy).unwrap();
+        let legacy: PivonConfig = toml::from_str(&legacy).unwrap();
         assert_eq!(legacy.explicit_memory_token_cap, 512);
         legacy.validate_explicit_memory_token_cap().unwrap();
 
@@ -1376,13 +1371,13 @@ mod tests {
     #[test]
     fn test_load_or_default_nonexistent() {
         let path = Path::new("non_existent_config_file_12345.toml");
-        let config = PiertanovaConfig::load_or_default(path);
+        let config = PivonConfig::load_or_default(path);
         assert_eq!(config.context_length, 16384);
     }
 
     #[test]
     fn test_grounded_system_prompt_uses_skill_storage_directive() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let prompt = config.build_grounded_system_prompt();
         assert!(!prompt.contains("<skills>"));
         assert!(!prompt.contains("</skills>"));
@@ -1394,9 +1389,9 @@ mod tests {
     #[test]
     fn grounded_prompt_handles_unverified_searches_without_persisting_environment() {
         let saved_prompt = "Custom saved prompt marker".to_string();
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             system_prompt: saved_prompt.clone(),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let environment = HostEnvironment {
             local_datetime: "2099-12-31 23:59:58".into(),
@@ -1427,14 +1422,14 @@ mod tests {
         // Without custom budgets the machine's preset applies (tests use
         // the 8–12 GB set); these custom budgets exercise the caps.
         assert_eq!(
-            PiertanovaConfig::default().thinking_presets(),
+            PivonConfig::default().thinking_presets(),
             crate::thinking::ThinkingTier::Moderate.budgets()
         );
-        let mut config = PiertanovaConfig {
+        let mut config = PivonConfig {
             disable_thinking: false,
             max_tokens: 4096,
             thinking_budgets: Some([512, 1536, 4096]),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
 
         // The answer keeps 2048 tokens on top of each thinking budget.
@@ -1475,7 +1470,7 @@ mod tests {
 
     #[test]
     fn gpu_layer_validation_rejects_negative_values_and_defaults_quantize_memory() {
-        let mut config = PiertanovaConfig::default();
+        let mut config = PivonConfig::default();
         assert!(config.validate_gpu_layers().is_ok());
         assert_eq!(
             config.engine.kv_cache,
@@ -1493,9 +1488,9 @@ mod tests {
 
     #[test]
     fn thinking_level_is_clamped_for_template_requests() {
-        let mut config = PiertanovaConfig {
+        let mut config = PivonConfig {
             thinking_level: 0,
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         assert_eq!(config.normalized_thinking_level(), 1);
         config.thinking_level = 255;
@@ -1504,9 +1499,9 @@ mod tests {
 
     #[test]
     fn offline_policy_accepts_only_loopback_inference_hosts() {
-        let mut config = PiertanovaConfig {
+        let mut config = PivonConfig {
             internet_enabled: false,
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
 
         for host in ["localhost", "127.0.0.1", "::1", "[::1]"] {
@@ -1525,9 +1520,9 @@ mod tests {
 
     #[test]
     fn public_network_operations_are_rejected_when_offline() {
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             internet_enabled: false,
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let error = config
             .require_public_network("deep search")
@@ -1540,10 +1535,10 @@ mod tests {
         let previous_policy = ToolExecutionPolicy::current().internet_enabled();
         ToolExecutionPolicy::set_current_internet_enabled(false);
 
-        let config = PiertanovaConfig {
+        let config = PivonConfig {
             server_host: "inference.example.com".to_string(),
             internet_enabled: true,
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
         let error = config
             .validate_offline_endpoints()

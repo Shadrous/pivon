@@ -1,5 +1,5 @@
-//! Piertanova desktop app: a GPUI frontend over the Rust services in
-//! `piertanova_api`. The UI renders state and forwards intent; it owns no
+//! Pivon desktop app: a GPUI frontend over the Rust services in
+//! `pivon_api`. The UI renders state and forwards intent; it owns no
 //! inference, storage, policy or lifecycle logic.
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -20,7 +20,7 @@ fn main() {
         Ok(Some(guard)) => guard,
         Ok(None) => return,
         Err(error) => {
-            eprintln!("Piertanova could not set up its single-instance guard: {error}");
+            eprintln!("Pivon could not set up its single-instance guard: {error}");
             std::process::exit(1);
         }
     };

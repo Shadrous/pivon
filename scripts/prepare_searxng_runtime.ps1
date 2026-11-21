@@ -375,7 +375,7 @@ if (Test-Path -LiteralPath $OutputPath) {
 $stageName = ".searxng-stage-$([Guid]::NewGuid().ToString('N'))"
 $stagePath = Join-Path $outputParent $stageName
 New-Item -ItemType Directory -Path $stagePath -Force | Out-Null
-$stageOwnerPath = "$stagePath.piertanova-owner"
+$stageOwnerPath = "$stagePath.pivon-owner"
 $stageToken = [Guid]::NewGuid().ToString('N')
 Set-Content -LiteralPath $stageOwnerPath -Value $stageToken -NoNewline -Encoding UTF8
 $published = $false

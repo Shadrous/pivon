@@ -12,7 +12,7 @@ impl TestRoot {
     fn new(label: &str) -> Self {
         let id = NEXT_ROOT.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "piertanova-m05-restore-{}-{label}-{id}",
+            "pivon-m05-restore-{}-{label}-{id}",
             std::process::id()
         ));
         fs::create_dir_all(&path).unwrap();
@@ -270,7 +270,7 @@ fn malformed_domain_preference_is_rejected_before_staging() {
 #[test]
 fn source_evidence_and_domain_preferences_survive_backup_stage_publish_and_reopen() {
     let root = TestRoot::new("source-evidence-restore");
-    let database = root.0.join("db/piertanova.db");
+    let database = root.0.join("db/pivon.db");
     let stage = root.0.join("db/restore-stage.sqlite");
     let store = MetadataStore::open(&database).unwrap();
     let mut payload = fixture_payload();
@@ -382,7 +382,7 @@ fn conversation_memory_requires_user_source_but_allows_wiped_source_links() {
 #[test]
 fn staged_restore_is_visible_to_two_open_database_owners_and_disables_tasks() {
     let root = TestRoot::new("two-open-owners");
-    let database = root.0.join("db/piertanova.db");
+    let database = root.0.join("db/pivon.db");
     let stage = root.0.join("db/restore-stage.sqlite");
     let active_store = MetadataStore::open(&database).unwrap();
     active_store
@@ -492,7 +492,7 @@ fn staged_restore_is_visible_to_two_open_database_owners_and_disables_tasks() {
 #[test]
 fn injected_precommit_failure_preserves_original_rows_and_vector_generation() {
     let root = TestRoot::new("rollback");
-    let database = root.0.join("db/piertanova.db");
+    let database = root.0.join("db/pivon.db");
     let stage = root.0.join("db/restore-stage.sqlite");
     let active_store = MetadataStore::open(&database).unwrap();
     active_store
@@ -529,7 +529,7 @@ fn injected_precommit_failure_preserves_original_rows_and_vector_generation() {
 #[test]
 fn postcommit_publication_error_is_typed_and_restored_rows_are_durable() {
     let root = TestRoot::new("post-commit");
-    let database = root.0.join("db/piertanova.db");
+    let database = root.0.join("db/pivon.db");
     let stage = root.0.join("db/restore-stage.sqlite");
     let store = MetadataStore::open(&database).unwrap();
     store
@@ -558,7 +558,7 @@ fn postcommit_publication_error_is_typed_and_restored_rows_are_durable() {
 #[test]
 fn wiped_pending_candidate_is_scrubbed_and_roundtrips_as_rejected_tombstone() {
     let root = TestRoot::new("wipe-backup-restore");
-    let database = root.0.join("db/piertanova.db");
+    let database = root.0.join("db/pivon.db");
     let stage = root.0.join("db/restore-stage.sqlite");
     let store = MetadataStore::open(&database).unwrap();
     store

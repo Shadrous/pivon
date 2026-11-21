@@ -5,7 +5,7 @@ impl SettingsView {
         let d = self.draft.clone();
         let mut out = vec![any(self.heading(
             "General",
-            "How Piertanova starts, appears and thinks.",
+            "How Pivon starts, appears and thinks.",
             cx,
         ))];
         if self.external_change {

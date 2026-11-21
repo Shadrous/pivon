@@ -29,12 +29,12 @@ $binDirectory = Join-Path $ProjectRoot 'bin'
 $target = Join-Path $binDirectory 'llama'
 $staging = Join-Path $binDirectory 'llama.new'
 $previous = Join-Path $binDirectory 'llama.previous'
-$downloads = Join-Path ([System.IO.Path]::GetTempPath()) "piertanova-llama-$Tag"
+$downloads = Join-Path ([System.IO.Path]::GetTempPath()) "pivon-llama-$Tag"
 
 $running = Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -and $_.Path.StartsWith($target, [System.StringComparison]::OrdinalIgnoreCase) }
 if ($running) {
-    throw "llama-server is running from $target. Quit Piertanova (tray > Quit) and run this again."
+    throw "llama-server is running from $target. Quit Pivon (tray > Quit) and run this again."
 }
 
 New-Item -ItemType Directory -Force -Path $downloads | Out-Null

@@ -84,7 +84,7 @@ impl MetadataStore {
         for msg in &messages {
             let role_name = match msg.role.as_str() {
                 "user" => "👤 User",
-                "assistant" => "🤖 Piertanova",
+                "assistant" => "🤖 Pivon",
                 "tool" => "🔧 Tool Output",
                 "system" => "⚙️ System",
                 _ => &msg.role,

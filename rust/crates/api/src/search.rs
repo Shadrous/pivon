@@ -1,10 +1,10 @@
 use anyhow::Result;
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_memory::{
+use pivon_core::config::PivonConfig;
+use pivon_memory::{
     DomainPreference, IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult,
     TrustRecord, TrustStore,
 };
-use piertanova_tools::{rag_pipeline_for_store, run_with_public_policy};
+use pivon_tools::{rag_pipeline_for_store, run_with_public_policy};
 use std::path::Path;
 
 /// Perform RAG semantic vector search over indexed documents.
@@ -17,12 +17,11 @@ pub async fn search_knowledge_base(query: String, top_k: usize) -> Result<Vec<Se
 async fn search_knowledge_base_with_config(
     query: String,
     top_k: usize,
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
 ) -> Result<Vec<SearchResult>> {
     let data_dir = config.resolve_data_dir();
-    let store = piertanova_memory::MetadataStore::open(
-        &config.resolve_data_dir().join("db").join("piertanova.db"),
-    )?;
+    let store =
+        pivon_memory::MetadataStore::open(&config.resolve_data_dir().join("db").join("pivon.db"))?;
     let pipeline = rag_pipeline_for_store(&data_dir.join("vectors").join("index.tvec"), store)?;
     pipeline.search(&query, top_k, 0.0).await
 }
@@ -126,7 +125,7 @@ mod tests {
     fn unique_test_root(label: &str) -> TestRoot {
         static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
         let path = std::env::temp_dir().join(format!(
-            "piertanova-api-{label}-{}-{}",
+            "pivon-api-{label}-{}-{}",
             std::process::id(),
             NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -179,7 +178,7 @@ mod tests {
             .iter()
             .any(|r| r.domain == "review-fixture.invalid"));
         assert!(delete_trusted_domain("review-fixture.invalid".into()).unwrap());
-        assert!(!saved_root.path.join("db/piertanova.db").exists());
+        assert!(!saved_root.path.join("db/pivon.db").exists());
         let status = crate::chat::runtime_config_status();
         assert!(status.restart_required);
         assert_eq!(status.active_data_dir, original_root.display().to_string());
@@ -208,8 +207,8 @@ mod tests {
                     .to_string(),
             duration_ms: 0,
             provider_statuses: vec![
-                piertanova_memory::search_graph::models::ProviderStatus::with_results("SearXNG", 0),
-                piertanova_memory::search_graph::models::ProviderStatus::unavailable("Wikipedia"),
+                pivon_memory::search_graph::models::ProviderStatus::with_results("SearXNG", 0),
+                pivon_memory::search_graph::models::ProviderStatus::unavailable("Wikipedia"),
             ],
         };
 

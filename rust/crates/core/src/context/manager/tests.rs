@@ -1,16 +1,16 @@
 use super::*;
-use piertanova_memory::{MemoryProvenance, MemoryScope, MemoryUpdate, NewMemory};
+use pivon_memory::{MemoryProvenance, MemoryScope, MemoryUpdate, NewMemory};
 
 #[test]
 fn source_evidence_survives_reopen_and_branch_without_crossing_invocations() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-source-history-{}-{}",
+        "pivon-source-history-{}-{}",
         std::process::id(),
         fastrand()
     ));
     let database = root.join("history.sqlite");
-    let config = PiertanovaConfig::default();
-    let source = |suffix: &str| piertanova_memory::SourceEvidence {
+    let config = PivonConfig::default();
+    let source = |suffix: &str| pivon_memory::SourceEvidence {
         source_id: format!("https://evidence.example/{suffix}"),
         url: format!("https://evidence.example/{suffix}"),
         title: suffix.into(),
@@ -74,7 +74,7 @@ fn source_evidence_survives_reopen_and_branch_without_crossing_invocations() {
                 .iter()
                 .find(|record| record.tool_call_id.as_deref() == Some(call_id))
                 .unwrap();
-            let sources: Vec<piertanova_memory::SourceEvidence> =
+            let sources: Vec<pivon_memory::SourceEvidence> =
                 serde_json::from_str(record.sources_json.as_deref().unwrap()).unwrap();
             assert_eq!(sources, vec![source(suffix)]);
             assert_eq!(&record.session_id, id);
@@ -100,7 +100,7 @@ fn explicit_memory_message(
 #[test]
 fn test_context_manager_full_lifecycle() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
 
     let manager = ContextManager::new(store, &config);
 
@@ -138,14 +138,14 @@ fn test_context_manager_full_lifecycle() {
 #[test]
 fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-m02-explicit-memory-{}-{}",
+        "pivon-m02-explicit-memory-{}-{}",
         std::process::id(),
         fastrand()
     ));
     let database = root.join("db").join("sessions.sqlite");
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         explicit_memory_token_cap: 256,
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let current_session_id = {
@@ -265,7 +265,7 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
     );
 
     let global = reopened
-        .list_memories(piertanova_memory::MemoryFilter {
+        .list_memories(pivon_memory::MemoryFilter {
             scope: Some(MemoryScope::Global),
             ..Default::default()
         })
@@ -306,7 +306,7 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
     assert_eq!(forgotten.accounting.explicit_memory_records, 1);
 
     let scoped_record = reopened
-        .list_memories(piertanova_memory::MemoryFilter {
+        .list_memories(pivon_memory::MemoryFilter {
             scope: Some(MemoryScope::Session {
                 session_id: current_session_id.clone(),
             }),
@@ -337,7 +337,7 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
 #[test]
 fn test_switch_session_restores_latest_leaf_for_follow_up() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
 
     let session = manager
@@ -367,14 +367,14 @@ fn test_switch_session_restores_latest_leaf_for_follow_up() {
 #[test]
 fn stream_context_survives_switch_and_branch_then_reloads_from_sqlite() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-c02-context-{}-{}",
+        "pivon-c02-context-{}-{}",
         std::process::id(),
         fastrand()
     ));
     let database = root.join("db").join("sessions.sqlite");
     let (session_a, session_b, assistant_a) = {
         let store = MetadataStore::open(&database).unwrap();
-        let manager = ContextManager::new(store.clone(), &PiertanovaConfig::default());
+        let manager = ContextManager::new(store.clone(), &PivonConfig::default());
         let session_a = manager.create_session(Some("Stream A"), None).unwrap();
         let mut stream_a = manager.bind_session(Some(&session_a.id)).unwrap();
         let user_a = manager
@@ -423,14 +423,14 @@ fn stream_context_survives_switch_and_branch_then_reloads_from_sqlite() {
 #[test]
 fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-c02-tool-group-{}-{}",
+        "pivon-c02-tool-group-{}-{}",
         std::process::id(),
         fastrand()
     ));
     let database = root.join("db").join("sessions.sqlite");
     let (session_id, final_leaf) = {
         let store = MetadataStore::open(&database).unwrap();
-        let manager = ContextManager::new(store.clone(), &PiertanovaConfig::default());
+        let manager = ContextManager::new(store.clone(), &PivonConfig::default());
         let session = manager.create_session(Some("Tool group"), None).unwrap();
         let mut context = manager.bind_session(None).unwrap();
         manager
@@ -494,7 +494,7 @@ fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
     assert_eq!(tool_messages[1].tool_call_id.as_deref(), Some("call_b"));
     assert_eq!(messages.last().unwrap().id, final_leaf);
 
-    let reopened_manager = ContextManager::new(reopened.clone(), &PiertanovaConfig::default());
+    let reopened_manager = ContextManager::new(reopened.clone(), &PivonConfig::default());
     reopened_manager.switch_session(&session_id).unwrap();
     let follow_up = reopened_manager
         .record_user_message("continue from the saved tool turn")
@@ -511,7 +511,7 @@ fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
 #[test]
 fn test_legacy_disconnected_roots_remain_in_context() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
     let session = manager
         .create_session(Some("Legacy History"), None)
@@ -568,7 +568,7 @@ fn test_legacy_disconnected_roots_remain_in_context() {
 #[test]
 fn test_context_manager_system_prompt_is_grounded_with_tools() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
 
     manager.create_session(Some("Grounded Test"), None).unwrap();
@@ -588,7 +588,7 @@ fn test_context_manager_system_prompt_is_grounded_with_tools() {
 #[test]
 fn transient_environment_refreshes_each_assembly_without_persisting_or_misaccounting() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let mut manager = ContextManager::new(store.clone(), &config);
     let session = manager.create_session(Some("Environment"), None).unwrap();
     manager
@@ -656,7 +656,7 @@ fn transient_environment_refreshes_each_assembly_without_persisting_or_misaccoun
 #[test]
 fn test_context_stats_partitions_sum_to_assembled_tokens() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
 
     manager
@@ -688,7 +688,7 @@ fn test_context_stats_partitions_sum_to_assembled_tokens() {
 #[test]
 fn test_context_stats_separates_tools_and_skills_overhead() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
 
     manager
@@ -741,10 +741,10 @@ fn test_context_stats_separates_tools_and_skills_overhead() {
 #[tokio::test]
 async fn request_accounting_uses_exact_schema_and_sent_history_window() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         context_length: 4096,
         max_tokens: 512,
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
     let manager = ContextManager::new(store, &config);
 
@@ -802,7 +802,7 @@ async fn request_accounting_uses_exact_schema_and_sent_history_window() {
 #[test]
 fn restore_reset_clears_process_local_session_memory_and_accounting() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
     let session = manager
         .create_session(Some("before restore"), None)

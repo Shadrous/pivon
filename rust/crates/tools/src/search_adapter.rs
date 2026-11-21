@@ -4,7 +4,7 @@ use crate::web_search::WebSearchTool;
 use crate::{Tool, ToolCapability, ToolExecutionResult};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use piertanova_memory::{SearchGraphPipeline, SearchLanguage, TrustStore};
+use pivon_memory::{SearchGraphPipeline, SearchLanguage, TrustStore};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -149,7 +149,7 @@ impl KnowledgeSearchTool {
         }
     }
 
-    pub fn new(pipeline: Arc<piertanova_memory::RagPipeline>) -> Self {
+    pub fn new(pipeline: Arc<pivon_memory::RagPipeline>) -> Self {
         Self {
             inner: RagSearchTool::new(pipeline),
         }

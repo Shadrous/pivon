@@ -1,4 +1,4 @@
-# A/B testing Piertanova vs Hermes Agent
+# A/B testing Pivon vs Hermes Agent
 
 Set up 2026-11-21 on the M1 16 GB test rig. Everything below lives outside the repo, in
 `~/Projects/local-model-storage/`, except this guide.
@@ -28,10 +28,10 @@ Every preset uses 64K context (Hermes refuses less), flash attention and q8_0 KV
 tight on 16 GB: raise the GPU memory limit by hand first (`sudo sysctl iogpu.wired_limit_mb=13312`;
 it resets on reboot) and read `docs/research/reports/Pushing big models on 16GB M1.md`.
 
-### Point Piertanova at it
+### Point Pivon at it
 
-Piertanova's own managed engine is still available, but for A/B runs use the external engine. In
-`~/Library/Application Support/Piertanova/config/default.toml`:
+Pivon's own managed engine is still available, but for A/B runs use the external engine. In
+`~/Library/Application Support/Pivon/config/default.toml`:
 
 ```toml
 server_port = 8090
@@ -69,14 +69,14 @@ profile (`folder-jail.sb`) that applies to the app **and every shell command it 
 # Hermes, confined to ~/ab-test-project, no internet
 ~/Projects/local-model-storage/sandbox/jail.sh ~/ab-test-project --offline -- ~/.local/bin/hermes
 
-# Piertanova CLI, same folder (its state lives in Application Support)
+# Pivon CLI, same folder (its state lives in Application Support)
 ~/Projects/local-model-storage/sandbox/jail.sh ~/ab-test-project \
-  --app-home "$HOME/Library/Application Support/Piertanova" --offline -- \
-  ~/Projects/piertanova/rust/target/debug/piertanova-cli
+  --app-home "$HOME/Library/Application Support/Pivon" --offline -- \
+  ~/Projects/pivon/rust/target/debug/pivon-cli
 ```
 
-The Piertanova GUI binary (`rust/target/debug/piertanova-app`) can be wrapped the same way.
-Verified 2026-11-21: inside the jail, Piertanova's `read_file` on `~/.zshrc` failed with "Operation not
+The Pivon GUI binary (`rust/target/debug/pivon-app`) can be wrapped the same way.
+Verified 2026-11-21: inside the jail, Pivon's `read_file` on `~/.zshrc` failed with "Operation not
 permitted" and the model reported the failure; a write to `~/Desktop` and to `/opt/homebrew` was refused.
 `sandbox-exec` is deprecated by Apple but still works on macOS 15; if it ever stops, use Layer C.
 
@@ -97,7 +97,7 @@ permitted" and the model reported the failure; a write to `~/Desktop` and to `/o
 - Memory and skill creation are on by default; `memory.memory_enabled: false` and
   `skills.creation_nudge_interval: 0` turn the learning off if you want a like-for-like run.
 
-**Piertanova** today:
+**Pivon** today:
 
 - File writes and every shell command need your approval; safe mode blocks all mutations.
 - **Gap:** `read_file` reads any path without asking, and there is no project-folder setting yet.

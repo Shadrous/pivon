@@ -165,7 +165,7 @@ mod tests {
     #[test]
     fn test_journal_in_memory_and_capacity() {
         let temp_dir = std::env::temp_dir().join(format!(
-            "piertanova-journal-test-{}-{}",
+            "pivon-journal-test-{}-{}",
             std::process::id(),
             Utc::now().timestamp_nanos_opt().unwrap_or_default()
         ));

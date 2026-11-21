@@ -41,12 +41,12 @@ mod imp {
     impl Tray {
         pub fn new() -> Option<Self> {
             let menu = Menu::new();
-            let show = MenuItem::new("Show Piertanova", true, None);
+            let show = MenuItem::new("Show Pivon", true, None);
             let quit = MenuItem::new("Quit", true, None);
             menu.append_items(&[&show, &quit]).ok()?;
             let icon = TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
-                .with_tooltip("Piertanova")
+                .with_tooltip("Pivon")
                 .with_icon(icon())
                 .build()
                 .ok()?;

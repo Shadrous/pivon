@@ -1,6 +1,6 @@
 use anyhow::Result;
-use piertanova_memory::metadata::explicit_memory::{MemoryCandidateCorrection, MemoryState};
-use piertanova_memory::{
+use pivon_memory::metadata::explicit_memory::{MemoryCandidateCorrection, MemoryState};
+use pivon_memory::{
     MemoryFilter, MemoryRecord, MemoryScope, MemoryUpdate, MetadataStore, NewMemory,
 };
 
@@ -67,8 +67,8 @@ pub fn reject_memory_candidate(id: String) -> Result<MemoryRecord> {
 /// Return the bounded, content-free outcomes of recent detached extraction
 /// attempts for the review surface.
 pub fn list_recent_memory_candidate_attempts(
-) -> Vec<piertanova_core::memory_candidates::MemoryCandidateAttemptStatus> {
-    piertanova_core::memory_candidates::recent_conversation_memory_attempts()
+) -> Vec<pivon_core::memory_candidates::MemoryCandidateAttemptStatus> {
+    pivon_core::memory_candidates::recent_conversation_memory_attempts()
 }
 
 fn list_from_store(store: &MetadataStore, filter: MemoryFilter) -> Result<Vec<MemoryRecord>> {
@@ -90,7 +90,7 @@ fn forget_in_store(store: &MetadataStore, id: &str, scope: MemoryScope) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use piertanova_memory::{MemoryFilter, MemoryProvenance};
+    use pivon_memory::{MemoryFilter, MemoryProvenance};
 
     #[test]
     fn management_routes_share_scoped_store_semantics() {
@@ -146,7 +146,7 @@ mod tests {
         }
 
         let config = crate::settings::get_config();
-        let database = config.resolve_data_dir().join("db").join("piertanova.db");
+        let database = config.resolve_data_dir().join("db").join("pivon.db");
         let created = remember_memory(NewMemory {
             key: "approval_style".into(),
             text: "Keep API answers concise".into(),

@@ -44,13 +44,12 @@ pub(super) fn move_environment_to_latest_user_message(
 /// so the stored call, the approval prompt and the execution all agree.
 pub(super) fn repair_tool_call_arguments(calls: &mut [ToolCall], dispatcher: &ToolDispatcher) {
     for call in calls {
-        let Some(mut repaired) =
-            piertanova_tools::repair::parse_arguments(&call.function.arguments)
+        let Some(mut repaired) = pivon_tools::repair::parse_arguments(&call.function.arguments)
         else {
             continue;
         };
         if let Some(tool) = dispatcher.get(&call.function.name) {
-            let notes = piertanova_tools::repair::coerce_to_schema(
+            let notes = pivon_tools::repair::coerce_to_schema(
                 &tool.parameters_schema(),
                 &mut repaired.value,
             );

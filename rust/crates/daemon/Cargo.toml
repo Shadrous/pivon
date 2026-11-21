@@ -1,13 +1,13 @@
 [package]
-name = "piertanova-daemon"
+name = "pivon-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-piertanova-core = { path = "../core" }
-piertanova-memory = { path = "../memory" }
-piertanova-tools = { path = "../tools" }
+pivon-core = { path = "../core" }
+pivon-memory = { path = "../memory" }
+pivon-tools = { path = "../tools" }
 dirs.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-util.workspace = true
@@ -24,6 +24,6 @@ default = ["nvml"]
 nvml = ["dep:nvml-wrapper"]
 
 [dev-dependencies]
-piertanova-core = { path = "../core", features = ["test-helpers"] }
+pivon-core = { path = "../core", features = ["test-helpers"] }
 async-trait.workspace = true
 base64.workspace = true

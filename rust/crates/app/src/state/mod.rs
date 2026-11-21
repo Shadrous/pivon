@@ -1,7 +1,7 @@
 //! Frontend state: which surface is showing, the displayed session, live
 //! streams per session, and transient UI (toasts, dialogs). Every decision
 //! about inference, storage, policy or lifecycle is delegated to
-//! `piertanova_api`; this module only sequences calls and keeps view state.
+//! `pivon_api`; this module only sequences calls and keeps view state.
 
 pub mod stream;
 pub mod transcript;
@@ -10,14 +10,14 @@ use crate::components::Tone;
 use crate::runtime;
 use futures::StreamExt;
 use gpui::{App, Context, Entity, EventEmitter, Global, SharedString, Task};
-use piertanova_api::chat::{self, StreamEvent};
-use piertanova_api::desktop::{self, ChatOptions, StatusOverview};
-use piertanova_api::settings::HardwareProfile;
-use piertanova_api::setup::SetupStatusDto;
-use piertanova_api::skills::{SkillCatalog, SkillManifest};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::ContextStats;
-use piertanova_memory::{MemoryRecord, MessageRecord, ScheduledTaskRecord, SessionRecord};
+use pivon_api::chat::{self, StreamEvent};
+use pivon_api::desktop::{self, ChatOptions, StatusOverview};
+use pivon_api::settings::HardwareProfile;
+use pivon_api::setup::SetupStatusDto;
+use pivon_api::skills::{SkillCatalog, SkillManifest};
+use pivon_core::config::PivonConfig;
+use pivon_core::context::ContextStats;
+use pivon_memory::{MemoryRecord, MessageRecord, ScheduledTaskRecord, SessionRecord};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -89,7 +89,7 @@ pub struct AppState {
     pub mode: Mode,
     mode_before_settings: Mode,
     pub section: Section,
-    pub config: PiertanovaConfig,
+    pub config: PivonConfig,
     pub hardware: Option<HardwareProfile>,
     pub status: StatusOverview,
     pub sessions: Vec<SessionRecord>,
@@ -102,7 +102,7 @@ pub struct AppState {
     pub terminal_status: HashMap<String, String>,
     pub context: Option<ContextStats>,
     pub skills: Vec<SkillManifest>,
-    pub skill_sources: Vec<piertanova_api::skills::SkillSourceStatus>,
+    pub skill_sources: Vec<pivon_api::skills::SkillSourceStatus>,
     skill_ops: HashSet<String>,
     pub first_run_required: bool,
     pub setup_status: Option<SetupStatusDto>,
@@ -173,7 +173,7 @@ impl AppState {
             mode: Mode::InputBar,
             mode_before_settings: Mode::InputBar,
             section: Section::Chat,
-            config: PiertanovaConfig::default(),
+            config: PivonConfig::default(),
             hardware: None,
             status: StatusOverview::default(),
             sessions: Vec::new(),
@@ -247,11 +247,11 @@ impl AppState {
     /// Load configuration and data; every launch starts a fresh conversation.
     pub fn boot(&mut self, cx: &mut Context<Self>) {
         runtime::handle().spawn(desktop::start_managed_search());
-        self.config = piertanova_api::settings::get_config();
+        self.config = pivon_api::settings::get_config();
         cx.spawn(async move |this, cx| {
-            let setup = runtime::run(piertanova_api::setup::get_setup_status()).await;
+            let setup = runtime::run(pivon_api::setup::get_setup_status()).await;
             let loaded = runtime::blocking(|| -> anyhow::Result<_> {
-                let hardware = piertanova_api::settings::get_hardware_profile();
+                let hardware = pivon_api::settings::get_hardware_profile();
                 let sessions = chat::list_sessions()?;
                 let session = serialized(|| chat::create_session(Some("New conversation".into())))?;
                 let context = chat::get_context_stats().ok();
@@ -306,14 +306,14 @@ impl AppState {
     /// Re-read setup status; leaves first-run mode once local chat is ready.
     pub fn refresh_setup_status(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let setup = runtime::run(piertanova_api::setup::get_setup_status()).await;
+            let setup = runtime::run(pivon_api::setup::get_setup_status()).await;
             let _ = this.update(cx, |state, cx| {
                 match setup {
                     Ok(setup) => {
                         let completed = state.first_run_required && setup.local_chat_ready;
                         state.setup_status = Some(setup);
                         state.setup_error = None;
-                        state.config = piertanova_api::settings::get_config();
+                        state.config = pivon_api::settings::get_config();
                         if completed {
                             state.first_run_required = false;
                             if state.sessions.is_empty() {
@@ -812,14 +812,14 @@ impl AppState {
                     .await;
                 let session = session_id.clone();
                 let (pending, candidates) = runtime::blocking(move || {
-                    let pending = piertanova_api::memory::list_recent_memory_candidate_attempts()
+                    let pending = pivon_api::memory::list_recent_memory_candidate_attempts()
                         .iter()
                         .any(|attempt| {
                             attempt.source_session_id == session
                                 && attempt.state
-                                    == piertanova_core::memory_candidates::MemoryCandidateAttemptState::Queued
+                                    == pivon_core::memory_candidates::MemoryCandidateAttemptState::Queued
                         });
-                    let candidates = piertanova_api::memory::list_memory_candidates()
+                    let candidates = pivon_api::memory::list_memory_candidates()
                         .unwrap_or_default()
                         .into_iter()
                         .filter(|record| record.source_session_id.as_deref() == Some(&session))
@@ -857,15 +857,10 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = runtime::blocking(move || {
                 if accept {
-                    piertanova_api::memory::accept_memory_candidate(
-                        record.id,
-                        record.scope,
-                        None,
-                        None,
-                    )
-                    .map(|_| ())
+                    pivon_api::memory::accept_memory_candidate(record.id, record.scope, None, None)
+                        .map(|_| ())
                 } else {
-                    piertanova_api::memory::reject_memory_candidate(record.id).map(|_| ())
+                    pivon_api::memory::reject_memory_candidate(record.id).map(|_| ())
                 }
             })
             .await;
@@ -939,7 +934,7 @@ impl AppState {
     /// onto the latest saved configuration.
     pub fn update_quick_config(
         &mut self,
-        update: impl FnOnce(&mut PiertanovaConfig),
+        update: impl FnOnce(&mut PivonConfig),
         cx: &mut Context<Self>,
     ) {
         let baseline = self.config.clone();
@@ -961,7 +956,7 @@ impl AppState {
                 match result {
                     Ok(saved) => state.config = saved,
                     Err(error) => {
-                        state.config = piertanova_api::settings::get_config();
+                        state.config = pivon_api::settings::get_config();
                         state.error(format!("Could not save the quick setting: {error:#}"), cx);
                     }
                 }
@@ -973,7 +968,7 @@ impl AppState {
     /// Save the full settings form. Rebinds the summon shortcut when it changed.
     pub fn save_settings(
         &mut self,
-        candidate: PiertanovaConfig,
+        candidate: PivonConfig,
         cx: &mut Context<Self>,
     ) -> Task<anyhow::Result<()>> {
         let pending = self.quick_save.take();
@@ -984,7 +979,7 @@ impl AppState {
             let hotkey = candidate.hotkey_summon.clone();
             let result = runtime::run(desktop::save_settings(candidate)).await;
             this.update(cx, |state, cx| {
-                state.config = piertanova_api::settings::get_config();
+                state.config = pivon_api::settings::get_config();
                 if let Ok(effects) = &result {
                     if effects.summon_hotkey_changed {
                         cx.emit(AppEvent::RebindSummon(hotkey));
@@ -1065,7 +1060,7 @@ impl AppState {
             return;
         }
         cx.spawn(async move |this, cx| {
-            let tasks = runtime::blocking(piertanova_api::system::get_active_agent_tasks).await;
+            let tasks = runtime::blocking(pivon_api::system::get_active_agent_tasks).await;
             let _ = this.update(cx, |state, cx| match tasks {
                 Ok(tasks) if !tasks.is_empty() => {
                     state.modal = Some(Modal::QuitWithTasks {
@@ -1124,7 +1119,7 @@ impl AppState {
 
     pub fn load_domain_prefs(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let result = runtime::blocking(piertanova_api::search::get_domain_preferences).await;
+            let result = runtime::blocking(pivon_api::search::get_domain_preferences).await;
             let _ = this.update(cx, |state, cx| {
                 match result {
                     Ok(list) => {
@@ -1161,7 +1156,7 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             let result = runtime::blocking({
                 let domain = domain.clone();
-                move || piertanova_api::search::set_domain_preference(domain, preference)
+                move || pivon_api::search::set_domain_preference(domain, preference)
             })
             .await;
             let _ = this.update(cx, |state, cx| {

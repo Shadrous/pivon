@@ -263,10 +263,10 @@ mod tests {
 
 #[cfg(test)]
 mod live {
-    /// Set PIERTANOVA_LLAMA_SERVER to a llama-server binary to check parsing.
+    /// Set PIVON_LLAMA_SERVER to a llama-server binary to check parsing.
     #[test]
     fn real_binary_capabilities_when_provided() {
-        let Ok(path) = std::env::var("PIERTANOVA_LLAMA_SERVER") else {
+        let Ok(path) = std::env::var("PIVON_LLAMA_SERVER") else {
             return;
         };
         let caps = super::probe(std::path::Path::new(&path)).expect("capabilities");

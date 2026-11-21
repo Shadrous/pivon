@@ -12,7 +12,7 @@
 //!   (numbers, or at least two distinctive words). Sources the answer does
 //!   not reflect are never listed, so the line is attribution, not a dump.
 
-use piertanova_memory::search_graph::models::SourceEvidence;
+use pivon_memory::search_graph::models::SourceEvidence;
 use std::collections::BTreeSet;
 
 /// At most this many sources are listed in an appended Sources line.

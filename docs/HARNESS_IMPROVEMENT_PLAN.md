@@ -127,11 +127,11 @@ Status:
 - llama-server b12387 reads them. `/props` on a server started with no sampling flags reported temperature 0.1, top_k 50 and repeat_penalty 1.1, with llama.cpp's own top_p 0.95 and min_p 0.05.
 - The MLX folder's `generation_config.json` has the same values. This is the standard Hugging Face file vendors fill in.
 
-Piertanova sends `temperature: 0.7` on every request, which overrides all of this. LFM3 has been running at 7× its recommended temperature.
+Pivon sends `temperature: 0.7` on every request, which overrides all of this. LFM3 has been running at 7× its recommended temperature.
 
 **Plan.**
 - **Default: send no sampling fields.** `temperature` becomes optional in the config. When unset, requests omit it, and llama.cpp applies the file's settings (or its own defaults when the file has none).
-- **oMLX.** Check whether oMLX applies `generation_config.json` itself. If it doesn't, Piertanova reads that file (it already reads `config.json`) and sends its values.
+- **oMLX.** Check whether oMLX applies `generation_config.json` itself. If it doesn't, Pivon reads that file (it already reads `config.json`) and sends its values.
 - **External servers** (`openai_compatible`): send nothing. The server owner decides.
 - **Advanced settings.** Temperature, top_p, top_k, min_p, presence penalty and repeat penalty, each showing "Model default" until set. Store them per model, so a value set for LFM3 doesn't follow you to Qwen. Show the file's values as the placeholder so people can see what "default" means.
 - **Mode-specific presets** (Qwen3.5 recommends different values with thinking on and off). A file holds only one set. For curated catalog models only, the catalog entry may carry a thinking-on and a thinking-off preset taken from the model card. First check which set the Unsloth Qwen3.5 GGUF embeds; that needs the download, which is on hold on the current connection.
@@ -139,7 +139,7 @@ Piertanova sends `temperature: 0.7` on every request, which overrides all of thi
 
 **Done (2026-11-20).**
 - The `temperature` setting is gone; old configs that still have it load and ignore it.
-- `core/src/sampling.rs` sends nothing to llama.cpp or external servers unless the user overrides a field. oMLX doesn't apply `generation_config.json` (its defaults are repeat penalty 1.0 and top_k 0), so Piertanova reads the file and sends its values.
+- `core/src/sampling.rs` sends nothing to llama.cpp or external servers unless the user overrides a field. oMLX doesn't apply `generation_config.json` (its defaults are repeat penalty 1.0 and top_k 0), so Pivon reads the file and sends its values.
 - Settings › Advanced has a per-model Sampling card: six fields, each showing "Model default (x)" from the GGUF header or the MLX file.
 - Still open: the mode-specific presets.
 

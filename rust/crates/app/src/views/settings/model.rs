@@ -170,7 +170,7 @@ impl SettingsView {
             }
             None => tuning = tuning.child(caption("Hardware profile is loading.", cx)),
         }
-        if d.engine.kind == piertanova_core::engines::EngineKind::LlamaCpp {
+        if d.engine.kind == pivon_core::engines::EngineKind::LlamaCpp {
             if let Some(hw) = &hardware {
                 tuning = tuning.child(divider(cx)).child(self.budget_row(hw, &d, cx));
             }
@@ -212,7 +212,7 @@ impl SettingsView {
         let status = self.app.read(cx).status.clone();
         let mut out = vec![any(self.heading(
             "Resources and sleep",
-            "Free GPU memory when you are not using Piertanova.",
+            "Free GPU memory when you are not using Pivon.",
             cx,
         ))];
         let metric = |label: &str, value: String| {

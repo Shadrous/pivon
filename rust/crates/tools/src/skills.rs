@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use walkdir::WalkDir;
 
-pub const PROVENANCE_FILE_NAME: &str = ".piertanova-source.json";
+pub const PROVENANCE_FILE_NAME: &str = ".pivon-source.json";
 
 fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
@@ -25,7 +25,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-use piertanova_memory::is_loopback_url;
+use pivon_memory::is_loopback_url;
 
 /// Frontmatter metadata parsed from SKILL.md.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -406,7 +406,7 @@ impl Tool for SkillFinderTool {
             // Live GitHub API Search
             let client = self.client.clone().unwrap_or_else(|| {
                 reqwest::Client::builder()
-                    .user_agent("Piertanova-AI-Agent/0.2.0")
+                    .user_agent("Pivon-AI-Agent/0.2.0")
                     .timeout(Duration::from_secs(8))
                     .redirect(redirect_policy())
                     .build()
@@ -600,7 +600,7 @@ impl SkillInstallTool {
 
         static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
         let stage = base.join(format!(
-            ".piertanova-stage-{}-{}",
+            ".pivon-stage-{}-{}",
             std::process::id(),
             NEXT_STAGE.fetch_add(1, Ordering::Relaxed)
         ));
@@ -685,7 +685,7 @@ impl SkillInstallTool {
             )?;
 
             let backup = base.join(format!(
-                ".piertanova-backup-{}-{}",
+                ".pivon-backup-{}-{}",
                 std::process::id(),
                 NEXT_STAGE.fetch_add(1, Ordering::Relaxed)
             ));
@@ -1069,7 +1069,7 @@ async fn download_remote_file_inner(
 ) -> anyhow::Result<()> {
     let client = installer.client.clone().unwrap_or_else(|| {
         reqwest::Client::builder()
-            .user_agent("Piertanova-AI-Agent/0.2.0")
+            .user_agent("Pivon-AI-Agent/0.2.0")
             .timeout(DOWNLOAD_TIMEOUT)
             .redirect(redirect_policy())
             .build()

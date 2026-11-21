@@ -7,11 +7,11 @@
 
 use crate::chat::{self, EventEmitter, StreamEvent};
 use anyhow::{bail, Result};
-use piertanova_core::config::PiertanovaConfig;
-pub use piertanova_core::thinking::{ThinkingMode, ThinkingTier};
-use piertanova_memory::metadata::ScheduledTaskRunRecord;
-use piertanova_memory::ScheduledTaskRecord;
-use piertanova_tools::ToolExecutionPolicy;
+use pivon_core::config::PivonConfig;
+pub use pivon_core::thinking::{ThinkingMode, ThinkingTier};
+use pivon_memory::metadata::ScheduledTaskRunRecord;
+use pivon_memory::ScheduledTaskRecord;
+use pivon_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -107,7 +107,7 @@ pub struct ChatOptions {
 
 impl ChatOptions {
     /// Options that mirror the saved quick settings.
-    pub fn from_config(config: &PiertanovaConfig) -> Self {
+    pub fn from_config(config: &PivonConfig) -> Self {
         Self {
             thinking_mode: Some(config.thinking_mode()),
             thinking_level: Some(config.thinking_level),
@@ -118,7 +118,7 @@ impl ChatOptions {
 
 /// Saved configuration with the request overrides applied. Changing the
 /// internet switch also updates the shared network policy immediately.
-pub fn effective_config(options: &ChatOptions) -> PiertanovaConfig {
+pub fn effective_config(options: &ChatOptions) -> PivonConfig {
     let mut config = crate::settings::get_config();
     if let Some(mode) = options.thinking_mode {
         config.set_thinking_mode(mode);
@@ -126,7 +126,7 @@ pub fn effective_config(options: &ChatOptions) -> PiertanovaConfig {
     if let Some(thinking_level) = options.thinking_level {
         config.thinking_level = thinking_level.clamp(1, 3);
     }
-    piertanova_tools::page_reader::set_enabled(config.search_page_reading);
+    pivon_tools::page_reader::set_enabled(config.search_page_reading);
     if let Some(enable_internet) = options.enable_internet {
         config.internet_enabled = enable_internet;
         ToolExecutionPolicy::set_current_internet_enabled(enable_internet);
@@ -163,14 +163,14 @@ where
 // ---------------------------------------------------------------------------
 
 /// Save configuration and apply the daemon-owned parts (sleep, scheduling).
-pub fn save_config_and_apply(config: PiertanovaConfig) -> Result<()> {
+pub fn save_config_and_apply(config: PivonConfig) -> Result<()> {
     crate::settings::save_config(config.clone())?;
     crate::system::apply_daemon_config(&config)
 }
 
 /// Save configuration, apply it, and reconcile the managed search service when
 /// the internet switch changed. Search failures never undo a saved policy.
-pub async fn save_config_reconciling(config: PiertanovaConfig) -> Result<()> {
+pub async fn save_config_reconciling(config: PivonConfig) -> Result<()> {
     let internet_was_enabled = crate::settings::get_config().internet_enabled;
     let internet_now = config.internet_enabled;
     save_config_and_apply(config)?;
@@ -186,10 +186,8 @@ pub async fn save_config_reconciling(config: PiertanovaConfig) -> Result<()> {
 /// The sampling the selected model's maker ships with the weights, shown as
 /// "Model default" in advanced settings. Empty when the model is missing or
 /// carries no recommendation (the server's own defaults then apply).
-pub fn recommended_sampling(
-    config: &PiertanovaConfig,
-) -> piertanova_core::sampling::SamplingSettings {
-    piertanova_core::model_info::inspect_model_cached(&config.model_path.join(&config.model_file))
+pub fn recommended_sampling(config: &PivonConfig) -> pivon_core::sampling::SamplingSettings {
+    pivon_core::model_info::inspect_model_cached(&config.model_path.join(&config.model_file))
         .map(|info| info.recommended_sampling)
         .unwrap_or_default()
 }
@@ -197,10 +195,10 @@ pub fn recommended_sampling(
 /// Merge a quick-setting change made from `baseline` onto the latest saved
 /// configuration, so concurrent edits to other fields are not overwritten.
 pub fn merge_config_changes(
-    baseline: &PiertanovaConfig,
-    requested: &PiertanovaConfig,
-    latest: &PiertanovaConfig,
-) -> Result<PiertanovaConfig> {
+    baseline: &PivonConfig,
+    requested: &PivonConfig,
+    latest: &PivonConfig,
+) -> Result<PivonConfig> {
     let base = serde_json::to_value(baseline)?;
     let req = serde_json::to_value(requested)?;
     let mut merged = serde_json::to_value(latest)?;
@@ -235,9 +233,9 @@ fn merge_value_changes(base: &Value, requested: &Value, merged: &mut Value) {
 
 /// Apply a quick-setting change (input bar or composer toggle).
 pub async fn save_quick_config(
-    baseline: &PiertanovaConfig,
-    requested: &PiertanovaConfig,
-) -> Result<PiertanovaConfig> {
+    baseline: &PivonConfig,
+    requested: &PivonConfig,
+) -> Result<PivonConfig> {
     let latest = crate::settings::get_config();
     let candidate = merge_config_changes(baseline, requested, &latest)?;
     save_config_reconciling(candidate.clone()).await?;
@@ -254,7 +252,7 @@ pub struct SettingsSaveEffects {
 /// Save the full settings form. The OS start-up registration is updated
 /// before the config file and rolled back if the save fails; the caller
 /// rebinds the summon hotkey (a window-shell concern) when told it changed.
-pub async fn save_settings(candidate: PiertanovaConfig) -> Result<SettingsSaveEffects> {
+pub async fn save_settings(candidate: PivonConfig) -> Result<SettingsSaveEffects> {
     let previous = crate::settings::get_config();
     let previous_autostart = crate::system::is_autostart_enabled();
     let requested_autostart = candidate.start_with_windows;
@@ -306,38 +304,38 @@ pub fn context_choices(
 
 /// Estimated graphics memory for the configured llama.cpp model at
 /// `context_length`, from its file header and the tuning planner.
-pub fn estimated_vram_mb(config: &PiertanovaConfig, context_length: usize) -> Option<u64> {
-    if config.engine.kind != piertanova_core::engines::EngineKind::LlamaCpp {
+pub fn estimated_vram_mb(config: &PivonConfig, context_length: usize) -> Option<u64> {
+    if config.engine.kind != pivon_core::engines::EngineKind::LlamaCpp {
         return None;
     }
-    let machine = piertanova_core::hardware::machine_facts_recent();
-    piertanova_core::tuning::plan_for_config_with(config, &machine, context_length as u64)
+    let machine = pivon_core::hardware::machine_facts_recent();
+    pivon_core::tuning::plan_for_config_with(config, &machine, context_length as u64)
         .ok()
         .map(|plan| plan.device_mb)
 }
 
-pub use piertanova_core::hardware::MachineFacts;
-pub use piertanova_core::tuning::{FitClass, KvCacheType, LaunchPlan, Strategy};
+pub use pivon_core::hardware::MachineFacts;
+pub use pivon_core::tuning::{FitClass, KvCacheType, LaunchPlan, Strategy};
 
 /// What this computer offers a model, for the setup summary.
 pub fn machine_facts() -> MachineFacts {
-    piertanova_core::hardware::machine_facts_recent()
+    pivon_core::hardware::machine_facts_recent()
 }
 
 /// How the configured chat model would run right now. `None` for engines
-/// Piertanova does not tune (oMLX, external servers).
+/// Pivon does not tune (oMLX, external servers).
 pub fn launch_plan(
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     machine: &MachineFacts,
 ) -> Option<Result<LaunchPlan, String>> {
-    (config.engine.kind == piertanova_core::engines::EngineKind::LlamaCpp).then(|| {
-        piertanova_core::tuning::plan_for_config_with(config, machine, config.context_length as u64)
+    (config.engine.kind == pivon_core::engines::EngineKind::LlamaCpp).then(|| {
+        pivon_core::tuning::plan_for_config_with(config, machine, config.context_length as u64)
     })
 }
 
 /// One-line description of the configured chat model from its own header.
-pub fn model_summary(config: &PiertanovaConfig) -> Option<String> {
-    piertanova_core::model_info::inspect_model_cached(&config.resolve_model_path())
+pub fn model_summary(config: &PivonConfig) -> Option<String> {
+    pivon_core::model_info::inspect_model_cached(&config.resolve_model_path())
         .ok()
         .map(|model| model.summary())
 }
@@ -500,9 +498,7 @@ impl ScheduledTaskView {
     }
 }
 
-fn with_scheduler_store<T>(
-    f: impl FnOnce(&piertanova_memory::MetadataStore) -> Result<T>,
-) -> Result<T> {
+fn with_scheduler_store<T>(f: impl FnOnce(&pivon_memory::MetadataStore) -> Result<T>) -> Result<T> {
     let daemon = crate::system::get_global_daemon()?;
     let daemon = daemon
         .lock()
@@ -679,11 +675,11 @@ pub fn export_session_debug_log(session_id: &str, target: Option<&Path>) -> Resu
         bail!("A session ID is required for a session debug export.");
     }
     let diagnostics = match chat::active_debug_snapshot(session_id) {
-        piertanova_core::debug::DebugSnapshotLookup::Available(snapshot) => Some(snapshot),
-        piertanova_core::debug::DebugSnapshotLookup::Evicted { reason, .. } => {
+        pivon_core::debug::DebugSnapshotLookup::Available(snapshot) => Some(snapshot),
+        pivon_core::debug::DebugSnapshotLookup::Evicted { reason, .. } => {
             bail!("Diagnostics for session '{session_id}' are unavailable: {reason}")
         }
-        piertanova_core::debug::DebugSnapshotLookup::Unavailable { .. } => None,
+        pivon_core::debug::DebugSnapshotLookup::Unavailable { .. } => None,
     };
     let result = match target {
         Some(path) => {
@@ -721,7 +717,7 @@ pub fn begin_backup_restore(path: PathBuf, destructive_confirmation: String) -> 
 }
 
 /// Embedding backend availability; never starts embeddings.
-pub async fn embedding_status() -> Result<piertanova_memory::embedder::EmbeddingBackendStatus> {
+pub async fn embedding_status() -> Result<pivon_memory::embedder::EmbeddingBackendStatus> {
     let runtime = chat::get_runtime_services()?;
     Ok(runtime.rag_pipeline().embedding_backend_status().await)
 }
@@ -731,8 +727,8 @@ pub async fn embedding_status() -> Result<piertanova_memory::embedder::Embedding
 // ---------------------------------------------------------------------------
 
 /// Resolve what the user typed (a path, URL or `owner/repo`) to a skill source.
-pub fn resolve_skill_source(source: &str) -> (piertanova_tools::skills::SkillSource, String) {
-    use piertanova_tools::skills::SkillSource;
+pub fn resolve_skill_source(source: &str) -> (pivon_tools::skills::SkillSource, String) {
+    use pivon_tools::skills::SkillSource;
     if let Ok(identity) = serde_json::from_str::<SkillSource>(source) {
         let name = match &identity {
             SkillSource::Local { path } => path
@@ -782,12 +778,12 @@ pub async fn install_skill(
     display_name: Option<String>,
     installation_root: Option<PathBuf>,
 ) -> Result<String> {
-    use piertanova_tools::Tool;
+    use pivon_tools::Tool;
     let (identity, default_name) = resolve_skill_source(source);
     let target_dir = installation_root
         .map(|root| validate_skill_installation_root(&root))
         .transpose()?;
-    let tool = piertanova_tools::SkillInstallTool {
+    let tool = pivon_tools::SkillInstallTool {
         target_dir,
         client: None,
     };
@@ -848,7 +844,7 @@ fn validate_skill_installation_root(root: &Path) -> Result<PathBuf> {
 
 /// Remove an installed skill folder.
 pub fn remove_skill(install_path: &Path) -> Result<bool> {
-    piertanova_tools::skills::remove_installed_skill(install_path)
+    pivon_tools::skills::remove_installed_skill(install_path)
 }
 
 #[cfg(test)]
@@ -883,7 +879,7 @@ mod tests {
 
     #[test]
     fn quick_config_merge_keeps_concurrent_changes() {
-        let baseline = PiertanovaConfig::default();
+        let baseline = PivonConfig::default();
         let mut requested = baseline.clone();
         requested.internet_enabled = !baseline.internet_enabled;
         let mut latest = baseline.clone();
@@ -895,7 +891,7 @@ mod tests {
 
     #[test]
     fn quick_config_merge_without_changes_returns_latest() {
-        let baseline = PiertanovaConfig::default();
+        let baseline = PivonConfig::default();
         let mut latest = baseline.clone();
         latest.thinking_level = 1;
         let merged = merge_config_changes(&baseline, &baseline, &latest).unwrap();
@@ -983,7 +979,7 @@ mod tests {
 
     #[test]
     fn skill_sources_resolve_by_shape() {
-        use piertanova_tools::skills::SkillSource;
+        use pivon_tools::skills::SkillSource;
         let (source, name) = resolve_skill_source("https://example.org/skills/notes.md");
         assert!(matches!(source, SkillSource::Url { .. }));
         assert_eq!(name, "notes");
@@ -997,8 +993,8 @@ mod tests {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TuningOverview {
     pub machine: MachineFacts,
-    pub engine: piertanova_core::engines::EngineKind,
-    /// `None` for engines Piertanova does not tune.
+    pub engine: pivon_core::engines::EngineKind,
+    /// `None` for engines Pivon does not tune.
     pub plan: Option<Result<LaunchPlan, String>>,
     pub model_summary: Option<String>,
     pub kv_cache: KvCacheType,
@@ -1009,7 +1005,7 @@ pub struct TuningOverview {
 /// and may run `llama-server --help` once, so call it off the UI thread.
 pub fn tuning_overview() -> TuningOverview {
     let config = crate::settings::get_config();
-    let machine = piertanova_core::hardware::machine_facts(None);
+    let machine = pivon_core::hardware::machine_facts(None);
     TuningOverview {
         plan: launch_plan(&config, &machine),
         model_summary: model_summary(&config),

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Package a verified Piertanova release bundle as an MSIX.
+    Package a verified Pivon release bundle as an MSIX.
 .DESCRIPTION
     The source bundle is read-only. The manifest is patched in a private
     staging directory, checksums are regenerated for staged contents, and any
@@ -331,9 +331,9 @@ function Assert-ReleaseBundleAllowlist {
     param([string]$DirectoryPath)
     $searxngInventory = Get-ValidatedSearxngRuntimeInventory -BundleRoot $DirectoryPath
     $expectedFiles = @(
-        'piertanova.exe', 'piertanova-cli.exe', 'LICENSE-APACHE',
-        'PIERTANOVA_RELEASE_BUNDLE.txt', 'FIRST_RUN.txt', 'SHA256SUMS.txt', 'bin\searxng\RUNTIME_MANIFEST.json',
-        'config\default.toml', 'Assets\Piertanova.png', 'scripts\install_service.ps1',
+        'pivon.exe', 'pivon-cli.exe', 'LICENSE-APACHE',
+        'PIVON_RELEASE_BUNDLE.txt', 'FIRST_RUN.txt', 'SHA256SUMS.txt', 'bin\searxng\RUNTIME_MANIFEST.json',
+        'config\default.toml', 'Assets\Pivon.png', 'scripts\install_service.ps1',
         'scripts\uninstall_service.ps1', 'scripts\startup_contract.ps1',
         'bin\llama\llama-server.exe', 'bin\llama\llama-server-impl.dll',
         'bin\llama\llama.dll', 'bin\llama\llama-common.dll', 'bin\llama\mtmd.dll',
@@ -418,7 +418,7 @@ $outputSegments = $OutputDir.Replace('/', '\').Split([char]'\')
 if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', '.git', 'windows', 'scripts')) {
     throw "OutputDir cannot be placed under a protected project directory: '$OutputDir'"
 }
-$bundleName = "Piertanova-v$Version-win-x64"
+$bundleName = "Pivon-v$Version-win-x64"
 if ([string]::IsNullOrWhiteSpace($BundleDir)) { $BundleDir = Join-Path $OutputDir $bundleName }
 $bundlePath = Resolve-ReleaseRelativePath -BasePath $physicalProjectRoot -RelativePath $BundleDir -Label 'BundleDir'
 $bundlePhysical = Resolve-ReleasePhysicalPath -Path $bundlePath
@@ -432,18 +432,18 @@ $actualBundleManifestHash = (Get-FileHash -LiteralPath (Join-Path $bundlePhysica
 if ($actualBundleManifestHash -cne $ExpectedBundleManifestHash.Trim().ToLowerInvariant()) {
     throw 'Release bundle SHA256SUMS.txt does not match the caller-supplied trusted builder SHA-256.'
 }
-Write-Host " [Piertanova MSIX] Trusted builder checksum manifest matched: $actualBundleManifestHash" -ForegroundColor Cyan
+Write-Host " [Pivon MSIX] Trusted builder checksum manifest matched: $actualBundleManifestHash" -ForegroundColor Cyan
 
 $requiredBundleFiles = @(
-    'piertanova.exe', 'piertanova-cli.exe',
+    'pivon.exe', 'pivon-cli.exe',
     'config\default.toml', 'bin\llama\llama-server.exe', 'FIRST_RUN.txt',
-    'PIERTANOVA_RELEASE_BUNDLE.txt'
+    'PIVON_RELEASE_BUNDLE.txt'
 )
 foreach ($relative in $requiredBundleFiles) {
     Assert-RequiredLeaf -Path (Join-Path $bundlePhysical $relative) -Label $relative
 }
-$marker = (Get-Content -LiteralPath (Join-Path $bundlePhysical 'PIERTANOVA_RELEASE_BUNDLE.txt') -Raw).Trim()
-if ($marker -cne "Piertanova release bundle v$Version") { throw 'Release bundle version marker does not match the requested MSIX version.' }
+$marker = (Get-Content -LiteralPath (Join-Path $bundlePhysical 'PIVON_RELEASE_BUNDLE.txt') -Raw).Trim()
+if ($marker -cne "Pivon release bundle v$Version") { throw 'Release bundle version marker does not match the requested MSIX version.' }
 if (-not (Select-String -LiteralPath (Join-Path $bundlePhysical 'FIRST_RUN.txt') -SimpleMatch 'Qwen3.5-4B-UD-Q4_K_XL.gguf' -Quiet) -or
     -not (Select-String -LiteralPath (Join-Path $bundlePhysical 'FIRST_RUN.txt') -SimpleMatch 'embeddinggemma-2-Q8_0.gguf' -Quiet)) {
     throw 'Release bundle does not declare both model first-run prerequisites.'
@@ -477,24 +477,24 @@ if ($SigningMode -ne 'Unsigned') {
 if (-not (Test-Path -LiteralPath $outputRoot -PathType Container)) { New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null }
 $resolvedOutputRoot = Resolve-ReleasePhysicalPath -Path $outputRoot
 Assert-ReleaseContainedPath -ChildPath $resolvedOutputRoot -ParentPath $physicalProjectRoot -Label 'Resolved MSIX output directory'
-$msixPath = Join-Path $resolvedOutputRoot "Piertanova-v$Version-x64.msix"
+$msixPath = Join-Path $resolvedOutputRoot "Pivon-v$Version-x64.msix"
 $resolvedMsixPath = Resolve-ReleasePhysicalPath -Path $msixPath
 Assert-ReleaseContainedPath -ChildPath $resolvedMsixPath -ParentPath $resolvedOutputRoot -Label 'MSIX output'
-$msixOwnershipPath = "$msixPath.piertanova"
-$msixMarkerText = "Piertanova MSIX v$Version ($SigningMode)"
+$msixOwnershipPath = "$msixPath.pivon"
+$msixMarkerText = "Pivon MSIX v$Version ($SigningMode)"
 if (Test-Path -LiteralPath $msixPath -PathType Leaf) {
     if (-not (Test-Path -LiteralPath $msixOwnershipPath -PathType Leaf) -or
         (Get-Content -LiteralPath $msixOwnershipPath -Raw).Trim() -cne $msixMarkerText) {
-        throw "Refusing to overwrite an existing MSIX without its matching Piertanova ownership marker: $msixPath"
+        throw "Refusing to overwrite an existing MSIX without its matching Pivon ownership marker: $msixPath"
     }
 }
 
-$stageName = ".Piertanova-v$Version-msix-$([Guid]::NewGuid().ToString('N'))"
+$stageName = ".Pivon-v$Version-msix-$([Guid]::NewGuid().ToString('N'))"
 $stagePath = Join-Path $resolvedOutputRoot $stageName
 $resolvedStagePath = Resolve-ReleasePhysicalPath -Path $stagePath
 Assert-ReleaseContainedPath -ChildPath $resolvedStagePath -ParentPath $resolvedOutputRoot -Label 'MSIX staging cleanup target'
 if (Test-Path -LiteralPath $stagePath) { throw "Unexpected pre-existing MSIX staging path: $stagePath" }
-$tempMsixPath = Join-Path $resolvedOutputRoot ".Piertanova-v$Version-$([Guid]::NewGuid().ToString('N')).tmp.msix"
+$tempMsixPath = Join-Path $resolvedOutputRoot ".Pivon-v$Version-$([Guid]::NewGuid().ToString('N')).tmp.msix"
 $resolvedTempMsixPath = Resolve-ReleasePhysicalPath -Path $tempMsixPath
 Assert-ReleaseContainedPath -ChildPath $resolvedTempMsixPath -ParentPath $resolvedOutputRoot -Label 'Temporary MSIX cleanup target'
 if (Test-Path -LiteralPath $tempMsixPath) { throw "Unexpected pre-existing temporary MSIX path: $tempMsixPath" }
@@ -530,16 +530,16 @@ try {
     Write-ReleaseChecksums -DirectoryPath $stagePath
     Assert-ReleaseBundleChecksums -DirectoryPath $stagePath
 
-    Write-Host " [Piertanova MSIX] Packing verified bundle in $SigningMode mode..." -ForegroundColor Cyan
+    Write-Host " [Pivon MSIX] Packing verified bundle in $SigningMode mode..." -ForegroundColor Cyan
     & $MakeAppxPath pack /d $stagePath /p $tempMsixPath /o
     if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed with exit code $LASTEXITCODE" }
     Assert-RequiredLeaf -Path $tempMsixPath -Label 'MakeAppx output package'
 
     if ($SigningMode -ne 'Unsigned') {
         if ($SigningMode -eq 'Development') {
-            Write-Host ' [Piertanova MSIX] Signing with an explicitly supplied development certificate; Windows will not treat it as a public publisher trust.' -ForegroundColor Yellow
+            Write-Host ' [Pivon MSIX] Signing with an explicitly supplied development certificate; Windows will not treat it as a public publisher trust.' -ForegroundColor Yellow
         } else {
-            Write-Host ' [Piertanova MSIX] Signing for distribution. The certificate subject must match the supplied Publisher identity.' -ForegroundColor Cyan
+            Write-Host ' [Pivon MSIX] Signing for distribution. The certificate subject must match the supplied Publisher identity.' -ForegroundColor Cyan
         }
         if ([string]::IsNullOrWhiteSpace($PfxPassword)) {
             & $SignToolPath sign /fd SHA256 /a /f $PfxPath $tempMsixPath
@@ -548,7 +548,7 @@ try {
         }
         if ($LASTEXITCODE -ne 0) { throw "SignTool failed with exit code $LASTEXITCODE" }
     } else {
-        Write-Host ' [Piertanova MSIX] Unsigned mode selected; this package has no signing certificate or trust assertion.' -ForegroundColor Yellow
+        Write-Host ' [Pivon MSIX] Unsigned mode selected; this package has no signing certificate or trust assertion.' -ForegroundColor Yellow
     }
 
     if (Test-Path -LiteralPath $msixPath -PathType Leaf) {

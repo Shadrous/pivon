@@ -6,14 +6,14 @@ mod tests;
 
 use anyhow::{Context, Result};
 use backup::*;
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::{
+use pivon_core::config::PivonConfig;
+use pivon_core::context::{
     replace_explicit_memory_message, ContextManager, InjectedChunk, EXPLICIT_MEMORY_MESSAGE_NAME,
 };
-use piertanova_core::engine::{ChatMessage, InferenceEngine, MessageRole, ToolEngineEvent};
-use piertanova_core::tool_dispatch::ToolDispatcher;
-use piertanova_memory::{MemoryFilter, MetadataStore};
-use piertanova_tools::Tool;
+use pivon_core::engine::{ChatMessage, InferenceEngine, MessageRole, ToolEngineEvent};
+use pivon_core::tool_dispatch::ToolDispatcher;
+use pivon_memory::{MemoryFilter, MetadataStore};
+use pivon_tools::Tool;
 use serde_json::Value;
 use setup::*;
 use std::io::{self, Write};
@@ -21,11 +21,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
 
-async fn execute_cli_index(
-    pipeline: Arc<piertanova_memory::RagPipeline>,
-    path: &str,
-) -> Result<String> {
-    piertanova_tools::IndexFolderTool::new(pipeline)
+async fn execute_cli_index(pipeline: Arc<pivon_memory::RagPipeline>, path: &str) -> Result<String> {
+    pivon_tools::IndexFolderTool::new(pipeline)
         .execute(serde_json::json!({"path": path}))
         .await
 }
@@ -95,16 +92,16 @@ fn new_durable_messages(
         .skip(initial_history_count)
 }
 
-/// Piertanova CLI — interactive terminal chat with multi-turn tool calling & persistent session trees.
+/// Pivon CLI — interactive terminal chat with multi-turn tool calling & persistent session trees.
 ///
 /// Usage:
-///   piertanova-cli                     # Interactive chat with default config
-///   piertanova-cli --config path.toml  # Custom config file
-///   piertanova-cli --prompt <text>      # Run single prompt with tools and exit
+///   pivon-cli                     # Interactive chat with default config
+///   pivon-cli --config path.toml  # Custom config file
+///   pivon-cli --prompt <text>      # Run single prompt with tools and exit
 #[tokio::main]
 async fn main() -> Result<()> {
     let result = run_cli().await;
-    if let Err(error) = piertanova_core::searxng::stop_managed_searxng().await {
+    if let Err(error) = pivon_core::searxng::stop_managed_searxng().await {
         eprintln!("SearXNG shutdown was not confirmed: {error:#}");
     }
     result
@@ -122,18 +119,18 @@ async fn run_cli() -> Result<()> {
     // Parse CLI args
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Piertanova CLI v0.5.0 - Local inference and storage with optional online tools");
+        println!("Pivon CLI v0.5.0 - Local inference and storage with optional online tools");
         println!();
         println!("Usage:");
-        println!("  piertanova-cli                      # Interactive chat with default config");
-        println!("  piertanova-cli --config <path.toml> # Use custom configuration file");
-        println!("  piertanova-cli --prompt <text>      # Run single prompt and exit");
-        println!("  piertanova-cli --help               # Show this help message");
+        println!("  pivon-cli                      # Interactive chat with default config");
+        println!("  pivon-cli --config <path.toml> # Use custom configuration file");
+        println!("  pivon-cli --prompt <text>      # Run single prompt and exit");
+        println!("  pivon-cli --help               # Show this help message");
         return Ok(());
     }
 
     let (config_path, explicit_config) =
-        cli_config_path(&args, piertanova_core::config::ensure_user_config_file)?;
+        cli_config_path(&args, pivon_core::config::ensure_user_config_file)?;
     let mut single_prompt: Option<String> = None;
 
     let mut i = 1;
@@ -149,9 +146,9 @@ async fn run_cli() -> Result<()> {
     }
 
     let mut config = if explicit_config {
-        PiertanovaConfig::load(&config_path)?
+        PivonConfig::load(&config_path)?
     } else {
-        PiertanovaConfig::load_or_default(&config_path)
+        PivonConfig::load_or_default(&config_path)
     };
     info!("Configuration loaded from {}", config_path.display());
 
@@ -163,17 +160,17 @@ async fn run_cli() -> Result<()> {
     // 1. Initialize SQLite MetadataStore & ContextManager
     let data_dir = config.resolve_data_dir();
     let db_dir = data_dir.join("db");
-    let db_path = db_dir.join("piertanova.db");
+    let db_path = db_dir.join("pivon.db");
     let metadata_store = MetadataStore::open(&db_path)?;
 
-    let runtime_services = piertanova_core::RuntimeServices::new(
+    let runtime_services = pivon_core::RuntimeServices::new(
         &config,
         metadata_store.clone(),
-        piertanova_core::RuntimePolicy {
+        pivon_core::RuntimePolicy {
             trust_weight: config.trust_weight,
         },
     )?;
-    let runtime_coordinator = Arc::new(piertanova_core::RuntimeCoordinator::new(
+    let runtime_coordinator = Arc::new(pivon_core::RuntimeCoordinator::new(
         config.clone(),
         runtime_services,
     ));
@@ -181,22 +178,21 @@ async fn run_cli() -> Result<()> {
         ContextManager::new_with_runtime(metadata_store.clone(), runtime_coordinator.clone());
     let active_session = context_manager.ensure_active_session()?;
 
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
-    piertanova_tools::page_reader::set_enabled(config.search_page_reading);
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
+    pivon_tools::page_reader::set_enabled(config.search_page_reading);
 
     // 2. Initialize ToolDispatcher with Native Tools
-    let mut dispatcher =
-        ToolDispatcher::with_policy(piertanova_tools::ToolExecutionPolicy::current());
+    let mut dispatcher = ToolDispatcher::with_policy(pivon_tools::ToolExecutionPolicy::current());
     dispatcher.register_all(runtime_coordinator.services().native_tools());
 
     // 3. Load MCP Servers from the same application-owned path used by GUI.
-    match piertanova_core::mcp::configured_mcp_tools(&config).await {
+    match pivon_core::mcp::configured_mcp_tools(&config).await {
         Ok(tools) => dispatcher.register_all(tools),
         Err(error) => eprintln!("MCP tools unavailable: {}", error),
     }
 
     println!("\n╔══════════════════════════════════════════════════════════╗");
-    println!("║          🌟 Piertanova CLI v0.5.0 (Rust runtime)         ║");
+    println!("║          🌟 Pivon CLI v0.5.0 (Rust runtime)         ║");
     println!("║  Local inference, storage & optional online tools       ║");
     println!("╠══════════════════════════════════════════════════════════╣");
     println!("║  Model: {:<48} ║", truncate_str(&config.model_file, 48));
@@ -239,8 +235,8 @@ async fn run_cli() -> Result<()> {
     println!("✅ Model and tools loaded successfully!\n");
 
     if config.internet_enabled {
-        let status = piertanova_core::searxng::start_managed_searxng(&config).await;
-        if status.state != piertanova_core::searxng::SearxngState::Ready {
+        let status = pivon_core::searxng::start_managed_searxng(&config).await;
+        if status.state != pivon_core::searxng::SearxngState::Ready {
             eprintln!(
                 "Search service is {}: {} Local chat remains available.",
                 status.state.as_str(),
@@ -682,7 +678,7 @@ async fn run_cli() -> Result<()> {
                 .unwrap_or("")
                 .trim()
                 .to_lowercase();
-            use piertanova_core::thinking::ThinkingMode;
+            use pivon_core::thinking::ThinkingMode;
             const USAGE: &str = "Usage: /thinking on|off|auto|low|medium|deep\n";
             match args.as_str() {
                 "low" | "1" => config.thinking_level = 1,
@@ -827,7 +823,7 @@ async fn run_cli() -> Result<()> {
         }
 
         if input.starts_with("/skills") {
-            let skills = piertanova_tools::skills::refresh_skill_storage(None);
+            let skills = pivon_tools::skills::refresh_skill_storage(None);
             println!(
                 "\n🧩 \x1b[1mInstalled Agent Skills ({}):\x1b[0m",
                 skills.len()
@@ -903,7 +899,7 @@ async fn run_cli() -> Result<()> {
 
         if input.starts_with("/trust") {
             let args = input.strip_prefix("/trust").unwrap_or("").trim();
-            let store = piertanova_memory::TrustStore::open_default()?;
+            let store = pivon_memory::TrustStore::open_default()?;
             if args.is_empty() || args == "list" || args.starts_with("list ") {
                 let search = args
                     .strip_prefix("list ")
@@ -1075,8 +1071,7 @@ async fn run_cli() -> Result<()> {
                 match metadata_store.export_session_json(&active_id) {
                     Ok(json_str) => {
                         let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                        let out_path =
-                            desktop.join(format!("piertanova_session_{}.json", active_id));
+                        let out_path = desktop.join(format!("pivon_session_{}.json", active_id));
                         let _ = std::fs::write(&out_path, &json_str);
                         println!(
                             "📁 Exported session JSON to: \x1b[32m{}\x1b[0m\n",
@@ -1089,7 +1084,7 @@ async fn run_cli() -> Result<()> {
                 match metadata_store.export_session_markdown(&active_id) {
                     Ok(md_str) => {
                         let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                        let out_path = desktop.join(format!("piertanova_session_{}.md", active_id));
+                        let out_path = desktop.join(format!("pivon_session_{}.md", active_id));
                         let _ = std::fs::write(&out_path, &md_str);
                         println!(
                             "📄 Exported session Markdown to: \x1b[32m{}\x1b[0m\n",
@@ -1107,7 +1102,7 @@ async fn run_cli() -> Result<()> {
                 Ok(backup_json) => {
                     let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
                     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                    let out_path = desktop.join(format!("piertanova_full_backup_{}.json", ts));
+                    let out_path = desktop.join(format!("pivon_full_backup_{}.json", ts));
                     let _ = std::fs::write(&out_path, &backup_json);
                     println!(
                         "💾 Full database backup exported to: \x1b[32m{}\x1b[0m\n",
@@ -1187,7 +1182,7 @@ async fn run_cli() -> Result<()> {
                     let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
                     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
                     let out_path =
-                        desktop.join(format!("piertanova_debug_session_{}_{}.md", active_id, ts));
+                        desktop.join(format!("pivon_debug_session_{}_{}.md", active_id, ts));
                     let _ = std::fs::write(&out_path, &md_content);
                     println!(
                         "🪵 Exported complete debug log to Desktop: \x1b[32m{}\x1b[0m\n",
@@ -1202,7 +1197,7 @@ async fn run_cli() -> Result<()> {
         if input == "/storage" {
             match metadata_store.get_storage_stats() {
                 Ok(stats) => {
-                    println!("\n💾 \x1b[1mPiertanova Database & Storage Statistics:\x1b[0m");
+                    println!("\n💾 \x1b[1mPivon Database & Storage Statistics:\x1b[0m");
                     println!("  - Sessions:          {}", stats.session_count);
                     println!("  - Messages:          {}", stats.message_count);
                     println!("  - Summaries:         {}", stats.summary_count);

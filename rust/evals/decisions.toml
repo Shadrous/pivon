@@ -3,7 +3,7 @@
 # message needs offered?), the route class the journal records, and Auto
 # thinking (off for small talk). Do not tune rules against these rows; add new
 # rows to a tuning list instead, so this set keeps telling us how the rules
-# generalise. Scored by `cargo run -p piertanova-core --example decision_report`.
+# generalise. Scored by `cargo run -p pivon-core --example decision_report`.
 #
 # needs: the tool that must be offered, "none" when no tool should be, or
 # "none_required" when the model may answer from knowledge (not scored).

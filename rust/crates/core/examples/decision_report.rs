@@ -1,15 +1,15 @@
 //! Score the deterministic routing rules on the held-out decision set.
 //!
 //! ```text
-//! cargo run -p piertanova-core --example decision_report
+//! cargo run -p pivon-core --example decision_report
 //! ```
 //! For each row of `rust/evals/decisions.toml` without a previous reply:
 //! is the tool it needs offered (router recall), is a no-tool message given
 //! no tools, and does the route class match? Reported per language. The
 //! Auto thinking column is scored by `auto_thinking_build`.
 
-use piertanova_core::engine::ChatMessage;
-use piertanova_core::routing::route_tools;
+use pivon_core::engine::ChatMessage;
+use pivon_core::routing::route_tools;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -30,7 +30,7 @@ struct Row {
 fn main() -> anyhow::Result<()> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/decisions.toml");
     let file: File = toml::from_str(&std::fs::read_to_string(path)?)?;
-    let tools: Vec<String> = piertanova_tools::default_native_tools()
+    let tools: Vec<String> = pivon_tools::default_native_tools()
         .iter()
         .map(|tool| tool.name().to_string())
         .chain(["memory".to_string()])

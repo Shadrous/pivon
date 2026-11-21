@@ -1,8 +1,8 @@
 use crate::{Tool, ToolCapability, ToolExecutionResult};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
-use piertanova_memory::search_graph::providers::RawSearchResult;
-use piertanova_memory::{
+use pivon_memory::search_graph::providers::RawSearchResult;
+use pivon_memory::{
     candidate_relevance, parse_unresponsive_engines, rank_search_results,
     search_graph::SearchLanguage, TrustStore,
 };
@@ -24,7 +24,7 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-use piertanova_memory::is_loopback_url;
+use pivon_memory::is_loopback_url;
 
 /// Native web search tool powered by SearXNG and supported JSON APIs with structured source evidence.
 pub struct WebSearchTool {
@@ -117,7 +117,7 @@ impl Default for WebSearchTool {
     fn default() -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
-            .user_agent("Piertanova/1.0 (local-ai-assistant)")
+            .user_agent("Pivon/1.0 (local-ai-assistant)")
             .redirect(redirect_policy())
             .build()
             .unwrap_or_default();
@@ -443,8 +443,7 @@ impl WebSearchTool {
             },
         }
 
-        findings
-            .retain(|finding| piertanova_memory::search_graph::is_citable_source_url(&finding.url));
+        findings.retain(|finding| pivon_memory::search_graph::is_citable_source_url(&finding.url));
         if !findings.is_empty() {
             let trust_store = match &self.trust_store {
                 Some(store) => store.clone(),

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Enable Piertanova startup for the current Windows user.
+    Enable Pivon startup for the current Windows user.
 .DESCRIPTION
     Registers exactly one logon mechanism. The default is the per-user Run key;
     -TaskScheduler selects an optional logon task instead. This is not a Windows
@@ -21,11 +21,11 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $InstallDir = Split-Path -Parent $PSScriptRoot
 }
 $InstallRoot = [System.IO.Path]::GetFullPath($InstallDir)
-$Executable = Resolve-PiertanovaGuiExecutable -InstallRoot $InstallRoot
-$Operations = New-PiertanovaWindowsStartupOperations
+$Executable = Resolve-PivonGuiExecutable -InstallRoot $InstallRoot
+$Operations = New-PivonWindowsStartupOperations
 $Mechanism = if ($TaskScheduler) { 'TaskScheduler' } else { 'Registry' }
 
-Invoke-PiertanovaStartupInstall `
+Invoke-PivonStartupInstall `
     -Mechanism $Mechanism `
     -ExecutablePath $Executable `
     -InstallRoot $InstallRoot `
@@ -38,7 +38,7 @@ Invoke-PiertanovaStartupInstall `
     -TaskRemove $Operations.TaskRemove
 
 if ($Mechanism -eq 'Registry') {
-    Write-Host "Piertanova startup is enabled for this user through the Run registry entry: $Executable"
+    Write-Host "Pivon startup is enabled for this user through the Run registry entry: $Executable"
 } else {
-    Write-Host "Piertanova startup is enabled for this user through a logon scheduled task: $Executable"
+    Write-Host "Pivon startup is enabled for this user through a logon scheduled task: $Executable"
 }

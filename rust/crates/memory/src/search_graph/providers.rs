@@ -230,7 +230,7 @@ impl WikipediaProvider {
     pub fn with_endpoint(endpoint: impl Into<String>, timeout: Duration) -> Self {
         let client = Client::builder()
             .timeout(timeout)
-            .user_agent("Piertanova/1.0 (local-ai-assistant; contact@piertanova.local)")
+            .user_agent("Pivon/1.0 (local-ai-assistant; contact@pivon.local)")
             .build()
             .unwrap_or_default();
         Self {

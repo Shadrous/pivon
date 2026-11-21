@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build a validated, allowlisted Piertanova Windows release bundle.
+    Build a validated, allowlisted Pivon Windows release bundle.
 .DESCRIPTION
     Builds the Rust workspace (GPUI desktop app and CLI), then assembles only the
     application binaries, declared runtime libraries, startup
@@ -141,14 +141,14 @@ if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', '.git', '
     throw "OutputDir cannot be placed under a protected project directory: '$OutputDir'"
 }
 
-$bundleName = "Piertanova-v$Version-win-x64"
+$bundleName = "Pivon-v$Version-win-x64"
 $bundlePath = Join-Path $outputRoot $bundleName
 $bundlePhysical = Resolve-ReleasePhysicalPath -Path $bundlePath
 Assert-ReleaseContainedPath -ChildPath $bundlePhysical -ParentPath $outputRoot -Label 'Bundle output'
 $bundleZipPath = Join-Path $outputRoot "$bundleName.zip"
 $zipPhysical = Resolve-ReleasePhysicalPath -Path $bundleZipPath
 Assert-ReleaseContainedPath -ChildPath $zipPhysical -ParentPath $outputRoot -Label 'ZIP output'
-$zipOwnershipPath = "$bundleZipPath.piertanova"
+$zipOwnershipPath = "$bundleZipPath.pivon"
 
 $templatePath = Join-Path $physicalProjectRoot 'windows\packaging\default.toml'
 Assert-RequiredLeaf -Path $templatePath -Label 'sanitized default configuration template'
@@ -209,7 +209,7 @@ $requiredLlamaFiles = @(
 )
 
 if (-not $SkipRust) {
-    Write-Host ' [Piertanova Pipeline] Compiling Rust release workspace...' -ForegroundColor Cyan
+    Write-Host ' [Pivon Pipeline] Compiling Rust release workspace...' -ForegroundColor Cyan
     Push-Location (Join-Path $physicalProjectRoot 'rust')
     try {
         cargo build --release --workspace
@@ -218,12 +218,12 @@ if (-not $SkipRust) {
         Pop-Location
     }
 } else {
-    Write-Host ' [Piertanova Pipeline] Skipping Rust build; existing app and CLI output will be validated.' -ForegroundColor Yellow
+    Write-Host ' [Pivon Pipeline] Skipping Rust build; existing app and CLI output will be validated.' -ForegroundColor Yellow
 }
 
-$rustCliPath = Join-Path $rustReleaseDirectory 'piertanova-cli.exe'
+$rustCliPath = Join-Path $rustReleaseDirectory 'pivon-cli.exe'
 Assert-RequiredLeaf -Path $rustCliPath -Label 'Rust CLI executable'
-$rustAppPath = Join-Path $rustReleaseDirectory 'piertanova.exe'
+$rustAppPath = Join-Path $rustReleaseDirectory 'pivon.exe'
 Assert-RequiredLeaf -Path $rustAppPath -Label 'Rust desktop app executable'
 foreach ($relative in $requiredLlamaFiles) {
     Assert-RequiredLeaf -Path (Join-Path $llamaSourceDirectory $relative) -Label "llama.cpp runtime file $relative"
@@ -239,18 +239,18 @@ if (Test-Path -LiteralPath $bundlePath) {
     if (-not (Test-Path -LiteralPath $bundlePath -PathType Container)) {
         throw "Existing release bundle path is not a directory: $bundlePath"
     }
-    $markerPath = Join-Path $bundlePath 'PIERTANOVA_RELEASE_BUNDLE.txt'
-    $expectedMarker = "Piertanova release bundle v$Version"
+    $markerPath = Join-Path $bundlePath 'PIVON_RELEASE_BUNDLE.txt'
+    $expectedMarker = "Pivon release bundle v$Version"
     if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf) -or
         (Get-Content -LiteralPath $markerPath -Raw).Trim() -cne $expectedMarker) {
-        throw "Refusing to remove an existing directory that is not a verified Piertanova release bundle: $bundlePath"
+        throw "Refusing to remove an existing directory that is not a verified Pivon release bundle: $bundlePath"
     }
 }
 $zipExists = Test-Path -LiteralPath $bundleZipPath -PathType Leaf
 $zipMarkerValid = (Test-Path -LiteralPath $zipOwnershipPath -PathType Leaf) -and
-    ((Get-Content -LiteralPath $zipOwnershipPath -Raw -ErrorAction SilentlyContinue).Trim() -ceq "Piertanova release ZIP v$Version")
+    ((Get-Content -LiteralPath $zipOwnershipPath -Raw -ErrorAction SilentlyContinue).Trim() -ceq "Pivon release ZIP v$Version")
 if ($zipExists -and -not $zipMarkerValid) {
-    throw "Refusing to overwrite an existing ZIP without its Piertanova ownership marker: $bundleZipPath"
+    throw "Refusing to overwrite an existing ZIP without its Pivon ownership marker: $bundleZipPath"
 }
 
 if (-not (Test-Path -LiteralPath $outputRoot -PathType Container)) {
@@ -264,11 +264,11 @@ if (Test-Path -LiteralPath $bundlePath -PathType Container) {
     Remove-Item -LiteralPath $bundlePath -Recurse -Force -ErrorAction Stop
 }
 New-Item -ItemType Directory -Path $bundlePath -Force | Out-Null
-Set-Content -LiteralPath (Join-Path $bundlePath 'PIERTANOVA_RELEASE_BUNDLE.txt') -Value "Piertanova release bundle v$Version" -Encoding UTF8
+Set-Content -LiteralPath (Join-Path $bundlePath 'PIVON_RELEASE_BUNDLE.txt') -Value "Pivon release bundle v$Version" -Encoding UTF8
 
-Write-Host ' [Piertanova Pipeline] Assembling allowlisted release files...' -ForegroundColor Cyan
-Copy-RequiredReleaseFile -Source $rustAppPath -DestinationDirectory $bundlePath -Label 'piertanova.exe'
-Copy-RequiredReleaseFile -Source $rustCliPath -DestinationDirectory $bundlePath -Label 'piertanova-cli.exe'
+Write-Host ' [Pivon Pipeline] Assembling allowlisted release files...' -ForegroundColor Cyan
+Copy-RequiredReleaseFile -Source $rustAppPath -DestinationDirectory $bundlePath -Label 'pivon.exe'
+Copy-RequiredReleaseFile -Source $rustCliPath -DestinationDirectory $bundlePath -Label 'pivon-cli.exe'
 Copy-RequiredReleaseFile -Source $appLicenseSource -DestinationDirectory $bundlePath -Label 'LICENSE-APACHE'
 
 $destinationConfigDirectory = Join-Path $bundlePath 'config'
@@ -278,7 +278,7 @@ Copy-RequiredReleaseFile -Source $templatePath -DestinationDirectory $destinatio
 $destinationIconDirectory = Join-Path $bundlePath 'Assets'
 New-Item -ItemType Directory -Path $destinationIconDirectory -Force | Out-Null
 Copy-RequiredReleaseFile -Source $appIconSource -DestinationDirectory $destinationIconDirectory -Label 'Windows package icon'
-Move-Item -LiteralPath (Join-Path $destinationIconDirectory 'app_icon.png') -Destination (Join-Path $destinationIconDirectory 'Piertanova.png') -Force -ErrorAction Stop
+Move-Item -LiteralPath (Join-Path $destinationIconDirectory 'app_icon.png') -Destination (Join-Path $destinationIconDirectory 'Pivon.png') -Force -ErrorAction Stop
 
 $destinationLlamaDirectory = Join-Path $bundlePath 'bin\llama'
 New-Item -ItemType Directory -Path $destinationLlamaDirectory -Force | Out-Null
@@ -296,12 +296,12 @@ foreach ($name in $startupScriptNames) {
     Copy-RequiredReleaseFile -Source (Join-Path $physicalProjectRoot "scripts\$name") -DestinationDirectory $destinationScriptsDirectory -Label "startup script $name"
 }
 
-Write-Host ' [Piertanova Pipeline] Assembling pinned, relocatable SearXNG runtime...' -ForegroundColor Cyan
+Write-Host ' [Pivon Pipeline] Assembling pinned, relocatable SearXNG runtime...' -ForegroundColor Cyan
 $destinationSearxngDirectory = Join-Path $bundlePath 'bin\searxng'
 & $searxngPreparePath -SourceRoot $SearxngSourcePath -VenvRoot $SearxngVenvPath -OutputPath $destinationSearxngDirectory
 
 $prerequisites = @(
-    "Piertanova v$Version first-run prerequisites",
+    "Pivon v$Version first-run prerequisites",
     '',
     'Inference model required for local chat:',
     '  Qwen3.5-4B-UD-Q4_K_XL.gguf',
@@ -309,9 +309,9 @@ $prerequisites = @(
     'CPU embedding model required for RAG indexing and search:',
     '  embeddinggemma-2-Q8_0.gguf',
     '',
-    'Place both files in %LOCALAPPDATA%\Piertanova\data\models, or select their locations in Settings > Setup.',
+    'Place both files in %LOCALAPPDATA%\Pivon\data\models, or select their locations in Settings > Setup.',
     'The llama-server program and selected CUDA runtime libraries are bundled. A compatible NVIDIA display driver must be installed for GPU inference.',
-    'A pinned SearXNG runtime is bundled and starts with Piertanova. Search requests require internet access and use the app-managed local instance by default.',
+    'A pinned SearXNG runtime is bundled and starts with Pivon. Search requests require internet access and use the app-managed local instance by default.',
     'Configured MCP programs are optional and are not bundled.',
     'The release does not include developer configuration, local MCP commands, credentials, or runtime database/log contents.'
 )
@@ -326,7 +326,7 @@ $checksumLines = foreach ($file in $packagedFiles) {
 }
 Set-Content -LiteralPath $checksumsFile -Value $checksumLines -Encoding UTF8
 $checksumManifestHash = (Get-FileHash -LiteralPath $checksumsFile -Algorithm SHA256).Hash.ToLowerInvariant()
-Write-Host " [Piertanova Pipeline] SHA256SUMS.txt SHA-256 (pass as -ExpectedBundleManifestHash): $checksumManifestHash" -ForegroundColor Cyan
+Write-Host " [Pivon Pipeline] SHA256SUMS.txt SHA-256 (pass as -ExpectedBundleManifestHash): $checksumManifestHash" -ForegroundColor Cyan
 
 if ($CreateZip) {
     $tempZipName = ".${bundleName}.$([Guid]::NewGuid().ToString('N')).tmp.zip"
@@ -339,13 +339,13 @@ if ($CreateZip) {
             $resolvedExistingZip = Resolve-ReleasePhysicalPath -Path $bundleZipPath
             Assert-ReleaseContainedPath -ChildPath $resolvedExistingZip -ParentPath $resolvedOutputRoot -Label 'Existing ZIP replacement target'
             if (-not (Test-Path -LiteralPath $zipOwnershipPath -PathType Leaf) -or
-                (Get-Content -LiteralPath $zipOwnershipPath -Raw).Trim() -cne "Piertanova release ZIP v$Version") {
-                throw "Refusing to overwrite an existing ZIP without its Piertanova ownership marker: $bundleZipPath"
+                (Get-Content -LiteralPath $zipOwnershipPath -Raw).Trim() -cne "Pivon release ZIP v$Version") {
+                throw "Refusing to overwrite an existing ZIP without its Pivon ownership marker: $bundleZipPath"
             }
             Remove-Item -LiteralPath $bundleZipPath -Force -ErrorAction Stop
         }
         Move-Item -LiteralPath $tempZipPath -Destination $bundleZipPath -Force -ErrorAction Stop
-        Set-Content -LiteralPath $zipOwnershipPath -Value "Piertanova release ZIP v$Version" -Encoding UTF8
+        Set-Content -LiteralPath $zipOwnershipPath -Value "Pivon release ZIP v$Version" -Encoding UTF8
     } finally {
         if (Test-Path -LiteralPath $tempZipPath -PathType Leaf) {
             $cleanupTarget = Resolve-ReleasePhysicalPath -Path $tempZipPath
@@ -353,8 +353,8 @@ if ($CreateZip) {
             Remove-Item -LiteralPath $tempZipPath -Force -ErrorAction Stop
         }
     }
-    Write-Host " [Piertanova Pipeline] Created portable ZIP: $bundleZipPath" -ForegroundColor Green
+    Write-Host " [Pivon Pipeline] Created portable ZIP: $bundleZipPath" -ForegroundColor Green
 }
 
 Write-Host " [SUCCESS] Release bundle assembled: $bundlePath" -ForegroundColor Green
-Write-Host ' [Piertanova Pipeline] Model files remain first-run prerequisites; the bundle is not ready to chat until setup is complete.' -ForegroundColor Yellow
+Write-Host ' [Pivon Pipeline] Model files remain first-run prerequisites; the bundle is not ready to chat until setup is complete.' -ForegroundColor Yellow

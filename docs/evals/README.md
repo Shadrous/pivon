@@ -9,7 +9,7 @@
 Each case checks tool choice (ordered, any-of, none, forbidden), argument validity (JSON object, schema subset incl. `oneOf`/`const`/`enum`, and the tool's own validator), expected argument values, answer content, source citation (`[n]` or source domain), and answer language. Reports give task success, valid tool-call rate (counted after the engine's deterministic argument repair; `raw_arguments` is the repaired call as stored in history), per-check and per-category rates, latency, and every call with raw arguments.
 
 ```bash
-cargo build --release -p piertanova-core --example eval_harness --manifest-path rust/Cargo.toml
+cargo build --release -p pivon-core --example eval_harness --manifest-path rust/Cargo.toml
 rust/target/release/examples/eval_harness --engine omlx --model data/models/mlx/LFM3-1.7B-MLX-8bit > report.json
 rust/target/release/examples/eval_harness --engine llama_cpp --model /path/LFM3-1.7B-Q8_0.gguf --server bin/llama-macos-arm64-b12365/llama-server > report.json
 # --only id1,id2  --repeat N  --cases path  --no-routing
@@ -217,7 +217,7 @@ Thinking helped reading and grounding (`buried_fact_in_long_results` 1/3 → 3/3
 ## Baseline with the model's own sampling 2026-11-20 (22 cases × 3 runs, LFM3 only)
 
 Changes:
-- **Sampling.** Piertanova sends no sampling fields, so llama.cpp applies the GGUF's own values (LFM3: temperature 0.1, top_k 50, repeat penalty 1.1). Before this it sent temperature 0.7.
+- **Sampling.** Pivon sends no sampling fields, so llama.cpp applies the GGUF's own values (LFM3: temperature 0.1, top_k 50, repeat penalty 1.1). Before this it sent temperature 0.7.
 - **Reports** now split failed runs by failure type and report pass^3.
 - **Same binary otherwise:** thinking level 2 with the old 2,048-token cap on the whole completion. The thinking budget and the repetition and cut-off stops landed after this run, so it doesn't measure them.
 

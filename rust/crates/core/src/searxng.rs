@@ -3,10 +3,10 @@
 //! The GUI and CLI share one supervisor. Setup reads only inspect this owner;
 //! they never adopt a listener or launch a process.
 
-use crate::config::{user_profile_root, PiertanovaConfig};
+use crate::config::{user_profile_root, PivonConfig};
 use anyhow::{anyhow, Context, Result};
-use piertanova_tools::shell::ProcessContainment;
-use piertanova_tools::ToolExecutionPolicy;
+use pivon_tools::shell::ProcessContainment;
+use pivon_tools::ToolExecutionPolicy;
 use reqwest::{Client, Response};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const DEFAULT_PORT: u16 = 8888;
-const EXPECTED_INSTANCE_PREFIX: &str = "Piertanova-";
+const EXPECTED_INSTANCE_PREFIX: &str = "Pivon-";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(18);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -116,7 +116,7 @@ impl RuntimePaths {
             .ok()
             .and_then(|executable| executable.parent().map(Path::to_path_buf))
             .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| std::env::temp_dir().join("piertanova-missing-app-root"));
+            .unwrap_or_else(|| std::env::temp_dir().join("pivon-missing-app-root"));
         Self::for_root(root, user_profile_root().join("searxng"))
     }
 
@@ -171,7 +171,7 @@ impl ChildLauncher for BundledLauncher {
             .current_dir(&paths.app_dir)
             .env("SEARXNG_SETTINGS_PATH", &settings.path)
             .env("SEARXNG_SECRET", &settings.secret)
-            .env("PIERTANOVA_SEARXNG_READY_TOKEN", readiness_token)
+            .env("PIVON_SEARXNG_READY_TOKEN", readiness_token)
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -242,7 +242,7 @@ fn prepare_private_settings(paths: &RuntimePaths) -> Result<PrivateSettings> {
                 })?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Another Piertanova process won the create-new race. Read its
+                // Another Pivon process won the create-new race. Read its
                 // complete file below; never overwrite settings it owns.
             }
             Err(error) => {
@@ -269,7 +269,7 @@ fn prepare_private_settings(paths: &RuntimePaths) -> Result<PrivateSettings> {
         })
         .ok_or_else(|| {
             anyhow!(
-                "private SearXNG settings {} must contain a generated Piertanova instance name",
+                "private SearXNG settings {} must contain a generated Pivon instance name",
                 path.display()
             )
         })?;
@@ -712,7 +712,7 @@ impl SearxngManager {
         let startup_cancel = CancellationToken::new();
         let marker_seen_for_reader = Arc::clone(&marker_seen);
         let marker_notify_for_reader = Arc::clone(&marker_notify);
-        let expected_marker = format!("PIERTANOVA_SEARXNG_READY:{token}");
+        let expected_marker = format!("PIVON_SEARXNG_READY:{token}");
         let reader = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -1223,13 +1223,13 @@ fn global_manager() -> &'static Arc<SearxngManager> {
 
 /// Start the bundled search runtime, or return a truthful optional-service
 /// failure without affecting local inference.
-pub async fn start_managed_searxng(config: &PiertanovaConfig) -> SearxngStatus {
+pub async fn start_managed_searxng(config: &PivonConfig) -> SearxngStatus {
     let enabled = config.internet_enabled && ToolExecutionPolicy::current().internet_enabled();
     global_manager().reconcile(enabled).await
 }
 
 /// Keep the managed service aligned with the persisted internet policy.
-pub async fn reconcile_managed_searxng(config: &PiertanovaConfig) -> SearxngStatus {
+pub async fn reconcile_managed_searxng(config: &PivonConfig) -> SearxngStatus {
     let enabled = config.internet_enabled && ToolExecutionPolicy::current().internet_enabled();
     global_manager().reconcile(enabled).await
 }
@@ -1261,7 +1261,7 @@ mod tests {
 
     fn test_root() -> TestRoot {
         let path = std::env::temp_dir().join(format!(
-            "piertanova-searxng-{}-{}",
+            "pivon-searxng-{}-{}",
             std::process::id(),
             Uuid::new_v4().simple()
         ));
@@ -1278,7 +1278,7 @@ mod tests {
         fs::write(&paths.runner, "test runner placeholder").unwrap();
         fs::write(
             &paths.settings_template,
-            "general:\n  instance_name: \"Piertanova-SearXNG\"\nserver:\n  secret_key: \"\"\nsearch:\n  formats:\n    - html\n    - json\n",
+            "general:\n  instance_name: \"Pivon-SearXNG\"\nserver:\n  secret_key: \"\"\nsearch:\n  formats:\n    - html\n    - json\n",
         )
         .unwrap();
         paths
@@ -1327,16 +1327,13 @@ mod tests {
                     "searxng::tests::fixture_child_server",
                     "--nocapture",
                 ])
-                .env("PIERTANOVA_SEARXNG_FIXTURE_MODE", mode)
-                .env("PIERTANOVA_SEARXNG_FIXTURE_PORT", port.to_string())
+                .env("PIVON_SEARXNG_FIXTURE_MODE", mode)
+                .env("PIVON_SEARXNG_FIXTURE_PORT", port.to_string())
                 .env(
-                    "PIERTANOVA_SEARXNG_FIXTURE_MARKER",
-                    format!("PIERTANOVA_SEARXNG_READY:{readiness_token}"),
+                    "PIVON_SEARXNG_FIXTURE_MARKER",
+                    format!("PIVON_SEARXNG_READY:{readiness_token}"),
                 )
-                .env(
-                    "PIERTANOVA_SEARXNG_FIXTURE_INSTANCE",
-                    &settings.instance_name,
-                )
+                .env("PIVON_SEARXNG_FIXTURE_INSTANCE", &settings.instance_name)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
@@ -1368,11 +1365,11 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires PIERTANOVA_TEST_SEARXNG_BUNDLE_ROOT with a packaged runtime"]
+    #[ignore = "requires PIVON_TEST_SEARXNG_BUNDLE_ROOT with a packaged runtime"]
     async fn packaged_runtime_live_probe() {
         let app_root = PathBuf::from(
-            std::env::var_os("PIERTANOVA_TEST_SEARXNG_BUNDLE_ROOT")
-                .expect("set PIERTANOVA_TEST_SEARXNG_BUNDLE_ROOT"),
+            std::env::var_os("PIVON_TEST_SEARXNG_BUNDLE_ROOT")
+                .expect("set PIVON_TEST_SEARXNG_BUNDLE_ROOT"),
         );
         assert!(app_root.is_absolute(), "bundle root must be absolute");
         let private_root = test_root();
@@ -1541,13 +1538,13 @@ mod tests {
 
     #[tokio::test]
     async fn fixture_child_server() {
-        let Ok(mode) = std::env::var("PIERTANOVA_SEARXNG_FIXTURE_MODE") else {
+        let Ok(mode) = std::env::var("PIVON_SEARXNG_FIXTURE_MODE") else {
             return;
         };
         if mode == "exit" {
             return;
         }
-        let port = std::env::var("PIERTANOVA_SEARXNG_FIXTURE_PORT")
+        let port = std::env::var("PIVON_SEARXNG_FIXTURE_PORT")
             .unwrap()
             .parse::<u16>()
             .unwrap();
@@ -1555,13 +1552,10 @@ mod tests {
             .await
             .unwrap();
         if mode != "silent" {
-            println!(
-                "{}",
-                std::env::var("PIERTANOVA_SEARXNG_FIXTURE_MARKER").unwrap()
-            );
+            println!("{}", std::env::var("PIVON_SEARXNG_FIXTURE_MARKER").unwrap());
             let _ = std::io::stdout().flush();
         }
-        let instance_name = std::env::var("PIERTANOVA_SEARXNG_FIXTURE_INSTANCE").unwrap();
+        let instance_name = std::env::var("PIVON_SEARXNG_FIXTURE_INSTANCE").unwrap();
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = vec![0u8; 2048];

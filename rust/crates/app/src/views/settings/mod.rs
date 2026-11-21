@@ -20,15 +20,15 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, FontWeight, PathPromptOptions, SharedString,
     Subscription, Task, Window,
 };
-use piertanova_api::desktop::{self, AppFolder, ThinkingMode, ThinkingTier};
-use piertanova_api::export::{BackupOperationKind, BackupOperationPhase, BackupOperationStatus};
-use piertanova_api::setup::{AutoThinkingStatusDto, ModelDownloadPhase, ModelDownloadStatusDto};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::hardware::VramSnapshot;
-use piertanova_core::runtime::RuntimeConfigStatus;
-use piertanova_core::sampling::SamplingSettings;
-use piertanova_memory::metadata::StorageStats;
-use piertanova_memory::trust::store::{DomainPreference, TrustRecord};
+use pivon_api::desktop::{self, AppFolder, ThinkingMode, ThinkingTier};
+use pivon_api::export::{BackupOperationKind, BackupOperationPhase, BackupOperationStatus};
+use pivon_api::setup::{AutoThinkingStatusDto, ModelDownloadPhase, ModelDownloadStatusDto};
+use pivon_core::config::PivonConfig;
+use pivon_core::hardware::VramSnapshot;
+use pivon_core::runtime::RuntimeConfigStatus;
+use pivon_core::sampling::SamplingSettings;
+use pivon_memory::metadata::StorageStats;
+use pivon_memory::trust::store::{DomainPreference, TrustRecord};
 use std::time::Duration;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,8 +66,8 @@ enum Confirm {
 pub struct SettingsView {
     app: Entity<AppState>,
     section: Section,
-    saved: PiertanovaConfig,
-    draft: PiertanovaConfig,
+    saved: PivonConfig,
+    draft: PivonConfig,
     saving: bool,
     save_error: Option<String>,
     external_change: bool,
@@ -107,7 +107,7 @@ pub struct SettingsView {
 
 impl SettingsView {
     pub fn new(app: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let saved = piertanova_api::settings::get_config();
+        let saved = pivon_api::settings::get_config();
         let summon = cx.new(|cx| {
             TextInput::new(cx, "Ctrl + Shift + Space").with_text(saved.hotkey_summon.clone())
         });
@@ -124,7 +124,7 @@ impl SettingsView {
             cx.subscribe(&engine, |view, _, EngineCardEvent::Saved, cx| {
                 // The engine card saves its own fields; refresh the baseline
                 // so a later settings save does not revert them.
-                let latest = piertanova_api::settings::get_config();
+                let latest = pivon_api::settings::get_config();
                 view.draft.engine = latest.engine.clone();
                 view.draft.model_path = latest.model_path.clone();
                 view.draft.model_file = latest.model_file.clone();
@@ -180,7 +180,7 @@ impl SettingsView {
             validated_path: None,
             confirm: None,
             recommended_sampling: None,
-            auto_model: piertanova_api::setup::auto_thinking_status(),
+            auto_model: pivon_api::setup::auto_thinking_status(),
             auto_download: None,
             auto_error: None,
             _poll: poll,
@@ -205,7 +205,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PiertanovaConfig)) {
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PivonConfig)) {
         change(&mut self.draft);
         cx.notify();
     }
@@ -216,8 +216,8 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let (status, autostart) = runtime::blocking(|| {
                 (
-                    piertanova_api::chat::runtime_config_status(),
-                    piertanova_api::system::is_autostart_enabled(),
+                    pivon_api::chat::runtime_config_status(),
+                    pivon_api::system::is_autostart_enabled(),
                 )
             })
             .await;
@@ -272,7 +272,7 @@ impl SettingsView {
 
     fn refresh_vram(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let result = runtime::blocking(piertanova_api::system::get_vram_snapshot).await;
+            let result = runtime::blocking(pivon_api::system::get_vram_snapshot).await;
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(snapshot) => {
@@ -289,7 +289,7 @@ impl SettingsView {
 
     fn load_storage(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let result = runtime::blocking(piertanova_api::export::get_storage_stats).await;
+            let result = runtime::blocking(pivon_api::export::get_storage_stats).await;
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(stats) => {
@@ -312,8 +312,8 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let result = runtime::blocking(move || -> anyhow::Result<_> {
                 let filter = (!filter.is_empty()).then_some(filter);
-                let trusted = piertanova_api::search::list_trusted_domains(100, 0, filter)?;
-                let preferences = piertanova_api::search::get_domain_preferences()?;
+                let trusted = pivon_api::search::list_trusted_domains(100, 0, filter)?;
+                let preferences = pivon_api::search::get_domain_preferences()?;
                 Ok((trusted, preferences))
             })
             .await;
@@ -362,7 +362,7 @@ impl SettingsView {
         draft.hotkey_summon = summon;
         draft.hotkey_dock = dock;
         draft.system_prompt = self.system_prompt.read(cx).text().to_string();
-        let latest = piertanova_api::settings::get_config();
+        let latest = pivon_api::settings::get_config();
         let candidate = match desktop::merge_config_changes(&self.saved, &draft, &latest) {
             Ok(candidate) => candidate,
             Err(error) => {
@@ -392,7 +392,7 @@ impl SettingsView {
                         view.app.update(cx, |s, cx| s.close_settings(cx));
                     }
                     Err(error) => {
-                        let persisted = piertanova_api::settings::get_config();
+                        let persisted = pivon_api::settings::get_config();
                         if serde_json::to_value(&persisted).ok() == serde_json::to_value(&candidate).ok() {
                             view.saved = persisted;
                             view.draft = candidate;
@@ -431,9 +431,9 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let result = runtime::run(async move {
                 if wake {
-                    piertanova_api::system::trigger_wake().await
+                    pivon_api::system::trigger_wake().await
                 } else {
-                    piertanova_api::system::trigger_sleep().await
+                    pivon_api::system::trigger_sleep().await
                 }
             })
             .await;
@@ -472,7 +472,7 @@ impl SettingsView {
         state::run_or_toast(
             cx,
             "Backup failed",
-            || piertanova_api::export::export_full_backup_to_file(None),
+            || pivon_api::export::export_full_backup_to_file(None),
             |path, cx| state::notify(cx, format!("Full backup exported to {}", path.display())),
         );
     }
@@ -526,7 +526,7 @@ impl SettingsView {
                 .timer(Duration::from_millis(300))
                 .await;
             let status = runtime::blocking(move || {
-                piertanova_api::export::get_full_backup_operation_status(operation)
+                pivon_api::export::get_full_backup_operation_status(operation)
             })
             .await;
             let done = this
@@ -589,7 +589,7 @@ impl SettingsView {
                 state::run_or_toast(
                     cx,
                     "Conversation wipe failed",
-                    piertanova_api::export::clear_all_conversations,
+                    pivon_api::export::clear_all_conversations,
                     move |_, cx| {
                         state::notify(cx, "All conversation history was deleted.");
                         app.update(cx, |s, cx| s.reload_sessions(cx));
@@ -670,7 +670,7 @@ impl Render for SettingsView {
                 vec![
                     any(self.heading(
                         "Setup and dependencies",
-                        "What Piertanova needs and whether it is ready.",
+                        "What Pivon needs and whether it is ready.",
                         cx,
                     )),
                     any(super::setup::dependency_list(setup.as_ref(), cx)),

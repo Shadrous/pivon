@@ -266,7 +266,7 @@ fn rejects_files_that_are_not_gguf_or_lie_about_their_size() {
 
 #[test]
 fn finds_mtp_companion_beside_the_model() {
-    let dir = std::env::temp_dir().join(format!("piertanova-mtp-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("pivon-mtp-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let model = dir.join("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf");
     std::fs::write(&model, b"x").unwrap();
@@ -282,7 +282,7 @@ fn finds_mtp_companion_beside_the_model() {
 
 #[test]
 fn reads_mlx_folder_config_with_nested_text_config() {
-    let dir = std::env::temp_dir().join(format!("piertanova-mlx-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("pivon-mlx-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.json"),
@@ -305,15 +305,15 @@ fn reads_mlx_folder_config_with_nested_text_config() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Real header check: set PIERTANOVA_GGUF_HEADER to a GGUF (or its first
-/// megabytes) and PIERTANOVA_GGUF_BYTES to the full file size.
+/// Real header check: set PIVON_GGUF_HEADER to a GGUF (or its first
+/// megabytes) and PIVON_GGUF_BYTES to the full file size.
 #[test]
 fn real_header_parses_when_provided() {
-    let Ok(path) = std::env::var("PIERTANOVA_GGUF_HEADER") else {
+    let Ok(path) = std::env::var("PIVON_GGUF_HEADER") else {
         return;
     };
     let file = std::fs::File::open(&path).unwrap();
-    let total = std::env::var("PIERTANOVA_GGUF_BYTES")
+    let total = std::env::var("PIVON_GGUF_BYTES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| file.metadata().unwrap().len());

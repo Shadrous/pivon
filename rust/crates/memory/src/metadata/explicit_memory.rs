@@ -682,7 +682,7 @@ mod tests {
 
     fn private_db(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-memory-explicit-{label}-{}-{}",
+            "pivon-memory-explicit-{label}-{}-{}",
             std::process::id(),
             NEXT_TEST_ROOT.fetch_add(1, Ordering::Relaxed)
         ));

@@ -6,8 +6,8 @@ use crate::components::*;
 use crate::state::AppState;
 use crate::theme::*;
 use gpui::{div, prelude::*, Context, Div, Entity, SharedString, Subscription, Window};
-use piertanova_api::skills::{SkillManifest, SkillSourcePhase};
-use piertanova_tools::skills::SkillSource;
+use pivon_api::skills::{SkillManifest, SkillSourcePhase};
+use pivon_tools::skills::SkillSource;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Filter {
@@ -129,7 +129,7 @@ impl SkillsView {
                 |el, declared| {
                     el.child(caption(
                         format!(
-                            "The skill declares {declared} risk; Piertanova assessed {}.",
+                            "The skill declares {declared} risk; Pivon assessed {}.",
                             skill.risk_level
                         ),
                         cx,

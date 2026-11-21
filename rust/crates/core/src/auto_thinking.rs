@@ -356,7 +356,7 @@ impl AutoThinkingModel for VectorAutoThinking {
 
 /// The Auto model folder for a configuration: `auto_thinking_dir`, or
 /// `auto-thinking` beside the chat model.
-pub fn folder_for(config: &crate::config::PiertanovaConfig) -> std::path::PathBuf {
+pub fn folder_for(config: &crate::config::PivonConfig) -> std::path::PathBuf {
     if let Some(dir) = &config.auto_thinking_dir {
         return config.resolve_path(dir);
     }
@@ -378,7 +378,7 @@ pub fn is_installed(folder: &Path) -> bool {
 
 /// Load the Auto model once per process and install it. Missing files
 /// leave Auto thinking as On. A test-installed model is kept.
-pub fn install_from_config(config: &crate::config::PiertanovaConfig) {
+pub fn install_from_config(config: &crate::config::PivonConfig) {
     static ATTEMPTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if cfg!(test) {
         return;
@@ -391,7 +391,7 @@ pub fn install_from_config(config: &crate::config::PiertanovaConfig) {
 }
 
 /// Load the Auto model now (after an install) and install it.
-pub fn reload_from_config(config: &crate::config::PiertanovaConfig) -> Result<()> {
+pub fn reload_from_config(config: &crate::config::PivonConfig) -> Result<()> {
     let model = VectorAutoThinking::load(&folder_for(config))?;
     tracing::info!("Auto thinking model loaded");
     crate::thinking::set_auto_model(Some(std::sync::Arc::new(model)));
@@ -513,7 +513,7 @@ mod tests {
 
     #[test]
     fn embeddings_round_trip_and_head_thresholds_favour_thinking() {
-        let dir = std::env::temp_dir().join(format!("piertanova-auto-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pivon-auto-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("vocab.txt"), "[UNK]\nhello\nplan\n").unwrap();
         let rows: Vec<Vec<f32>> = (0..3)
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn converts_the_original_into_a_loadable_folder() {
-        let root = std::env::temp_dir().join(format!("piertanova-convert-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("pivon-convert-{}", std::process::id()));
         let source = root.join("source");
         std::fs::create_dir_all(source.join("0_StaticEmbedding")).unwrap();
         std::fs::write(

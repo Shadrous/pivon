@@ -1,4 +1,4 @@
-function Get-PiertanovaRuntimeSnapshot {
+function Get-PivonRuntimeSnapshot {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Phase)
 
@@ -23,7 +23,7 @@ function Get-PiertanovaRuntimeSnapshot {
     try {
         $allProcesses = @(Get-CimInstance -ClassName Win32_Process -ErrorAction Stop)
         $selectedProcesses = @($allProcesses | Where-Object {
-            $_.Name -match '^(?i:piertanova(?:-daemon)?|llama-server)(\.exe)?$' -or
+            $_.Name -match '^(?i:pivon(?:-daemon)?|llama-server)(\.exe)?$' -or
             $_.ExecutablePath -match '(?i)searxng'
         })
         $snapshot.processes_truncated = $selectedProcesses.Count -gt 128
@@ -44,7 +44,7 @@ function Get-PiertanovaRuntimeSnapshot {
     $pids = @($processRows | ForEach-Object { $_.pid })
     try {
         $selectedServices = @(Get-CimInstance -ClassName Win32_Service -ErrorAction Stop | Where-Object {
-            $_.Name -match '(?i)piertanova' -or $_.DisplayName -match '(?i)piertanova' -or
+            $_.Name -match '(?i)pivon' -or $_.DisplayName -match '(?i)pivon' -or
             ($_.ProcessId -gt 0 -and $pids -contains [int]$_.ProcessId)
         })
         $snapshot.services_truncated = $selectedServices.Count -gt 128

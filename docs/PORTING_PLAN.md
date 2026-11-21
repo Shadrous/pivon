@@ -31,7 +31,7 @@ Numbers are from `master` at `a540c2e`; re-measure before starting.
 ### Flutter (`flutter/`)
 
 - Only a `windows/` platform folder exists (Win32 runner, `instance_coordinator`, `build_rust_bridge.cmake`).
-- `lib/data/services/window_service.dart` uses the `piertanova/window_control` method channel. The Win32 runner implements: `show`, `hide`, `minimize`, `maximize`, `isMaximized`, `startDrag`, `forceClose`, `forceExit`, `requestQuit`, `latchWindow` (docked/left/right/center), `registerGlobalHotkey`/`unregisterGlobalHotkey` (`globalSummon`), tray `Show`/`Quit`, single-instance `SUPERSEDED`.
+- `lib/data/services/window_service.dart` uses the `pivon/window_control` method channel. The Win32 runner implements: `show`, `hide`, `minimize`, `maximize`, `isMaximized`, `startDrag`, `forceClose`, `forceExit`, `requestQuit`, `latchWindow` (docked/left/right/center), `registerGlobalHotkey`/`unregisterGlobalHotkey` (`globalSummon`), tray `Show`/`Quit`, single-instance `SUPERSEDED`.
 - Dart dependencies (`flutter_markdown`, `path`, `flutter_rust_bridge` 2.13.0, `file_selector`) are all cross-platform.
 
 ### Scripts and packaging (`scripts/`, `windows/packaging/`)
@@ -78,7 +78,7 @@ Remaining open items, not caused by the start marker:
 - The daemon "observed cleanup" tests now pass on macOS, but this is not evidence of Unix process-group ownership; that remains P2.
 - Not yet verified on Windows: the only Windows-visible changes are the `cfg(windows)` test gate (still runs on Windows) and the new test, which also runs there.
 
-**Always run tests with a timeout on macOS** until P2 lands (e.g. `perl -e 'alarm 300; exec @ARGV' cargo test ...`, and kill leftover `piertanova_daemon-*` test binaries afterwards); a full `cargo test --workspace` run hung for hours on the daemon tests.
+**Always run tests with a timeout on macOS** until P2 lands (e.g. `perl -e 'alarm 300; exec @ARGV' cargo test ...`, and kill leftover `pivon_daemon-*` test binaries afterwards); a full `cargo test --workspace` run hung for hours on the daemon tests.
 
 **Tooling note:** Flutter crashes with `FormatException: Unexpected extension byte` when the shell locale is `C` (no `LANG`). Use a UTF-8 locale, e.g. `export LANG=en_US.UTF-8`. `flutter pub get` and the codegen also rewrite `flutter/pubspec.lock` and add analyzer excludes to `flutter/analysis_options.yaml`; review those diffs before committing.
 
@@ -93,17 +93,17 @@ Remaining open items, not caused by the start marker:
 7. **Machine settings read from the registry** (`config.rs`): replace with per-platform equivalents or drop when they were only Windows hints.
 8. **SearXNG per platform:** extend `searxng_runtime.lock.json` to one entry per platform (`source.repository`, `source.commit`, Python version, inventory hash). Windows keeps `searxng-windows`; macOS and Linux pin upstream `searxng/searxng`. Bundle a relocatable CPython on macOS (python-build-standalone). Flatpak uses the runtime's Python or a bundled one.
 9. **llama.cpp per platform:** pin one llama.cpp build number for all platforms, recorded in a lock file next to the SearXNG lock. macOS uses the official `macos-arm64` release asset (Metal). Linux uses the Vulkan asset, falling back to CPU. Default GPU layers and context remain configurable; re-derive the defaults for 16 GB unified memory on macOS rather than reusing the 6 GB VRAM target.
-10. **Window shell:** implement the same `piertanova/window_control` channel natively per platform, keeping the Dart side unchanged. macOS: Swift `MainFlutterWindow` + `NSStatusItem` tray + global hotkey via Carbon `RegisterEventHotKey` (needs no Accessibility permission for a plain hotkey; event taps would). Linux: GTK runner + `libayatana-appindicator` tray. On Wayland, use the GlobalShortcuts portal (`org.freedesktop.portal.GlobalShortcuts`); where unavailable, report the hotkey as unsupported and keep tray/launcher summon working.
+10. **Window shell:** implement the same `pivon/window_control` channel natively per platform, keeping the Dart side unchanged. macOS: Swift `MainFlutterWindow` + `NSStatusItem` tray + global hotkey via Carbon `RegisterEventHotKey` (needs no Accessibility permission for a plain hotkey; event taps would). Linux: GTK runner + `libayatana-appindicator` tray. On Wayland, use the GlobalShortcuts portal (`org.freedesktop.portal.GlobalShortcuts`); where unavailable, report the hotkey as unsupported and keep tray/launcher summon working.
 11. **Build tooling:** add a Rust `xtask` crate (`cargo xtask build|test|package|prepare-runtimes`) as the cross-platform entry point. Keep the PowerShell scripts for Windows-only packaging (MSIX, service install) and call them from `xtask` on Windows.
 
 ## UI replacement: GPUI
 
 Decided 2026-11-13, **landed 2026-11-14** on `port` (uncommitted at the time of writing).
 
-- Flutter, the flutter_rust_bridge layer, `api/src/bridge.rs`, the generated bindings and the bridge scripts (`test_flutter.ps1`, `check_bridge_boundary.ps1`, `test_startup_native.ps1`) are deleted. The UI is the GPUI 0.2 crate `rust/crates/app` (binary `piertanova`), styled with the Latch design system (tokens in `app/src/theme.rs`).
-- The app calls `piertanova-api` directly. Logic the Dart code owned moved into Rust: `api/src/desktop.rs` (config merge, context choices and VRAM estimate, official setup links, app folders, typed embedding status, catalog skill install, scheduled-task state/labels) and `api/src/engine_setup.rs` (`needs_install`, `apply` for compatibility resolutions).
+- Flutter, the flutter_rust_bridge layer, `api/src/bridge.rs`, the generated bindings and the bridge scripts (`test_flutter.ps1`, `check_bridge_boundary.ps1`, `test_startup_native.ps1`) are deleted. The UI is the GPUI 0.2 crate `rust/crates/app` (binary `pivon`), styled with the Latch design system (tokens in `app/src/theme.rs`).
+- The app calls `pivon-api` directly. Logic the Dart code owned moved into Rust: `api/src/desktop.rs` (config merge, context choices and VRAM estimate, official setup links, app folders, typed embedding status, catalog skill install, scheduled-task state/labels) and `api/src/engine_setup.rs` (`needs_install`, `apply` for compatibility resolutions).
 - Window shell (supersedes decision 10's method channel): one GPUI window per mode (input bar, working panel, dock, settings) because GPUI 0.2 cannot move/resize between modes; a hidden 1x1 anchor window keeps the app alive when all visible windows close; close hides to tray. Summon hotkey via `global-hotkey`, tray via `tray-icon` (Windows/macOS; none on Linux yet), single instance via a lock file in the config dir with a `summon.request` hand-off.
-- Verification so far: macOS build, unit tests and a headless smoke run against an isolated profile. **Not yet verified:** visual review, Windows build/run (window kinds, tray, hotkey, embedded icon via `app/build.rs` + `winresource`), Linux, and the release scripts (now packaging only `piertanova.exe` + `piertanova-cli.exe`).
+- Verification so far: macOS build, unit tests and a headless smoke run against an isolated profile. **Not yet verified:** visual review, Windows build/run (window kinds, tray, hotkey, embedded icon via `app/build.rs` + `winresource`), Linux, and the release scripts (now packaging only `pivon.exe` + `pivon-cli.exe`).
 - **P5** and **P7** below are superseded: macOS already runs the GPUI app; Linux needs a tray (e.g. libayatana) and Wayland GlobalShortcuts. Packaging cards (P6, P8, P9) stay deferred.
 
 ## Work cards (in dependency order)
@@ -134,7 +134,7 @@ Each card ends with its checks passing on macOS **and** the existing Windows che
 ### P4: macOS runtimes
 - Per-platform lock files (decisions 8, 9). Add `cargo xtask prepare-runtimes` that downloads and verifies (SHA-256) the pinned llama.cpp asset and builds the relocatable SearXNG runtime for the current platform.
 - Fix the README build section to be per platform. Note: on Windows, the pinned commit `2664e50` lives only in `Shadrous/searxng-windows`.
-- Done when: the CLI (`cargo run -p piertanova-core --bin piertanova-cli`) chats against a Metal `llama-server` and searches through the bundled SearXNG on macOS, with the managed children started and stopped cleanly.
+- Done when: the CLI (`cargo run -p pivon-core --bin pivon-cli`) chats against a Metal `llama-server` and searches through the bundled SearXNG on macOS, with the managed children started and stopped cleanly.
 - Progress (2026-11-13): engines are pluggable (llama.cpp, oMLX, external). llama.cpp macOS arm64 b12365 runs locally from `bin/llama-macos-arm64-b12365/` (SHA-256 verified); b10615 cannot load `lfm3`, so the single cross-platform llama.cpp pin must move past it. 2026-11-14: the pin moved to b12387 (llama.cpp v1.0 line) on both platforms: `scripts/update_llama.ps1` for Windows, `bin/llama-macos-arm64-b12387/` on the M1. Benchmark in `docs/benchmarks/ENGINES_2026-11-13.md`. Lock files and `xtask prepare-runtimes` are still to do.
 
 

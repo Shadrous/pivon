@@ -1,8 +1,8 @@
 //! Non-starting first-run dependency checks and setup path persistence.
 
 use anyhow::{bail, Context, Result};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_mcp_client::McpServersConfig;
+use pivon_core::config::PivonConfig;
+use pivon_mcp_client::McpServersConfig;
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -12,7 +12,7 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use piertanova_core::engines::EngineKind;
+use pivon_core::engines::EngineKind;
 pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(450);
 const MODEL_RESPONSE_LIMIT: usize = 64 * 1024;
 
@@ -55,9 +55,9 @@ pub struct DependencyStatusDto {
 pub struct SetupStatusDto {
     /// Engine serving the chat model; older clients may omit it.
     #[serde(default)]
-    pub engine_kind: piertanova_core::engines::EngineKind,
+    pub engine_kind: pivon_core::engines::EngineKind,
     #[serde(default)]
-    pub embedding_engine_kind: piertanova_core::engines::EngineKind,
+    pub embedding_engine_kind: pivon_core::engines::EngineKind,
     pub offline_mode: bool,
     pub local_chat_ready: bool,
     pub rag_dependencies_ready: bool,
@@ -85,12 +85,12 @@ pub async fn save_inference_runtime_path(path: String) -> Result<SetupStatusDto>
     get_setup_status_for(&config).await
 }
 
-pub(super) fn apply_runtime_path(config: &mut PiertanovaConfig, path: &str) -> Result<()> {
+pub(super) fn apply_runtime_path(config: &mut PivonConfig, path: &str) -> Result<()> {
     config.server_path = validate_selected_path(path, "llama-server executable", None)?;
     Ok(())
 }
 
-pub(super) async fn get_setup_status_for(config: &PiertanovaConfig) -> Result<SetupStatusDto> {
+pub(super) async fn get_setup_status_for(config: &PivonConfig) -> Result<SetupStatusDto> {
     let client = Client::builder()
         .timeout(PROBE_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -194,10 +194,10 @@ pub(super) async fn get_setup_status_for(config: &PiertanovaConfig) -> Result<Se
 /// Setup status when either role uses an engine other than llama.cpp.
 /// Like the llama path, this never starts an engine.
 pub(super) async fn engine_setup_status_for(
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     client: &Client,
 ) -> Result<SetupStatusDto> {
-    use piertanova_core::engines::{
+    use pivon_core::engines::{
         check_embedding_sharing, check_model, find_omlx_executable, EngineKind, ModelRole,
     };
     let engine = config.engine.kind;
@@ -236,7 +236,7 @@ pub(super) async fn engine_setup_status_for(
             running: None,
             ready: None,
             optional: false,
-            detail: Some("Piertanova never starts or stops this server.".into()),
+            detail: Some("Pivon never starts or stops this server.".into()),
         }),
         EngineKind::LlamaCpp => file_status(
             "inference_runtime",
@@ -362,9 +362,9 @@ pub(super) fn model_selection_status(
     path: &Path,
     optional: bool,
     issue: Option<String>,
-    engine: piertanova_core::engines::EngineKind,
+    engine: pivon_core::engines::EngineKind,
 ) -> DependencyStatusDto {
-    use piertanova_core::engines::{detect_model_format, EngineKind, ModelFormat};
+    use pivon_core::engines::{detect_model_format, EngineKind, ModelFormat};
     if engine == EngineKind::OpenaiCompatible {
         return owned_status(OwnedStatus {
             id,
@@ -416,17 +416,17 @@ pub(super) fn model_selection_status(
 
 /// Probe a running engine without starting it. llama.cpp keeps the
 /// path-identity check; other engines are matched by model ID, with the
-/// managed API key for engines Piertanova starts.
+/// managed API key for engines Pivon starts.
 async fn probe_engine_server(
     client: &Client,
     base_url: &str,
-    engine: piertanova_core::engines::EngineKind,
+    engine: pivon_core::engines::EngineKind,
     expected_model_id: Option<&str>,
 ) -> RuntimeProbe {
     let request = |path: &str| {
         let builder = client.get(format!("{base_url}{path}"));
         if engine.is_managed() {
-            builder.bearer_auth(piertanova_core::process::managed_engine_api_key())
+            builder.bearer_auth(pivon_core::process::managed_engine_api_key())
         } else {
             builder
         }
@@ -504,10 +504,10 @@ async fn probe_engine_server(
 }
 
 pub(super) fn managed_searxng_dependency(
-    status: piertanova_core::searxng::SearxngStatus,
+    status: pivon_core::searxng::SearxngStatus,
     offline: bool,
 ) -> DependencyStatusDto {
-    use piertanova_core::searxng::SearxngState;
+    use pivon_core::searxng::SearxngState;
 
     let state = if offline {
         DependencyState::BlockedOffline
@@ -580,7 +580,7 @@ pub(super) async fn probe_llama_server(
 ) -> RuntimeProbe {
     let health = match client
         .get(format!("{base_url}/health"))
-        .bearer_auth(piertanova_core::process::managed_engine_api_key())
+        .bearer_auth(pivon_core::process::managed_engine_api_key())
         .send()
         .await
     {
@@ -626,7 +626,7 @@ pub(super) async fn probe_llama_server(
 
     let mut response = match client
         .get(format!("{base_url}/v1/models"))
-        .bearer_auth(piertanova_core::process::managed_engine_api_key())
+        .bearer_auth(pivon_core::process::managed_engine_api_key())
         .send()
         .await
     {
@@ -789,7 +789,7 @@ pub(super) fn explain_lazy_embedding_probe(
         return probe;
     }
 
-    let lifecycle = "Piertanova starts its managed CPU embedding backend automatically when indexing or semantic search first needs embeddings; setup status does not start it.";
+    let lifecycle = "Pivon starts its managed CPU embedding backend automatically when indexing or semantic search first needs embeddings; setup status does not start it.";
     match probe.state {
         DependencyState::Stopped => {
             probe.detail = Some(format!(
@@ -809,10 +809,10 @@ pub(super) fn explain_lazy_embedding_probe(
 }
 
 fn inspect_mcp(
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     offline: bool,
 ) -> (DependencyStatusDto, Vec<DependencyStatusDto>) {
-    let path = piertanova_core::mcp::configured_mcp_path(config);
+    let path = pivon_core::mcp::configured_mcp_path(config);
     inspect_mcp_path(&path, offline)
 }
 

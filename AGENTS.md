@@ -1,10 +1,10 @@
-# AGENTS.md — Piertanova Developer & Agent Guide
+# AGENTS.md — Pivon Developer & Agent Guide
 
 > Concise source of truth for architecture, hardware constraints, runtime contracts, and agent working rules. Update this file whenever architecture or contracts change.
 
 ## 1. Mission, Hardware & Models
 
-**Piertanova** is a privacy-first local AI desktop assistant written in pure Rust with a GPUI frontend (`rust/crates/app`), local inference/storage, and reviewed conversation-driven memory. Optional web search, network MCP servers, and online skills are gated by app-managed network policy.
+**Pivon** is a privacy-first local AI desktop assistant written in pure Rust with a GPUI frontend (`rust/crates/app`), local inference/storage, and reviewed conversation-driven memory. Optional web search, network MCP servers, and online skills are gated by app-managed network policy.
 
 - **Target Rig:** Windows laptops with 6 GB VRAM GPUs (RTX 3060 Mobile class), 16 GB RAM.
 - **Current Test Rig:** M1 MacBook Pro, 16 GB unified memory (macOS/Metal via `llama.cpp` and `oMLX`). Windows/CUDA runtime checks wait for external NVIDIA testers.
@@ -26,7 +26,7 @@
 
 ## 3. Core Runtime Contracts
 
-- **UI & Shell:** GPUI 0.2 (`rust/crates/app`, Latch tokens in `theme.rs`) calls `piertanova-api` directly. Long work runs via `runtime::run`/`runtime::blocking`, never on the UI thread. Windows/Linux shell, tray, and hotkey behavior are unverified on target OSes.
+- **UI & Shell:** GPUI 0.2 (`rust/crates/app`, Latch tokens in `theme.rs`) calls `pivon-api` directly. Long work runs via `runtime::run`/`runtime::blocking`, never on the UI thread. Windows/Linux shell, tray, and hotkey behavior are unverified on target OSes.
 - **Inference & Harness (`core`):**
   - Prompt prefix reuse: transient environment snapshot (date/time, upcoming 7 days, TZ, OS) is moved to the latest user message in outgoing requests only; never persisted.
   - Tool loop safeguards: deterministic argument repair (`tools/src/repair.rs`), per-request tool routing (`core/src/routing.rs`, not a permission boundary), loop guard (`core/src/loop_guard.rs`), repeated-failure note at 3 identical errors and forced answer at 5, stream repetition/length watchdog (`core/src/stream_watch.rs`), grounded citations (`core/src/citations.rs`), and honesty correction (`core/src/honesty.rs`).
@@ -53,11 +53,11 @@ cargo test --manifest-path rust/Cargo.toml --workspace
 cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 
 # Run desktop app (add --minimized for tray) or CLI
-cargo run --manifest-path rust/Cargo.toml -p piertanova-app
-cargo run --manifest-path rust/Cargo.toml -p piertanova-cli
+cargo run --manifest-path rust/Cargo.toml -p pivon-app
+cargo run --manifest-path rust/Cargo.toml -p pivon-cli
 
 # Run SLM evals (batch concurrency 3; see docs/evals/README.md)
-cargo run --manifest-path rust/Cargo.toml -p piertanova-core --example eval_harness -- --repeat 3 --concurrency 3
+cargo run --manifest-path rust/Cargo.toml -p pivon-core --example eval_harness -- --repeat 3 --concurrency 3
 ```
 
 ## 5. Working Rules for Agents

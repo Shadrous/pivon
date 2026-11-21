@@ -1,10 +1,10 @@
 use crate::Tool;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use piertanova_memory::metadata::explicit_memory::{
+use pivon_memory::metadata::explicit_memory::{
     MemoryFilter, MemoryProvenance, MemoryRecord, MemoryScope, MemoryState, MemoryUpdate, NewMemory,
 };
-use piertanova_memory::MetadataStore;
+use pivon_memory::MetadataStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 

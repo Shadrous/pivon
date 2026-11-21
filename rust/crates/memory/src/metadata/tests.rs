@@ -65,7 +65,7 @@ fn scheduled_test_task(id: &str, max_runs: Option<usize>) -> ScheduledTaskRecord
 
 fn scheduled_test_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-s02-memory-{}-{}-{}",
+        "pivon-s02-memory-{}-{}-{}",
         name,
         std::process::id(),
         SystemTime::now()
@@ -120,9 +120,9 @@ fn profile_admission_rejects_independent_owners_and_serializes_promoters() {
 
 #[test]
 fn profile_admission_child_process_owner_blocks_restore_promotion() {
-    const DATABASE_ENV: &str = "PIERTANOVA_PROFILE_LOCK_CHILD_DATABASE";
-    const READY_ENV: &str = "PIERTANOVA_PROFILE_LOCK_CHILD_READY";
-    const RELEASE_ENV: &str = "PIERTANOVA_PROFILE_LOCK_CHILD_RELEASE";
+    const DATABASE_ENV: &str = "PIVON_PROFILE_LOCK_CHILD_DATABASE";
+    const READY_ENV: &str = "PIVON_PROFILE_LOCK_CHILD_READY";
+    const RELEASE_ENV: &str = "PIVON_PROFILE_LOCK_CHILD_RELEASE";
 
     if let (Ok(database), Ok(ready), Ok(release)) = (
         std::env::var(DATABASE_ENV),
@@ -1004,7 +1004,7 @@ fn test_session_crud_and_summarizing_flag() {
 #[test]
 fn session_delete_rechecks_children_atomically_across_store_owners() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-session-delete-{}-{}",
+        "pivon-session-delete-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1460,7 +1460,7 @@ fn test_storage_stats_and_data_export_flow() {
         session_id: "sess_export".to_string(),
         parent_message_id: None,
         role: "user".to_string(),
-        content: Some("Explain Piertanova RAG memory.".to_string()),
+        content: Some("Explain Pivon RAG memory.".to_string()),
         name: None,
         tool_call_id: None,
         tool_calls_json: None,
@@ -1518,7 +1518,7 @@ fn test_storage_stats_and_data_export_flow() {
     // 4. Test Session Markdown Export
     let md = store.export_session_markdown("sess_export").unwrap();
     assert!(md.contains("# Conversation Log: Rust Architecture Discussion"));
-    assert!(md.contains("Explain Piertanova RAG memory."));
+    assert!(md.contains("Explain Pivon RAG memory."));
     assert!(md.contains("TurboVec provides 4-bit scalar quantization"));
     assert!(md.contains("🛠️ Tool Invocations"));
 

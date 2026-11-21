@@ -273,9 +273,9 @@ impl MetadataStore {
         Ok(store)
     }
 
-    /// Open default database at `data/db/piertanova.db`.
+    /// Open default database at `data/db/pivon.db`.
     pub fn open_default() -> Result<Self> {
-        let default_path = std::path::PathBuf::from("data/db/piertanova.db");
+        let default_path = std::path::PathBuf::from("data/db/pivon.db");
         Self::open(&default_path)
     }
 

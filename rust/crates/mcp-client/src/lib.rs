@@ -4,7 +4,7 @@ pub mod transport;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use piertanova_tools::{Tool, ToolCapability};
+use pivon_tools::{Tool, ToolCapability};
 use protocol::{McpToolCallResult, McpToolInfo};
 use serde_json::json;
 use std::path::Path;
@@ -50,7 +50,7 @@ fn register_active_transport(
     shutdown_started: &Arc<AtomicBool>,
 ) {
     if POLICY_HOOK_REGISTERED.set(()).is_ok() {
-        piertanova_tools::register_policy_revocation_hook(Arc::new(shutdown_active_transports));
+        pivon_tools::register_policy_revocation_hook(Arc::new(shutdown_active_transports));
     }
     if let Ok(mut transports) = ACTIVE_TRANSPORTS
         .get_or_init(|| Mutex::new(Vec::new()))
@@ -83,7 +83,7 @@ impl McpClient {
                 "tools": {}
             },
             "clientInfo": {
-                "name": "piertanova",
+                "name": "pivon",
                 "version": "0.1.0"
             }
         });
@@ -194,7 +194,7 @@ impl McpClient {
         }
     }
 
-    /// Wrap all tools from this client as `Arc<dyn piertanova_tools::Tool>`.
+    /// Wrap all tools from this client as `Arc<dyn pivon_tools::Tool>`.
     pub async fn wrap_all_tools(self: &Arc<Self>) -> Result<Vec<Arc<dyn Tool>>> {
         let tools_info = self.list_tools().await?;
         let mut wrapped: Vec<Arc<dyn Tool>> = Vec::new();
@@ -216,7 +216,7 @@ impl McpClient {
     }
 }
 
-/// Dynamic wrapper bridging an MCP tool into the unified `piertanova_tools::Tool` trait.
+/// Dynamic wrapper bridging an MCP tool into the unified `pivon_tools::Tool` trait.
 pub struct McpToolWrapper {
     client: Arc<McpClient>,
     original_name: String,
@@ -254,7 +254,7 @@ impl Tool for McpToolWrapper {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
-        let policy = piertanova_tools::ToolExecutionPolicy::current();
+        let policy = pivon_tools::ToolExecutionPolicy::current();
         if !policy.allows(ToolCapability::UnrestrictedExternal) {
             return Err(policy.blocked_error(&self.tool_name, ToolCapability::UnrestrictedExternal));
         }
@@ -310,7 +310,7 @@ mod tests {
             .get_or_init(|| AsyncMutex::new(()))
             .lock()
             .await;
-        let policy = piertanova_tools::ToolExecutionPolicy::current();
+        let policy = pivon_tools::ToolExecutionPolicy::current();
         let previous_policy = policy.internet_enabled();
         policy.set_internet_enabled(true);
         let mock = Arc::new(MockMcpTransport::new());
@@ -407,7 +407,7 @@ mod tests {
             .get_or_init(|| AsyncMutex::new(()))
             .lock()
             .await;
-        let policy = piertanova_tools::ToolExecutionPolicy::current();
+        let policy = pivon_tools::ToolExecutionPolicy::current();
         let previous_policy = policy.internet_enabled();
         policy.set_internet_enabled(true);
 

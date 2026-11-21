@@ -304,7 +304,7 @@ fn inline_element(id: ElementId, inline: Inline, cx: &App) -> AnyElement {
     InteractiveText::new(id, styled)
         .on_click(ranges, move |index, _, cx| {
             if let Some(url) = urls.get(index) {
-                if let Err(error) = piertanova_api::desktop::open_source_url(url) {
+                if let Err(error) = pivon_api::desktop::open_source_url(url) {
                     crate::state::notify_error(cx, format!("Could not open link: {error}"));
                 }
             }

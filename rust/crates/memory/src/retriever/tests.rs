@@ -6,7 +6,7 @@ use tokio::sync::Notify;
 fn test_root(label: &str) -> PathBuf {
     static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
     let root = std::env::temp_dir().join(format!(
-        "piertanova-memory-{label}-{}-{}",
+        "pivon-memory-{label}-{}-{}",
         std::process::id(),
         NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -100,7 +100,7 @@ async fn test_rag_pipeline_end_to_end() {
     let doc1 = temp_dir.join("architecture.md");
     fs::write(
         &doc1,
-        "# Architecture\nPiertanova is a local AI assistant.\nIt uses TurboVec for high performance vector storage.\nVRAM recovery is sub-10ms.",
+        "# Architecture\nPivon is a local AI assistant.\nIt uses TurboVec for high performance vector storage.\nVRAM recovery is sub-10ms.",
     )
     .unwrap();
 
@@ -126,11 +126,11 @@ async fn test_rag_pipeline_end_to_end() {
 
     // Search for architectural terms
     let hits = pipeline
-        .search("Piertanova TurboVec memory architecture", 3, 0.0)
+        .search("Pivon TurboVec memory architecture", 3, 0.0)
         .await
         .unwrap();
     assert!(!hits.is_empty());
-    assert!(hits[0].content.contains("Piertanova"));
+    assert!(hits[0].content.contains("Pivon"));
 
     let _ = fs::remove_dir_all(&temp_dir);
 }
@@ -166,7 +166,7 @@ async fn packet_b_wipe_forces_unchanged_content_to_reembed() {
     let root = test_root("wipe-reindex");
     let source = root.join("source.txt");
     let vectors = root.join("vectors").join("index.tvec");
-    let db = root.join("db").join("piertanova.db");
+    let db = root.join("db").join("pivon.db");
     fs::write(&source, "content that must be re-embedded after cache wipe").unwrap();
 
     let pipeline = RagPipeline::new(
@@ -192,7 +192,7 @@ async fn packet_b_missing_or_corrupt_index_reports_rebuild_required() {
     let root = test_root("recovery");
     let source = root.join("source.txt");
     let vectors = root.join("vectors").join("index.tvec");
-    let db = root.join("db").join("piertanova.db");
+    let db = root.join("db").join("pivon.db");
     fs::write(&source, "durable source content").unwrap();
 
     let pipeline = RagPipeline::new(
@@ -574,7 +574,7 @@ async fn packet_d_embedding_identity_requires_rebuild() {
     let root = test_root("embedding-identity");
     let source = root.join("source.md");
     let vectors = root.join("vectors").join("index.tvec");
-    let db = root.join("db").join("piertanova.db");
+    let db = root.join("db").join("pivon.db");
     fs::write(&source, "embedding identity must be stable").unwrap();
 
     let first = RagPipeline::new(
@@ -940,9 +940,9 @@ fn r06_process_lock_timeout_is_retryable_and_process_exit_releases() {
             "retriever::tests::r06_lock_child_holds_until_process_exit",
             "--nocapture",
         ])
-        .env("PIERTANOVA_R06_CHILD_LOCK", &lock_path)
-        .env("PIERTANOVA_R06_CHILD_READY", &ready_path)
-        .env("PIERTANOVA_R06_CHILD_RELEASE", &release_path)
+        .env("PIVON_R06_CHILD_LOCK", &lock_path)
+        .env("PIVON_R06_CHILD_READY", &ready_path)
+        .env("PIVON_R06_CHILD_RELEASE", &release_path)
         .spawn()
         .unwrap();
 
@@ -1047,18 +1047,18 @@ fn spawn_r06_pipeline_child(root: &Path, role: &str) -> std::process::Child {
             "retriever::tests::r06_pipeline_child_updates_shared_root",
             "--nocapture",
         ])
-        .env("PIERTANOVA_R06_PIPELINE_ROOT", root)
-        .env("PIERTANOVA_R06_PIPELINE_ROLE", role)
+        .env("PIVON_R06_PIPELINE_ROOT", root)
+        .env("PIVON_R06_PIPELINE_ROLE", role)
         .spawn()
         .unwrap()
 }
 
 #[test]
 fn r06_pipeline_child_updates_shared_root() {
-    let Ok(root) = std::env::var("PIERTANOVA_R06_PIPELINE_ROOT") else {
+    let Ok(root) = std::env::var("PIVON_R06_PIPELINE_ROOT") else {
         return;
     };
-    let role = std::env::var("PIERTANOVA_R06_PIPELINE_ROLE").unwrap();
+    let role = std::env::var("PIVON_R06_PIPELINE_ROLE").unwrap();
     let root = PathBuf::from(root);
     let source = root.join(match role.as_str() {
         "b" => "b.txt",
@@ -1086,11 +1086,11 @@ fn r06_pipeline_child_updates_shared_root() {
 
 #[test]
 fn r06_lock_child_holds_until_process_exit() {
-    let Ok(lock_path) = std::env::var("PIERTANOVA_R06_CHILD_LOCK") else {
+    let Ok(lock_path) = std::env::var("PIVON_R06_CHILD_LOCK") else {
         return;
     };
-    let ready_path = PathBuf::from(std::env::var("PIERTANOVA_R06_CHILD_READY").unwrap());
-    let release_path = PathBuf::from(std::env::var("PIERTANOVA_R06_CHILD_RELEASE").unwrap());
+    let ready_path = PathBuf::from(std::env::var("PIVON_R06_CHILD_READY").unwrap());
+    let release_path = PathBuf::from(std::env::var("PIVON_R06_CHILD_RELEASE").unwrap());
     let _lock = DurableFileLock::acquire(Path::new(&lock_path)).unwrap();
     fs::write(ready_path, b"ready").unwrap();
     while !release_path.exists() {

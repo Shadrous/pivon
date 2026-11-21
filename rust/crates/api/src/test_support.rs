@@ -17,18 +17,18 @@ fn run_isolated_process(
     clear_data_override: bool,
     data_root: Option<&std::path::Path>,
 ) -> bool {
-    if std::env::var("PIERTANOVA_ISOLATED_TEST").as_deref() == Ok(test) {
+    if std::env::var("PIVON_ISOLATED_TEST").as_deref() == Ok(test) {
         return true;
     }
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", test, "--nocapture"])
-        .env("PIERTANOVA_ISOLATED_TEST", test);
+        .env("PIVON_ISOLATED_TEST", test);
     if clear_data_override {
-        command.env_remove("PIERTANOVA_TEST_DATA_DIR");
+        command.env_remove("PIVON_TEST_DATA_DIR");
     }
     if let Some(data_root) = data_root {
-        command.env("PIERTANOVA_TEST_DATA_DIR", data_root);
+        command.env("PIVON_TEST_DATA_DIR", data_root);
     }
     #[cfg(windows)]
     {
@@ -36,7 +36,7 @@ fn run_isolated_process(
         command.creation_flags(0x08000000);
     }
     let mut child = command.spawn().expect("start isolated API test");
-    let fixture_root = std::env::temp_dir().join(format!("piertanova-api-tests-{}", child.id()));
+    let fixture_root = std::env::temp_dir().join(format!("pivon-api-tests-{}", child.id()));
     let status = child.wait().expect("wait for isolated API test");
     // This exact per-child path is the test-only settings root, never user data.
     if fixture_root.exists() {

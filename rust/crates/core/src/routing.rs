@@ -345,7 +345,7 @@ fn is_small_talk(text: &str) -> bool {
         "a",
         "lot",
         "claude",
-        "piertanova",
+        "pivon",
         "merhaba",
         "selam",
         "selamlar",

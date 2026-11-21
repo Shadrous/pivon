@@ -1,4 +1,4 @@
-use crate::config::PiertanovaConfig;
+use crate::config::PivonConfig;
 
 /// Context budget partitioning and VRAM-aware context window manager.
 #[derive(Debug, Clone)]
@@ -43,8 +43,8 @@ impl ContextBudget {
         }
     }
 
-    /// Construct a ContextBudget directly from PiertanovaConfig.
-    pub fn from_config(config: &PiertanovaConfig) -> Self {
+    /// Construct a ContextBudget directly from PivonConfig.
+    pub fn from_config(config: &PivonConfig) -> Self {
         // Reserve what the deepest thinking setting may use: thinking can be
         // switched per request after the history was assembled.
         let mut budget = Self::new(config.context_length, config.completion_ceiling());

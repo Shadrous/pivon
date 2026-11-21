@@ -1,5 +1,5 @@
 [package]
-name = "piertanova-tools"
+name = "pivon-tools"
 version.workspace = true
 edition.workspace = true
 
@@ -23,10 +23,10 @@ chrono.workspace = true
 chrono-tz = "0.10"
 croner = "4.0"
 iana-time-zone = "0.1"
-piertanova-memory = { path = "../memory" }
+pivon-memory = { path = "../memory" }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]
-piertanova-memory = { path = "../memory", features = ["test-helpers"] }
+pivon-memory = { path = "../memory", features = ["test-helpers"] }

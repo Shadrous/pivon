@@ -7,8 +7,8 @@ use crate::runtime;
 use crate::state::{self, AppState};
 use crate::theme::*;
 use gpui::{div, prelude::*, px, Context, Div, Entity, SharedString, Window};
-use piertanova_api::desktop::{self, ScheduledTaskState, ScheduledTaskView};
-use piertanova_memory::metadata::ScheduledTaskRunRecord;
+use pivon_api::desktop::{self, ScheduledTaskState, ScheduledTaskView};
+use pivon_memory::metadata::ScheduledTaskRunRecord;
 use std::collections::HashMap;
 
 pub struct ScheduleView {
@@ -100,9 +100,9 @@ impl ScheduleView {
             let result = runtime::blocking({
                 let id = id.clone();
                 move || match action {
-                    "cancel" => piertanova_api::system::cancel_scheduled_task(&id),
-                    "pause" => piertanova_api::system::set_scheduled_task_enabled(&id, false),
-                    _ => piertanova_api::system::set_scheduled_task_enabled(&id, true),
+                    "cancel" => pivon_api::system::cancel_scheduled_task(&id),
+                    "pause" => pivon_api::system::set_scheduled_task_enabled(&id, false),
+                    _ => pivon_api::system::set_scheduled_task_enabled(&id, true),
                 }
             })
             .await;
@@ -330,7 +330,7 @@ impl ScheduleView {
                 }
                 Some(Ok(runs)) => el
                     .child(caption(
-                        if runs.len() >= piertanova_memory::metadata::MAX_SCHEDULED_RUN_HISTORY {
+                        if runs.len() >= pivon_memory::metadata::MAX_SCHEDULED_RUN_HISTORY {
                             "Latest 100 runs; older ones may be omitted."
                         } else {
                             "Latest runs"

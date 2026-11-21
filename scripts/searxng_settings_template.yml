@@ -1,4 +1,4 @@
-# Safe per-user template. Piertanova writes a fresh server.secret_key before startup.
+# Safe per-user template. Pivon writes a fresh server.secret_key before startup.
 use_default_settings:
   engines:
     remove:
@@ -8,7 +8,7 @@ use_default_settings:
 
 general:
   debug: false
-  instance_name: "Piertanova-SearXNG"
+  instance_name: "Pivon-SearXNG"
   donation_url: false
   contact_url: false
   privacypolicy_url: false

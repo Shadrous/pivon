@@ -1,4 +1,4 @@
-use piertanova_tools::skills::SkillSource;
+use pivon_tools::skills::SkillSource;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -184,9 +184,7 @@ impl SkillCatalog {
                                             .install_path
                                             .as_ref()
                                             .and_then(|path| {
-                                                piertanova_tools::skills::read_skill_provenance(
-                                                    path,
-                                                )
+                                                pivon_tools::skills::read_skill_provenance(path)
                                             })
                                             .map(|request| request.source);
                                         manifest.can_update = manifest
@@ -216,7 +214,7 @@ impl SkillCatalog {
         // Downloaded skills may contain only SKILL.md. Preserve the metadata
         // that was actually discovered and do not manufacture verification or
         // permission claims for missing manifest fields.
-        for skill in piertanova_tools::skills::discover_skills(None) {
+        for skill in pivon_tools::skills::discover_skills(None) {
             if seen.insert(skill_identity(&skill.path)) {
                 let source_declared = skill.source.is_some();
                 let can_update = skill
@@ -498,7 +496,7 @@ mod tests {
     #[test]
     fn test_scan_skills_scans_directories() {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-skill-source-test-{}-{}",
+            "pivon-skill-source-test-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));
@@ -517,8 +515,7 @@ mod tests {
         )
         .unwrap();
 
-        let discovered =
-            piertanova_tools::skills::discover_skills(Some(std::slice::from_ref(&root)));
+        let discovered = pivon_tools::skills::discover_skills(Some(std::slice::from_ref(&root)));
         assert_eq!(discovered.len(), 1);
         assert_eq!(discovered[0].name, "readable-skill");
 
@@ -557,7 +554,7 @@ mod tests {
     #[test]
     fn skill_source_status_distinguishes_missing_empty_and_unavailable() {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-skill-source-state-test-{}-{}",
+            "pivon-skill-source-state-test-{}-{}",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));

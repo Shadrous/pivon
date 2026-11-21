@@ -170,7 +170,7 @@ impl SearchGraphPipeline {
         }
     }
 
-    /// Open default pipeline backed by `data/db/piertanova.db`.
+    /// Open default pipeline backed by `data/db/pivon.db`.
     pub fn open_default() -> Result<Self> {
         let store = TrustStore::open_default()?;
         Ok(Self::new(store))

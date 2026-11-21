@@ -1,10 +1,10 @@
-# Piertanova SLM regression cases.
+# Pivon SLM regression cases.
 #
 # Cases both Qwen3.5-4B and LFM3-1.7B passed in every run up to 2026-11-17,
 # moved out of cases.toml so routine runs spend their time on cases that
 # still separate models and changes. Run them before a release or after a
 # change to the prompt, routing or tool schemas:
-#   cargo run -p piertanova-core --example eval_harness -- --cases evals/regression.toml ...
+#   cargo run -p pivon-core --example eval_harness -- --cases evals/regression.toml ...
 # The field reference is at the top of cases.toml.
 
 [[case]]

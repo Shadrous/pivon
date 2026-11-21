@@ -1,17 +1,17 @@
 use super::*;
-use piertanova_memory::metadata::restore::validate_full_backup_json;
+use pivon_memory::metadata::restore::validate_full_backup_json;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[test]
 fn cli_persists_tool_protocol_before_a_turn_can_fail() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let manager = ContextManager::new(store.clone(), &PiertanovaConfig::default());
+    let manager = ContextManager::new(store.clone(), &PivonConfig::default());
     let session = manager
         .create_session(Some("Interrupted tool turn"), None)
         .unwrap();
     manager.record_user_message("Inspect a file").unwrap();
-    let calls: Vec<piertanova_core::engine::ToolCall> = serde_json::from_value(serde_json::json!([
+    let calls: Vec<pivon_core::engine::ToolCall> = serde_json::from_value(serde_json::json!([
         {"id":"denied-write", "type":"function", "function":{"name":"write_file", "arguments":"{\"path\":\"private.txt\",\"content\":\"sentinel\"}"}}
     ])).unwrap();
     persist_cli_tool_event(
@@ -49,20 +49,18 @@ fn cli_setup_errors_are_actionable_and_optional_rag_does_not_block_chat() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let fixture = std::env::temp_dir().join(format!(
-        "piertanova-cli-setup-{}-{nonce}",
-        std::process::id()
-    ));
+    let fixture =
+        std::env::temp_dir().join(format!("pivon-cli-setup-{}-{nonce}", std::process::id()));
     let runtime_path = fixture.join("llama").join("llama-server.exe");
     let model_path = fixture.join("models").join("chat.gguf");
     let embedding_path = fixture.join("embeddings").join("nomic.gguf");
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         server_path: runtime_path.clone(),
         model_path: model_path.parent().unwrap().to_path_buf(),
         model_file: "chat.gguf".to_string(),
         embedding_model_file: embedding_path.to_string_lossy().into_owned(),
         internet_enabled: false,
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
 
     let missing_runtime = validate_cli_setup_paths(&config).unwrap_err().to_string();
@@ -100,20 +98,18 @@ fn explicit_config_argument_skips_default_initialization_and_requires_the_exact_
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let fixture = std::env::temp_dir().join(format!(
-        "piertanova-cli-config-{}-{nonce}",
-        std::process::id()
-    ));
-    let default_path = fixture.join("LocalAppData/Piertanova/config/default.toml");
+    let fixture =
+        std::env::temp_dir().join(format!("pivon-cli-config-{}-{nonce}", std::process::id()));
+    let default_path = fixture.join("LocalAppData/Pivon/config/default.toml");
     let explicit_path = fixture.join("custom/settings.toml");
     std::fs::create_dir_all(explicit_path.parent().unwrap()).unwrap();
-    let explicit_config = PiertanovaConfig {
+    let explicit_config = PivonConfig {
         model_file: "explicit-model.gguf".to_owned(),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
     std::fs::write(&explicit_path, toml::to_string(&explicit_config).unwrap()).unwrap();
     let args = vec![
-        "piertanova-cli".to_owned(),
+        "pivon-cli".to_owned(),
         "--config".to_owned(),
         explicit_path.to_string_lossy().into_owned(),
         "--prompt".to_owned(),
@@ -136,13 +132,13 @@ fn explicit_config_argument_skips_default_initialization_and_requires_the_exact_
         "explicit config must not initialize the default file"
     );
     assert_eq!(
-        PiertanovaConfig::load(&selected).unwrap().model_file,
+        PivonConfig::load(&selected).unwrap().model_file,
         "explicit-model.gguf"
     );
 
     let missing_explicit = fixture.join("missing.toml");
     let missing_args = vec![
-        "piertanova-cli".to_owned(),
+        "pivon-cli".to_owned(),
         "--config".to_owned(),
         missing_explicit.to_string_lossy().into_owned(),
     ];
@@ -150,7 +146,7 @@ fn explicit_config_argument_skips_default_initialization_and_requires_the_exact_
         cli_config_path(&missing_args, || Ok(default_path.clone())).unwrap();
     assert!(is_explicit);
     assert_eq!(selected_missing, missing_explicit);
-    assert!(PiertanovaConfig::load(&selected_missing).is_err());
+    assert!(PivonConfig::load(&selected_missing).is_err());
     std::fs::remove_dir_all(fixture).unwrap();
 }
 
@@ -165,7 +161,7 @@ fn cli_memory_command_rejects_conflicting_action_and_nonobject_args() {
 async fn cli_consolidated_memory_actions_preserve_scoped_crud() {
     let store = MetadataStore::open_in_memory().unwrap();
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register(Arc::new(piertanova_tools::MemoryTool::new(store.clone())));
+    dispatcher.register(Arc::new(pivon_tools::MemoryTool::new(store.clone())));
     let remembered = dispatcher
         .dispatch(
             "memory",
@@ -223,7 +219,7 @@ async fn cli_consolidated_memory_actions_preserve_scoped_crud() {
 
 #[tokio::test]
 async fn cli_explicit_index_and_consolidated_knowledge_search_remain_available() {
-    let root = std::env::temp_dir().join(format!("piertanova-cli-index-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("pivon-cli-index-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("fixture.md"),
@@ -231,11 +227,11 @@ async fn cli_explicit_index_and_consolidated_knowledge_search_remain_available()
     )
     .unwrap();
     let pipeline = Arc::new(
-        piertanova_memory::RagPipeline::new(
+        pivon_memory::RagPipeline::new(
             None,
             None,
-            piertanova_memory::DeterministicTestEmbedder::new(768),
-            piertanova_memory::ChunkerConfig::default(),
+            pivon_memory::DeterministicTestEmbedder::new(768),
+            pivon_memory::ChunkerConfig::default(),
         )
         .unwrap(),
     );
@@ -244,9 +240,7 @@ async fn cli_explicit_index_and_consolidated_knowledge_search_remain_available()
         .unwrap();
     assert!(indexed.contains("1 file(s) indexed"));
     let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register(Arc::new(piertanova_tools::KnowledgeSearchTool::new(
-        pipeline,
-    )));
+    dispatcher.register(Arc::new(pivon_tools::KnowledgeSearchTool::new(pipeline)));
     assert!(dispatcher.get("index_folder").is_none());
     let output = dispatcher
         .dispatch(
@@ -330,7 +324,7 @@ fn cli_restore_stage_drop_removes_stage_owned_lock_sidecars() {
         .unwrap()
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "piertanova-cli-stage-cleanup-{}-{nonce}",
+        "pivon-cli-stage-cleanup-{}-{nonce}",
         std::process::id()
     ));
     fs::create_dir_all(&root).unwrap();
@@ -380,14 +374,14 @@ fn confirmed_cli_restore_is_private_root_scoped_and_resets_live_context() {
     }
 
     let root = std::env::temp_dir().join(format!(
-        "piertanova-cli-restore-{}-{}",
+        "pivon-cli-restore-{}-{}",
         std::process::id(),
         NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&root).unwrap();
     let _root = PrivateRoot(root.clone());
     let data_root = root.join("private-data");
-    let database_path = data_root.join("db/piertanova.db");
+    let database_path = data_root.join("db/pivon.db");
     let store = MetadataStore::open(&database_path).unwrap();
     store
         .create_session("restored-session", None, "Restored")
@@ -398,21 +392,21 @@ fn confirmed_cli_restore_is_private_root_scoped_and_resets_live_context() {
         .create_session("discarded-session", None, "Discarded")
         .unwrap();
 
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         data_dir: data_root.clone(),
         model_path: root.join("models"),
         server_path: root.join("llama-server.exe"),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
-    let services = piertanova_core::RuntimeServices::new(
+    let services = pivon_core::RuntimeServices::new(
         &config,
         store.clone(),
-        piertanova_core::RuntimePolicy {
+        pivon_core::RuntimePolicy {
             trust_weight: config.trust_weight,
         },
     )
     .unwrap();
-    let runtime = Arc::new(piertanova_core::RuntimeCoordinator::new(config, services));
+    let runtime = Arc::new(pivon_core::RuntimeCoordinator::new(config, services));
     let context_manager = ContextManager::new_with_runtime(store.clone(), runtime.clone());
     context_manager.ensure_active_session().unwrap();
     assert!(context_manager.active_session_id().is_some());

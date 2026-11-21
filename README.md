@@ -1,6 +1,6 @@
-# Piertanova
+# Pivon
 
-Piertanova is a Windows desktop assistant with local model inference and local data storage. It is written entirely in Rust: the desktop app (`rust/crates/app`, built on GPUI) calls the application runtime directly, with no bridge layer. Web search, networked MCP servers, and online skill sources are optional and controlled by **Settings → General → Web search and online tools**.
+Pivon is a Windows desktop assistant with local model inference and local data storage. It is written entirely in Rust: the desktop app (`rust/crates/app`, built on GPUI) calls the application runtime directly, with no bridge layer. Web search, networked MCP servers, and online skill sources are optional and controlled by **Settings → General → Web search and online tools**.
 
 The checked-in product version is **0.5.0**. A full backup is a separate data format: current exports use **JSON format 0.6.0**. These numbers describe different things.
 
@@ -25,8 +25,8 @@ The app reports VRAM and lifecycle telemetry when available. A missing reading i
 Clone the verified repository, prepare the pinned SearXNG build inputs, and build the Windows release bundle with PowerShell:
 
 ```powershell
-git clone https://github.com/Shadrous/piertanova.git
-Set-Location piertanova
+git clone https://github.com/Shadrous/pivon.git
+Set-Location pivon
 git clone https://github.com/Shadrous/searxng-windows.git bin\searxng
 git -C bin\searxng checkout --detach 2664e5018252a114cb6f0717e974b57ec1f9408d
 & C:\Python314\python.exe -m venv bin\searxng\.venv
@@ -34,29 +34,29 @@ git -C bin\searxng checkout --detach 2664e5018252a114cb6f0717e974b57ec1f9408d
 powershell -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version "0.5.0" -OutputDir "dist/release-0.5.0"
 ```
 
-The pinned commit comes from [searxng-windows](https://github.com/Shadrous/searxng-windows), a native Windows port of SearXNG; it is not in upstream `searxng/searxng`. The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; the release script validates them and bundles a relocatable runtime that does not need a system Python installation. The release bundle also depends on the Rust toolchain. Launch `piertanova.exe` from its assembled bundle and keep `bin/llama` and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
+The pinned commit comes from [searxng-windows](https://github.com/Shadrous/searxng-windows), a native Windows port of SearXNG; it is not in upstream `searxng/searxng`. The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; the release script validates them and bundles a relocatable runtime that does not need a system Python installation. The release bundle also depends on the Rust toolchain. Launch `pivon.exe` from its assembled bundle and keep `bin/llama` and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
 
 For a GUI development build without repackaging, run `scripts/prepare_searxng_runtime.ps1 -StageDebug` from the repository root, then start the app from `rust/`:
 
 ```powershell
-cargo run -p piertanova-app
+cargo run -p pivon-app
 ```
 
-The debug `piertanova.exe` lands in `rust/target/debug`, beside the staged `bin/searxng` tree. The app also builds on macOS and Linux for development.
+The debug `pivon.exe` lands in `rust/target/debug`, beside the staged `bin/searxng` tree. The app also builds on macOS and Linux for development.
 
 To build and run the Rust CLI separately:
 
 ```powershell
 Set-Location rust
-cargo run -p piertanova-cli -- --help
-cargo run -p piertanova-cli
+cargo run -p pivon-cli -- --help
+cargo run -p pivon-cli
 ```
 
 The CLI accepts `--config <path.toml>` for a specific configuration file and `--prompt <text>` for a single prompt. The interactive command list is shown at startup. The GUI is the primary setup flow.
 
 ## First run
 
-On a new or incomplete profile, Piertanova opens **Set up Piertanova**. Local chat needs a compatible `llama-server` executable and an inference `.gguf` model. Enter their full paths, then choose **Save paths and check**. The engine card at the top of setup chooses the inference engine (llama.cpp, oMLX on Apple Silicon, or an OpenAI-compatible server you run yourself). Setup probes inspect files and configured local endpoints; they do not load a model or benchmark it.
+On a new or incomplete profile, Pivon opens **Set up Pivon**. Local chat needs a compatible `llama-server` executable and an inference `.gguf` model. Enter their full paths, then choose **Save paths and check**. The engine card at the top of setup chooses the inference engine (llama.cpp, oMLX on Apple Silicon, or an OpenAI-compatible server you run yourself). Setup probes inspect files and configured local endpoints; they do not load a model or benchmark it.
 
 The **Recommended models** section can download and select the default Gemma 4 E2B QAT model and the Nomic v2 CPU embedding model. It shows transfer progress, verifies each file against its publisher SHA-256, and preserves an existing file if verification fails. An installed preset can be verified and selected without downloading it. The default model is published in the [Gemma 4 E2B QAT GGUF repository](https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF). The setup screen links to the [llama.cpp Windows releases](https://github.com/ggml-org/llama.cpp/releases), but a binary’s presence alone does not establish runtime or driver compatibility.
 
@@ -68,7 +68,7 @@ The first-run screen also lists each dependency’s configured, installed, runni
 
 ## Settings and controls
 
-Piertanova lives in the tray. The summon hotkey (Ctrl+Shift+Space by default) opens a floating input bar; a running answer expands into a side panel, and the dock shortcut opens the full window with sessions, Knowledge, Memory, Skills and Schedule. Closing a window hides it to the tray; quitting asks first when scheduled tasks are running.
+Pivon lives in the tray. The summon hotkey (Ctrl+Shift+Space by default) opens a floating input bar; a running answer expands into a side panel, and the dock shortcut opens the full window with sessions, Knowledge, Memory, Skills and Schedule. Closing a window hides it to the tray; quitting asks first when scheduled tasks are running.
 
 Open **Settings** from the gear button. Its sections are **General**, **Model and engine**, **Resources and sleep**, **Search and sources**, **Memory**, **Data and backup**, **Shortcuts**, **Advanced**, and **Setup and dependencies**.
 
@@ -83,7 +83,7 @@ Context token counts in the meter are estimates from Rust’s request accounting
 
 ## Data, backups, and upgrades
 
-By default, mutable configuration and app data are stored under `%LOCALAPPDATA%\Piertanova\`. The configuration file is `config\default.toml`; the SQLite database and vector cache are beneath `data\`. **Settings → Data and backup → Open data folder** reveals the active data location. An explicitly configured absolute data directory takes precedence.
+By default, mutable configuration and app data are stored under `%LOCALAPPDATA%\Pivon\`. The configuration file is `config\default.toml`; the SQLite database and vector cache are beneath `data\`. **Settings → Data and backup → Open data folder** reveals the active data location. An explicitly configured absolute data directory takes precedence.
 
 Before an upgrade, use **Settings → Data and backup → Export backup** and keep the resulting file outside the app data folder. The export is a consistent SQLite snapshot in full-backup format **0.6.0** containing conversation sessions and branches, messages, summaries, explicit memories and their scope/revision records, trust statistics, explicit domain preferences, structured source evidence on tool messages, scheduled tasks, and task run history. The restore screen validates a selected JSON file before import and displays counts. **Restore Backup** replaces those backed-up records after you type `DELETE` exactly. Imported scheduled tasks are disabled until reviewed.
 

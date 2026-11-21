@@ -1,12 +1,12 @@
 //! Builds the content-free usage journal record for one request
-//! (`piertanova_memory::journal`). It reads engine events and keeps only
+//! (`pivon_memory::journal`). It reads engine events and keeps only
 //! names, codes, counts and categories: never prompts, answers, argument
 //! values or tool output.
 
-use crate::config::PiertanovaConfig;
+use crate::config::PivonConfig;
 use crate::engine::{ChatMessage, ToolEngineEvent};
 use crate::thinking::ThinkingMode;
-use piertanova_memory::journal::RequestRecord;
+use pivon_memory::journal::RequestRecord;
 use std::time::Instant;
 
 pub struct JournalBuilder {
@@ -16,7 +16,7 @@ pub struct JournalBuilder {
 
 impl JournalBuilder {
     pub fn start(
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         messages: &[ChatMessage],
         available_tools: &[String],
     ) -> Self {
@@ -126,7 +126,7 @@ mod tests {
 
     #[test]
     fn records_names_and_codes_but_no_content() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let messages = vec![ChatMessage::user(
             "Remind me to call Ayşe at 6, my PIN is 4817",
         )];

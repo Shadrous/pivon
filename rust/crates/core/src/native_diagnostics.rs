@@ -1,7 +1,7 @@
 //! Opt-in, content-minimized diagnostics for one managed llama-server attempt.
 //!
 //! The launcher must provide a fresh absolute directory through
-//! `PIERTANOVA_DIAGNOSTICS_DIR`. No diagnostics are written otherwise.
+//! `PIVON_DIAGNOSTICS_DIR`. No diagnostics are written otherwise.
 
 use anyhow::{Context, Result};
 use serde::Serialize;
@@ -108,14 +108,13 @@ impl NativeDiagnostic {
     /// Opens a process-shared diagnostic sink when explicitly enabled by a launcher.
     /// A configured but invalid destination is an error; callers must fail closed.
     pub(crate) fn open_from_env() -> Result<Option<Arc<Self>>> {
-        let initialized = RUNTIME_DIAGNOSTIC.get_or_init(|| {
-            match std::env::var_os("PIERTANOVA_DIAGNOSTICS_DIR") {
+        let initialized =
+            RUNTIME_DIAGNOSTIC.get_or_init(|| match std::env::var_os("PIVON_DIAGNOSTICS_DIR") {
                 None => Ok(None),
                 Some(path) => Self::open(PathBuf::from(path))
                     .map(|sink| Some(Arc::new(sink)))
                     .map_err(|error| format!("{error:#}")),
-            }
-        });
+            });
         initialized
             .clone()
             .map_err(|message| anyhow::anyhow!(message))
@@ -445,10 +444,9 @@ mod tests {
     }
 
     fn fixture_sink() -> (FixtureDir, NativeDiagnostic) {
-        let dir = FixtureDir(std::env::temp_dir().join(format!(
-            "piertanova-native-diagnostics-test-{}",
-            Uuid::new_v4()
-        )));
+        let dir = FixtureDir(
+            std::env::temp_dir().join(format!("pivon-native-diagnostics-test-{}", Uuid::new_v4())),
+        );
         fs::create_dir(&dir.0).expect("create private diagnostics fixture directory");
         let sink = NativeDiagnostic::open(dir.path().to_path_buf()).expect("open fixture sink");
         (dir, sink)

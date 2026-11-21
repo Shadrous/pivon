@@ -1,7 +1,7 @@
 //! Build the Auto thinking model.
 //!
 //! ```text
-//! cargo run --release -p piertanova-core --example auto_thinking_build -- \
+//! cargo run --release -p pivon-core --example auto_thinking_build -- \
 //!   --source ~/Projects/local-model-storage/embedding/static-similarity-mrl-multilingual-v1 \
 //!   --out ~/Projects/local-model-storage/auto-thinking
 //! ```
@@ -17,10 +17,8 @@
 //!    never trained on) per language, and the time per message.
 
 use anyhow::{bail, Context, Result};
-use piertanova_core::auto_thinking::{
-    self as auto, Head, StaticEmbedding, CLASSES, DIMS, FEATURES,
-};
-use piertanova_core::thinking::AutoThinking;
+use pivon_core::auto_thinking::{self as auto, Head, StaticEmbedding, CLASSES, DIMS, FEATURES};
+use pivon_core::thinking::AutoThinking;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;

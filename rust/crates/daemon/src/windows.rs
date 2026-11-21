@@ -8,7 +8,7 @@ const NOTIFICATION_SUBMISSION_TIMEOUT: Duration = Duration::from_secs(15);
 const NOTIFICATION_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const NOTIFICATION_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-pub use piertanova_core::windows::{
+pub use pivon_core::windows::{
     is_autostart_enabled, is_start_minimized_enabled, set_autostart_registry,
 };
 
@@ -51,10 +51,10 @@ impl NotificationChildFactory for SystemNotificationChildFactory {
                     "-WindowStyle",
                     "Hidden",
                     "-Command",
-                    "$ErrorActionPreference='Stop'; $notify=$null; try { Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $notify=New-Object System.Windows.Forms.NotifyIcon; $notify.Icon=[System.Drawing.SystemIcons]::Information; $notify.Visible=$true; $notify.ShowBalloonTip(10000, $env:PIERTANOVA_NOTIFICATION_TITLE, $env:PIERTANOVA_NOTIFICATION_MESSAGE, [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 10; } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } finally { if ($null -ne $notify) { try { $notify.Dispose() } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } } }; exit 0",
+                    "$ErrorActionPreference='Stop'; $notify=$null; try { Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing; $notify=New-Object System.Windows.Forms.NotifyIcon; $notify.Icon=[System.Drawing.SystemIcons]::Information; $notify.Visible=$true; $notify.ShowBalloonTip(10000, $env:PIVON_NOTIFICATION_TITLE, $env:PIVON_NOTIFICATION_MESSAGE, [System.Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 10; } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } finally { if ($null -ne $notify) { try { $notify.Dispose() } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } } }; exit 0",
                 ])
-                .env("PIERTANOVA_NOTIFICATION_TITLE", title)
-                .env("PIERTANOVA_NOTIFICATION_MESSAGE", message)
+                .env("PIVON_NOTIFICATION_TITLE", title)
+                .env("PIVON_NOTIFICATION_MESSAGE", message)
                 .spawn()?;
             Ok(Box::new(ProcessNotificationChild { child }))
         }

@@ -7,8 +7,8 @@ use crate::runtime;
 use crate::state::AppState;
 use crate::theme::*;
 use gpui::{div, prelude::*, px, Context, Entity, PathPromptOptions, Subscription, Window};
-use piertanova_memory::embedder::EmbeddingBackendStatus;
-use piertanova_memory::retriever::{IngestionStats, SearchResult};
+use pivon_memory::embedder::EmbeddingBackendStatus;
+use pivon_memory::retriever::{IngestionStats, SearchResult};
 
 pub struct KnowledgeView {
     app: Entity<AppState>,
@@ -47,7 +47,7 @@ impl KnowledgeView {
         self.status = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = runtime::run(piertanova_api::desktop::embedding_status()).await;
+            let result = runtime::run(pivon_api::desktop::embedding_status()).await;
             let _ = this.update(cx, |view, cx| {
                 view.status = Some(result.map_err(|e| format!("{e:#}")));
                 cx.notify();
@@ -79,7 +79,7 @@ impl KnowledgeView {
                 view.index_result = None;
                 cx.notify();
             });
-            let result = runtime::run(piertanova_api::search::index_folder(path)).await;
+            let result = runtime::run(pivon_api::search::index_folder(path)).await;
             let _ = this.update(cx, |view, cx| {
                 view.indexing = None;
                 view.index_result = Some(result.map_err(|e| format!("{e:#}")));
@@ -98,11 +98,8 @@ impl KnowledgeView {
         self.searching = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = runtime::run(piertanova_api::search::search_knowledge_base(
-                query.clone(),
-                5,
-            ))
-            .await;
+            let result =
+                runtime::run(pivon_api::search::search_knowledge_base(query.clone(), 5)).await;
             let _ = this.update(cx, |view, cx| {
                 view.searching = false;
                 view.results = Some((query, result.map_err(|e| format!("{e:#}"))));
@@ -151,7 +148,7 @@ impl Render for KnowledgeView {
         let app = self.app.clone();
         let mut index = card(cx)
             .child(strong("Index a folder"))
-            .child(body_muted("Piertanova reads supported local files and lists any it could not index. Indexing only happens when you ask.", cx))
+            .child(body_muted("Pivon reads supported local files and lists any it could not index. Indexing only happens when you ask.", cx))
             .child(div().flex().child(
                 Button::new("index-folder", if self.indexing.is_some() { "Indexing…" } else { "Choose folder…" })
                     .with_icon(Icon::Folder)

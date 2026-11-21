@@ -5,8 +5,8 @@ use super::download::*;
 #[allow(unused_imports)]
 use super::probe::*;
 use anyhow::{anyhow, bail};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::engines::EngineKind;
+use pivon_core::config::PivonConfig;
+use pivon_core::engines::EngineKind;
 use reqwest::Client;
 use sha2::{Digest, Sha256};
 use std::env;
@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 fn test_root(label: &str) -> PathBuf {
     env::temp_dir().join(format!(
-        "piertanova-setup-{label}-{}-{}",
+        "pivon-setup-{label}-{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4()
     ))
@@ -31,7 +31,7 @@ fn write_gguf(path: &Path) {
 
 #[test]
 fn bundled_searxng_setup_status_reports_default_and_offline_process_state() {
-    use piertanova_core::searxng::{SearxngState, SearxngStatus};
+    use pivon_core::searxng::{SearxngState, SearxngStatus};
 
     let installed = managed_searxng_dependency(
         SearxngStatus {
@@ -165,10 +165,10 @@ fn model_preset_storage_uses_an_existing_resolved_model_before_profile_fallback(
     let root = test_root("preset-storage");
     let existing_model = root.join("package/data/models/current.gguf");
     write_gguf(&existing_model);
-    let config = PiertanovaConfig {
+    let config = PivonConfig {
         model_path: PathBuf::from("data/models"),
         model_file: "current.gguf".into(),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
     assert_eq!(
         configured_model_storage_dir_for_resolved(&config, Some(&existing_model)),
@@ -190,10 +190,10 @@ fn model_preset_selection_fails_if_model_storage_changes_during_download() {
         .iter()
         .find(|preset| matches!(preset.purpose, ModelPurpose::Embedding))
         .unwrap();
-    let baseline = PiertanovaConfig {
+    let baseline = PivonConfig {
         model_path: first_dir.clone(),
         embedding_model_file: "previous-embedding.gguf".into(),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
     let mut current = baseline.clone();
     current.model_path = second_dir;
@@ -254,10 +254,10 @@ async fn curated_model_download_verifies_atomically_and_selects_embedding_path()
         .to_string_lossy()
         .ends_with(".part")));
 
-    let mut config = PiertanovaConfig {
+    let mut config = PivonConfig {
         embedding_model_file: "previous-embedding.gguf".into(),
         model_path: root.clone(),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
     apply_selected_preset(&mut config, &preset, &installed).unwrap();
     assert_eq!(config.embedding_model_file, preset.filename);
@@ -606,12 +606,12 @@ fn runtime_path_is_validated_and_other_settings_are_preserved() {
     fs::create_dir_all(runtime.parent().unwrap()).unwrap();
     fs::write(&runtime, b"fixture").unwrap();
 
-    let mut config = PiertanovaConfig {
+    let mut config = PivonConfig {
         internet_enabled: false,
         system_prompt: "preserve this prompt".into(),
         model_memory_budget_mb: Some(3210),
         model_file: "chat.gguf".into(),
-        ..PiertanovaConfig::default()
+        ..PivonConfig::default()
     };
     apply_runtime_path(&mut config, &runtime.to_string_lossy()).unwrap();
 

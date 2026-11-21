@@ -1,6 +1,6 @@
 use super::download::{configured_model_storage_dir, selected_preset_path};
 use anyhow::{Context, Result};
-use piertanova_core::engines::EngineKind;
+use pivon_core::engines::EngineKind;
 use serde::Serialize;
 
 const QWEN35_4B_MLX: &[FolderFile] = &[

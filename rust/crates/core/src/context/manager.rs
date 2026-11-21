@@ -1,6 +1,5 @@
 use crate::config::{
-    current_host_environment, refresh_host_environment_block, HostEnvironmentProvider,
-    PiertanovaConfig,
+    current_host_environment, refresh_host_environment_block, HostEnvironmentProvider, PivonConfig,
 };
 use crate::context::budget::ContextBudget;
 use crate::context::explicit_memory::relevant_memories;
@@ -12,7 +11,7 @@ use crate::context::summarizer::HierarchicalSummarizer;
 use crate::context::token_counter::TokenCounter;
 use crate::engine::ToolCall;
 use anyhow::Result;
-use piertanova_memory::{
+use pivon_memory::{
     MessageRecord, MetadataStore, SessionDeleteCounts, SessionRecord, SessionTreeNode,
     SummaryRecord,
 };
@@ -96,7 +95,7 @@ impl ContextManager {
     }
 
     /// Initialize the ContextManager with SQLite storage and configuration.
-    pub fn new(metadata_store: MetadataStore, config: &PiertanovaConfig) -> Self {
+    pub fn new(metadata_store: MetadataStore, config: &PivonConfig) -> Self {
         let token_counter = TokenCounter::new(&config.server_host, config.server_port);
         let summarizer = Arc::new(HierarchicalSummarizer::new(
             token_counter.clone(),
@@ -126,7 +125,7 @@ impl ContextManager {
 
     fn new_with_summarizer(
         metadata_store: MetadataStore,
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
         token_counter: TokenCounter,
         summarizer: Arc<HierarchicalSummarizer>,
     ) -> Self {
@@ -135,7 +134,7 @@ impl ContextManager {
         }
         // The harness owns skill discovery and keeps only metadata in its
         // registry. Full skill documents are loaded by read_skills on demand.
-        piertanova_tools::skills::refresh_skill_storage(None);
+        pivon_tools::skills::refresh_skill_storage(None);
         let budget = ContextBudget::from_config(config);
 
         Self {
@@ -262,7 +261,7 @@ impl ContextManager {
     }
 
     /// Replace the user-editable system prompt without rebuilding persistence.
-    pub fn update_system_prompt(&mut self, config: &PiertanovaConfig) {
+    pub fn update_system_prompt(&mut self, config: &PivonConfig) {
         self.system_prompt = config.build_grounded_system_prompt();
         self.budget.explicit_memory_token_cap = config.explicit_memory_token_cap;
     }
@@ -518,7 +517,7 @@ impl ContextManager {
         content: &str,
         tool_call_id: &str,
         name: &str,
-        sources: &[piertanova_memory::SourceEvidence],
+        sources: &[pivon_memory::SourceEvidence],
     ) -> Result<MessageRecord> {
         let mut context = self.bind_session(None)?;
         let record = self.record_tool_message_with_sources_in(
@@ -550,7 +549,7 @@ impl ContextManager {
         content: &str,
         tool_call_id: &str,
         name: &str,
-        sources: &[piertanova_memory::search_graph::models::SourceEvidence],
+        sources: &[pivon_memory::search_graph::models::SourceEvidence],
     ) -> Result<MessageRecord> {
         self.require_session(context)?;
         let parent_id = context.leaf_id.clone();

@@ -16,7 +16,7 @@ impl SettingsView {
         label: &str,
         help: &str,
         value: bool,
-        set: impl Fn(&mut PiertanovaConfig, bool) + 'static,
+        set: impl Fn(&mut PivonConfig, bool) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let this = cx.entity().downgrade();
@@ -36,8 +36,8 @@ impl SettingsView {
     /// this machine's hardware; the stepper sets it by hand.
     pub(super) fn budget_row(
         &self,
-        hw: &piertanova_api::settings::HardwareProfile,
-        d: &PiertanovaConfig,
+        hw: &pivon_api::settings::HardwareProfile,
+        d: &PivonConfig,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         const STEP: u64 = 512;
@@ -134,7 +134,7 @@ impl SettingsView {
                     .small()
                     .on_click(move |_, _, _| {
                         if let Some(id) = id {
-                            let _ = piertanova_api::setup::cancel_model_download(id);
+                            let _ = pivon_api::setup::cancel_model_download(id);
                         }
                     }),
             );
@@ -169,7 +169,7 @@ impl SettingsView {
 
     pub(super) fn install_auto_model(&mut self, cx: &mut Context<Self>) {
         self.auto_error = None;
-        let status = match piertanova_api::setup::start_auto_thinking_install() {
+        let status = match pivon_api::setup::start_auto_thinking_install() {
             Ok(status) => status,
             Err(error) => {
                 self.auto_error = Some(format!("Could not start the download: {error:#}"));
@@ -185,8 +185,7 @@ impl SettingsView {
                 .timer(Duration::from_millis(400))
                 .await;
             let status =
-                runtime::blocking(move || piertanova_api::setup::get_model_download_status(id))
-                    .await;
+                runtime::blocking(move || pivon_api::setup::get_model_download_status(id)).await;
             let done = this
                 .update(cx, |view, cx| {
                     let done = match status {
@@ -196,7 +195,7 @@ impl SettingsView {
                                 || status.phase == ModelDownloadPhase::Failed;
                             view.auto_download = Some(status);
                             if done {
-                                view.auto_model = piertanova_api::setup::auto_thinking_status();
+                                view.auto_model = pivon_api::setup::auto_thinking_status();
                             }
                             done
                         }
@@ -219,7 +218,7 @@ impl SettingsView {
 
     pub(super) fn thinking_budgets_row(
         &self,
-        d: &PiertanovaConfig,
+        d: &PivonConfig,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         const STEP: usize = 256;
@@ -244,10 +243,10 @@ impl SettingsView {
             let dec = cx.entity().downgrade();
             let inc = dec.clone();
             let current = presets[index];
-            let set = move |c: &mut PiertanovaConfig, value: usize| {
+            let set = move |c: &mut PivonConfig, value: usize| {
                 let mut budgets = c.thinking_presets();
                 budgets[index] = value;
-                c.thinking_budgets = Some(piertanova_core::thinking::clamp_budgets(budgets));
+                c.thinking_budgets = Some(pivon_core::thinking::clamp_budgets(budgets));
             };
             controls = controls.child(
                 div()
@@ -292,7 +291,7 @@ impl SettingsView {
         help: Option<&str>,
         options: Vec<(T, &str)>,
         selected: T,
-        set: impl Fn(&mut PiertanovaConfig, T) + 'static,
+        set: impl Fn(&mut PivonConfig, T) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let this = cx.entity().downgrade();

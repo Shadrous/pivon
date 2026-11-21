@@ -24,7 +24,7 @@ use protocol::{
 use stream_parser::strip_thought_tags;
 
 use crate::config::{
-    current_host_environment, refresh_host_environment_block, HostEnvironment, PiertanovaConfig,
+    current_host_environment, refresh_host_environment_block, HostEnvironment, PivonConfig,
 };
 use crate::context::ContextAccounting;
 use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase};
@@ -38,13 +38,13 @@ use tracing::{info, warn};
 /// The core inference engine, managing llama-server and streaming completions.
 pub struct InferenceEngine {
     client: reqwest::Client,
-    config: PiertanovaConfig,
+    config: PivonConfig,
     model_name: String,
 }
 
 impl InferenceEngine {
     /// Initialize the inference engine and ensure llama-server is healthy.
-    pub async fn load(config: &PiertanovaConfig) -> Result<Self> {
+    pub async fn load(config: &PivonConfig) -> Result<Self> {
         let client = streaming_inference_client()?;
 
         let global_registry = ProcessRegistry::global();
@@ -69,7 +69,7 @@ impl InferenceEngine {
     /// transport boundary.
     #[cfg(feature = "test-helpers")]
     #[doc(hidden)]
-    pub fn with_test_http_transport(config: &PiertanovaConfig) -> Result<Self> {
+    pub fn with_test_http_transport(config: &PivonConfig) -> Result<Self> {
         Ok(Self {
             client: streaming_inference_client()?,
             config: config.clone(),

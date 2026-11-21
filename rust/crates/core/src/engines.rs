@@ -20,7 +20,7 @@ pub enum EngineKind {
     /// Managed `omlx serve` child (MLX models, Apple Silicon only).
     Omlx,
     /// A user-run OpenAI-compatible server. Never spawned, adopted or stopped
-    /// by Piertanova; models are whatever that server provides.
+    /// by Pivon; models are whatever that server provides.
     OpenaiCompatible,
 }
 
@@ -39,7 +39,7 @@ impl EngineKind {
         }
     }
 
-    /// Whether Piertanova owns this engine's process lifecycle.
+    /// Whether Pivon owns this engine's process lifecycle.
     pub fn is_managed(self) -> bool {
         !matches!(self, EngineKind::OpenaiCompatible)
     }
@@ -515,7 +515,7 @@ mod tests {
     impl TempModels {
         fn new(name: &str) -> Self {
             let root = std::env::temp_dir().join(format!(
-                "piertanova-engines-{name}-{}-{}",
+                "pivon-engines-{name}-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

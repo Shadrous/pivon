@@ -6,15 +6,15 @@
   IgnorableNamespaces="uap rescap">
 
   <Identity
-    Name="Piertanova.DesktopAssistant"
+    Name="Pivon.DesktopAssistant"
     Publisher=""
     Version="0.0.0.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
-    <DisplayName>Piertanova Local AI Assistant</DisplayName>
-    <PublisherDisplayName>Piertanova</PublisherDisplayName>
-    <Logo>Assets\Piertanova.png</Logo>
+    <DisplayName>Pivon Local AI Assistant</DisplayName>
+    <PublisherDisplayName>Pivon</PublisherDisplayName>
+    <Logo>Assets\Pivon.png</Logo>
     <Description>Local AI assistant. Inference and embedding models require first-run setup.</Description>
   </Properties>
 
@@ -27,16 +27,16 @@
   </Resources>
 
   <Applications>
-    <Application Id="PiertanovaApp"
-      Executable="piertanova.exe"
+    <Application Id="PivonApp"
+      Executable="pivon.exe"
       EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Piertanova"
-        Description="Piertanova local desktop assistant"
+        DisplayName="Pivon"
+        Description="Pivon local desktop assistant"
         BackgroundColor="#0A0A0A"
-        Square150x150Logo="Assets\Piertanova.png"
-        Square44x44Logo="Assets\Piertanova.png">
-        <uap:DefaultTile ShortName="Piertanova">
+        Square150x150Logo="Assets\Pivon.png"
+        Square44x44Logo="Assets\Pivon.png">
+        <uap:DefaultTile ShortName="Pivon">
           <uap:ShowNameOnTiles>
             <uap:ShowOn Tile="square150x150Logo" />
           </uap:ShowNameOnTiles>

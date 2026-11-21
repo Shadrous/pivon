@@ -1,18 +1,18 @@
 use anyhow::Result;
 use chrono::Local;
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::ContextManager;
-use piertanova_core::engine::{ChatMessage, InferenceEngine, ToolEngineEvent};
+use pivon_core::config::PivonConfig;
+use pivon_core::context::ContextManager;
+use pivon_core::engine::{ChatMessage, InferenceEngine, ToolEngineEvent};
 #[cfg(test)]
-use piertanova_core::process::LifecycleState;
-use piertanova_core::process::ProcessRegistry;
-use piertanova_core::tool_dispatch::{
+use pivon_core::process::LifecycleState;
+use pivon_core::process::ProcessRegistry;
+use pivon_core::tool_dispatch::{
     cleanup_is_uncertain, cleanup_status, CleanupStatus, ToolDispatcher,
 };
-use piertanova_core::RuntimeCoordinator;
-use piertanova_memory::metadata::ScheduledTaskRunRecord;
-use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
-use piertanova_tools::{schedule::compute_next_run_at, ToolCapability, ToolExecutionPolicy};
+use pivon_core::RuntimeCoordinator;
+use pivon_memory::metadata::ScheduledTaskRunRecord;
+use pivon_memory::{MetadataStore, ScheduledTaskRecord};
+use pivon_tools::{schedule::compute_next_run_at, ToolCapability, ToolExecutionPolicy};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -99,7 +99,7 @@ pub struct TaskScheduler {
     journal: Option<Arc<AppJournal>>,
     poll_interval: Duration,
     vram_retry_delay_secs: AtomicU64,
-    config: Arc<RwLock<PiertanovaConfig>>,
+    config: Arc<RwLock<PivonConfig>>,
     cancel_token: CancellationToken,
     active_runs: Mutex<HashMap<String, (String, CancellationToken)>>,
     runtime_services: Option<Arc<RuntimeCoordinator>>,
@@ -112,7 +112,7 @@ pub struct TaskScheduler {
     #[cfg(test)]
     execution_barrier: Option<Arc<tokio::sync::Barrier>>,
     #[cfg(test)]
-    test_mcp_tools: Option<Result<Vec<Arc<dyn piertanova_tools::Tool>>, String>>,
+    test_mcp_tools: Option<Result<Vec<Arc<dyn pivon_tools::Tool>>, String>>,
     #[cfg(test)]
     test_http_fixture: bool,
     #[cfg(test)]
@@ -126,7 +126,7 @@ impl TaskScheduler {
         resource_monitor: Option<Arc<ResourceMonitor>>,
         journal: Option<Arc<AppJournal>>,
     ) -> Result<Self> {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         Self::new_with_config(store, sleep_controller, resource_monitor, journal, &config)
     }
 
@@ -136,13 +136,13 @@ impl TaskScheduler {
         sleep_controller: Option<Arc<SleepWakeController>>,
         resource_monitor: Option<Arc<ResourceMonitor>>,
         journal: Option<Arc<AppJournal>>,
-        config: &PiertanovaConfig,
+        config: &PivonConfig,
     ) -> Result<Self> {
         ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         let store = match store {
             Some(store) => store,
             None => {
-                let path = config.resolve_data_dir().join("db").join("piertanova.db");
+                let path = config.resolve_data_dir().join("db").join("pivon.db");
                 MetadataStore::open(&path).map_err(|error| {
                     anyhow::anyhow!(
                         "failed to open configured scheduler storage at {}: {error:#}",
@@ -215,10 +215,7 @@ impl TaskScheduler {
     }
 
     #[cfg(test)]
-    fn with_mcp_tools(
-        mut self,
-        tools: Result<Vec<Arc<dyn piertanova_tools::Tool>>, String>,
-    ) -> Self {
+    fn with_mcp_tools(mut self, tools: Result<Vec<Arc<dyn pivon_tools::Tool>>, String>) -> Self {
         self.test_mcp_tools = Some(tools);
         self
     }
@@ -271,7 +268,7 @@ impl TaskScheduler {
     }
 
     /// Apply the live application configuration to future scheduled work.
-    pub fn set_config(&self, config: &PiertanovaConfig) {
+    pub fn set_config(&self, config: &PivonConfig) {
         ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         if let Ok(mut current) = self.config.write() {
             *current = config.clone();
@@ -382,7 +379,7 @@ impl TaskScheduler {
 
                         if let Err(error) = self
                             .show_notification(
-                                "Piertanova: Scheduled Task Postponed",
+                                "Pivon: Scheduled Task Postponed",
                                 &format!(
                                 "Task '{}' was delayed by {}m due to active GPU usage / gaming.",
                                 task.description, delay_mins
@@ -696,7 +693,7 @@ impl TaskScheduler {
                 }
                 info!("Triggering reminder alert: '{}'", task.payload);
                 match self
-                    .show_notification("Piertanova Reminder", &task.payload)
+                    .show_notification("Pivon Reminder", &task.payload)
                     .await
                 {
                     Ok(()) => ScheduledExecution::success(format!(
@@ -777,7 +774,7 @@ impl TaskScheduler {
         &self,
         command_str: &str,
         cancel_token: &CancellationToken,
-    ) -> Result<piertanova_tools::ToolExecutionResult> {
+    ) -> Result<pivon_tools::ToolExecutionResult> {
         let policy = ToolExecutionPolicy::current();
         if !policy.allows(ToolCapability::UnrestrictedExternal) {
             return Err(policy.blocked_error(
@@ -787,7 +784,7 @@ impl TaskScheduler {
         }
 
         let mut dispatcher = ToolDispatcher::with_policy(policy);
-        dispatcher.register(Arc::new(piertanova_tools::ShellExecTool::default()));
+        dispatcher.register(Arc::new(pivon_tools::ShellExecTool::default()));
         dispatcher
             .dispatch_with_cancellation_result(
                 "shell_exec",
@@ -853,7 +850,7 @@ impl TaskScheduler {
             .as_ref()
             .map(|runtime| runtime.native_tools())
             .unwrap_or_else(|| {
-                piertanova_tools::default_native_tools_with_trust_weight(config.trust_weight)
+                pivon_tools::default_native_tools_with_trust_weight(config.trust_weight)
             });
         dispatcher.register_all(native_tools);
 
@@ -865,12 +862,12 @@ impl TaskScheduler {
             let mcp_result = if let Some(result) = self.test_mcp_tools.clone() {
                 result
             } else {
-                piertanova_core::mcp::configured_mcp_tools(&config)
+                pivon_core::mcp::configured_mcp_tools(&config)
                     .await
                     .map_err(|error| format!("{error:#}"))
             };
             #[cfg(not(test))]
-            let mcp_result = piertanova_core::mcp::configured_mcp_tools(&config)
+            let mcp_result = pivon_core::mcp::configured_mcp_tools(&config)
                 .await
                 .map_err(|error| format!("{error:#}"));
             match mcp_result {

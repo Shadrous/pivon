@@ -13,7 +13,7 @@ use tokio::process::Command;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-pub const INTERNAL_CANCELLATION_ID: &str = "__piertanova_cancellation_id";
+pub const INTERNAL_CANCELLATION_ID: &str = "__pivon_cancellation_id";
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -885,7 +885,7 @@ mod tests {
     #[tokio::test]
     async fn cancellation_observes_shell_child_tree_and_prevents_late_write() {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-c05-shell-tree-{}-{}",
+            "pivon-c05-shell-tree-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -956,7 +956,7 @@ Wait-Process -Id $child.Id
     #[tokio::test]
     async fn parent_exit_before_descendant_is_reported_as_observed_cleanup() {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-c05-parent-exit-{}-{}",
+            "pivon-c05-parent-exit-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

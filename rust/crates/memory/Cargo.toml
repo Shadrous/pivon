@@ -1,5 +1,5 @@
 [package]
-name = "piertanova-memory"
+name = "pivon-memory"
 version.workspace = true
 edition.workspace = true
 

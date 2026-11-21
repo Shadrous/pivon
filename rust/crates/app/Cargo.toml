@@ -1,20 +1,20 @@
 [package]
-name = "piertanova-app"
+name = "pivon-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Piertanova native desktop frontend (GPUI)."
+description = "Pivon native desktop frontend (GPUI)."
 build = "build.rs"
 
 [[bin]]
-name = "piertanova"
+name = "pivon"
 path = "src/main.rs"
 
 [dependencies]
-piertanova-api = { path = "../api" }
-piertanova-core = { path = "../core" }
-piertanova-memory = { path = "../memory" }
-piertanova-tools = { path = "../tools" }
+pivon-api = { path = "../api" }
+pivon-core = { path = "../core" }
+pivon-memory = { path = "../memory" }
+pivon-tools = { path = "../tools" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

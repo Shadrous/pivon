@@ -1,6 +1,6 @@
 use anyhow::Result;
 #[cfg(any(feature = "nvml", target_os = "macos"))]
-use piertanova_core::process::ProcessRegistry;
+use pivon_core::process::ProcessRegistry;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
-pub use piertanova_core::hardware::VramSnapshot;
+pub use pivon_core::hardware::VramSnapshot;
 
 /// Observed external pressure that reached the debounce threshold.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,7 +88,7 @@ impl ResourceMonitor {
     /// Dynamically detect installed GPU name via NVML.
     pub fn detect_gpu_name() -> String {
         #[cfg(feature = "nvml")]
-        if let Some(name) = piertanova_core::hardware::detect_gpu_name() {
+        if let Some(name) = pivon_core::hardware::detect_gpu_name() {
             return name;
         }
         "GPU telemetry unavailable".to_string()
@@ -105,13 +105,13 @@ impl ResourceMonitor {
 
         #[cfg(target_os = "macos")]
         {
-            piertanova_core::hardware::unified_memory_snapshot(llama_pid())
+            pivon_core::hardware::unified_memory_snapshot(llama_pid())
                 .ok_or_else(|| anyhow::anyhow!("shared memory telemetry unavailable"))
         }
 
         #[cfg(all(feature = "nvml", not(target_os = "macos")))]
         {
-            piertanova_core::hardware::poll_gpu_vram_snapshot(llama_pid())
+            pivon_core::hardware::poll_gpu_vram_snapshot(llama_pid())
         }
 
         #[cfg(all(not(feature = "nvml"), not(target_os = "macos")))]
@@ -126,7 +126,7 @@ impl ResourceMonitor {
             Some(self.mock_pressure.load(Ordering::Relaxed)).filter(|level| *level > 0)
         }
         #[cfg(not(test))]
-        piertanova_core::hardware::macos_memory_pressure_level()
+        pivon_core::hardware::macos_memory_pressure_level()
     }
 
     /// Set a synthetic macOS pressure level for unit tests (0 clears it).
@@ -314,7 +314,7 @@ mod tests {
         assert!(!monitor.is_gaming_or_heavy_load());
         assert_eq!(monitor.consecutive_heavy_polls(), 0);
 
-        // Normal snapshot: 2680 MB Piertanova, 500 MB external, 20% GPU util
+        // Normal snapshot: 2680 MB Pivon, 500 MB external, 20% GPU util
         monitor
             .set_mock_snapshot(Some(VramSnapshot {
                 total_mb: 6144,

@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 
 fn dir() -> PathBuf {
-    piertanova_api::settings::get_default_config_path()
+    pivon_api::settings::get_default_config_path()
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(std::env::temp_dir)
@@ -28,7 +28,7 @@ pub fn acquire() -> std::io::Result<Option<InstanceGuard>> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join("piertanova.lock"))?;
+        .open(dir.join("pivon.lock"))?;
     match file.try_lock() {
         Ok(()) => {
             let _ = std::fs::remove_file(request_path());

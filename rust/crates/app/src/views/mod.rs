@@ -22,7 +22,7 @@ use gpui::{
 };
 use std::collections::HashSet;
 
-actions!(piertanova, [Escape, ToggleDock, NewSession]);
+actions!(pivon, [Escape, ToggleDock, NewSession]);
 
 /// Install app shortcuts. The dock shortcut comes from the saved label.
 pub fn bind_keys(dock_label: &str, cx: &mut App) {

@@ -13,12 +13,12 @@ use gpui::{
     div, prelude::*, px, App, Context, Div, Entity, PathPromptOptions, SharedString, Subscription,
     Window,
 };
-use piertanova_api::desktop::{self, FitClass, KvCacheType, TuningOverview};
-use piertanova_api::setup::{
+use pivon_api::desktop::{self, FitClass, KvCacheType, TuningOverview};
+use pivon_api::setup::{
     self as setup_api, DependencyState, DependencyStatusDto, ModelDownloadPhase,
     ModelDownloadStatusDto, ModelPresetDto, ModelPurpose, ModelTier, SetupStatusDto,
 };
-use piertanova_core::engines::EngineKind;
+use pivon_core::engines::EngineKind;
 use std::time::Duration;
 
 /// Download sizes in decimal units, as Hugging Face and browsers show them.
@@ -144,7 +144,7 @@ pub fn dependency_list(status: Option<&SetupStatusDto>, cx: &App) -> Div {
 /// Plain-language terms a newcomer meets during setup.
 const GLOSSARY: &[(&str, &str)] = &[
     ("Model", "The file (or folder) that holds what the AI has learned. Bigger models are smarter but slower and need more memory."),
-    ("Engine", "The program that loads a model and generates text. Piertanova starts and stops it for you."),
+    ("Engine", "The program that loads a model and generates text. Pivon starts and stops it for you."),
     ("Parameters (2B, 4B…)", "A rough measure of model size: 2B means about two billion learned numbers. More parameters usually means better answers."),
     ("Quantization (Q4, Q2, 4-bit)", "Compression of those numbers. Q4 or 4-bit keeps nearly all the quality at a quarter of the size; Q2 is smaller again but makes more mistakes."),
     ("GGUF and MLX", "Two model formats. GGUF is used by llama.cpp on any computer; MLX folders are for oMLX on Apple Silicon Macs."),
@@ -611,7 +611,7 @@ impl SetupView {
             el = el.child(subtitle(heading)).child(caption(hint, cx));
             if engine == EngineKind::OpenaiCompatible {
                 el = el.child(body_muted(
-                    "Your own server decides which model runs. Load the model you want there; Piertanova uses whatever it serves.",
+                    "Your own server decides which model runs. Load the model you want there; Pivon uses whatever it serves.",
                     cx,
                 ));
                 continue;
@@ -662,7 +662,7 @@ impl SetupView {
                     .when_some(runtime, |el, state| el.child(state_badge(state, cx))),
             )
             .child(body_muted(
-                "llama.cpp needs its server program. On Windows it ships with Piertanova in bin\\llama. On a Mac, install it with Homebrew (brew install llama.cpp) and choose /opt/homebrew/bin/llama-server.",
+                "llama.cpp needs its server program. On Windows it ships with Pivon in bin\\llama. On a Mac, install it with Homebrew (brew install llama.cpp) and choose /opt/homebrew/bin/llama-server.",
                 cx,
             ))
             .child(
@@ -725,12 +725,12 @@ impl SetupView {
                 cx,
             ))
             .child(body_muted(
-                "Piertanova keeps the model inside a memory budget worked out from your hardware, so games and other apps keep running: a graphics card's memory minus room for the display, or half of the memory on a Mac. You can change it in Settings under Model and engine.",
+                "Pivon keeps the model inside a memory budget worked out from your hardware, so games and other apps keep running: a graphics card's memory minus room for the display, or half of the memory on a Mac. You can change it in Settings under Model and engine.",
                 cx,
             ))
             .child(
                 div().flex().flex_wrap().gap(SPACE_2).children(
-                    piertanova_api::desktop::official_setup_links()
+                    pivon_api::desktop::official_setup_links()
                         .into_iter()
                         .map(|(label, url)| {
                             Button::new(SharedString::from(format!("link-{label}")), label)
@@ -738,7 +738,7 @@ impl SetupView {
                                 .small()
                                 .on_click(move |_, _, cx| {
                                     if let Err(error) =
-                                        piertanova_api::desktop::open_setup_link(&url)
+                                        pivon_api::desktop::open_setup_link(&url)
                                     {
                                         state::notify_error(cx, format!("{error:#}"));
                                     }
@@ -905,9 +905,9 @@ impl Render for SetupView {
             .gap(SPACE_4)
             .px(SPACE_6)
             .py(SPACE_6)
-            .child(title("Set up Piertanova"))
+            .child(title("Set up Pivon"))
             .child(body_muted(
-                "Piertanova runs an AI model on this computer, so your conversations stay here. It needs two things: an engine, the program that runs the model, and a model, the file that holds what the AI knows. This takes a few minutes, most of it waiting for the download.",
+                "Pivon runs an AI model on this computer, so your conversations stay here. It needs two things: an engine, the program that runs the model, and a model, the file that holds what the AI knows. This takes a few minutes, most of it waiting for the download.",
                 cx,
             ));
         if all_done {
@@ -956,7 +956,7 @@ impl Render for SetupView {
             .child(step(
                 2,
                 "Get a model",
-                "Pick one below and Piertanova downloads, checks and selects it for you. Already have a model file? Use the folder button in step 1 instead.",
+                "Pick one below and Pivon downloads, checks and selects it for you. Already have a model file? Use the folder button in step 1 instead.",
                 model_done,
                 cx,
             ))
@@ -964,7 +964,7 @@ impl Render for SetupView {
             .child(step(
                 3,
                 "See how it will run",
-                "Piertanova reads your model and your computer, then picks the fastest settings that fit. Nothing to do here unless you want to change how much memory conversations use.",
+                "Pivon reads your model and your computer, then picks the fastest settings that fit. Nothing to do here unless you want to change how much memory conversations use.",
                 model_done
                     && self.tuning.as_ref().is_some_and(|t| {
                         !matches!(&t.plan, Some(Ok(plan)) if plan.fit == FitClass::TooBig)

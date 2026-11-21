@@ -1,14 +1,14 @@
 [package]
-name = "piertanova-api"
+name = "pivon-api"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-piertanova-core = { path = "../core" }
-piertanova-memory = { path = "../memory" }
-piertanova-tools = { path = "../tools" }
-piertanova-mcp-client = { path = "../mcp-client" }
-piertanova-daemon = { path = "../daemon" }
+pivon-core = { path = "../core" }
+pivon-memory = { path = "../memory" }
+pivon-tools = { path = "../tools" }
+pivon-mcp-client = { path = "../mcp-client" }
+pivon-daemon = { path = "../daemon" }
 tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true

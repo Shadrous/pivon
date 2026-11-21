@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn records_are_kept_then_folded_into_daily_counts() {
-        let dir = std::env::temp_dir().join(format!("piertanova-journal-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pivon-journal-{}", std::process::id()));
         let journal = UsageJournal::open(&dir.join("usage-journal.db")).unwrap();
         let old = RequestRecord {
             at_unix_ms: 0,

@@ -1,7 +1,7 @@
 use crate::context::token_counter::TokenCounter;
 use crate::runtime::RuntimeCoordinator;
 use anyhow::Result;
-use piertanova_memory::{MessageRecord, MetadataStore, SummaryRecord};
+use pivon_memory::{MessageRecord, MetadataStore, SummaryRecord};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -228,7 +228,7 @@ impl HierarchicalSummarizer {
         if let Some(lease) = runtime_lease.as_ref() {
             lease.config().validate_offline_endpoints()?;
         } else if !crate::engine::is_loopback_host(&server_host)
-            && !piertanova_tools::ToolExecutionPolicy::current().internet_enabled()
+            && !pivon_tools::ToolExecutionPolicy::current().internet_enabled()
         {
             anyhow::bail!(
                 "remote summary inference is unavailable while internet access is disabled"

@@ -279,9 +279,9 @@ impl TrustStore {
         Ok(store)
     }
 
-    /// Open default database at `data/db/piertanova.db`
+    /// Open default database at `data/db/pivon.db`
     pub fn open_default() -> Result<Self> {
-        let default_path = PathBuf::from("data/db/piertanova.db");
+        let default_path = PathBuf::from("data/db/pivon.db");
         Self::open(default_path)
     }
 
@@ -624,7 +624,7 @@ mod tests {
     fn unique_db_path(label: &str) -> PathBuf {
         static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
         std::env::temp_dir().join(format!(
-            "piertanova-trust-{label}-{}-{}.db",
+            "pivon-trust-{label}-{}-{}.db",
             std::process::id(),
             NEXT_PATH.fetch_add(1, Ordering::Relaxed)
         ))

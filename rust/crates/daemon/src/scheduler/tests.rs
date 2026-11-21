@@ -5,7 +5,7 @@ use super::*;
 #[cfg(windows)]
 const LOOPBACK_CHILD_CONNECT_TIMEOUT: Duration = Duration::from_secs(35);
 
-use piertanova_tools::{Tool, ToolCapability};
+use pivon_tools::{Tool, ToolCapability};
 use serde_json::Value;
 use std::sync::{Mutex as StdMutex, OnceLock};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,7 +17,7 @@ struct TestJournalRoot(std::path::PathBuf);
 impl TestJournalRoot {
     fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-test-journal-{}-{name}-{}",
+            "pivon-test-journal-{}-{name}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -41,7 +41,7 @@ impl Drop for TestJournalRoot {
         let Ok(target) = self.0.canonicalize() else {
             return;
         };
-        let expected_prefix = format!("piertanova-test-journal-{}-", std::process::id());
+        let expected_prefix = format!("pivon-test-journal-{}-", std::process::id());
         let has_expected_prefix = target
             .file_name()
             .and_then(std::ffi::OsStr::to_str)
@@ -235,12 +235,12 @@ fn scheduled_agent_task(id: &str) -> ScheduledTaskRecord {
     }
 }
 
-fn scheduled_config(internet_enabled: bool) -> PiertanovaConfig {
-    PiertanovaConfig {
+fn scheduled_config(internet_enabled: bool) -> PivonConfig {
+    PivonConfig {
         internet_enabled,
-        model_path: std::env::temp_dir().join("piertanova-s03-test-models"),
-        server_path: std::env::temp_dir().join("piertanova-s03-test-server.exe"),
-        ..PiertanovaConfig::default()
+        model_path: std::env::temp_dir().join("pivon-s03-test-models"),
+        server_path: std::env::temp_dir().join("pivon-s03-test-server.exe"),
+        ..PivonConfig::default()
     }
 }
 
@@ -289,7 +289,7 @@ fn scheduled_test_task(id: &str, max_runs: Option<usize>) -> ScheduledTaskRecord
 
 fn scheduled_test_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-s02-daemon-{}-{}-{}",
+        "pivon-s02-daemon-{}-{}-{}",
         name,
         std::process::id(),
         std::time::SystemTime::now()
@@ -359,15 +359,15 @@ async fn runtime_admission_covers_scheduler_writes_until_terminal_result() {
         .add_scheduled_task(&scheduled_test_task("maintenance-fence", Some(1)))
         .unwrap();
     let config = scheduled_config(false);
-    let services = piertanova_core::runtime::RuntimeServices::new(
+    let services = pivon_core::runtime::RuntimeServices::new(
         &config,
         store.clone(),
-        piertanova_core::runtime::RuntimePolicy {
+        pivon_core::runtime::RuntimePolicy {
             trust_weight: config.trust_weight,
         },
     )
     .unwrap();
-    let runtime = Arc::new(piertanova_core::runtime::RuntimeCoordinator::new(
+    let runtime = Arc::new(pivon_core::runtime::RuntimeCoordinator::new(
         config.clone(),
         services,
     ));

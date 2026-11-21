@@ -1,4 +1,4 @@
-//! Engine benchmark through Piertanova's own managed launch path.
+//! Engine benchmark through Pivon's own managed launch path.
 //!
 //! Starts one engine with the app's launch profile (same arguments, API key,
 //! process ownership and cleanup), runs fixed prompts over the
@@ -6,9 +6,9 @@
 //! Shutdown timing and memory are reported separately, as AGENTS.md requires.
 //!
 //! ```text
-//! cargo run --release -p piertanova-core --example engine_bench -- \
+//! cargo run --release -p pivon-core --example engine_bench -- \
 //!   --engine omlx --model /abs/models/mlx/LFM3-1.7B-MLX-8bit --runs 5
-//! cargo run --release -p piertanova-core --example engine_bench -- \
+//! cargo run --release -p pivon-core --example engine_bench -- \
 //!   --engine llama_cpp --model /abs/LFM3-1.7B-Q8_0.gguf \
 //!   --server /abs/bin/llama-macos-arm64/llama-server --runs 5
 //! ```
@@ -17,9 +17,9 @@
 use anyhow::{bail, Context, Result};
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::engines::EngineKind;
-use piertanova_core::process::{managed_engine_api_key, ProcessRegistry};
+use pivon_core::config::PivonConfig;
+use pivon_core::engines::EngineKind;
+use pivon_core::process::{managed_engine_api_key, ProcessRegistry};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -132,7 +132,7 @@ fn prompts() -> Vec<Prompt> {
         Prompt {
             name: "tool_call",
             messages: json!([
-                {"role": "system", "content": "You are Piertanova. Call a tool when the question needs current information."},
+                {"role": "system", "content": "You are Pivon. Call a tool when the question needs current information."},
                 {"role": "user", "content": "Who won the most recent Formula 1 race?"}
             ]),
             tools: true,
@@ -298,11 +298,11 @@ fn median(values: &mut [f64]) -> Option<f64> {
 async fn main() -> Result<()> {
     let args = parse_args()?;
     let data_dir = std::env::temp_dir().join(format!(
-        "piertanova-engine-bench-{}",
+        "pivon-engine-bench-{}",
         uuid::Uuid::new_v4().simple()
     ));
     let model_path = args.model.canonicalize().context("model path")?;
-    let mut config = PiertanovaConfig::default();
+    let mut config = PivonConfig::default();
     config.engine.kind = args.engine;
     config.model_path = model_path.parent().context("model parent")?.to_path_buf();
     config.model_file = model_path

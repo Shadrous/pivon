@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
-use piertanova_core::context::ContextManager;
-use piertanova_memory::metadata::restore::{
+use pivon_core::context::ContextManager;
+use pivon_memory::metadata::restore::{
     stage_full_backup_json, validate_full_backup_json, BackupValidation, RestoreImportReport,
     MAX_FULL_BACKUP_BYTES,
 };
@@ -78,7 +78,7 @@ pub(crate) fn restore_cli_backup(
     bytes: &[u8],
     validated: &BackupValidation,
     confirmation: &str,
-    runtime: &piertanova_core::RuntimeCoordinator,
+    runtime: &pivon_core::RuntimeCoordinator,
     context_manager: &ContextManager,
     expected_data_root: &std::path::Path,
 ) -> std::result::Result<RestoreImportReport, CliRestoreFailure> {
@@ -109,7 +109,7 @@ pub(crate) fn restore_cli_backup(
 
     println!("Restore phase: building a private database stage...");
     let stage_path = active_root.join("db").join(format!(
-        ".piertanova-cli-restore-{}-{}.sqlite",
+        ".pivon-cli-restore-{}-{}.sqlite",
         std::process::id(),
         NEXT_CLI_RESTORE_STAGE.fetch_add(1, Ordering::Relaxed)
     ));

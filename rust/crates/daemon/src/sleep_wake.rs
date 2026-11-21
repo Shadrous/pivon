@@ -1,8 +1,8 @@
 use crate::journal::{AppJournal, JournalEventType};
 use crate::resource::ResourceMonitor;
 use anyhow::Result;
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::process::{LifecycleState, ProcessRegistry};
+use pivon_core::config::PivonConfig;
+use pivon_core::process::{LifecycleState, ProcessRegistry};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -89,7 +89,7 @@ impl SleepWakeController {
         // The CPU embedding server sleeps too; the next search or index
         // request starts it again.
         let embeddings =
-            piertanova_memory::embedder::unload_idle_embedding_servers(Duration::ZERO).await;
+            pivon_memory::embedder::unload_idle_embedding_servers(Duration::ZERO).await;
         if embeddings > 0 {
             info!("Stopped {embeddings} idle embedding server(s) for sleep.");
         }
@@ -115,7 +115,7 @@ impl SleepWakeController {
     }
 
     /// Transition the shared lifecycle to ready state, awaiting any active load.
-    pub async fn wake(&self, config: &PiertanovaConfig) -> Result<u64> {
+    pub async fn wake(&self, config: &PivonConfig) -> Result<u64> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(2))
             .build()?;
@@ -142,7 +142,7 @@ impl SleepWakeController {
     pub fn start_watchdog(
         self: Arc<Self>,
         monitor: Arc<ResourceMonitor>,
-        _config: PiertanovaConfig,
+        _config: PivonConfig,
         shutdown_token: CancellationToken,
     ) -> Option<tokio::task::JoinHandle<()>> {
         if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
@@ -162,7 +162,7 @@ impl SleepWakeController {
                             // knowledge search) still stops after the inactivity timeout.
                             if self.is_sleeping() {
                                 if self.is_auto_sleep_enabled() {
-                                    let _ = piertanova_memory::embedder::unload_idle_embedding_servers(
+                                    let _ = pivon_memory::embedder::unload_idle_embedding_servers(
                                         self.inactivity_timeout(),
                                     )
                                     .await;
@@ -226,7 +226,7 @@ impl SleepWakeController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use piertanova_core::process::LlamaServerProcess;
+    use pivon_core::process::LlamaServerProcess;
 
     struct TestRoot(std::path::PathBuf);
 
@@ -245,7 +245,7 @@ mod tests {
             .expect("clear any prior test lifecycle state");
 
         let root = std::env::temp_dir().join(format!(
-            "piertanova-sleep-wake-test-{}-{}",
+            "pivon-sleep-wake-test-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

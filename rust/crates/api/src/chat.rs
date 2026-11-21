@@ -1,20 +1,20 @@
 use anyhow::{bail, Context, Result};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::context::{ContextManager, ContextStats};
-use piertanova_core::debug::{DebugRecorder, DebugSnapshot, DebugSnapshotLookup};
+use pivon_core::config::PivonConfig;
+use pivon_core::context::{ContextManager, ContextStats};
+use pivon_core::debug::{DebugRecorder, DebugSnapshot, DebugSnapshotLookup};
 #[cfg(test)]
-use piertanova_core::engine::{FunctionCall, ToolCall};
-use piertanova_core::engine::{InferenceEngine, ToolEngineEvent};
-use piertanova_core::tool_dispatch::{cleanup_is_uncertain, ToolDispatcher};
+use pivon_core::engine::{FunctionCall, ToolCall};
+use pivon_core::engine::{InferenceEngine, ToolEngineEvent};
+use pivon_core::tool_dispatch::{cleanup_is_uncertain, ToolDispatcher};
 #[cfg(test)]
-use piertanova_core::tool_dispatch::{CleanupStatus, ToolCleanupError};
-use piertanova_core::{
+use pivon_core::tool_dispatch::{CleanupStatus, ToolCleanupError};
+use pivon_core::{
     RuntimeConfigStatus, RuntimeCoordinator, RuntimeLease, RuntimePolicy, RuntimeServices,
 };
 #[cfg(test)]
-use piertanova_memory::{MemoryFilter, MemoryScope};
-use piertanova_memory::{MetadataStore, SessionRecord, SessionTreeNode};
-use piertanova_tools::ToolExecutionPolicy;
+use pivon_memory::{MemoryFilter, MemoryScope};
+use pivon_memory::{MetadataStore, SessionRecord, SessionTreeNode};
+use pivon_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -33,7 +33,7 @@ static ACTIVE_STREAMS: OnceLock<Mutex<HashMap<u64, CancellationToken>>> = OnceLo
 static FOREGROUND_CHAT: OnceLock<Mutex<Option<u64>>> = OnceLock::new();
 static ACTIVE_DEBUG: OnceLock<Mutex<DebugRecorder>> = OnceLock::new();
 static STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
-type McpToolList = Vec<Arc<dyn piertanova_tools::Tool>>;
+type McpToolList = Vec<Arc<dyn pivon_tools::Tool>>;
 static MCP_TOOLS: OnceLock<Mutex<Option<McpToolList>>> = OnceLock::new();
 static MCP_POLICY_HOOK_REGISTERED: OnceLock<()> = OnceLock::new();
 
@@ -71,7 +71,7 @@ fn clear_cached_mcp_tools() {
 
 fn ensure_mcp_policy_hook() {
     if MCP_POLICY_HOOK_REGISTERED.set(()).is_ok() {
-        piertanova_tools::register_policy_revocation_hook(Arc::new(clear_cached_mcp_tools));
+        pivon_tools::register_policy_revocation_hook(Arc::new(clear_cached_mcp_tools));
     }
 }
 
@@ -127,7 +127,7 @@ pub(crate) fn get_runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
     if let Some(hook) = INITIALIZATION_HOOK.lock().unwrap().take() {
         hook();
     }
-    let store = MetadataStore::open(&config.resolve_data_dir().join("db").join("piertanova.db"))?;
+    let store = MetadataStore::open(&config.resolve_data_dir().join("db").join("pivon.db"))?;
     let services = RuntimeServices::new(
         &config,
         store,
@@ -188,7 +188,7 @@ pub(crate) fn reset_context_after_restore() -> Result<()> {
 }
 
 /// Apply prompt changes to the live context manager after settings persist.
-pub fn update_runtime_config(config: &PiertanovaConfig) -> Result<()> {
+pub fn update_runtime_config(config: &PivonConfig) -> Result<()> {
     ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
     if let Ok(mut recorder) = get_active_debug().lock() {
         recorder.set_enabled(config.debug_mode);
@@ -348,7 +348,7 @@ pub enum StreamEvent {
         output: String,
         success: bool,
         #[serde(default)]
-        sources: Vec<piertanova_memory::search_graph::models::SourceEvidence>,
+        sources: Vec<pivon_memory::search_graph::models::SourceEvidence>,
     },
     ContextUpdate {
         stats: ContextStats,
@@ -368,7 +368,7 @@ pub fn get_all_tool_definitions() -> Result<Value> {
     // Schema inspection is deliberately pure: native schemas do not require
     // a MetadataStore, RAG pipeline, embedding process, or model startup.
     let config = crate::settings::get_config();
-    dispatcher.register_all(piertanova_tools::default_native_tools_with_trust_weight(
+    dispatcher.register_all(pivon_tools::default_native_tools_with_trust_weight(
         config.trust_weight,
     ));
     if let Some(mcp_tools) = cached_mcp_tools() {
@@ -379,7 +379,7 @@ pub fn get_all_tool_definitions() -> Result<Value> {
         .as_array()
         .context("native tool definitions were not an array")?
         .clone();
-    for memory_schema in piertanova_tools::memory::memory_tool_schemas() {
+    for memory_schema in pivon_tools::memory::memory_tool_schemas() {
         let memory_name = memory_schema["function"]["name"].as_str();
         let already_registered = definitions
             .iter()
@@ -476,7 +476,7 @@ pub fn get_session_tree(session_id: String) -> Result<Vec<SessionTreeNode>> {
 }
 
 /// Get all persisted messages for a session in chronological order.
-pub fn get_session_messages(session_id: String) -> Result<Vec<piertanova_memory::MessageRecord>> {
+pub fn get_session_messages(session_id: String) -> Result<Vec<pivon_memory::MessageRecord>> {
     let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.metadata_store().get_session_messages(&session_id)
@@ -540,16 +540,13 @@ pub fn active_stream_count() -> usize {
 pub(crate) type EventEmitter = Arc<Mutex<Box<dyn FnMut(StreamEvent) + Send>>>;
 
 /// Store a content-free journal record; failures are logged, never shown.
-fn record_usage_journal(
-    config: &PiertanovaConfig,
-    record: piertanova_memory::journal::RequestRecord,
-) {
+fn record_usage_journal(config: &PivonConfig, record: pivon_memory::journal::RequestRecord) {
     let path = config
         .resolve_data_dir()
         .join("db")
         .join("usage-journal.db");
-    if let Err(error) = piertanova_memory::journal::UsageJournal::open(&path)
-        .and_then(|journal| journal.record(&record))
+    if let Err(error) =
+        pivon_memory::journal::UsageJournal::open(&path).and_then(|journal| journal.record(&record))
     {
         tracing::warn!("Usage journal not updated: {error:#}");
     }
@@ -566,7 +563,7 @@ pub(crate) fn count_usage_signal(route: &str, signal: &str) {
         .join("db")
         .join("usage-journal.db");
     let day = chrono::Local::now().format("%Y-%m-%d").to_string();
-    if let Err(error) = piertanova_memory::journal::UsageJournal::open(&path)
+    if let Err(error) = pivon_memory::journal::UsageJournal::open(&path)
         .and_then(|journal| journal.count_signal(&day, &config.model_file, route, signal))
     {
         tracing::warn!("Usage journal not updated: {error:#}");
@@ -654,7 +651,7 @@ impl Drop for StreamTerminalGuard {
 /// never be saved without their preceding grouped assistant envelope.
 fn persist_tool_engine_event(
     manager: &Mutex<ContextManager>,
-    stream_context: &Mutex<piertanova_core::SessionContext>,
+    stream_context: &Mutex<pivon_core::SessionContext>,
     stream_id: u64,
     event: &ToolEngineEvent<'_>,
 ) -> Result<()> {
@@ -718,7 +715,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     stream_id: u64,
     message: String,
     session_id: Option<String>,
-    config_override: Option<PiertanovaConfig>,
+    config_override: Option<PivonConfig>,
     emitter: EventEmitter,
 ) -> Result<String> {
     ensure_mcp_policy_hook();
@@ -793,7 +790,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     let mcp_tools = match cached_mcp_tools() {
         Some(tools) => tools,
         None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
-        None => match piertanova_core::mcp::configured_mcp_tools(&config).await {
+        None => match pivon_core::mcp::configured_mcp_tools(&config).await {
             Ok(tools) => cache_mcp_tools_if_online(tools),
             Err(error) => {
                 tracing::warn!("MCP tools unavailable: {}", error);
@@ -878,7 +875,7 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     let mut streamed_content = String::new();
     let journal = config.usage_journal_enabled.then(|| {
-        Mutex::new(piertanova_core::journal::JournalBuilder::start(
+        Mutex::new(pivon_core::journal::JournalBuilder::start(
             &config,
             &chat_messages,
             &dispatcher.list_tools(),
@@ -927,11 +924,11 @@ pub(crate) async fn send_message_stream_to_emitter(
                 Ok(())
             },
             |chunk| match chunk {
-                piertanova_core::StreamChunkEvent::Thought(delta) => {
+                pivon_core::StreamChunkEvent::Thought(delta) => {
                     record_debug_thought(stream_id, &delta);
                     emit_event(&emitter, StreamEvent::ThoughtDelta { delta });
                 }
-                piertanova_core::StreamChunkEvent::Content(delta) => {
+                pivon_core::StreamChunkEvent::Content(delta) => {
                     streamed_content.push_str(&delta);
                     record_debug_content(stream_id, &delta);
                     emit_event(&emitter, StreamEvent::Token { delta });
@@ -956,7 +953,7 @@ pub(crate) async fn send_message_stream_to_emitter(
             Some(initial_accounting),
             {
                 let stream_context = stream_context.clone();
-                move |_, messages| -> Result<Option<piertanova_core::context::ContextAccounting>> {
+                move |_, messages| -> Result<Option<pivon_core::context::ContextAccounting>> {
                     let context = stream_context
                         .lock()
                         .map_err(|_| anyhow::anyhow!("stream context lock poisoned"))?
@@ -1059,7 +1056,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     );
 
     if config.conversation_memory_learning_enabled {
-        piertanova_core::memory_candidates::enqueue_conversation_memory_candidates(
+        pivon_core::memory_candidates::enqueue_conversation_memory_candidates(
             coordinator,
             source_session_id,
             source_message_id,

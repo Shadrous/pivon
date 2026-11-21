@@ -1,5 +1,5 @@
 [package]
-name = "piertanova-core"
+name = "pivon-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -16,9 +16,9 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 futures-core = "0.3"
 futures-util.workspace = true
-piertanova-tools = { path = "../tools" }
-piertanova-mcp-client = { path = "../mcp-client" }
-piertanova-memory = { path = "../memory" }
+pivon-tools = { path = "../tools" }
+pivon-mcp-client = { path = "../mcp-client" }
+pivon-memory = { path = "../memory" }
 dirs.workspace = true
 chrono = "0.4"
 nvml-wrapper.workspace = true
@@ -40,7 +40,7 @@ default = ["inference"]
 inference = []
 cuda = ["inference"]
 metal = ["inference"]
-test-helpers = ["piertanova-memory/test-helpers"]
+test-helpers = ["pivon-memory/test-helpers"]
 
 [dev-dependencies]
-piertanova-memory = { path = "../memory", features = ["test-helpers"] }
+pivon-memory = { path = "../memory", features = ["test-helpers"] }

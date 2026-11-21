@@ -10,7 +10,7 @@ use crate::theme::*;
 use gpui::{
     div, prelude::*, px, AnyElement, ClipboardItem, Context, Div, FontWeight, SharedString,
 };
-use piertanova_memory::search_graph::models::SourceEvidence;
+use pivon_memory::search_graph::models::SourceEvidence;
 
 const MAX_TOOL_OUTPUT: usize = 4000;
 
@@ -81,7 +81,7 @@ impl Root {
     /// "Remember this?" under the answer, for one background suggestion.
     fn render_memory_suggestion(
         &mut self,
-        record: &piertanova_memory::MemoryRecord,
+        record: &pivon_memory::MemoryRecord,
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = *cx.theme();
@@ -623,9 +623,7 @@ impl Root {
                             )
                             .when(link_ok, |el| {
                                 el.cursor_pointer().on_click(move |_, _, cx| {
-                                    if let Err(error) =
-                                        piertanova_api::desktop::open_source_url(&url)
-                                    {
+                                    if let Err(error) = pivon_api::desktop::open_source_url(&url) {
                                         crate::state::notify_error(
                                             cx,
                                             format!("Could not open source link: {error:#}"),

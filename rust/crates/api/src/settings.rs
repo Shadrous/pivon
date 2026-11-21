@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_tools::ToolExecutionPolicy;
+use pivon_core::config::PivonConfig;
+use pivon_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::Path;
@@ -10,14 +10,14 @@ use tracing::info;
 #[cfg(not(test))]
 use tracing::warn;
 
-static CURRENT_CONFIG: OnceLock<Mutex<PiertanovaConfig>> = OnceLock::new();
+static CURRENT_CONFIG: OnceLock<Mutex<PivonConfig>> = OnceLock::new();
 // Covers persistence, cached settings and first runtime publication as one
 // transition. Lock order: transition -> cached config -> runtime coordinator.
 pub(crate) static CONFIG_TRANSITION: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 fn test_config_root() -> PathBuf {
-    std::env::temp_dir().join(format!("piertanova-api-tests-{}", std::process::id()))
+    std::env::temp_dir().join(format!("pivon-api-tests-{}", std::process::id()))
 }
 
 #[cfg(test)]
@@ -26,7 +26,7 @@ fn test_data_dir() -> PathBuf {
 }
 
 /// Global configuration access.
-pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
+pub fn get_cached_config() -> &'static Mutex<PivonConfig> {
     CURRENT_CONFIG.get_or_init(|| {
         #[cfg(test)]
         let mut config = {
@@ -35,7 +35,7 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
             } else {
                 PathBuf::from("config/default.toml")
             };
-            PiertanovaConfig::load_or_default(&source_path)
+            PivonConfig::load_or_default(&source_path)
         };
         #[cfg(test)]
         {
@@ -43,7 +43,7 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
             // an explicit child-process environment override. Keep the
             // override confined to test builds; ordinary runtime uses the
             // user configuration path below.
-            config.data_dir = std::env::var_os("PIERTANOVA_TEST_DATA_DIR")
+            config.data_dir = std::env::var_os("PIVON_TEST_DATA_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(test_data_dir);
             config.model_path = test_config_root().join("nonexistent-models");
@@ -52,7 +52,7 @@ pub fn get_cached_config() -> &'static Mutex<PiertanovaConfig> {
         #[cfg(not(test))]
         let config = {
             let config_path = get_default_config_path();
-            PiertanovaConfig::load_or_default(&config_path)
+            PivonConfig::load_or_default(&config_path)
         };
         ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         Mutex::new(config)
@@ -66,8 +66,8 @@ pub fn get_default_config_path() -> PathBuf {
 
     #[cfg(not(test))]
     {
-        piertanova_core::config::ensure_user_config_file().unwrap_or_else(|error| {
-            let path = piertanova_core::config::user_config_path();
+        pivon_core::config::ensure_user_config_file().unwrap_or_else(|error| {
+            let path = pivon_core::config::user_config_path();
             warn!(
                 "Could not initialize user configuration at {}: {error}",
                 path.display()
@@ -100,13 +100,11 @@ pub struct HardwareProfile {
 /// model and its conversation memory on the graphics card.
 pub fn get_hardware_profile() -> HardwareProfile {
     let config = get_config();
-    let machine = piertanova_core::hardware::machine_facts_recent();
+    let machine = pivon_core::hardware::machine_facts_recent();
     let telemetry_available = machine.gpu.is_some();
     let vram_total_mb = machine.gpu.as_ref().map_or(0, |gpu| gpu.total_mb as usize);
-    let model = (config.engine.kind == piertanova_core::engines::EngineKind::LlamaCpp)
-        .then(|| {
-            piertanova_core::model_info::inspect_model_cached(&config.resolve_model_path()).ok()
-        })
+    let model = (config.engine.kind == pivon_core::engines::EngineKind::LlamaCpp)
+        .then(|| pivon_core::model_info::inspect_model_cached(&config.resolve_model_path()).ok())
         .flatten();
     let model_weight_mb = model.as_ref().map_or(0, |model| {
         model.weights.device_total().div_ceil(1024 * 1024) as usize
@@ -133,14 +131,14 @@ pub fn get_hardware_profile() -> HardwareProfile {
         .gpu
         .as_ref()
         .and_then(|gpu| gpu.name.clone())
-        .unwrap_or_else(piertanova_daemon::resource::ResourceMonitor::detect_gpu_name);
+        .unwrap_or_else(pivon_daemon::resource::ResourceMonitor::detect_gpu_name);
 
     HardwareProfile {
         gpu_name,
         telemetry_available,
         vram_total_mb,
         unified_memory: machine.unified_memory,
-        automatic_budget_mb: piertanova_core::tuning::automatic_budget_mb(&machine),
+        automatic_budget_mb: pivon_core::tuning::automatic_budget_mb(&machine),
         model_weight_mb,
         safe_context_steps,
         safe_limit,
@@ -153,8 +151,8 @@ const SAFE_CONTEXT_STEPS: [usize; 7] = [2048, 4096, 8192, 16384, 32768, 65536, 1
 
 /// Largest context step the planner keeps fully on the graphics card.
 fn calculate_safe_context_limit(
-    config: &PiertanovaConfig,
-    machine: &piertanova_core::hardware::MachineFacts,
+    config: &PivonConfig,
+    machine: &pivon_core::hardware::MachineFacts,
     model_readable: bool,
 ) -> usize {
     if !model_readable || machine.gpu.is_none() {
@@ -163,9 +161,9 @@ fn calculate_safe_context_limit(
     SAFE_CONTEXT_STEPS
         .into_iter()
         .take_while(|&step| {
-            piertanova_core::tuning::plan_for_config_with(config, machine, step as u64).is_ok_and(
+            pivon_core::tuning::plan_for_config_with(config, machine, step as u64).is_ok_and(
                 |plan| {
-                    plan.strategy == piertanova_core::tuning::Strategy::FullGpu
+                    plan.strategy == pivon_core::tuning::Strategy::FullGpu
                         && plan.context >= step as u64
                 },
             )
@@ -180,12 +178,12 @@ fn calculate_safe_context_limit(
 pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
     let mut config = get_config();
     config.engine.kv_cache = match kv_quant.to_ascii_lowercase().as_str() {
-        "f16" | "fp16" => piertanova_core::tuning::KvCacheType::F16,
-        "q4" | "q4_0" | "q8_q4" => piertanova_core::tuning::KvCacheType::Q8Q4,
-        _ => piertanova_core::tuning::KvCacheType::Q8_0,
+        "f16" | "fp16" => pivon_core::tuning::KvCacheType::F16,
+        "q4" | "q4_0" | "q8_q4" => pivon_core::tuning::KvCacheType::Q8Q4,
+        _ => pivon_core::tuning::KvCacheType::Q8_0,
     };
-    let machine = piertanova_core::hardware::machine_facts_recent();
-    piertanova_core::tuning::plan_for_config_with(&config, &machine, context_length as u64)
+    let machine = pivon_core::hardware::machine_facts_recent();
+    pivon_core::tuning::plan_for_config_with(&config, &machine, context_length as u64)
         .map_or(0, |plan| plan.device_mb as usize)
 }
 
@@ -212,13 +210,13 @@ pub fn validate_context_length(length: usize, allow_override: bool) -> Result<()
     }
 }
 
-/// Get the active Piertanova configuration.
-pub fn get_config() -> PiertanovaConfig {
+/// Get the active Pivon configuration.
+pub fn get_config() -> PivonConfig {
     get_cached_config().lock().unwrap().clone()
 }
 
 /// Save updated configuration to disk and update cached memory state.
-pub fn save_config(config: PiertanovaConfig) -> Result<()> {
+pub fn save_config(config: PivonConfig) -> Result<()> {
     let _transition = CONFIG_TRANSITION
         .lock()
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
@@ -228,8 +226,8 @@ pub fn save_config(config: PiertanovaConfig) -> Result<()> {
 /// Apply a small config mutation against the latest saved config while holding
 /// the same transition lock used by settings saves and runtime publication.
 pub(crate) fn update_config(
-    update: impl FnOnce(&mut PiertanovaConfig) -> Result<()>,
-) -> Result<PiertanovaConfig> {
+    update: impl FnOnce(&mut PivonConfig) -> Result<()>,
+) -> Result<PivonConfig> {
     let _transition = CONFIG_TRANSITION
         .lock()
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
@@ -240,7 +238,7 @@ pub(crate) fn update_config(
     Ok(config)
 }
 
-fn save_config_under_transition(mut config: PiertanovaConfig) -> Result<()> {
+fn save_config_under_transition(mut config: PivonConfig) -> Result<()> {
     config.require_tool_confirmation = true;
     config.validate_gpu_layers()?;
     config.validate_explicit_memory_token_cap()?;
@@ -279,8 +277,7 @@ mod tests {
         config.require_tool_confirmation = false;
         save_config(config).unwrap();
         assert!(get_config().require_tool_confirmation);
-        let persisted =
-            piertanova_core::config::PiertanovaConfig::load(&get_default_config_path()).unwrap();
+        let persisted = pivon_core::config::PivonConfig::load(&get_default_config_path()).unwrap();
         assert!(persisted.require_tool_confirmation);
     }
 
@@ -303,13 +300,13 @@ mod tests {
 
     #[test]
     fn safe_context_is_unavailable_without_a_readable_model_or_graphics_memory() {
-        let config = PiertanovaConfig {
-            model_path: std::env::temp_dir().join("piertanova-no-such-model-dir"),
+        let config = PivonConfig {
+            model_path: std::env::temp_dir().join("pivon-no-such-model-dir"),
             model_file: "unknown.gguf".to_string(),
-            ..PiertanovaConfig::default()
+            ..PivonConfig::default()
         };
-        let with_gpu = piertanova_core::hardware::MachineFacts {
-            gpu: Some(piertanova_core::hardware::GpuFacts {
+        let with_gpu = pivon_core::hardware::MachineFacts {
+            gpu: Some(pivon_core::hardware::GpuFacts {
                 name: None,
                 total_mb: 6144,
                 free_mb: 5144,
@@ -324,7 +321,7 @@ mod tests {
             0,
             "an unreadable model plans nothing"
         );
-        let no_gpu = piertanova_core::hardware::MachineFacts::default();
+        let no_gpu = pivon_core::hardware::MachineFacts::default();
         assert_eq!(calculate_safe_context_limit(&config, &no_gpu, true), 0);
     }
 
@@ -345,7 +342,7 @@ mod tests {
         invalid.explicit_memory_token_cap = usize::MAX;
 
         let json = serde_json::to_string(&invalid).unwrap();
-        let decoded: PiertanovaConfig = serde_json::from_str(&json).unwrap();
+        let decoded: PivonConfig = serde_json::from_str(&json).unwrap();
         let error = save_config(decoded)
             .expect_err("invalid explicit-memory cap must fail before persistence");
 
@@ -372,7 +369,7 @@ mod tests {
 
         use std::sync::{Arc, Barrier};
         let barrier = Arc::new(Barrier::new(3));
-        let model_path = PathBuf::from(r"C:\Piertanova Setup\models");
+        let model_path = PathBuf::from(r"C:\Pivon Setup\models");
         let prompt = "concurrent user settings update".to_string();
         let model_barrier = barrier.clone();
         let prompt_barrier = barrier.clone();
@@ -403,12 +400,9 @@ mod tests {
 
         let saved = get_config();
         assert_eq!(saved.model_file, "setup-model.gguf");
-        assert_eq!(
-            saved.model_path,
-            PathBuf::from(r"C:\Piertanova Setup\models")
-        );
+        assert_eq!(saved.model_path, PathBuf::from(r"C:\Pivon Setup\models"));
         assert_eq!(saved.system_prompt, "concurrent user settings update");
-        let persisted = PiertanovaConfig::load(&get_default_config_path())
+        let persisted = PivonConfig::load(&get_default_config_path())
             .expect("concurrent updates should reach the persisted config");
         assert_eq!(persisted.model_file, saved.model_file);
         assert_eq!(persisted.system_prompt, saved.system_prompt);

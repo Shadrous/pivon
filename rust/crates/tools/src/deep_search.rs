@@ -1,7 +1,7 @@
 use crate::{Tool, ToolCapability, ToolExecutionResult};
 use anyhow::{bail, Result};
 use async_trait::async_trait;
-use piertanova_memory::{search_graph::SearchLanguage, SearchGraphPipeline};
+use pivon_memory::{search_graph::SearchLanguage, SearchGraphPipeline};
 use serde_json::{json, Value};
 use tracing::info;
 
@@ -51,7 +51,7 @@ impl DeepSearchTool {
         &self,
         args: Value,
         language: &SearchLanguage,
-    ) -> Result<piertanova_memory::SearchGraphResult> {
+    ) -> Result<pivon_memory::SearchGraphResult> {
         let policy = crate::ToolExecutionPolicy::current();
         if !policy.allows(ToolCapability::PublicNetwork) {
             return Err(policy.blocked_error(self.name(), ToolCapability::PublicNetwork));

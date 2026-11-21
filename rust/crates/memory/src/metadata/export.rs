@@ -275,10 +275,8 @@ mod tests {
     impl TemporaryDatabase {
         fn new() -> Self {
             let id = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "piertanova-m03-export-{}-{id}.db",
-                std::process::id()
-            ));
+            let path = std::env::temp_dir()
+                .join(format!("pivon-m03-export-{}-{id}.db", std::process::id()));
             Self(path)
         }
     }

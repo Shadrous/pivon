@@ -16,21 +16,21 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'inference_diagnostics_snapshot.ps1')
 $exePath = (Resolve-Path -LiteralPath $Executable).Path
-if ([System.IO.Path]::GetFileName($exePath) -ine 'piertanova.exe') {
-    throw 'Choose the diagnostic bundle piertanova.exe.'
+if ([System.IO.Path]::GetFileName($exePath) -ine 'pivon.exe') {
+    throw 'Choose the diagnostic bundle pivon.exe.'
 }
-if (Get-Process -Name piertanova,piertanova-daemon,llama-server -ErrorAction SilentlyContinue) {
-    throw 'Close Piertanova and its inference server before starting a diagnostic session. No process was stopped.'
+if (Get-Process -Name pivon,pivon-daemon,llama-server -ErrorAction SilentlyContinue) {
+    throw 'Close Pivon and its inference server before starting a diagnostic session. No process was stopped.'
 }
 if ([string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
     throw 'LOCALAPPDATA is unavailable; no application was started.'
 }
 $runId = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N')
-$captureRoot = Join-Path $env:LOCALAPPDATA 'Piertanova\diagnostics'
+$captureRoot = Join-Path $env:LOCALAPPDATA 'Pivon\diagnostics'
 $runDirectory = Join-Path $captureRoot $runId
 New-Item -ItemType Directory -Path $runDirectory | Out-Null
 $startTime = Get-Date
-$previousDirectory = $env:PIERTANOVA_DIAGNOSTICS_DIR
+$previousDirectory = $env:PIVON_DIAGNOSTICS_DIR
 $appProcess = $null
 $exitCode = $null
 
@@ -43,9 +43,9 @@ try {
         model_settings_changed = $false
     }
     $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDirectory 'session.json') -Encoding UTF8
-    $env:PIERTANOVA_DIAGNOSTICS_DIR = $runDirectory
+    $env:PIVON_DIAGNOSTICS_DIR = $runDirectory
     try {
-        Get-PiertanovaRuntimeSnapshot -Phase 'before-launch' |
+        Get-PivonRuntimeSnapshot -Phase 'before-launch' |
             ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'runtime-before-launch.json') -Encoding UTF8
     } catch {
         Write-Warning "Could not save before-launch runtime snapshot: $($_.Exception.Message)"
@@ -59,11 +59,11 @@ try {
     $exitCode = $appProcess.ExitCode
 }
 finally {
-    $env:PIERTANOVA_DIAGNOSTICS_DIR = $previousDirectory
+    $env:PIVON_DIAGNOSTICS_DIR = $previousDirectory
     $endTime = Get-Date
     if ($null -ne $appProcess) {
         try {
-            Get-PiertanovaRuntimeSnapshot -Phase 'immediately-after-exit' |
+            Get-PivonRuntimeSnapshot -Phase 'immediately-after-exit' |
                 ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'runtime-after-exit-immediate.json') -Encoding UTF8
         } catch {
             Write-Warning "Could not save immediate post-exit runtime snapshot: $($_.Exception.Message)"
@@ -73,7 +73,7 @@ finally {
             Start-Sleep -Milliseconds ([int][Math]::Ceiling($delayRemaining.TotalMilliseconds))
         }
         try {
-            Get-PiertanovaRuntimeSnapshot -Phase 'after-2-second-delay' |
+            Get-PivonRuntimeSnapshot -Phase 'after-2-second-delay' |
                 ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runDirectory 'runtime-after-exit-2s.json') -Encoding UTF8
         } catch {
             Write-Warning "Could not save delayed post-exit runtime snapshot: $($_.Exception.Message)"
@@ -98,7 +98,7 @@ finally {
                     $_.ProviderName -in @('nvlddmkm', 'Display')
                 } else {
                     $_.Id -in @(1000, 1001, 1002) -and
-                    $_.Message -match 'piertanova|llama-server|LiveKernelEvent'
+                    $_.Message -match 'pivon|llama-server|LiveKernelEvent'
                 }
             } | Select-Object -First 64)
             foreach ($entry in $entries) {

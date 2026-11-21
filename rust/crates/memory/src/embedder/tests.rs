@@ -40,7 +40,7 @@ async fn unavailable_embedder_fails_closed_without_network() {
 #[test]
 fn model_folder_fingerprint_tracks_metadata_and_weight_sizes() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-embed-fp-{}-{}",
+        "pivon-embed-fp-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -249,10 +249,8 @@ async fn rejects_healthy_listener_without_configured_artifacts() {
 
 #[test]
 fn model_replacement_changes_cached_identity() {
-    let root = std::env::temp_dir().join(format!(
-        "piertanova-embedding-identity-{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("pivon-embedding-identity-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let model_path = root.join("fixture-model.gguf");
     std::fs::write(&model_path, b"model bytes one").unwrap();
@@ -279,10 +277,7 @@ fn model_replacement_changes_cached_identity() {
 
 #[tokio::test]
 async fn changed_or_late_installed_model_cannot_start_under_cached_identity() {
-    let root = std::env::temp_dir().join(format!(
-        "piertanova-fingerprint-start-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("pivon-fingerprint-start-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let model_path = root.join("fixture.gguf");
     let executable_path = root.join("not-an-executable.exe");
@@ -328,10 +323,7 @@ async fn changed_or_late_installed_model_cannot_start_under_cached_identity() {
 
 #[tokio::test]
 async fn managed_backend_requires_owned_fixture_and_validates_model() {
-    let root = std::env::temp_dir().join(format!(
-        "piertanova-embedding-process-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("pivon-embedding-process-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let model_path = root.join("fixture-model.gguf");
     std::fs::write(&model_path, b"not a real model").unwrap();
@@ -354,10 +346,7 @@ async fn managed_backend_requires_owned_fixture_and_validates_model() {
                 "embedder::tests::managed_embedding_fixture_process".to_string(),
                 "--nocapture".to_string(),
             ]),
-            test_env: vec![(
-                "PIERTANOVA_EMBEDDING_FIXTURE_PORT".to_string(),
-                port.to_string(),
-            )],
+            test_env: vec![("PIVON_EMBEDDING_FIXTURE_PORT".to_string(), port.to_string())],
         },
     )
     .unwrap();
@@ -414,10 +403,7 @@ async fn managed_backend_requires_owned_fixture_and_validates_model() {
 
 #[tokio::test]
 async fn managed_status_is_read_only_and_cancelled_startup_keeps_cleanup_owner() {
-    let root = std::env::temp_dir().join(format!(
-        "piertanova-embedding-cancel-{}",
-        std::process::id()
-    ));
+    let root = std::env::temp_dir().join(format!("pivon-embedding-cancel-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     let model_path = root.join("fixture-model.gguf");
     std::fs::write(&model_path, b"not a real model").unwrap();
@@ -440,12 +426,9 @@ async fn managed_status_is_read_only_and_cancelled_startup_keeps_cleanup_owner()
                 "--nocapture".to_string(),
             ]),
             test_env: vec![
+                ("PIVON_EMBEDDING_FIXTURE_PORT".to_string(), port.to_string()),
                 (
-                    "PIERTANOVA_EMBEDDING_FIXTURE_PORT".to_string(),
-                    port.to_string(),
-                ),
-                (
-                    "PIERTANOVA_EMBEDDING_FIXTURE_DELAY_MS".to_string(),
+                    "PIVON_EMBEDDING_FIXTURE_DELAY_MS".to_string(),
                     "250".to_string(),
                 ),
             ],
@@ -494,10 +477,7 @@ fn managed_fixture_config(
     port: u16,
     mut test_env: Vec<(String, String)>,
 ) -> ManagedEmbeddingServerConfig {
-    test_env.push((
-        "PIERTANOVA_EMBEDDING_FIXTURE_PORT".to_string(),
-        port.to_string(),
-    ));
+    test_env.push(("PIVON_EMBEDDING_FIXTURE_PORT".to_string(), port.to_string()));
     ManagedEmbeddingServerConfig {
         executable_path: std::env::current_exe().unwrap(),
         model_path,
@@ -543,7 +523,7 @@ fn managed_embedding_server_gets_the_api_key_and_requests_carry_it() {
 #[tokio::test]
 async fn stale_startup_completion_cannot_stop_replacement_attempt() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-embedding-attempt-retry-{}",
+        "pivon-embedding-attempt-retry-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -646,7 +626,7 @@ async fn stale_startup_completion_cannot_stop_replacement_attempt() {
 #[tokio::test]
 async fn shutdown_during_ready_publication_cannot_republish_ready() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-embedding-attempt-shutdown-{}",
+        "pivon-embedding-attempt-shutdown-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -707,7 +687,7 @@ async fn shutdown_during_ready_publication_cannot_republish_ready() {
 #[tokio::test]
 async fn retired_embedding_owner_releases_port_for_replacement_owner() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-embedding-owner-replacement-{}",
+        "pivon-embedding-owner-replacement-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&root).unwrap();
@@ -791,7 +771,7 @@ async fn retired_embedding_owner_releases_port_for_replacement_owner() {
 
 #[test]
 fn managed_embedding_fixture_process() {
-    let Ok(port) = std::env::var("PIERTANOVA_EMBEDDING_FIXTURE_PORT") else {
+    let Ok(port) = std::env::var("PIVON_EMBEDDING_FIXTURE_PORT") else {
         return;
     };
     let listener =
@@ -803,7 +783,7 @@ fn managed_embedding_fixture_process() {
         let mut request = [0_u8; 4096];
         let count = std::io::Read::read(&mut stream, &mut request).unwrap_or_default();
         let request = String::from_utf8_lossy(&request[..count]);
-        if let Ok(delay) = std::env::var("PIERTANOVA_EMBEDDING_FIXTURE_DELAY_MS") {
+        if let Ok(delay) = std::env::var("PIVON_EMBEDDING_FIXTURE_DELAY_MS") {
             std::thread::sleep(Duration::from_millis(delay.parse().unwrap_or_default()));
         }
         let body = if request.starts_with("GET /health") {

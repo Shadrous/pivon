@@ -688,7 +688,7 @@ mod tests {
 
     #[test]
     fn test_turbovec_disk_serialization_roundtrip() {
-        let temp_dir = std::env::temp_dir().join("piertanova_test_tvec");
+        let temp_dir = std::env::temp_dir().join("pivon_test_tvec");
         let _ = fs::remove_dir_all(&temp_dir);
         fs::create_dir_all(&temp_dir).unwrap();
 

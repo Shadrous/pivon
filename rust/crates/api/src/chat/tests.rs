@@ -1,6 +1,6 @@
 use super::*;
 use async_trait::async_trait;
-use piertanova_tools::{Tool, ToolCapability};
+use pivon_tools::{Tool, ToolCapability};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -50,7 +50,7 @@ fn status_and_schema_do_not_replace_runtime_while_work_is_admitted() {
 
     let mut initial = crate::settings::get_config();
     initial.data_dir =
-        std::env::temp_dir().join(format!("piertanova-r11-runtime-{}", std::process::id()));
+        std::env::temp_dir().join(format!("pivon-r11-runtime-{}", std::process::id()));
     initial.model_path = std::path::PathBuf::from("nonexistent-r11-model-root");
     initial.model_file = "nonexistent-r11-model.gguf".to_string();
     initial.server_path = std::path::PathBuf::from("nonexistent-r11-server.exe");
@@ -115,7 +115,7 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
     let database = crate::settings::get_config()
         .resolve_data_dir()
         .join("db")
-        .join("piertanova.db");
+        .join("pivon.db");
     let parent = create_session(Some("Parent conversation".into())).unwrap();
     let parent_message = get_context_manager()
         .unwrap()
@@ -138,7 +138,7 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
 
     let store = get_runtime_services().unwrap().metadata_store();
     store
-        .save_summary(&piertanova_memory::SummaryRecord {
+        .save_summary(&pivon_memory::SummaryRecord {
             id: "summary-to-delete".into(),
             session_id: branch.id.clone(),
             level: 1,
@@ -153,7 +153,7 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
         })
         .unwrap();
     let session_memory = store
-        .remember_memory(piertanova_memory::NewMemory {
+        .remember_memory(pivon_memory::NewMemory {
             key: "session fact".into(),
             text: "Only this branch knows this fact.".into(),
             scope: MemoryScope::Session {
@@ -161,17 +161,17 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
             },
             source_session_id: Some(branch.id.clone()),
             source_message_id: Some(branch_message.id.clone()),
-            provenance: piertanova_memory::MemoryProvenance::ExplicitUser,
+            provenance: pivon_memory::MemoryProvenance::ExplicitUser,
         })
         .unwrap();
     let global_memory = store
-        .remember_memory(piertanova_memory::NewMemory {
+        .remember_memory(pivon_memory::NewMemory {
             key: "global fact".into(),
             text: "Keep this global fact after source deletion.".into(),
             scope: MemoryScope::Global,
             source_session_id: Some(branch.id.clone()),
             source_message_id: Some(branch_message.id.clone()),
-            provenance: piertanova_memory::MemoryProvenance::ExplicitUser,
+            provenance: pivon_memory::MemoryProvenance::ExplicitUser,
         })
         .unwrap();
 
@@ -393,7 +393,7 @@ fn gui_schema_snapshot_matches_the_configured_runtime_registry() {
 
 #[test]
 fn api_engine_event_boundary_persists_complete_tool_groups() {
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let store = MetadataStore::open_in_memory().unwrap();
     let context_manager = Mutex::new(ContextManager::new(store.clone(), &config));
     let session = context_manager
@@ -548,7 +548,7 @@ fn cleanup_uncertainty_maps_to_error_terminal_instead_of_cancelled() {
 #[test]
 fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-c05-api-history-{}-{}",
+        "pivon-c05-api-history-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -557,7 +557,7 @@ fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
     ));
     std::fs::create_dir_all(&root).expect("create private API fixture root");
     let database = root.join("sessions.sqlite");
-    let config = PiertanovaConfig::default();
+    let config = PivonConfig::default();
     let store = MetadataStore::open(&database).expect("open private database");
     let context_manager = Mutex::new(ContextManager::new(store.clone(), &config));
     let session = context_manager
@@ -640,10 +640,7 @@ fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
 #[test]
 fn source_event_and_durable_record_share_the_same_invocation_evidence() {
     let store = MetadataStore::open_in_memory().unwrap();
-    let manager = Mutex::new(ContextManager::new(
-        store.clone(),
-        &PiertanovaConfig::default(),
-    ));
+    let manager = Mutex::new(ContextManager::new(store.clone(), &PivonConfig::default()));
     let session = manager.lock().unwrap().create_session(None, None).unwrap();
     let mut context = manager
         .lock()
@@ -671,10 +668,8 @@ fn source_event_and_durable_record_share_the_same_invocation_evidence() {
         &ToolEngineEvent::AssistantToolCalls { calls: &calls },
     )
     .unwrap();
-    let sources = vec![piertanova_memory::search_graph::SourceEvidence {
-        source_id: piertanova_memory::search_graph::source_identity(
-            "https://fixture.example/source",
-        ),
+    let sources = vec![pivon_memory::search_graph::SourceEvidence {
+        source_id: pivon_memory::search_graph::source_identity("https://fixture.example/source"),
         url: "https://fixture.example/source".into(),
         title: "Fixture".into(),
         snippet: "Evidence".into(),
@@ -702,7 +697,7 @@ fn source_event_and_durable_record_share_the_same_invocation_evidence() {
         .into_iter()
         .find(|record| record.role == "tool")
         .unwrap();
-    let durable: Vec<piertanova_memory::search_graph::SourceEvidence> =
+    let durable: Vec<pivon_memory::search_graph::SourceEvidence> =
         serde_json::from_str(record.sources_json.as_deref().unwrap()).unwrap();
     assert_eq!(record.tool_call_id.as_deref(), Some("source-invocation"));
     match stream {

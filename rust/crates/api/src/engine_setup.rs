@@ -6,8 +6,8 @@
 //! so the UI can prompt with their reasons and resolutions.
 
 use anyhow::{Context, Result};
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::engines::{
+use pivon_core::config::PivonConfig;
+use pivon_core::engines::{
     check_selection, find_omlx_executable, CompatibilityIssue, EngineKind, ModelRole, Resolution,
 };
 use serde::{Deserialize, Serialize};
@@ -221,7 +221,7 @@ fn path_issue(engine: EngineKind, role: ModelRole, path: &Path) -> Compatibility
     }
 }
 
-fn apply_selection(config: &mut PiertanovaConfig, selection: &EngineSelectionDto) -> Result<()> {
+fn apply_selection(config: &mut PivonConfig, selection: &EngineSelectionDto) -> Result<()> {
     let chat = PathBuf::from(selection.chat_model_path.trim());
     config.engine.kind = selection.kind;
     config.engine.embedding_kind = selection.embedding_kind;
@@ -253,7 +253,7 @@ fn apply_selection(config: &mut PiertanovaConfig, selection: &EngineSelectionDto
     Ok(())
 }
 
-fn saved_selection(config: &PiertanovaConfig) -> EngineSelectionDto {
+fn saved_selection(config: &PivonConfig) -> EngineSelectionDto {
     EngineSelectionDto {
         kind: config.engine.kind,
         embedding_kind: config.engine.embedding_kind,
@@ -262,14 +262,14 @@ fn saved_selection(config: &PiertanovaConfig) -> EngineSelectionDto {
     }
 }
 
-fn engine_options(config: &PiertanovaConfig) -> Vec<EngineOptionDto> {
+fn engine_options(config: &PivonConfig) -> Vec<EngineOptionDto> {
     EngineKind::ALL
         .into_iter()
         .map(|kind| engine_option(config, kind))
         .collect()
 }
 
-fn engine_option(config: &PiertanovaConfig, kind: EngineKind) -> EngineOptionDto {
+fn engine_option(config: &PivonConfig, kind: EngineKind) -> EngineOptionDto {
     let available = kind.available_on_this_platform();
     match kind {
         EngineKind::LlamaCpp => {
@@ -319,7 +319,7 @@ fn engine_option(config: &PiertanovaConfig, kind: EngineKind) -> EngineOptionDto
                 } else if found.is_some() {
                     "Runs MLX models on Apple Silicon with a managed oMLX server.".to_string()
                 } else {
-                    "Not installed. Piertanova can install it with Homebrew after you confirm."
+                    "Not installed. Pivon can install it with Homebrew after you confirm."
                         .to_string()
                 },
             }
@@ -335,7 +335,7 @@ fn engine_option(config: &PiertanovaConfig, kind: EngineKind) -> EngineOptionDto
             model_selection: "name".to_string(),
             install: None,
             detail: format!(
-                "Uses a server you run yourself at {}:{}. Piertanova never starts or stops it.",
+                "Uses a server you run yourself at {}:{}. Pivon never starts or stops it.",
                 config.server_host, config.server_port
             ),
         },
@@ -406,7 +406,7 @@ fn installs() -> &'static Mutex<HashMap<u64, InstallOperation>> {
 /// confirmed the exact commands from `EngineOptionDto::install`.
 pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> {
     if kind != EngineKind::Omlx {
-        anyhow::bail!("{kind} cannot be installed by Piertanova");
+        anyhow::bail!("{kind} cannot be installed by Pivon");
     }
     if !kind.available_on_this_platform() {
         anyhow::bail!("{kind} is not available on this computer");
@@ -661,7 +661,7 @@ mod tests {
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
-            "piertanova-engine-setup-{name}-{}",
+            "pivon-engine-setup-{name}-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&root).unwrap();
@@ -725,7 +725,7 @@ mod tests {
         let root = temp_root("apply");
         let chat = mlx(&root, "LFM3-Omni-2B-MLX-8bit");
         let embedding = mlx(&root, "embeddinggemma-2-oQ8e");
-        let mut config = PiertanovaConfig::default();
+        let mut config = PivonConfig::default();
         let selection = EngineSelectionDto {
             kind: EngineKind::Omlx,
             embedding_kind: EngineKind::Omlx,
@@ -755,7 +755,7 @@ mod tests {
 
     #[test]
     fn engine_options_describe_platform_availability_and_install_commands() {
-        let config = PiertanovaConfig::default();
+        let config = PivonConfig::default();
         let options = engine_options(&config);
         assert_eq!(options.len(), 3);
         let omlx = options

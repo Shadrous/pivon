@@ -81,7 +81,7 @@ function Write-FixtureFile {
 }
 
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath
-$ownerRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("Piertanova-release-fixtures-{0}" -f [Guid]::NewGuid().ToString('N'))
+$ownerRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("Pivon-release-fixtures-{0}" -f [Guid]::NewGuid().ToString('N'))
 $projectRoot = Join-Path $ownerRoot 'project'
 $outsideRoot = Join-Path $ownerRoot 'outside-project'
 $junctionPath = Join-Path $projectRoot 'linked-output'
@@ -117,8 +117,8 @@ try {
     Write-FixtureFile -Path (Join-Path $projectRoot 'LICENSE-APACHE') -Contents 'fixture application license text'
     Write-FixtureFile -Path (Join-Path $llamaDirectory 'LICENSE-LLVM-OpenMP') -Contents 'fixture OpenMP license text'
 
-    Write-FixtureFile -Path (Join-Path $rustRelease 'piertanova.exe') -Contents 'fixture desktop app'
-    Write-FixtureFile -Path (Join-Path $rustRelease 'piertanova-cli.exe') -Contents 'fixture CLI'
+    Write-FixtureFile -Path (Join-Path $rustRelease 'pivon.exe') -Contents 'fixture desktop app'
+    Write-FixtureFile -Path (Join-Path $rustRelease 'pivon-cli.exe') -Contents 'fixture CLI'
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'config\default.toml') -Contents "system_prompt = 'LOCAL DEVELOPER PROMPT'; data_dir = 'C:\Users\secret\runtime'"
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'developer.pdb') -Contents 'developer debug symbols'
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'data\logs\protected-runtime.log') -Contents 'captured private log'
@@ -147,8 +147,8 @@ try {
     $builder = Join-Path $scriptsDirectory 'build_release.ps1'
     $packager = Join-Path $scriptsDirectory 'package_msix.ps1'
     $missingCases = @(
-        @{ RelativePath = 'rust\target\release\piertanova.exe'; Output = 'missing-app'; Expected = 'piertanova.exe' },
-        @{ RelativePath = 'rust\target\release\piertanova-cli.exe'; Output = 'missing-cli'; Expected = 'piertanova-cli.exe' },
+        @{ RelativePath = 'rust\target\release\pivon.exe'; Output = 'missing-app'; Expected = 'pivon.exe' },
+        @{ RelativePath = 'rust\target\release\pivon-cli.exe'; Output = 'missing-cli'; Expected = 'pivon-cli.exe' },
         @{ RelativePath = 'bin\llama\llama-server-impl.dll'; Output = 'missing-server-runtime'; Expected = 'llama-server-impl.dll' },
         @{ RelativePath = 'bin\llama\ggml-cpu-zen4.dll'; Output = 'missing-cpu-backend'; Expected = 'ggml-cpu-zen4.dll' },
         @{ RelativePath = 'windows\packaging\default.toml'; Output = 'missing-config'; Expected = 'sanitized default configuration template' }
@@ -202,14 +202,14 @@ try {
     & $builder -SkipRust -Version '0.5.0' -OutputDir 'package-out' `
         -SearxngSourcePath (Join-Path $repoRoot 'bin\searxng') `
         -SearxngVenvPath (Join-Path $repoRoot 'bin\searxng\.venv')
-    $bundle = Join-Path $projectRoot 'package-out\Piertanova-v0.5.0-win-x64'
+    $bundle = Join-Path $projectRoot 'package-out\Pivon-v0.5.0-win-x64'
     $fixtureManifestHash = (Get-FileHash -LiteralPath (Join-Path $bundle 'SHA256SUMS.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
-    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Piertanova.exe')) 'GUI executable must be packaged.'
-    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'piertanova-cli.exe')) 'CLI executable must be packaged.'
+    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Pivon.exe')) 'GUI executable must be packaged.'
+    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'pivon-cli.exe')) 'CLI executable must be packaged.'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $bundle 'data'))) 'The native app bundle has no data directory.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\llama-server-impl.dll')) 'The llama launcher implementation DLL must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\cublasLt64_13.dll')) 'The selected CUDA runtime libraries must be packaged.'
-    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Assets\Piertanova.png')) 'The MSIX logo source must be packaged.'
+    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Assets\Pivon.png')) 'The MSIX logo source must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'LICENSE-APACHE')) 'Application license text must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\LICENSE-LLVM-OpenMP')) 'Vendored OpenMP license text must stay beside its runtime library.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\searxng\python\python.exe')) 'Portable CPython must ship under the app-managed SearXNG runtime.'
@@ -233,7 +233,7 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $bundle 'rust\config\mcp_servers.json'))) 'Local MCP commands must not be packaged.'
     Assert-True (@(Get-ChildItem -LiteralPath $bundle -Recurse -File -Filter '*.gguf').Count -eq 0) 'Model weights must not be copied into the release.'
     Assert-Equal (Get-FileHash -LiteralPath $fixtureTemplate -Algorithm SHA256).Hash (Get-FileHash -LiteralPath (Join-Path $bundle 'config\default.toml') -Algorithm SHA256).Hash 'Packaged config must match the sanitized allowlist template'
-    Assert-True ((Get-Content -LiteralPath (Join-Path $bundle 'FIRST_RUN.txt') -Raw).Contains('%LOCALAPPDATA%\Piertanova\data\models')) 'First-run instructions must name the P03 writable model location.'
+    Assert-True ((Get-Content -LiteralPath (Join-Path $bundle 'FIRST_RUN.txt') -Raw).Contains('%LOCALAPPDATA%\Pivon\data\models')) 'First-run instructions must name the P03 writable model location.'
     Assert-BundleHashManifest -DirectoryPath $bundle
     Assert-True (Test-Path -LiteralPath (Join-Path $projectRoot 'data\logs\protected-user-log.txt')) 'Protected source runtime data must remain untouched.'
     Assert-True (Test-Path -LiteralPath (Join-Path $projectRoot 'data\models\private-user-model.gguf')) 'Protected source models must remain untouched.'
@@ -260,13 +260,13 @@ $checksumManifest = @(Get-Content -LiteralPath (Join-Path $sourceDirectory 'SHA2
 $appxHash = (Get-FileHash -LiteralPath (Join-Path $sourceDirectory 'AppxManifest.xml') -Algorithm SHA256).Hash.ToLowerInvariant()
 $hasManifestHash = @($checksumManifest | Where-Object { $_ -eq "$appxHash  AppxManifest.xml" }).Count -eq 1
 $evidence = @("publisher=$($identity.Publisher)", "version=$($identity.Version)", "manifestHash=$hasManifestHash")
-Set-Content -LiteralPath $env:PIERTANOVA_P02_PACK_EVIDENCE -Value $evidence -Encoding UTF8
+Set-Content -LiteralPath $env:PIVON_P02_PACK_EVIDENCE -Value $evidence -Encoding UTF8
 [System.IO.File]::WriteAllText($packagePath, 'fixture msix container')
 $global:LASTEXITCODE = 0
 '@
     Set-Content -LiteralPath $fakeMakeAppx -Value $fakeMakeAppxSource -Encoding UTF8
     $fakeSignToolSource = @'
-Set-Content -LiteralPath $env:PIERTANOVA_P02_SIGN_EVIDENCE -Value 'fake signer invoked' -Encoding UTF8
+Set-Content -LiteralPath $env:PIVON_P02_SIGN_EVIDENCE -Value 'fake signer invoked' -Encoding UTF8
 $global:LASTEXITCODE = 19
 '@
     Set-Content -LiteralPath $fakeSignTool -Value $fakeSignToolSource -Encoding UTF8
@@ -292,7 +292,7 @@ $global:LASTEXITCODE = 19
         Assert-BundleHashManifest -DirectoryPath $bundle
         Remove-Item -LiteralPath $packEvidence -Force -ErrorAction SilentlyContinue
         [void](Invoke-ExpectFailure -ExpectedText 'file-list/content digest differs from the pinned lock' -Action {
-            & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir 'reject-rechecksummed-searx-content' `
+            & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir 'reject-rechecksummed-searx-content' `
                 -SigningMode Unsigned -Publisher 'CN=Fixture' -ExpectedBundleManifestHash $fixtureManifestHash -MakeAppxPath $fakeMakeAppx
         })
         Assert-True (-not (Test-Path -LiteralPath $packEvidence)) 'A rechecksummed nested SearXNG file must be rejected before MakeAppx.'
@@ -305,7 +305,7 @@ $global:LASTEXITCODE = 19
     Assert-BundleHashManifest -DirectoryPath $bundle
 
     $rsa = [System.Security.Cryptography.RSA]::Create(2048)
-    $testSubject = 'CN=Piertanova Fixture, O=Test, C=US'
+    $testSubject = 'CN=Pivon Fixture, O=Test, C=US'
     $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
         $testSubject,
         $rsa,
@@ -325,16 +325,16 @@ $global:LASTEXITCODE = 19
     $testCertificate.Dispose()
     $rsa.Dispose()
 
-    $oldEvidence = $env:PIERTANOVA_P02_PACK_EVIDENCE
-    $oldSignEvidence = $env:PIERTANOVA_P02_SIGN_EVIDENCE
-    $env:PIERTANOVA_P02_PACK_EVIDENCE = $packEvidence
-    $env:PIERTANOVA_P02_SIGN_EVIDENCE = $signEvidence
+    $oldEvidence = $env:PIVON_P02_PACK_EVIDENCE
+    $oldSignEvidence = $env:PIVON_P02_SIGN_EVIDENCE
+    $env:PIVON_P02_PACK_EVIDENCE = $packEvidence
+    $env:PIVON_P02_SIGN_EVIDENCE = $signEvidence
     try {
         [void](Invoke-ExpectFailure -ExpectedText 'Publisher must be supplied explicitly' -Action {
             & $packager -SigningMode Distribution -PfxPath $testPfxPath -MakeAppxPath $fakeMakeAppx -SignToolPath $fakeSignTool
         })
         [void](Invoke-ExpectFailure -ExpectedText 'does not match the AppxManifest Publisher identity' -Action {
-            & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir 'publisher-mismatch' `
+            & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir 'publisher-mismatch' `
                 -SigningMode Development -Publisher 'CN=Different Publisher, O=Test, C=US' -ExpectedBundleManifestHash $fixtureManifestHash -PfxPath $testPfxPath `
                 -PfxPassword $testPassword -MakeAppxPath $fakeMakeAppx -SignToolPath $fakeSignTool
         })
@@ -342,7 +342,7 @@ $global:LASTEXITCODE = 19
         Assert-True (-not (Test-Path -LiteralPath $signEvidence)) 'Publisher mismatch must fail before invoking the fake signer.'
 
         [void](Invoke-ExpectFailure -ExpectedText 'chains to a trusted root' -Action {
-            & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir 'untrusted-distribution' `
+            & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir 'untrusted-distribution' `
                 -SigningMode Distribution -Publisher $testPublisher -ExpectedBundleManifestHash $fixtureManifestHash `
                 -PfxPath $testPfxPath -PfxPassword $testPassword `
                 -MakeAppxPath $fakeMakeAppx -SignToolPath $fakeSignTool
@@ -350,9 +350,9 @@ $global:LASTEXITCODE = 19
         Assert-True (-not (Test-Path -LiteralPath $packEvidence)) 'An untrusted distribution certificate must fail before MakeAppx.'
         Assert-True (-not (Test-Path -LiteralPath $signEvidence)) 'An untrusted distribution certificate must fail before invoking the fake signer.'
 
-        & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir 'unsigned-msix' `
+        & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir 'unsigned-msix' `
             -SigningMode Unsigned -Publisher $testPublisher -ExpectedBundleManifestHash $fixtureManifestHash -MakeAppxPath $fakeMakeAppx
-        $unsignedMsix = Join-Path $projectRoot 'unsigned-msix\Piertanova-v0.5.0-x64.msix'
+        $unsignedMsix = Join-Path $projectRoot 'unsigned-msix\Pivon-v0.5.0-x64.msix'
         Assert-True (Test-Path -LiteralPath $unsignedMsix -PathType Leaf) 'Unsigned mode must create a package without a signing certificate.'
         $evidence = Get-Content -LiteralPath $packEvidence
         Assert-True ($evidence -contains "publisher=$testPublisher") 'The supplied publisher must be written into the generated manifest.'
@@ -361,13 +361,13 @@ $global:LASTEXITCODE = 19
         Assert-True (-not (Test-Path -LiteralPath $signEvidence)) 'Unsigned mode must not call SignTool.'
 
         [void](Invoke-ExpectFailure -ExpectedText 'SignTool failed with exit code 19' -Action {
-            & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir 'sign-failure' `
+            & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir 'sign-failure' `
                 -SigningMode Development -Publisher $testPublisher -ExpectedBundleManifestHash $fixtureManifestHash `
                 -PfxPath $testPfxPath -PfxPassword $testPassword `
                 -MakeAppxPath $fakeMakeAppx -SignToolPath $fakeSignTool
         })
         Assert-True (Test-Path -LiteralPath $signEvidence) 'The fake SignTool failure path must be exercised.'
-        Assert-True (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'sign-failure\Piertanova-v0.5.0-x64.msix'))) 'Signing failure must not publish an MSIX artifact.'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'sign-failure\Pivon-v0.5.0-x64.msix'))) 'Signing failure must not publish an MSIX artifact.'
 
         $forbiddenCases = @(
             @{ RelativePath = 'data\logs\private.log'; Output = 'reject-logs' },
@@ -391,7 +391,7 @@ $global:LASTEXITCODE = 19
             $caseOutput = Join-Path $projectRoot $case.Output
             $expectedText = if ($case.ContainsKey('Expected')) { $case.Expected } else { 'unapproved path' }
             [void](Invoke-ExpectFailure -ExpectedText $expectedText -Action {
-                & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir $case.Output `
+                & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir $case.Output `
                     -SigningMode Unsigned -Publisher $testPublisher -ExpectedBundleManifestHash $fixtureManifestHash -MakeAppxPath $fakeMakeAppx
             })
             Assert-True (-not (Test-Path -LiteralPath $packEvidence)) "$($case.RelativePath) must be rejected before MakeAppx is invoked."
@@ -412,7 +412,7 @@ $global:LASTEXITCODE = 19
             Assert-BundleHashManifest -DirectoryPath $bundle
             Remove-Item -LiteralPath $packEvidence -Force -ErrorAction SilentlyContinue
             [void](Invoke-ExpectFailure -ExpectedText 'caller-supplied trusted builder SHA-256' -Action {
-                & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir 'reject-rechecksummed-mutation' `
+                & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir 'reject-rechecksummed-mutation' `
                     -SigningMode Unsigned -Publisher $testPublisher -ExpectedBundleManifestHash $fixtureManifestHash -MakeAppxPath $fakeMakeAppx
             })
             Assert-True (-not (Test-Path -LiteralPath $packEvidence)) 'A rechecksummed allowed-file mutation must fail before MakeAppx.'
@@ -425,15 +425,15 @@ $global:LASTEXITCODE = 19
         $tampered = Join-Path $bundle 'FIRST_RUN.txt'
         Add-Content -LiteralPath $tampered -Value 'unlisted tampering'
         [void](Invoke-ExpectFailure -ExpectedText 'checksum mismatch' -Action {
-            & $packager -Version '0.5.0' -BundleDir 'package-out\Piertanova-v0.5.0-win-x64' -OutputDir 'hash-failure' `
+            & $packager -Version '0.5.0' -BundleDir 'package-out\Pivon-v0.5.0-win-x64' -OutputDir 'hash-failure' `
                 -SigningMode Unsigned -Publisher $testPublisher -ExpectedBundleManifestHash $fixtureManifestHash -MakeAppxPath $fakeMakeAppx
         })
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $projectRoot 'hash-failure'))) 'Checksum mismatch must fail before MSIX output creation.'
     } finally {
-        if ([string]::IsNullOrEmpty($oldEvidence)) { Remove-Item Env:\PIERTANOVA_P02_PACK_EVIDENCE -ErrorAction SilentlyContinue }
-        else { $env:PIERTANOVA_P02_PACK_EVIDENCE = $oldEvidence }
-        if ([string]::IsNullOrEmpty($oldSignEvidence)) { Remove-Item Env:\PIERTANOVA_P02_SIGN_EVIDENCE -ErrorAction SilentlyContinue }
-        else { $env:PIERTANOVA_P02_SIGN_EVIDENCE = $oldSignEvidence }
+        if ([string]::IsNullOrEmpty($oldEvidence)) { Remove-Item Env:\PIVON_P02_PACK_EVIDENCE -ErrorAction SilentlyContinue }
+        else { $env:PIVON_P02_PACK_EVIDENCE = $oldEvidence }
+        if ([string]::IsNullOrEmpty($oldSignEvidence)) { Remove-Item Env:\PIVON_P02_SIGN_EVIDENCE -ErrorAction SilentlyContinue }
+        else { $env:PIVON_P02_SIGN_EVIDENCE = $oldSignEvidence }
     }
 
     Write-Host 'P02 release bundle fixtures passed (skip-build preflight, path/reparse containment, exact asset/runtime allowlists, rechecksummed forbidden-file rejection, exact SHA-256 coverage, publisher matching, and signing failure propagation).'

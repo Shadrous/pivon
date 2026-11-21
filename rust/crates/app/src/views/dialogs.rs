@@ -125,7 +125,7 @@ impl Root {
 
     fn quit_dialog(
         &self,
-        tasks: Vec<piertanova_memory::ScheduledTaskRecord>,
+        tasks: Vec<pivon_memory::ScheduledTaskRecord>,
         busy: bool,
         error: Option<String>,
         cx: &mut Context<Self>,
@@ -148,7 +148,7 @@ impl Root {
             )
             .child(body_muted(
                 format!(
-                    "Quitting stops {count} agent task{}. Scheduled system commands keep running through the OS; agent prompts need Piertanova running.",
+                    "Quitting stops {count} agent task{}. Scheduled system commands keep running through the OS; agent prompts need Pivon running.",
                     if count == 1 { "" } else { "s" }
                 ),
                 cx,

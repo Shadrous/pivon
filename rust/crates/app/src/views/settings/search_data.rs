@@ -144,7 +144,7 @@ impl SettingsView {
                             state::run_or_toast(
                                 cx,
                                 "Could not remove the domain",
-                                move || piertanova_api::search::delete_trusted_domain(domain),
+                                move || pivon_api::search::delete_trusted_domain(domain),
                                 move |_, cx| {
                                     let _ = view.update(cx, |v, cx| v.load_trust(cx));
                                 },
@@ -164,12 +164,12 @@ impl SettingsView {
         let inc = this.clone();
         let app = self.app.clone();
         vec![
-            any(self.heading("Memory", "What Piertanova keeps between conversations.", cx)),
+            any(self.heading("Memory", "What Pivon keeps between conversations.", cx)),
             any(card(cx)
                 .child(self.switch_row(
                     "learning",
                     "Suggest memories from conversations",
-                    "After a completed turn, Piertanova may suggest facts to remember. Nothing is saved until you review it.",
+                    "After a completed turn, Pivon may suggest facts to remember. Nothing is saved until you review it.",
                     d.conversation_memory_learning_enabled,
                     |c, v| c.conversation_memory_learning_enabled = v,
                     cx,
@@ -186,7 +186,7 @@ impl SettingsView {
                         },
                         move |_, cx| {
                             let _ = inc.update(cx, |v, cx| {
-                                v.edit(cx, |c| c.explicit_memory_token_cap = (c.explicit_memory_token_cap + 128).min(piertanova_core::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP))
+                                v.edit(cx, |c| c.explicit_memory_token_cap = (c.explicit_memory_token_cap + 128).min(pivon_core::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP))
                             });
                         },
                         cx,
@@ -196,7 +196,7 @@ impl SettingsView {
                 .child(divider(cx))
                 .child(setting_row(
                     "Saved memories and suggestions",
-                    Some("Review, edit or forget what Piertanova remembers.".into()),
+                    Some("Review, edit or forget what Pivon remembers.".into()),
                     Button::new("open-memory", "Open memory").on_click(move |_, _, cx| app.update(cx, |s, cx| s.show_section(LibrarySection::Memory, cx))),
                     cx,
                 ))),
@@ -292,7 +292,7 @@ impl SettingsView {
                 BackupOperationPhase::Failed => (Tone::Critical, status.error_message.clone().unwrap_or(status.message.clone())),
                 BackupOperationPhase::CommittedNeedsRefresh => (
                     Tone::Caution,
-                    "The restore was saved, but the app did not finish refreshing. Do not import again; restart Piertanova.".to_string(),
+                    "The restore was saved, but the app did not finish refreshing. Do not import again; restart Pivon.".to_string(),
                 ),
                 _ => (Tone::Neutral, status.message.clone()),
             };
@@ -364,13 +364,13 @@ impl SettingsView {
                         "wipe-vectors" => state::run_or_toast(
                             cx,
                             "Could not clear the cache",
-                            piertanova_api::export::wipe_vector_cache,
+                            pivon_api::export::wipe_vector_cache,
                             |n, cx| state::notify(cx, format!("Cleared {n} vector cache file(s).")),
                         ),
                         "reset-trust" => state::run_or_toast(
                             cx,
                             "Could not reset scores",
-                            piertanova_api::export::reset_trust_scores,
+                            pivon_api::export::reset_trust_scores,
                             |_, cx| {
                                 state::notify(
                                     cx,
@@ -402,7 +402,7 @@ impl SettingsView {
                     .flex()
                     .flex_col()
                     .gap(SPACE_1)
-                    .child(div().text_size(TEXT_BODY).child("Show or hide Piertanova"))
+                    .child(div().text_size(TEXT_BODY).child("Show or hide Pivon"))
                     .child(caption("Works from any app.", cx))
                     .child(self.summon.clone()),
             )
@@ -430,7 +430,7 @@ impl SettingsView {
                             .text_size(TEXT_BODY)
                             .child("Switch between bar and docked window"),
                     )
-                    .child(caption("Works while Piertanova is focused.", cx))
+                    .child(caption("Works while Pivon is focused.", cx))
                     .child(self.dock.clone()),
             )
             .when_some(check.err(), |el, e| {

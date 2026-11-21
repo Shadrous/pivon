@@ -1,6 +1,6 @@
 use super::catalog::{preset_by_id, ModelPreset, ModelPurpose};
 use anyhow::{anyhow, bail, Context, Result};
-use piertanova_core::config::PiertanovaConfig;
+use pivon_core::config::PivonConfig;
 use reqwest::Client;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -264,7 +264,7 @@ pub async fn cancel_active_model_downloads() {
     }
 }
 
-pub(super) fn configured_model_storage_dir(config: &PiertanovaConfig) -> PathBuf {
+pub(super) fn configured_model_storage_dir(config: &PivonConfig) -> PathBuf {
     let current_model = config.resolve_model_path();
     configured_model_storage_dir_for_resolved(
         config,
@@ -273,7 +273,7 @@ pub(super) fn configured_model_storage_dir(config: &PiertanovaConfig) -> PathBuf
 }
 
 pub(super) fn configured_model_storage_dir_for_resolved(
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     existing_model: Option<&Path>,
 ) -> PathBuf {
     if let Some(parent) = existing_model.and_then(Path::parent) {
@@ -288,10 +288,7 @@ pub(super) fn configured_model_storage_dir_for_resolved(
     config.resolve_path(&config.model_path)
 }
 
-pub(super) fn selected_preset_path(
-    config: &PiertanovaConfig,
-    preset: &ModelPreset,
-) -> Option<PathBuf> {
+pub(super) fn selected_preset_path(config: &PivonConfig, preset: &ModelPreset) -> Option<PathBuf> {
     match preset.purpose {
         ModelPurpose::Inference => {
             (config.model_file == preset.filename).then(|| config.resolve_model_path())
@@ -326,7 +323,7 @@ pub(super) fn secure_model_download_client() -> Result<Client> {
 async fn run_model_download(
     preset: &'static ModelPreset,
     destination: PathBuf,
-    selection_baseline: PiertanovaConfig,
+    selection_baseline: PivonConfig,
     status: Arc<Mutex<ModelDownloadStatusDto>>,
     cancellation: CancellationToken,
 ) {
@@ -504,7 +501,7 @@ pub(super) async fn download_or_verify_file(
     set_download_phase(status, ModelDownloadPhase::Downloading, None)?;
     let response = tokio::select! {
         _ = cancellation.cancelled() => bail!("model download canceled"),
-        response = piertanova_tools::run_with_public_policy(
+        response = pivon_tools::run_with_public_policy(
             async {
                 client
                     .get(source_url)
@@ -553,7 +550,7 @@ pub(super) async fn download_or_verify_file(
                     network_allowed()?;
                     continue;
                 },
-                chunk = piertanova_tools::run_with_public_policy(
+                chunk = pivon_tools::run_with_public_policy(
                     async {
                         response
                             .chunk()
@@ -751,7 +748,7 @@ pub(super) async fn hash_file(
 pub(super) fn persist_selected_preset(
     preset: &ModelPreset,
     path: &Path,
-    baseline: &PiertanovaConfig,
+    baseline: &PivonConfig,
 ) -> Result<()> {
     crate::settings::update_config(|config| {
         ensure_preset_selection_unchanged(config, baseline, preset, path)?;
@@ -761,8 +758,8 @@ pub(super) fn persist_selected_preset(
 }
 
 pub(super) fn ensure_preset_selection_unchanged(
-    current: &PiertanovaConfig,
-    baseline: &PiertanovaConfig,
+    current: &PivonConfig,
+    baseline: &PivonConfig,
     preset: &ModelPreset,
     destination: &Path,
 ) -> Result<()> {
@@ -784,7 +781,7 @@ pub(super) fn ensure_preset_selection_unchanged(
 }
 
 pub(super) fn apply_selected_preset(
-    config: &mut PiertanovaConfig,
+    config: &mut PivonConfig,
     preset: &ModelPreset,
     path: &Path,
 ) -> Result<()> {

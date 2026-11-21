@@ -3,7 +3,7 @@
 //! Model makers publish recommended sampling with the weights. GGUF files carry
 //! it as `general.sampling.*` metadata, which llama-server applies by itself
 //! when a request leaves the fields out; MLX folders carry it in the standard
-//! `generation_config.json`, which oMLX does not apply, so Piertanova sends it.
+//! `generation_config.json`, which oMLX does not apply, so Pivon sends it.
 //! Users who read a model card can override any field per model in advanced
 //! settings. Nothing here picks values on its own.
 
@@ -121,7 +121,7 @@ mod tests {
 
     fn folder(label: &str, json: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "piertanova-sampling-{label}-{}",
+            "pivon-sampling-{label}-{}",
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).unwrap();

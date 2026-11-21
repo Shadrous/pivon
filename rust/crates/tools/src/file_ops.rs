@@ -157,7 +157,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_file_write_and_read_full() {
-        let temp_dir = std::env::temp_dir().join("piertanova_test_file_ops");
+        let temp_dir = std::env::temp_dir().join("pivon_test_file_ops");
         let test_file = temp_dir.join("subfolder").join("test_write.txt");
         let file_path = test_file.to_string_lossy().to_string();
 

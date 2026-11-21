@@ -4,7 +4,7 @@ use super::download::{
     snapshot_status, ModelDownloadPhase, ModelDownloadStatusDto,
 };
 use anyhow::{anyhow, Context, Result};
-use piertanova_core::engines::EngineKind;
+use pivon_core::engines::EngineKind;
 use serde::Serialize;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -12,16 +12,16 @@ use tokio_util::sync::CancellationToken;
 
 /// The original of the Auto thinking model (Apache-2.0). The app downloads
 /// it from Hugging Face on the user's machine, converts it to the small
-/// Auto model folder and deletes it, so Piertanova never redistributes the
+/// Auto model folder and deletes it, so Pivon never redistributes the
 /// weights; only our own trained head ships with the app.
 const AUTO_THINKING_SOURCE_FILES: &[FolderFile] = &[
     FolderFile {
-        path: piertanova_core::auto_thinking::SOURCE_TOKENIZER,
+        path: pivon_core::auto_thinking::SOURCE_TOKENIZER,
         bytes: 2_563_370,
         sha256: "11aaf894a4ccf3d95e8830e27c0f8152791fbbff2b988e29a265580b86edd216",
     },
     FolderFile {
-        path: piertanova_core::auto_thinking::SOURCE_WEIGHTS,
+        path: pivon_core::auto_thinking::SOURCE_WEIGHTS,
         bytes: 433_680_480,
         sha256: "8245ab78ee71dded845a82d2270fcb9e785b29dad0e1619f69d5390c47d9ba00",
     },
@@ -54,9 +54,9 @@ pub struct AutoThinkingStatusDto {
 
 pub fn auto_thinking_status() -> AutoThinkingStatusDto {
     let config = crate::settings::get_config();
-    let folder = piertanova_core::auto_thinking::folder_for(&config);
+    let folder = pivon_core::auto_thinking::folder_for(&config);
     AutoThinkingStatusDto {
-        installed: piertanova_core::auto_thinking::is_installed(&folder),
+        installed: pivon_core::auto_thinking::is_installed(&folder),
         folder: folder.to_string_lossy().into_owned(),
         download_bytes: AUTO_THINKING_SOURCE.expected_bytes,
         installed_bytes: 28_400_447,
@@ -70,7 +70,7 @@ pub fn auto_thinking_status() -> AutoThinkingStatusDto {
 /// fails the verified original is kept, so a retry does not download again.
 pub fn start_auto_thinking_install() -> Result<ModelDownloadStatusDto> {
     let config = crate::settings::get_config();
-    let out = piertanova_core::auto_thinking::folder_for(&config);
+    let out = pivon_core::auto_thinking::folder_for(&config);
     let staging_dir = out
         .parent()
         .context("the Auto model folder has no parent")?
@@ -120,7 +120,7 @@ async fn install_auto_thinking(
     let converted_out = out.to_path_buf();
     let converted_source = source.clone();
     tokio::task::spawn_blocking(move || {
-        piertanova_core::auto_thinking::convert_source(&converted_source, &converted_out)
+        pivon_core::auto_thinking::convert_source(&converted_source, &converted_out)
     })
     .await
     .context("the conversion stopped unexpectedly")??;
@@ -128,7 +128,7 @@ async fn install_auto_thinking(
     tokio::fs::remove_dir_all(&source)
         .await
         .with_context(|| format!("converted, but could not delete {}", source.display()))?;
-    piertanova_core::auto_thinking::reload_from_config(&crate::settings::get_config())?;
+    pivon_core::auto_thinking::reload_from_config(&crate::settings::get_config())?;
     let mut current = status
         .lock()
         .map_err(|_| anyhow!("model download status is unavailable"))?;

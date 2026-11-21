@@ -1,13 +1,13 @@
 //! Thin application facade over the shared core SearXNG process owner.
 
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::searxng::{self, SearxngStatus};
+use pivon_core::config::PivonConfig;
+use pivon_core::searxng::{self, SearxngStatus};
 
-pub async fn start(config: &PiertanovaConfig) -> SearxngStatus {
+pub async fn start(config: &PivonConfig) -> SearxngStatus {
     searxng::start_managed_searxng(config).await
 }
 
-pub async fn reconcile(config: &PiertanovaConfig) -> SearxngStatus {
+pub async fn reconcile(config: &PivonConfig) -> SearxngStatus {
     searxng::reconcile_managed_searxng(config).await
 }
 

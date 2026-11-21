@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Piertanova-managed SearXNG entry point for the relocated Windows runtime."""
+"""Pivon-managed SearXNG entry point for the relocated Windows runtime."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Piertanova's local SearXNG service")
+    parser = argparse.ArgumentParser(description="Run Pivon's local SearXNG service")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8888)
     parser.add_argument("--threads", type=int, default=6)
@@ -18,10 +18,10 @@ def main() -> int:
 
     settings_path = os.environ.get("SEARXNG_SETTINGS_PATH")
     if not settings_path or not Path(settings_path).is_file():
-        parser.error("SEARXNG_SETTINGS_PATH must point to Piertanova's generated per-user settings.yml")
-    ready_token = os.environ.get("PIERTANOVA_SEARXNG_READY_TOKEN")
+        parser.error("SEARXNG_SETTINGS_PATH must point to Pivon's generated per-user settings.yml")
+    ready_token = os.environ.get("PIVON_SEARXNG_READY_TOKEN")
     if not ready_token:
-        parser.error("PIERTANOVA_SEARXNG_READY_TOKEN must be supplied by the process supervisor")
+        parser.error("PIVON_SEARXNG_READY_TOKEN must be supplied by the process supervisor")
     if not 1 <= args.port <= 65535 or args.threads < 1:
         parser.error("port must be 1..65535 and threads must be positive")
 
@@ -45,7 +45,7 @@ def main() -> int:
         expose_tracebacks=False,
         clear_untrusted_proxy_headers=True,
     )
-    print(f"PIERTANOVA_SEARXNG_READY:{ready_token}", flush=True)
+    print(f"PIVON_SEARXNG_READY:{ready_token}", flush=True)
     server.run()
     return 0
 

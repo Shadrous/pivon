@@ -155,7 +155,7 @@ impl Shell {
                 None
             } else {
                 Some(TitlebarOptions {
-                    title: Some("Piertanova".into()),
+                    title: Some("Pivon".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.), px(14.))),
                 })
@@ -176,7 +176,7 @@ impl Shell {
                 WindowBackgroundAppearance::Opaque
             },
             window_min_size: (!floating).then(|| size(px(640.), px(480.))),
-            app_id: Some("piertanova".into()),
+            app_id: Some("pivon".into()),
             ..Default::default()
         }
     }

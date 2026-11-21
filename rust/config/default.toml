@@ -1,4 +1,4 @@
-# Piertanova Default Configuration
+# Pivon Default Configuration
 # Copy this file and adjust for your setup.
 
 # Model source — can be a HuggingFace repo ID or a local directory path.
@@ -32,7 +32,7 @@ context_length = 16384
 max_tokens = 4096
 
 # System prompt prepended to every conversation.
-system_prompt = "You are Piertanova, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting."
+system_prompt = "You are Pivon, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting."
 
 # Directory for user data (SQLite DB, vector index, logs).
 # Relative paths are resolved from the workspace root.

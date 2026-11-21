@@ -1,5 +1,5 @@
 use anyhow::Result;
-use piertanova_memory::{MemoryFilter, MemoryRecord, MemoryScope, MemoryState, MetadataStore};
+use pivon_memory::{MemoryFilter, MemoryRecord, MemoryScope, MemoryState, MetadataStore};
 use std::collections::HashSet;
 
 const MAX_INJECTED_RECORDS: usize = 24;
@@ -138,11 +138,11 @@ fn matches_scope(scope: &MemoryScope, session_id: &str) -> bool {
         || matches!(scope, MemoryScope::Session { session_id: scope_id } if scope_id == session_id)
 }
 
-fn provenance_label(provenance: piertanova_memory::MemoryProvenance) -> &'static str {
+fn provenance_label(provenance: pivon_memory::MemoryProvenance) -> &'static str {
     match provenance {
-        piertanova_memory::MemoryProvenance::ExplicitUser => "explicit_user",
-        piertanova_memory::MemoryProvenance::Conversation => "conversation",
-        piertanova_memory::MemoryProvenance::Import => "import",
+        pivon_memory::MemoryProvenance::ExplicitUser => "explicit_user",
+        pivon_memory::MemoryProvenance::Conversation => "conversation",
+        pivon_memory::MemoryProvenance::Import => "import",
     }
 }
 
@@ -221,13 +221,13 @@ fn is_stop_word(term: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use piertanova_memory::{MemoryProvenance, NewMemory};
+    use pivon_memory::{MemoryProvenance, NewMemory};
 
     #[test]
     fn retrieval_matches_global_and_current_session_but_not_other_scopes_or_states() {
         let store = MetadataStore::open_in_memory().unwrap();
         let project_root = std::env::temp_dir().join(format!(
-            "piertanova-memory-scope-{}-{}",
+            "pivon-memory-scope-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -19,23 +19,23 @@ function Get-CimInstance {
     if ($ClassName -eq 'Win32_Process') {
         if ($script:FailProcesses) { throw 'mock process query failure' }
         if ($script:ManyRows) {
-            return @(1..130 | ForEach-Object { [pscustomobject]@{ Name = 'piertanova.exe'; ProcessId = $_; ParentProcessId = 1; CreationDate = $null; ExecutablePath = 'C:\Piertanova\piertanova.exe' } })
+            return @(1..130 | ForEach-Object { [pscustomobject]@{ Name = 'pivon.exe'; ProcessId = $_; ParentProcessId = 1; CreationDate = $null; ExecutablePath = 'C:\Pivon\pivon.exe' } })
         }
         return @(
-            [pscustomobject]@{ Name = 'piertanova.exe'; ProcessId = 101; ParentProcessId = 1; CreationDate = [DateTime]'2026-09-28T10:00:00Z'; ExecutablePath = 'C:\Piertanova\piertanova.exe' },
-            [pscustomobject]@{ Name = 'piertanova-daemon.exe'; ProcessId = 111; ParentProcessId = 1; CreationDate = [DateTime]'2026-09-28T10:00:01Z'; ExecutablePath = 'C:\Piertanova\piertanova-daemon.exe' },
-            [pscustomobject]@{ Name = 'llama-server.exe'; ProcessId = 202; ParentProcessId = 101; CreationDate = [DateTime]'2026-09-28T10:00:02Z'; ExecutablePath = 'C:\Piertanova\llama-server.exe' },
-            [pscustomobject]@{ Name = 'python.exe'; ProcessId = 303; ParentProcessId = 1; CreationDate = $null; ExecutablePath = 'C:\Piertanova\searxng\python.exe' },
+            [pscustomobject]@{ Name = 'pivon.exe'; ProcessId = 101; ParentProcessId = 1; CreationDate = [DateTime]'2026-09-28T10:00:00Z'; ExecutablePath = 'C:\Pivon\pivon.exe' },
+            [pscustomobject]@{ Name = 'pivon-daemon.exe'; ProcessId = 111; ParentProcessId = 1; CreationDate = [DateTime]'2026-09-28T10:00:01Z'; ExecutablePath = 'C:\Pivon\pivon-daemon.exe' },
+            [pscustomobject]@{ Name = 'llama-server.exe'; ProcessId = 202; ParentProcessId = 101; CreationDate = [DateTime]'2026-09-28T10:00:02Z'; ExecutablePath = 'C:\Pivon\llama-server.exe' },
+            [pscustomobject]@{ Name = 'python.exe'; ProcessId = 303; ParentProcessId = 1; CreationDate = $null; ExecutablePath = 'C:\Pivon\searxng\python.exe' },
             [pscustomobject]@{ Name = 'unrelated.exe'; ProcessId = 404; ParentProcessId = 1; CreationDate = $null; ExecutablePath = 'C:\Tools\unrelated.exe' }
         )
     }
     if ($ClassName -eq 'Win32_Service') {
         if ($script:FailServices) { throw 'mock service query failure' }
         if ($script:ManyRows) {
-            return @(1..130 | ForEach-Object { [pscustomobject]@{ Name = "PiertanovaSvc$_"; DisplayName = "Piertanova Service $_"; State = 'Running'; ProcessId = $_; StartMode = 'Auto' } })
+            return @(1..130 | ForEach-Object { [pscustomobject]@{ Name = "PivonSvc$_"; DisplayName = "Pivon Service $_"; State = 'Running'; ProcessId = $_; StartMode = 'Auto' } })
         }
         return @(
-            [pscustomobject]@{ Name = 'PiertanovaBackground'; DisplayName = 'Piertanova Background'; State = 'Running'; ProcessId = 202; StartMode = 'Auto' },
+            [pscustomobject]@{ Name = 'PivonBackground'; DisplayName = 'Pivon Background'; State = 'Running'; ProcessId = 202; StartMode = 'Auto' },
             [pscustomobject]@{ Name = 'UnrelatedService'; DisplayName = 'Unrelated'; State = 'Running'; ProcessId = 404; StartMode = 'Auto' }
         )
     }
@@ -55,7 +55,7 @@ function Get-NetTCPConnection {
     )
 }
 
-$snapshot = Get-PiertanovaRuntimeSnapshot -Phase 'test'
+$snapshot = Get-PivonRuntimeSnapshot -Phase 'test'
 Assert-True $snapshot.processes_available 'Process collection should be available'
 Assert-Equal 4 $snapshot.processes.Count 'Should select app, daemon, inference server, and identifiable SearXNG process'
 Assert-Equal 101 $snapshot.processes[0].pid 'Should retain process ID'
@@ -69,7 +69,7 @@ Assert-Equal 202 $snapshot.listeners[0].owning_pid 'Listener rows should identif
 $script:FailProcesses = $true
 $script:FailServices = $true
 $script:FailListeners = $true
-$failed = Get-PiertanovaRuntimeSnapshot -Phase 'failed-queries'
+$failed = Get-PivonRuntimeSnapshot -Phase 'failed-queries'
 Assert-True (-not $failed.processes_available) 'Failed process query must be marked unavailable'
 Assert-True ($failed.processes_error -match 'mock process query failure') 'Process query error must be retained'
 Assert-True (-not $failed.services_available) 'Failed service query must be marked unavailable independently'
@@ -79,7 +79,7 @@ $script:FailProcesses = $false
 $script:FailServices = $false
 $script:FailListeners = $false
 $script:ManyRows = $true
-$bounded = Get-PiertanovaRuntimeSnapshot -Phase 'bounded'
+$bounded = Get-PivonRuntimeSnapshot -Phase 'bounded'
 Assert-Equal 128 $bounded.processes.Count 'Process capture should cap rows'
 Assert-Equal 128 $bounded.services.Count 'Service capture should cap rows'
 Assert-Equal 128 $bounded.listeners.Count 'Listener capture should cap rows'
@@ -89,10 +89,10 @@ Assert-True $bounded.listeners_truncated 'Listener cap should report truncation'
 $script:ManyRows = $false
 
 # Exercise launcher wiring with local cmdlet mocks; Start-Process never starts an executable.
-$launcherTemp = Join-Path $env:TEMP ('Piertanova diagnostics launcher test ' + [guid]::NewGuid().ToString('N'))
+$launcherTemp = Join-Path $env:TEMP ('Pivon diagnostics launcher test ' + [guid]::NewGuid().ToString('N'))
 $oldLocalAppData = $env:LOCALAPPDATA
 New-Item -ItemType Directory -Path $launcherTemp | Out-Null
-$testExe = Join-Path $launcherTemp 'piertanova.exe'
+$testExe = Join-Path $launcherTemp 'pivon.exe'
 Set-Content -LiteralPath $testExe -Value 'mock executable'
 $env:LOCALAPPDATA = $launcherTemp
 function Get-Process { param($Name, $ErrorAction); return $null }
@@ -110,7 +110,7 @@ $script:FailServices = $false
 $script:FailListeners = $false
 try {
     . (Join-Path $PSScriptRoot '..\start_inference_diagnostics.ps1') -Executable $testExe
-    $capture = Get-ChildItem -LiteralPath (Join-Path $launcherTemp 'Piertanova\diagnostics') -Directory | Select-Object -First 1
+    $capture = Get-ChildItem -LiteralPath (Join-Path $launcherTemp 'Pivon\diagnostics') -Directory | Select-Object -First 1
     Assert-True ($null -ne $capture) 'Launcher should create a diagnostic capture directory'
     foreach ($name in @('runtime-before-launch.json', 'runtime-after-exit-immediate.json', 'runtime-after-exit-2s.json')) {
         $snapshotPath = Join-Path $capture.FullName $name
@@ -125,7 +125,7 @@ try {
     $resolvedFixture = [IO.Path]::GetFullPath($launcherTemp)
     $resolvedTempRoot = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
     if (-not $resolvedFixture.StartsWith($resolvedTempRoot, [StringComparison]::OrdinalIgnoreCase) -or
-        [IO.Path]::GetFileName($resolvedFixture) -notmatch '^Piertanova diagnostics launcher test [a-f0-9]{32}$') {
+        [IO.Path]::GetFileName($resolvedFixture) -notmatch '^Pivon diagnostics launcher test [a-f0-9]{32}$') {
         throw 'Refusing cleanup outside the owned diagnostic test directory.'
     }
     Remove-Item -LiteralPath $resolvedFixture -Recurse -Force

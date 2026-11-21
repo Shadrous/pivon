@@ -112,16 +112,16 @@ async fn redirect_response_server() -> (u16, oneshot::Receiver<()>, tokio::task:
 }
 
 fn runtime_for_summary(
-    mut config: crate::config::PiertanovaConfig,
+    mut config: crate::config::PivonConfig,
     store: &MetadataStore,
 ) -> Arc<RuntimeCoordinator> {
     config.data_dir = std::env::temp_dir().join(format!(
-        "piertanova-c04-runtime-{}-{}",
+        "pivon-c04-runtime-{}-{}",
         std::process::id(),
         unix_timestamp()
     ));
-    config.model_path = std::env::temp_dir().join("piertanova-c04-models");
-    config.server_path = std::env::temp_dir().join("piertanova-c04-server.exe");
+    config.model_path = std::env::temp_dir().join("pivon-c04-models");
+    config.server_path = std::env::temp_dir().join("pivon-c04-server.exe");
     let services = RuntimeServices::new(
         &config,
         store.clone(),
@@ -166,14 +166,14 @@ fn session_fixture(store: &MetadataStore) -> (String, Vec<MessageRecord>) {
 
 #[test]
 fn claim_child_process() {
-    let Ok(database) = std::env::var("PIERTANOVA_C04_CLAIM_DATABASE") else {
+    let Ok(database) = std::env::var("PIVON_C04_CLAIM_DATABASE") else {
         return;
     };
     let store = MetadataStore::open(std::path::Path::new(&database)).unwrap();
     assert!(store
         .try_claim_session_summarizing("summary-session", 77)
         .unwrap());
-    println!("PIERTANOVA_C04_CLAIMED");
+    println!("PIVON_C04_CLAIMED");
     std::io::stdout().flush().unwrap();
     loop {
         std::thread::park();
@@ -325,16 +325,16 @@ async fn manager_summary_rejects_remote_inference_when_offline() {
         .lock()
         .await;
     crate::ProcessRegistry::global().mark_ready_for_test().await;
-    let previous_policy = piertanova_tools::ToolExecutionPolicy::current().internet_enabled();
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
+    let previous_policy = pivon_tools::ToolExecutionPolicy::current().internet_enabled();
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
 
     let store = MetadataStore::open_in_memory().unwrap();
     let (session_id, messages) = session_fixture(&store);
-    let config = crate::config::PiertanovaConfig {
+    let config = crate::config::PivonConfig {
         server_host: "summary.remote.test".to_string(),
         server_port: 9,
         internet_enabled: false,
-        ..crate::config::PiertanovaConfig::default()
+        ..crate::config::PivonConfig::default()
     };
     let runtime = runtime_for_summary(config.clone(), &store);
     let _manager = crate::ContextManager::new_with_runtime(store.clone(), runtime.clone());
@@ -356,7 +356,7 @@ async fn manager_summary_rejects_remote_inference_when_offline() {
         .failure_reason
         .as_deref()
         .is_some_and(|reason| reason.contains("offline")));
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }
 
 #[tokio::test]
@@ -366,16 +366,16 @@ async fn summary_remote_request_stops_when_policy_revoked_during_headers() {
         .lock()
         .await;
     crate::ProcessRegistry::global().mark_ready_for_test().await;
-    let previous_policy = piertanova_tools::ToolExecutionPolicy::current().internet_enabled();
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
+    let previous_policy = pivon_tools::ToolExecutionPolicy::current().internet_enabled();
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
     let store = MetadataStore::open_in_memory().unwrap();
     let (session_id, messages) = session_fixture(&store);
     let (port, accepted, release, server) = response_server("late", true).await;
-    let config = crate::config::PiertanovaConfig {
+    let config = crate::config::PivonConfig {
         server_host: "summary.remote.test".to_string(),
         server_port: port,
         internet_enabled: true,
-        ..crate::config::PiertanovaConfig::default()
+        ..crate::config::PivonConfig::default()
     };
     let runtime = runtime_for_summary(config.clone(), &store);
     let client = reqwest::Client::builder()
@@ -399,7 +399,7 @@ async fn summary_remote_request_stops_when_policy_revoked_during_headers() {
         .unwrap()
         .unwrap();
     accepted.await.unwrap();
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(false);
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(false);
     task.await.unwrap();
     let _ = release.unwrap().send(());
     server.await.unwrap();
@@ -411,7 +411,7 @@ async fn summary_remote_request_stops_when_policy_revoked_during_headers() {
         .failure_reason
         .as_deref()
         .is_some_and(|reason| reason.contains("internet access")));
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }
 
 #[tokio::test]
@@ -421,16 +421,16 @@ async fn summary_remote_request_stops_when_policy_revoked_during_body() {
         .lock()
         .await;
     crate::ProcessRegistry::global().mark_ready_for_test().await;
-    let previous_policy = piertanova_tools::ToolExecutionPolicy::current().internet_enabled();
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
+    let previous_policy = pivon_tools::ToolExecutionPolicy::current().internet_enabled();
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(true);
     let store = MetadataStore::open_in_memory().unwrap();
     let (session_id, messages) = session_fixture(&store);
     let (port, accepted, release, server) = body_wait_response_server("late").await;
-    let config = crate::config::PiertanovaConfig {
+    let config = crate::config::PivonConfig {
         server_host: "summary.remote.test".to_string(),
         server_port: port,
         internet_enabled: true,
-        ..crate::config::PiertanovaConfig::default()
+        ..crate::config::PivonConfig::default()
     };
     let runtime = runtime_for_summary(config.clone(), &store);
     let client = reqwest::Client::builder()
@@ -454,7 +454,7 @@ async fn summary_remote_request_stops_when_policy_revoked_during_body() {
         .unwrap()
         .unwrap();
     accepted.await.unwrap();
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(false);
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(false);
     task.await.unwrap();
     let _ = release.send(());
     server.await.unwrap();
@@ -466,7 +466,7 @@ async fn summary_remote_request_stops_when_policy_revoked_during_body() {
         .failure_reason
         .as_deref()
         .is_some_and(|reason| reason.contains("internet access")));
-    piertanova_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }
 
 #[tokio::test]
@@ -479,11 +479,11 @@ async fn summary_loopback_redirect_to_public_is_rejected() {
     let store = MetadataStore::open_in_memory().unwrap();
     let (session_id, messages) = session_fixture(&store);
     let (port, accepted, server) = redirect_response_server().await;
-    let config = crate::config::PiertanovaConfig {
+    let config = crate::config::PivonConfig {
         server_host: "127.0.0.1".to_string(),
         server_port: port,
         internet_enabled: false,
-        ..crate::config::PiertanovaConfig::default()
+        ..crate::config::PivonConfig::default()
     };
     let runtime = runtime_for_summary(config.clone(), &store);
     let summarizer = Arc::new(HierarchicalSummarizer::with_runtime(
@@ -516,10 +516,10 @@ async fn accumulated_summary_prompt_respects_current_request_capacity() {
         .await;
     crate::ProcessRegistry::global().mark_ready_for_test().await;
     let store = MetadataStore::open_in_memory().unwrap();
-    let config = crate::config::PiertanovaConfig {
+    let config = crate::config::PivonConfig {
         context_length: 64,
         max_tokens: 16,
-        ..crate::config::PiertanovaConfig::default()
+        ..crate::config::PivonConfig::default()
     };
     let runtime = runtime_for_summary(config.clone(), &store);
     let _manager = crate::ContextManager::new_with_runtime(store.clone(), runtime.clone());
@@ -565,7 +565,7 @@ fn second_manager_preserves_live_persisted_claim() {
     );
     let _claim = owner.claim(&store, &session.id).unwrap().unwrap();
     let _manager =
-        crate::ContextManager::new(store.clone(), &crate::config::PiertanovaConfig::default());
+        crate::ContextManager::new(store.clone(), &crate::config::PivonConfig::default());
     assert!(
         store
             .get_session(&session.id)
@@ -578,7 +578,7 @@ fn second_manager_preserves_live_persisted_claim() {
 #[test]
 fn manager_recovery_preserves_claim_when_owner_query_fails() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-c04-query-failure-{}-{}",
+        "pivon-c04-query-failure-{}-{}",
         std::process::id(),
         unix_timestamp()
     ));
@@ -595,7 +595,7 @@ fn manager_recovery_preserves_claim_when_owner_query_fails() {
             "context::summarizer::tests::claim_child_process",
             "--nocapture",
         ])
-        .env("PIERTANOVA_C04_CLAIM_DATABASE", &database)
+        .env("PIVON_C04_CLAIM_DATABASE", &database)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -605,14 +605,14 @@ fn manager_recovery_preserves_claim_when_owner_query_fails() {
     loop {
         line.clear();
         assert!(reader.read_line(&mut line).unwrap() > 0);
-        if line.contains("PIERTANOVA_C04_CLAIMED") {
+        if line.contains("PIVON_C04_CLAIMED") {
             break;
         }
     }
 
     store.fail_next_process_instance_query_for_test();
     let _manager =
-        crate::ContextManager::new(store.clone(), &crate::config::PiertanovaConfig::default());
+        crate::ContextManager::new(store.clone(), &crate::config::PivonConfig::default());
     assert!(
         store
             .get_session("summary-session")
@@ -625,7 +625,7 @@ fn manager_recovery_preserves_claim_when_owner_query_fails() {
     child.kill().unwrap();
     child.wait().unwrap();
     let _recovery_manager =
-        crate::ContextManager::new(store.clone(), &crate::config::PiertanovaConfig::default());
+        crate::ContextManager::new(store.clone(), &crate::config::PivonConfig::default());
     assert!(
         !store
             .get_session("summary-session")
@@ -639,7 +639,7 @@ fn manager_recovery_preserves_claim_when_owner_query_fails() {
 #[test]
 fn dead_process_claim_is_recovered_only_after_owner_exit() {
     let root = std::env::temp_dir().join(format!(
-        "piertanova-c04-claim-{}-{}",
+        "pivon-c04-claim-{}-{}",
         std::process::id(),
         unix_timestamp()
     ));
@@ -656,7 +656,7 @@ fn dead_process_claim_is_recovered_only_after_owner_exit() {
             "context::summarizer::tests::claim_child_process",
             "--nocapture",
         ])
-        .env("PIERTANOVA_C04_CLAIM_DATABASE", &database)
+        .env("PIVON_C04_CLAIM_DATABASE", &database)
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -666,13 +666,13 @@ fn dead_process_claim_is_recovered_only_after_owner_exit() {
     loop {
         line.clear();
         assert!(reader.read_line(&mut line).unwrap() > 0);
-        if line.contains("PIERTANOVA_C04_CLAIMED") {
+        if line.contains("PIVON_C04_CLAIMED") {
             break;
         }
     }
 
     let _live_manager =
-        crate::ContextManager::new(store.clone(), &crate::config::PiertanovaConfig::default());
+        crate::ContextManager::new(store.clone(), &crate::config::PivonConfig::default());
     assert!(
         store
             .get_session("summary-session")
@@ -685,7 +685,7 @@ fn dead_process_claim_is_recovered_only_after_owner_exit() {
     child.wait().unwrap();
 
     let _recovery_manager =
-        crate::ContextManager::new(store.clone(), &crate::config::PiertanovaConfig::default());
+        crate::ContextManager::new(store.clone(), &crate::config::PivonConfig::default());
     assert!(
         !store
             .get_session("summary-session")
@@ -770,12 +770,12 @@ async fn summarization_uses_new_runtime_configuration_after_change() {
     crate::ProcessRegistry::global().mark_ready_for_test().await;
     let (port_a, accepted_a, release_a, server_a) = response_server("from-a", true).await;
     let (port_b, _accepted_b, _release_b, server_b) = response_server("from-b", false).await;
-    let config = crate::config::PiertanovaConfig {
-        data_dir: std::env::temp_dir().join(format!("piertanova-c04-{}", std::process::id())),
-        model_path: std::env::temp_dir().join("piertanova-c04-models"),
-        server_path: std::env::temp_dir().join("piertanova-c04-server.exe"),
+    let config = crate::config::PivonConfig {
+        data_dir: std::env::temp_dir().join(format!("pivon-c04-{}", std::process::id())),
+        model_path: std::env::temp_dir().join("pivon-c04-models"),
+        server_path: std::env::temp_dir().join("pivon-c04-server.exe"),
         server_port: port_a,
-        ..crate::config::PiertanovaConfig::default()
+        ..crate::config::PivonConfig::default()
     };
     let store = MetadataStore::open_in_memory().unwrap();
     let services = RuntimeServices::new(

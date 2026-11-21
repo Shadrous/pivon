@@ -16,7 +16,7 @@ use winreg::RegKey;
 #[cfg(windows)]
 const RUN_KEY_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
-const APP_KEY_NAME: &str = "Piertanova";
+const APP_KEY_NAME: &str = "Pivon";
 
 #[cfg(any(windows, test))]
 trait RunValueOperations {
@@ -40,7 +40,7 @@ impl RunValueOperations for WindowsRunValueOperations {
         match key.get_value::<String, _>(APP_KEY_NAME) {
             Ok(value) => Ok(Some(value)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).context("Failed to read Piertanova registry entry"),
+            Err(error) => Err(error).context("Failed to read Pivon registry entry"),
         }
     }
 
@@ -51,7 +51,7 @@ impl RunValueOperations for WindowsRunValueOperations {
             .context("Failed to open or create Windows Run registry key")?;
         run_key
             .set_value(APP_KEY_NAME, &value)
-            .context("Failed to write Piertanova registry entry")
+            .context("Failed to write Pivon registry entry")
     }
 
     fn remove(&self) -> Result<()> {
@@ -64,7 +64,7 @@ impl RunValueOperations for WindowsRunValueOperations {
         match key.delete_value(APP_KEY_NAME) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).context("Failed to remove Piertanova registry entry"),
+            Err(error) => Err(error).context("Failed to remove Pivon registry entry"),
         }
     }
 }
@@ -98,11 +98,8 @@ fn is_app_owned_run_command(command: &str) -> bool {
         )
     };
     let app_executable = Path::new(executable).file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .eq_ignore_ascii_case("piertanova.exe")
-            || name
-                .to_string_lossy()
-                .eq_ignore_ascii_case("piertanova-cli.exe")
+        name.to_string_lossy().eq_ignore_ascii_case("pivon.exe")
+            || name.to_string_lossy().eq_ignore_ascii_case("pivon-cli.exe")
     });
     app_executable && (arguments.is_empty() || arguments == "--minimized")
 }
@@ -119,11 +116,11 @@ fn apply_autostart_registration(
         .as_deref()
         .is_some_and(|value| !is_app_owned_run_command(value))
     {
-        anyhow::bail!("The Piertanova Run value is not app-owned and was left unchanged");
+        anyhow::bail!("The Pivon Run value is not app-owned and was left unchanged");
     }
     if enabled {
         let executable = gui_executable
-            .ok_or_else(|| anyhow::anyhow!("Piertanova GUI executable path is unavailable"))?;
+            .ok_or_else(|| anyhow::anyhow!("Pivon GUI executable path is unavailable"))?;
         let desired = startup_command(executable, start_minimized)?;
         if current.as_deref() != Some(desired.as_str()) {
             registry.set(&desired)?;
@@ -131,21 +128,21 @@ fn apply_autostart_registration(
         }
     } else if current.is_some() {
         registry.remove()?;
-        info!("Removed Piertanova from Windows autostart.");
+        info!("Removed Pivon from Windows autostart.");
     }
     Ok(())
 }
 
 #[cfg(any(windows, test))]
 fn resolve_gui_executable_at(current_exe: &Path, project_root: &Path) -> Result<PathBuf> {
-    if current_exe.file_name().is_some_and(|name| {
-        name.to_string_lossy()
-            .eq_ignore_ascii_case("piertanova.exe")
-    }) {
+    if current_exe
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("pivon.exe"))
+    {
         return Ok(current_exe.to_path_buf());
     }
     if let Some(install_root) = current_exe.parent() {
-        let sibling = install_root.join("piertanova.exe");
+        let sibling = install_root.join("pivon.exe");
         if sibling.is_file() {
             return Ok(sibling);
         }
@@ -154,13 +151,13 @@ fn resolve_gui_executable_at(current_exe: &Path, project_root: &Path) -> Result<
         let candidate = project_root
             .join("rust/target")
             .join(configuration)
-            .join("piertanova.exe");
+            .join("pivon.exe");
         if candidate.is_file() {
             return Ok(candidate);
         }
     }
     anyhow::bail!(
-        "Piertanova GUI executable was not found beside the current executable or in the Cargo release/debug build outputs"
+        "Pivon GUI executable was not found beside the current executable or in the Cargo release/debug build outputs"
     )
 }
 
@@ -255,7 +252,7 @@ mod tests {
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "piertanova-startup-{label}-{}-{nonce}",
+            "pivon-startup-{label}-{}-{nonce}",
             std::process::id()
         ))
     }
@@ -264,8 +261,8 @@ mod tests {
     fn cli_registration_selects_sibling_gui_and_is_idempotent() {
         let root = test_root("portable");
         std::fs::create_dir_all(&root).unwrap();
-        let cli = root.join("piertanova-cli.exe");
-        let gui = root.join("piertanova.exe");
+        let cli = root.join("pivon-cli.exe");
+        let gui = root.join("pivon.exe");
         std::fs::write(&cli, b"fixture cli").unwrap();
         std::fs::write(&gui, b"fixture gui").unwrap();
 
@@ -291,9 +288,9 @@ mod tests {
     #[test]
     fn gui_resolution_prefers_release_then_debug_and_rejects_missing_gui() {
         let root = test_root("development");
-        let release = root.join("rust/target/release/piertanova.exe");
-        let debug = root.join("rust/target/debug/piertanova.exe");
-        let cli = root.join("tools/piertanova-cli.exe");
+        let release = root.join("rust/target/release/pivon.exe");
+        let debug = root.join("rust/target/debug/pivon.exe");
+        let cli = root.join("tools/pivon-cli.exe");
         std::fs::create_dir_all(release.parent().unwrap()).unwrap();
         std::fs::create_dir_all(debug.parent().unwrap()).unwrap();
         std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
@@ -319,17 +316,17 @@ mod tests {
         let registry = MemoryRunValueOperations::default();
         let foreign = r#""C:\Other\helper.exe" --minimized"#.to_owned();
         *registry.value.lock().unwrap() = Some(foreign.clone());
-        let gui = Path::new(r"C:\Piertanova\piertanova.exe");
+        let gui = Path::new(r"C:\Pivon\pivon.exe");
         assert!(apply_autostart_registration(true, true, Some(gui), &registry).is_err());
         assert!(apply_autostart_registration(false, true, None, &registry).is_err());
         assert_eq!(registry.get().unwrap(), Some(foreign));
         assert_eq!(*registry.writes.lock().unwrap(), 0);
         assert_eq!(*registry.removals.lock().unwrap(), 0);
         assert!(is_app_owned_run_command(
-            r#""C:\Piertanova\piertanova.exe" --minimized"#
+            r#""C:\Pivon\pivon.exe" --minimized"#
         ));
         assert!(!is_app_owned_run_command(
-            r#""C:\Other\piertanova.exe" --unexpected"#
+            r#""C:\Other\pivon.exe" --unexpected"#
         ));
     }
 }

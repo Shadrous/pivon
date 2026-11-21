@@ -8,12 +8,10 @@ use crate::runtime;
 use crate::state::AppState;
 use crate::theme::*;
 use gpui::{div, prelude::*, px, Context, Div, Entity, SharedString, Window};
-use piertanova_api::memory as memory_api;
-use piertanova_core::memory_candidates::{
-    MemoryCandidateAttemptState, MemoryCandidateAttemptStatus,
-};
-use piertanova_memory::metadata::explicit_memory::{MemoryCandidateCorrection, MemoryProvenance};
-use piertanova_memory::{MemoryFilter, MemoryRecord, MemoryScope, MemoryUpdate};
+use pivon_api::memory as memory_api;
+use pivon_core::memory_candidates::{MemoryCandidateAttemptState, MemoryCandidateAttemptStatus};
+use pivon_memory::metadata::explicit_memory::{MemoryCandidateCorrection, MemoryProvenance};
+use pivon_memory::{MemoryFilter, MemoryRecord, MemoryScope, MemoryUpdate};
 use std::collections::HashMap;
 
 #[derive(Clone, PartialEq)]
@@ -95,7 +93,7 @@ impl MemoryView {
                     Ok((memories, candidates, attempts)) => {
                         view.memories = memories
                             .into_iter()
-                            .filter(|m| m.state == piertanova_memory::metadata::explicit_memory::MemoryState::Confirmed)
+                            .filter(|m| m.state == pivon_memory::metadata::explicit_memory::MemoryState::Confirmed)
                             .collect();
                         view.candidates = candidates;
                         view.attempts = attempts;

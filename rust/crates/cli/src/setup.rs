@@ -1,6 +1,6 @@
 use anyhow::Result;
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_memory::SessionTreeNode;
+use pivon_core::config::PivonConfig;
+use pivon_memory::SessionTreeNode;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
@@ -81,7 +81,7 @@ pub(crate) fn confirm_destructive_action(action: &str) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn save_cli_config(path: &std::path::Path, config: &PiertanovaConfig) -> Result<()> {
+pub(crate) fn save_cli_config(path: &std::path::Path, config: &PivonConfig) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -90,15 +90,15 @@ pub(crate) fn save_cli_config(path: &std::path::Path, config: &PiertanovaConfig)
     Ok(())
 }
 
-pub(crate) fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> {
-    use piertanova_core::engines::{EngineCompatibilityError, EngineKind, ModelRole};
+pub(crate) fn validate_cli_setup_paths(config: &PivonConfig) -> Result<()> {
+    use pivon_core::engines::{EngineCompatibilityError, EngineKind, ModelRole};
     match config.engine.kind {
         EngineKind::LlamaCpp => {
             // A present model in the wrong format is the actionable problem,
             // whatever else is missing.
             let model_path = config.resolve_model_path();
             if model_path.exists() {
-                if let Some(issue) = piertanova_core::engines::check_model(
+                if let Some(issue) = pivon_core::engines::check_model(
                     ModelRole::Chat,
                     EngineKind::LlamaCpp,
                     config.engine.embedding_kind,
@@ -110,16 +110,14 @@ pub(crate) fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> 
         }
         EngineKind::OpenaiCompatible => return Ok(()),
         EngineKind::Omlx => {
-            if piertanova_core::engines::find_omlx_executable(
-                config.engine.omlx_executable.as_deref(),
-            )
-            .is_none()
+            if pivon_core::engines::find_omlx_executable(config.engine.omlx_executable.as_deref())
+                .is_none()
             {
                 anyhow::bail!(
                     "The selected engine oMLX is not installed. Install it with `brew install jundot/omlx/omlx` (or set `engine.omlx_executable`), or choose another engine."
                 );
             }
-            if let Some(issue) = piertanova_core::engines::check_model(
+            if let Some(issue) = pivon_core::engines::check_model(
                 ModelRole::Chat,
                 config.engine.kind,
                 config.engine.embedding_kind,
@@ -162,8 +160,8 @@ pub(crate) fn validate_cli_setup_paths(config: &PiertanovaConfig) -> Result<()> 
     Ok(())
 }
 
-pub(crate) fn optional_cli_setup_warnings(config: &PiertanovaConfig) -> Vec<String> {
-    use piertanova_core::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
+pub(crate) fn optional_cli_setup_warnings(config: &PivonConfig) -> Vec<String> {
+    use pivon_core::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
     let mut warnings = Vec::new();
     let embedding_path = config.resolve_embedding_model_path();
     if config.engine.embedding_kind != EngineKind::LlamaCpp {
@@ -239,7 +237,7 @@ pub(crate) fn live_vram_snapshot() -> Result<LiveVramSnapshot> {
     let total = memory.total / (1024 * 1024);
     let used = memory.used / (1024 * 1024);
     let free = memory.free / (1024 * 1024);
-    let llama = piertanova_core::ProcessRegistry::global()
+    let llama = pivon_core::ProcessRegistry::global()
         .get_server_process()
         .try_lock()
         .ok()
@@ -271,13 +269,13 @@ pub(crate) fn live_vram_snapshot() -> Result<LiveVramSnapshot> {
 }
 
 pub(crate) fn cli_autostart_enabled() -> bool {
-    piertanova_core::windows::is_autostart_enabled()
+    pivon_core::windows::is_autostart_enabled()
 }
 
 pub(crate) fn cli_autostart_minimized() -> bool {
-    piertanova_core::windows::is_start_minimized_enabled()
+    pivon_core::windows::is_start_minimized_enabled()
 }
 
 pub(crate) fn set_cli_autostart(enabled: bool, minimized: bool) -> Result<()> {
-    piertanova_core::windows::set_autostart_registry(enabled, minimized)
+    pivon_core::windows::set_autostart_registry(enabled, minimized)
 }

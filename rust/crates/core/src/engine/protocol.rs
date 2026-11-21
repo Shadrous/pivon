@@ -2,7 +2,7 @@ use crate::native_diagnostics::{DiagnosticPhase, NativeDiagnostic, RequestDiagno
 use crate::process::ProcessRegistry;
 use crate::tool_dispatch::CleanupStatus;
 use anyhow::Result;
-use piertanova_memory::search_graph::models::SourceEvidence;
+use pivon_memory::search_graph::models::SourceEvidence;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

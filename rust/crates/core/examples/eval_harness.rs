@@ -7,7 +7,7 @@
 //! engine is started through the managed launch path like the app does.
 //!
 //! ```text
-//! cargo run --release -p piertanova-core --example eval_harness -- \
+//! cargo run --release -p pivon-core --example eval_harness -- \
 //!   --engine omlx --model /abs/data/models/mlx/LFM3-1.7B-MLX-8bit \
 //!   --cases rust/evals/cases.toml [--only id1,id2] [--repeat 1] [--no-routing] \
 //!   [--concurrency 3] [--no-page-reading]
@@ -24,14 +24,14 @@
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use futures_util::StreamExt;
-use piertanova_core::config::PiertanovaConfig;
-use piertanova_core::engine::{ChatMessage, InferenceEngine, ToolEngineEvent};
-use piertanova_core::engines::EngineKind;
-use piertanova_core::process::ProcessRegistry;
-use piertanova_core::{RuntimePolicy, RuntimeServices, ToolDispatcher};
-use piertanova_memory::search_graph::models::SourceEvidence;
-use piertanova_memory::MetadataStore;
-use piertanova_tools::{Tool, ToolCapability, ToolExecutionResult};
+use pivon_core::config::PivonConfig;
+use pivon_core::engine::{ChatMessage, InferenceEngine, ToolEngineEvent};
+use pivon_core::engines::EngineKind;
+use pivon_core::process::ProcessRegistry;
+use pivon_core::{RuntimePolicy, RuntimeServices, ToolDispatcher};
+use pivon_memory::search_graph::models::SourceEvidence;
+use pivon_memory::MetadataStore;
+use pivon_tools::{Tool, ToolCapability, ToolExecutionResult};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -147,8 +147,8 @@ impl Tool for CannedTool {
             Vec::new()
         };
         // The same page reading live search does, on the fixture's HTML.
-        if piertanova_tools::page_reader::enabled() && !self.pages.is_empty() {
-            use piertanova_tools::page_reader::{self as reader, EXCERPT_CHARS};
+        if pivon_tools::page_reader::enabled() && !self.pages.is_empty() {
+            use pivon_tools::page_reader::{self as reader, EXCERPT_CHARS};
             let limit = if deep {
                 reader::DEEP_PAGES
             } else {
@@ -693,7 +693,7 @@ fn parse_args() -> Result<Args> {
             "--port" => port = value()?.parse()?,
             "--repeat" => repeat = value()?.parse()?,
             "--no-routing" => routing = false,
-            "--no-page-reading" => piertanova_tools::page_reader::set_enabled(false),
+            "--no-page-reading" => pivon_tools::page_reader::set_enabled(false),
             "--concurrency" => concurrency = value()?.parse::<usize>()?.max(1),
             other => bail!("unknown argument {other}"),
         }
@@ -713,7 +713,7 @@ fn parse_args() -> Result<Args> {
 
 async fn run_case(
     engine: &InferenceEngine,
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     production_tools: &[Arc<dyn Tool>],
     case: &Case,
 ) -> CaseOutcome {
@@ -762,7 +762,7 @@ async fn run_case(
             .iter()
             .map(|t| t.name().to_string())
             .collect();
-        let route = piertanova_core::routing::route_tools(&messages, &names);
+        let route = pivon_core::routing::route_tools(&messages, &names);
         case.expect_tools
             .iter()
             .filter(|tool| !route.allows(tool))
@@ -835,7 +835,7 @@ async fn run_case(
                 Ok(())
             },
             |chunk| {
-                if let piertanova_core::engine::StreamChunkEvent::Content(text) = chunk {
+                if let pivon_core::engine::StreamChunkEvent::Content(text) = chunk {
                     streamed.lock().unwrap().push_str(&text);
                 }
             },
@@ -942,10 +942,10 @@ async fn main() -> Result<()> {
     }
 
     let data_dir =
-        std::env::temp_dir().join(format!("piertanova-eval-{}", uuid::Uuid::new_v4().simple()));
+        std::env::temp_dir().join(format!("pivon-eval-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&data_dir)?;
     let model_path = args.model.canonicalize().context("model path")?;
-    let mut config = PiertanovaConfig::default();
+    let mut config = PivonConfig::default();
     config.engine.kind = args.engine;
     config.model_path = model_path.parent().context("model parent")?.to_path_buf();
     config.model_file = model_path
@@ -1106,7 +1106,7 @@ async fn main() -> Result<()> {
         wall_time_s / 60.0,
         args.concurrency
     );
-    use piertanova_core::loop_guard::{FAILURES_BEFORE_ANSWER, FAILURES_BEFORE_NOTE};
+    use pivon_core::loop_guard::{FAILURES_BEFORE_ANSWER, FAILURES_BEFORE_NOTE};
     let reached = |threshold: usize| {
         outcomes
             .iter()
@@ -1155,7 +1155,7 @@ async fn main() -> Result<()> {
             "runs": outcomes.iter().filter(|o| !o.decisions.is_empty()).count(),
             "missed": outcomes.iter().filter(|o| !o.router_missed.is_empty()).count(),
         },
-        "page_reading": piertanova_tools::page_reader::enabled(),
+        "page_reading": pivon_tools::page_reader::enabled(),
         "wall_time_s": wall_time_s,
         "summary": {
             "task_success": rate((passed as usize, total as usize)),

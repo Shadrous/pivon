@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use croner::Cron;
-use piertanova_memory::{MetadataStore, ScheduledTaskRecord};
+use pivon_memory::{MetadataStore, ScheduledTaskRecord};
 use serde_json::{json, Value};
 use std::str::FromStr;
 

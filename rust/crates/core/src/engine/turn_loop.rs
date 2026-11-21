@@ -13,13 +13,13 @@ use super::stream_parser::{
     StreamTextParser,
 };
 use super::InferenceEngine;
-use crate::config::{current_host_environment, PiertanovaConfig};
+use crate::config::{current_host_environment, PivonConfig};
 use crate::context::{ContextAccounting, TokenCounter};
 use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase};
 use crate::tool_dispatch::{CleanupStatus, ToolCleanupError, ToolDispatcher, TOOL_CLEANUP_TIMEOUT};
 use anyhow::{Context, Result};
 use eventsource_stream::Eventsource;
-use piertanova_memory::search_graph::models::SourceEvidence;
+use pivon_memory::search_graph::models::SourceEvidence;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use tokio_util::sync::CancellationToken;
@@ -154,7 +154,7 @@ impl InferenceEngine {
                 },
             })?;
         }
-        let auto_quick_config = PiertanovaConfig {
+        let auto_quick_config = PivonConfig {
             thinking_level: 1,
             ..self.config.clone()
         };

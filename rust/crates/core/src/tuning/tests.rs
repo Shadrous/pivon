@@ -345,7 +345,7 @@ fn context_is_limited_to_what_the_model_was_trained_for() {
 
 #[test]
 fn prediction_head_is_used_only_when_enabled_and_supported() {
-    let dir = std::env::temp_dir().join(format!("piertanova-plan-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("pivon-plan-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let draft = dir.join("mtp-model.gguf");
     std::fs::write(&draft, vec![0u8; 1024]).unwrap();
@@ -401,11 +401,11 @@ fn unified_memory_counts_card_and_system_use_against_the_same_ram() {
 
 #[test]
 fn real_gemma_header_plan_when_provided() {
-    let Ok(path) = std::env::var("PIERTANOVA_GGUF_HEADER") else {
+    let Ok(path) = std::env::var("PIVON_GGUF_HEADER") else {
         return;
     };
     let file = std::fs::File::open(&path).unwrap();
-    let total = std::env::var("PIERTANOVA_GGUF_BYTES")
+    let total = std::env::var("PIVON_GGUF_BYTES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| file.metadata().unwrap().len());
@@ -426,7 +426,7 @@ fn real_gemma_header_plan_when_provided() {
 
 #[test]
 fn budget_is_worked_out_from_the_hardware_unless_set() {
-    let mut config = crate::config::PiertanovaConfig::default();
+    let mut config = crate::config::PivonConfig::default();
     let mac = MachineFacts {
         gpu: Some(GpuFacts {
             name: None,
@@ -471,13 +471,13 @@ fn budget_is_worked_out_from_the_hardware_unless_set() {
 
 #[test]
 fn old_fixed_card_budget_in_saved_configs_is_ignored() {
-    let mut value = serde_json::to_value(crate::config::PiertanovaConfig::default()).unwrap();
+    let mut value = serde_json::to_value(crate::config::PivonConfig::default()).unwrap();
     value["active_vram_budget_mb"] = 3500.into();
     value["heavy_load_vram_threshold_mb"] = 4000.into();
-    let config: crate::config::PiertanovaConfig = serde_json::from_value(value.clone()).unwrap();
+    let config: crate::config::PivonConfig = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(config.model_memory_budget_mb, None);
     assert_eq!(config.heavy_load_threshold_mb, None);
     value["unified_memory_budget_mb"] = 7168.into();
-    let config: crate::config::PiertanovaConfig = serde_json::from_value(value).unwrap();
+    let config: crate::config::PivonConfig = serde_json::from_value(value).unwrap();
     assert_eq!(config.model_memory_budget_mb, Some(7168));
 }

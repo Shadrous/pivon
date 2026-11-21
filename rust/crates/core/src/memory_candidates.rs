@@ -1,10 +1,10 @@
-use crate::config::PiertanovaConfig;
+use crate::config::PivonConfig;
 use crate::context::token_counter::TokenCounter;
 use crate::process::ProcessRegistry;
 use crate::runtime::RuntimeCoordinator;
 use anyhow::{bail, Context, Result};
-use piertanova_memory::metadata::explicit_memory::{MemoryCandidateCreation, NewMemoryCandidate};
-use piertanova_memory::{MessageRecord, MetadataStore};
+use pivon_memory::metadata::explicit_memory::{MemoryCandidateCreation, NewMemoryCandidate};
+use pivon_memory::{MessageRecord, MetadataStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::VecDeque;
@@ -336,7 +336,7 @@ fn load_user_source(
 }
 
 async fn infer_candidates(
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     source_text: &str,
 ) -> Result<Vec<NewMemoryCandidate>> {
     // Tested against LFM3 1.7B (2026-11-20): asking for one field per item
@@ -371,7 +371,7 @@ async fn infer_candidates(
 }
 
 async fn call_local_inference(
-    config: &PiertanovaConfig,
+    config: &PivonConfig,
     system_prompt: &str,
     user_payload: &str,
 ) -> Result<String> {
@@ -550,7 +550,7 @@ async fn extract_and_store_with_injected_inference<F, Fut>(
     message_id: &str,
     source_text: &str,
     infer: F,
-) -> Result<Vec<piertanova_memory::MemoryRecord>>
+) -> Result<Vec<pivon_memory::MemoryRecord>>
 where
     F: FnOnce(String) -> Fut,
     Fut: std::future::Future<Output = Result<String>>,
@@ -701,13 +701,10 @@ mod tests {
             )),
         );
         assert_eq!(candidates.len(), 1);
-        assert_eq!(
-            candidates[0].state,
-            piertanova_memory::MemoryState::Candidate
-        );
+        assert_eq!(candidates[0].state, pivon_memory::MemoryState::Candidate);
         assert!(store
-            .list_memories(piertanova_memory::MemoryFilter {
-                state: Some(piertanova_memory::MemoryState::Confirmed),
+            .list_memories(pivon_memory::MemoryFilter {
+                state: Some(pivon_memory::MemoryState::Confirmed),
                 ..Default::default()
             })
             .unwrap()
@@ -739,7 +736,7 @@ mod tests {
         assert!(error_message.contains("strict JSON"));
         assert_eq!(
             store
-                .list_memories(piertanova_memory::MemoryFilter::default())
+                .list_memories(pivon_memory::MemoryFilter::default())
                 .unwrap()
                 .len(),
             1,

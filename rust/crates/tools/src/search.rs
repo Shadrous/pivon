@@ -166,12 +166,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_ripgrep_search_finds_match() {
-        let temp_dir = std::env::temp_dir().join("piertanova_test_rg");
+        let temp_dir = std::env::temp_dir().join("pivon_test_rg");
         let _ = fs::create_dir_all(&temp_dir);
         let file_path = temp_dir.join("sample.txt");
         fs::write(
             &file_path,
-            "Hello Piertanova\nRust is awesome\nUniqueKeywordHere 12345",
+            "Hello Pivon\nRust is awesome\nUniqueKeywordHere 12345",
         )
         .unwrap();
 
