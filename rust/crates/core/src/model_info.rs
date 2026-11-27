@@ -62,6 +62,9 @@ pub struct ModelInfo {
     /// (GGUF `general.sampling.*`, MLX `generation_config.json`).
     #[serde(default)]
     pub recommended_sampling: crate::sampling::SamplingSettings,
+    /// Images, audio or video the model reads, and what they cost it.
+    #[serde(default)]
+    pub input: crate::attachments::ModelInput,
 }
 
 /// Conversation memory one layer keeps per token.
@@ -205,6 +208,7 @@ pub fn inspect_model(path: &Path) -> Result<ModelInfo, ModelInfoError> {
             let header = read_gguf(BufReader::new(file), file_bytes)?;
             let mut info = header.into_model_info(path, file_bytes)?;
             info.mtp_companion = find_mtp_companion(path);
+            info.input = crate::attachments::input::gguf_input(path, info.embedding_length);
             Ok(info)
         }
         Ok(crate::engines::ModelFormat::Mlx) => inspect_mlx(path),
@@ -603,10 +607,9 @@ impl GgufHeader {
                 }
             }
         }
-        // Per layer and server slot: the f32 state (state size × inner size)
+        // Per layer and per server slot: the f32 state (state size × inner size)
         // plus the convolution history ((kernel - 1) × about twice the inner
-        // size). llama-server keeps one state per parallel slot (4 by
-        // default); measured 201 MiB for Qwen3.5-4B on llama.cpp 12387.
+        // size). `tuning.rs` multiplies this by the actual slot count (`-np`).
         let recurrent_layers = recurrent.iter().filter(|&&r| r).count() as u64;
         let recurrent_state_bytes = match (
             self.arch_u64(arch, "ssm.state_size"),
@@ -614,10 +617,7 @@ impl GgufHeader {
         ) {
             (Some(state), Some(inner)) => {
                 let kernel = self.arch_u64(arch, "ssm.conv_kernel").unwrap_or(4);
-                SWA_PARALLEL
-                    * recurrent_layers
-                    * 4
-                    * (state * inner + kernel.saturating_sub(1) * inner * 2)
+                recurrent_layers * 4 * (state * inner + kernel.saturating_sub(1) * inner * 2)
             }
             _ => 0,
         };
@@ -726,6 +726,7 @@ impl GgufHeader {
             weights,
             mtp_companion: None,
             recommended_sampling: self.recommended_sampling(),
+            input: crate::attachments::ModelInput::default(),
             architecture,
         })
     }
@@ -738,10 +739,13 @@ fn quantization_label(path: &Path, file_type: Option<&GgufValue>) -> Option<Stri
     let parts: Vec<&str> = stem.split(['-', '.', '_']).collect();
     let is_quant = |part: &str| {
         let digits = part
-            .strip_prefix("IQ")
+            .strip_prefix("PTQ")
+            .or_else(|| part.strip_prefix("TQ"))
+            .or_else(|| part.strip_prefix("PQ"))
+            .or_else(|| part.strip_prefix("IQ"))
             .or_else(|| part.strip_prefix('Q'))
             .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-        digits || matches!(part, "F16" | "BF16" | "F32")
+        digits || matches!(part, "I2" | "F16" | "BF16" | "F32" | "MXFP4")
     };
     let from_name = parts.iter().position(|part| is_quant(part)).map(|start| {
         let suffix = parts[start + 1..].iter().copied().take_while(|part| {
@@ -775,7 +779,23 @@ fn quantization_label(path: &Path, file_type: Option<&GgufValue>) -> Option<Stri
                 16 => "Q5_K_S",
                 17 => "Q5_K_M",
                 18 => "Q6_K",
+                19 => "IQ2_XXS",
+                20 => "IQ2_XS",
+                21 => "Q2_K_S",
+                22 => "IQ3_XS",
+                23 => "IQ3_XXS",
+                24 => "IQ1_S",
+                25 => "IQ4_NL",
+                26 => "IQ3_S",
+                27 => "IQ3_M",
+                28 => "IQ2_S",
+                29 => "IQ2_M",
+                30 => "IQ4_XS",
+                31 => "IQ1_M",
                 32 => "BF16",
+                36 => "TQ1_0",
+                37 => "TQ2_0",
+                38 => "MXFP4",
                 _ => return None,
             }
             .to_string(),
@@ -894,9 +914,10 @@ fn inspect_mlx(path: &Path) -> Result<ModelInfo, ModelInfoError> {
         },
         mtp_companion: None,
         recommended_sampling: crate::sampling::SamplingSettings::from_generation_config(path),
+        input: crate::attachments::input::mlx_input(path, &config),
         architecture,
     })
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

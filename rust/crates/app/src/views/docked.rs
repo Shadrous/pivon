@@ -1,7 +1,7 @@
 //! Docked window: navigation rail, sessions, and the conversation or a
 //! library section.
 
-use super::bar::id;
+use super::composer::id;
 use super::Root;
 use crate::assets::Icon;
 use crate::components::*;
@@ -47,7 +47,7 @@ pub(crate) fn frame(content: AnyElement, root: &Root, cx: &mut Context<Root>) ->
                     if event.click_count == 2 {
                         window.zoom_window();
                     } else {
-                        window.start_window_move();
+                        crate::shell::native::begin_drag(window);
                     }
                 })
                 .child(icon(Icon::Chat, theme.accent, px(16.)))
@@ -88,7 +88,7 @@ impl Root {
             .flex_col()
             .flex_none()
             .items_center()
-            .w(px(56.))
+            .w(px(64.))
             .py(SPACE_3)
             .gap(SPACE_1)
             .border_r_1()
@@ -103,7 +103,7 @@ impl Root {
                     .flex_col()
                     .items_center()
                     .gap(px(2.))
-                    .w(px(48.))
+                    .w(px(56.))
                     .py(SPACE_2)
                     .rounded(RADIUS_MD)
                     .cursor_pointer()
@@ -122,6 +122,7 @@ impl Root {
                     .child(
                         div()
                             .text_size(px(10.))
+                            .whitespace_nowrap()
                             .text_color(if active {
                                 theme.accent
                             } else {
@@ -317,20 +318,32 @@ impl Root {
                     .px(SPACE_6)
                     .border_b_1()
                     .border_color(theme.stroke)
-                    .child(div().flex_1().min_w_0().child(subtitle(title)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(TEXT_SUBTITLE)
+                            .line_height(px(28.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(marquee("docked-title", title)),
+                    )
                     .child(self.context_meter(cx)),
             )
             .child(
                 scroll_column("docked-scroll").flex_1().child(
-                    // Stretch plus auto margins; a percentage width here
-                    // made wrapped text measure short (see setup.rs).
-                    div()
-                        .flex_none()
-                        .max_w(px(760.))
-                        .mx_auto()
-                        .px(SPACE_6)
-                        .py(SPACE_5)
-                        .child(self.render_transcript(true, cx)),
+                    // A centred row whose column grows to 760: auto margins
+                    // alone shrank the column to its content, so a short
+                    // chat sat narrow and off-centre until a long one
+                    // widened it.
+                    div().flex().justify_center().child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(760.))
+                            .px(SPACE_6)
+                            .py(SPACE_5)
+                            .child(self.render_transcript(true, cx)),
+                    ),
                 ),
             )
             .child(
@@ -348,7 +361,7 @@ impl Root {
                             .flex()
                             .flex_col()
                             .gap(SPACE_2)
-                            .child(self.composer_box(cx))
+                            .child(self.composer_box(false, cx))
                             .child(self.status_line(cx)),
                     ),
             )

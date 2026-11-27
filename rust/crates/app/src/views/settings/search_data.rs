@@ -5,15 +5,11 @@ impl SettingsView {
         let d = self.draft.clone();
         let theme = *cx.theme();
         let this = cx.entity().downgrade();
-        let mut out = vec![any(self.heading(
-            "Search and sources",
-            "How web results are ranked. Scores rank results; they do not verify citations.",
-            cx,
-        ))];
+        let mut out = vec![any(self.heading("Search and sources", cx))];
         let dec = this.clone();
         let inc = this.clone();
         let weight = (d.trust_weight * 100.0).round() as i64;
-        out.push(any(card(cx).child(setting_row(
+        out.push(any(card(cx).child(detail_row(
             "Trust weighting",
             Some(format!("{weight}% source trust, {}% relevance.", 100 - weight).into()),
             stepper(
@@ -164,12 +160,12 @@ impl SettingsView {
         let inc = this.clone();
         let app = self.app.clone();
         vec![
-            any(self.heading("Memory", "What Pivon keeps between conversations.", cx)),
+            any(self.heading("Memory", cx)),
             any(card(cx)
                 .child(self.switch_row(
                     "learning",
                     "Suggest memories from conversations",
-                    "After a completed turn, Pivon may suggest facts to remember. Nothing is saved until you review it.",
+                    "",
                     d.conversation_memory_learning_enabled,
                     |c, v| c.conversation_memory_learning_enabled = v,
                     cx,
@@ -196,7 +192,7 @@ impl SettingsView {
                 .child(divider(cx))
                 .child(setting_row(
                     "Saved memories and suggestions",
-                    Some("Review, edit or forget what Pivon remembers.".into()),
+                    None,
                     Button::new("open-memory", "Open memory").on_click(move |_, _, cx| app.update(cx, |s, cx| s.show_section(LibrarySection::Memory, cx))),
                     cx,
                 ))),
@@ -206,11 +202,7 @@ impl SettingsView {
     pub(super) fn data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = *cx.theme();
         let _ = window;
-        let mut out = vec![any(self.heading(
-            "Data and backup",
-            "Everything is stored on this device.",
-            cx,
-        ))];
+        let mut out = vec![any(self.heading("Data and backup", cx))];
         let mut storage = card(cx).child(
             div()
                 .flex()
@@ -356,7 +348,7 @@ impl SettingsView {
         ];
         let mut zone = card(cx).child(strong("Clean up"));
         for (id, title, help, button) in rows {
-            zone = zone.child(setting_row(
+            zone = zone.child(detail_row(
                 title,
                 Some(help.into()),
                 Button::new(id, button).critical().on_click(cx.listener(
@@ -391,11 +383,7 @@ impl SettingsView {
     pub(super) fn shortcuts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = *cx.theme();
         let check = self.validate_shortcuts(cx);
-        let mut out = vec![any(self.heading(
-            "Shortcuts",
-            "Use Ctrl, Alt or Shift with one letter, digit, Space or F1 to F11.",
-            cx,
-        ))];
+        let mut out = vec![any(self.heading("Shortcuts", cx))];
         out.push(any(card(cx)
             .child(
                 div()

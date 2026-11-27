@@ -881,7 +881,7 @@ impl TaskScheduler {
                 .await
                 .map_err(|error| format!("{error:#}"));
             match mcp_result {
-                Ok(tools) => dispatcher.register_all(tools),
+                Ok(tools) => dispatcher.register_external(tools),
                 Err(error) => mcp_error = Some(format!("configured MCP unavailable: {error}")),
             }
         }

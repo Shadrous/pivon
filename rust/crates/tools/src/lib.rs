@@ -4,7 +4,9 @@ pub mod hardware_diagnostics;
 pub mod memory;
 pub mod page_reader;
 pub mod path_policy;
+pub mod pre_extract;
 pub mod rag;
+pub mod read_result;
 pub mod repair;
 pub mod sandbox;
 pub mod schedule;
@@ -450,6 +452,9 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
         )) as Arc<dyn Tool>,
     ]);
     tools.extend(memory::memory_tools(context.metadata_store.clone()));
+    tools.push(Arc::new(read_result::ReadResultTool::new(
+        context.metadata_store.clone(),
+    )));
     tools.push(Arc::new(
         context
             .hardware_diagnostics_reader
@@ -478,6 +483,7 @@ pub fn default_native_tools_schemas() -> serde_json::Value {
         .collect();
     let mut definitions = definitions;
     definitions.extend(memory::memory_tool_schemas());
+    definitions.push(read_result::read_result_tool_schema());
     serde_json::Value::Array(definitions)
 }
 

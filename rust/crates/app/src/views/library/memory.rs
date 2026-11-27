@@ -522,9 +522,11 @@ impl Render for MemoryView {
         }
         let mut review = card(cx).child(setting_row(
             "Suggest memories from conversations",
-            Some("Off by default. Suggestions stay private and are never used until you confirm them.".into()),
+            None,
             Switch::new("memory-learning", "", learning).on_toggle(move |on, _, cx| {
-                app.update(cx, |s, cx| s.update_quick_config(|c| c.conversation_memory_learning_enabled = on, cx))
+                app.update(cx, |s, cx| {
+                    s.update_quick_config(|c| c.conversation_memory_learning_enabled = on, cx)
+                })
             }),
             cx,
         ));

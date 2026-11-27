@@ -695,13 +695,18 @@ impl Root {
 
 fn user_bubble(content: &str, cx: &mut Context<Root>) -> Div {
     let theme = *cx.theme();
-    div().flex().justify_end().child(
+    // A column aligned to the end: a row would let the bubble shrink below
+    // its text's width and wrap a short message one letter per line.
+    div().flex().flex_col().items_end().min_w_0().child(
+        // A share of the pane, not a fixed width: the island is narrower than
+        // a fixed cap, and long text must wrap rather than run off the edge.
         div()
-            .max_w(px(560.))
-            .px(SPACE_3)
-            .py(SPACE_2)
-            .rounded(RADIUS_LG)
-            .bg(theme.accent_soft)
+            .max_w(gpui::relative(0.85))
+            .px(px(14.))
+            .py(px(10.))
+            .rounded(px(18.))
+            .rounded_br(px(6.))
+            .bg(theme.surface_hover)
             .text_size(TEXT_BODY)
             .line_height(px(20.))
             .child(content.to_string()),

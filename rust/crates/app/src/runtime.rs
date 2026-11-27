@@ -41,3 +41,95 @@ where
     });
     async move { rx.await.expect("blocking task dropped") }
 }
+
+/// Stop the managed services (model server, embedder, search, daemon) when
+/// the process is told to end from outside: Ctrl-C in a terminal or a
+/// terminate signal. Without this the model server outlives the app and the
+/// next launch finds its port taken.
+pub fn stop_services_on_signal() {
+    handle().spawn(async {
+        wait_for_signal().await;
+        let stop = async {
+            if let Err(error) = pivon_api::desktop::shutdown_for_signal().await {
+                eprintln!("Pivon: stopping services on exit failed: {error:#}");
+            }
+        };
+        if tokio::time::timeout(std::time::Duration::from_secs(10), stop)
+            .await
+            .is_err()
+        {
+            eprintln!("Pivon: services did not stop within 10 s");
+        }
+        std::process::exit(130);
+    });
+}
+
+/// On a panic, append the message and a backtrace to
+/// `<data_dir>/logs/app-panic.log` (a bundled app has no terminal to show
+/// it) and stop the managed services, so a crash does not leave the model
+/// server holding memory.
+pub fn stop_services_on_panic() {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static STOPPING: AtomicBool = AtomicBool::new(false);
+    let log = pivon_api::settings::get_cached_config()
+        .lock()
+        .ok()
+        .map(|config| config.resolve_data_dir().join("logs").join("app-panic.log"));
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(path) = &log {
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(path));
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(
+                    file,
+                    "--- {} ---\n{info}\n{}",
+                    chrono::Local::now().to_rfc3339(),
+                    std::backtrace::Backtrace::force_capture()
+                );
+            }
+        }
+        previous(info);
+        if STOPPING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // From a separate thread: the panicking one may be a runtime worker,
+        // where blocking on the runtime itself is not allowed.
+        let _ = std::thread::spawn(|| {
+            handle().block_on(async {
+                let _ = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    pivon_api::desktop::shutdown_for_signal(),
+                )
+                .await;
+            })
+        })
+        .join();
+    }));
+}
+
+#[cfg(unix)]
+async fn wait_for_signal() {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut term), Ok(mut hangup)) = (
+        signal(SignalKind::terminate()),
+        signal(SignalKind::hangup()),
+    ) else {
+        let _ = tokio::signal::ctrl_c().await;
+        return;
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = term.recv() => {}
+        _ = hangup.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}

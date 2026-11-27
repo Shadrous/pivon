@@ -5,11 +5,7 @@ impl SettingsView {
         let d = self.draft.clone();
         let hardware = self.app.read(cx).hardware.clone();
         let theme = *cx.theme();
-        let mut out = vec![any(self.heading(
-            "Model and engine",
-            "What runs your conversations and how much it remembers.",
-            cx,
-        ))];
+        let mut out = vec![any(self.heading("Model and engine", cx))];
         if let Some(hw) = &hardware {
             out.push(any(div()
                 .flex()
@@ -210,11 +206,7 @@ impl SettingsView {
         let d = self.draft.clone();
         let theme = *cx.theme();
         let status = self.app.read(cx).status.clone();
-        let mut out = vec![any(self.heading(
-            "Resources and sleep",
-            "Free GPU memory when you are not using Pivon.",
-            cx,
-        ))];
+        let mut out = vec![any(self.heading("Resources and sleep", cx))];
         let metric = |label: &str, value: String| {
             div()
                 .flex()
@@ -383,7 +375,7 @@ impl SettingsView {
             .child(self.choice_row(
                 "task-delay",
                 "Delay scheduled tasks when the GPU is busy",
-                Some("How long an agent task waits before retrying."),
+                None,
                 vec![
                     (5u64, "5 min"),
                     (10, "10 min"),

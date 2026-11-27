@@ -26,9 +26,12 @@ pub fn configured_mcp_path(config: &PivonConfig) -> PathBuf {
 /// and the rest of the application must remain usable when an optional MCP
 /// command is unavailable.
 pub async fn configured_mcp_tools(config: &PivonConfig) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
-    let path = configured_mcp_path(config);
+    mcp_tools_from(config, &configured_mcp_path(config)).await
+}
+
+async fn mcp_tools_from(config: &PivonConfig, path: &Path) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
     if !config.internet_enabled && path.exists() {
-        let configured = McpServersConfig::load(&path)?;
+        let configured = McpServersConfig::load(path)?;
         if !configured.mcp_servers.is_empty() {
             anyhow::bail!(
                 "MCP startup blocked while internet access is disabled; configured stdio programs are unrestricted external execution"
@@ -36,7 +39,11 @@ pub async fn configured_mcp_tools(config: &PivonConfig) -> anyhow::Result<Vec<Ar
         }
     }
 
-    let registry = McpRegistry::init_from_config_file(&path).await?;
+    // Servers without their own `cwd` start in the project folder, so a
+    // relative path such as "." means the workspace, never `/`.
+    let workspace = config.resolve_project_folder();
+    let _ = std::fs::create_dir_all(&workspace);
+    let registry = McpRegistry::init_from_config_file_in(path, Some(&workspace)).await?;
     let tools = registry.collect_all_tools().await;
     if !tools.is_empty() {
         info!(
@@ -59,7 +66,18 @@ mod tests {
             ..PivonConfig::default()
         };
 
-        let error = match configured_mcp_tools(&config).await {
+        let dir = std::env::temp_dir().join(format!("pivon-mcp-offline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("mcp_servers.json");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"local":{"command":"pivon-test-never-runs"}}}"#,
+        )
+        .unwrap();
+
+        let result = mcp_tools_from(&config, &path).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = match result {
             Ok(_) => panic!("configured MCP programs must not start offline"),
             Err(error) => error,
         };

@@ -102,6 +102,11 @@ impl SessionStream {
                 self.thinking = true;
                 self.thought.push_str(&delta);
             }
+            StreamEvent::Retract { text } => {
+                if self.response.ends_with(&text) {
+                    self.response.truncate(self.response.len() - text.len());
+                }
+            }
             StreamEvent::ToolStarted {
                 tool_call_id,
                 tool_name,

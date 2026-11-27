@@ -311,8 +311,8 @@ impl MetadataStore {
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
 
         conn.execute(
-            "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 &message.id,
                 &message.session_id,
@@ -325,6 +325,7 @@ impl MetadataStore {
                 &message.sources_json,
                 message.token_count as i64,
                 message.created_at as i64,
+                &message.attachments_json,
             ],
         )?;
 
@@ -338,6 +339,31 @@ impl MetadataStore {
         Ok(())
     }
 
+    /// Content hashes of every attachment any stored message references,
+    /// so unreferenced files can be removed from the attachment store.
+    pub fn referenced_attachment_ids(&self) -> Result<std::collections::HashSet<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut stmt = conn
+            .prepare("SELECT attachments_json FROM messages WHERE attachments_json IS NOT NULL")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut ids = std::collections::HashSet::new();
+        for json in rows {
+            let json = json?;
+            let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&json) else {
+                continue;
+            };
+            ids.extend(
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id")?.as_str().map(str::to_string)),
+            );
+        }
+        Ok(ids)
+    }
+
     /// Retrieve all messages stored in a session ordered by creation time.
     pub fn get_session_messages(&self, session_id: &str) -> Result<Vec<MessageRecord>> {
         let conn = self
@@ -346,7 +372,7 @@ impl MetadataStore {
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at
+            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json
              FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
 
@@ -363,6 +389,7 @@ impl MetadataStore {
                 sources_json: row.get(8)?,
                 token_count: row.get::<_, i64>(9)? as usize,
                 created_at: row.get::<_, i64>(10)? as u64,
+                attachments_json: row.get(11)?,
             })
         })?;
 
@@ -371,6 +398,34 @@ impl MetadataStore {
             messages.push(r?);
         }
         Ok(messages)
+    }
+
+    /// Look up a persisted tool output by full message id or `#r<prefix>` handle.
+    /// Strictly restricted to `role = 'tool'` rows.
+    pub fn get_tool_message_by_id(&self, handle: &str) -> Result<Option<(String, String)>> {
+        let normalized = handle.trim().trim_start_matches("#r").trim_start_matches('#');
+        if normalized.is_empty() {
+            return Ok(None);
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+
+        let mut stmt = conn.prepare(
+            "SELECT COALESCE(name, 'tool'), COALESCE(content, '')
+             FROM messages
+             WHERE role = 'tool' AND (id = ?1 OR id LIKE ?2)
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT 1",
+        )?;
+        let prefix = format!("{normalized}%");
+        let found = stmt
+            .query_row(params![normalized, prefix], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .optional()?;
+        Ok(found)
     }
 
     /// Reconstruct the linear active branch from root to the specified leaf message (or latest message).

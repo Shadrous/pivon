@@ -13,7 +13,8 @@ pub(crate) use client::{
 };
 use helpers::{move_environment_to_latest_user_message, stream_failure_message};
 pub use protocol::{
-    ChatMessage, FunctionCall, MessageRole, StreamChunkEvent, ToolCall, ToolEngineEvent,
+    ChatMessage, FunctionCall, MessageMedia, MessageRole, StreamChunkEvent, ToolCall,
+    ToolEngineEvent,
 };
 
 use client::next_inference_stream_item;
@@ -51,6 +52,7 @@ impl InferenceEngine {
             "{} is ready for inference (startup {} ms).",
             config.engine.kind, startup_ms
         );
+        crate::attachments::confirm_server_modalities(config, &client).await;
 
         Ok(Self {
             client,

@@ -3,30 +3,26 @@ use super::*;
 impl SettingsView {
     pub(super) fn general(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let d = self.draft.clone();
-        let mut out = vec![any(self.heading(
-            "General",
-            "How Pivon starts, appears and thinks.",
-            cx,
-        ))];
+        let mut out = vec![any(self.heading("General", cx))];
         if self.external_change {
             out.push(any(callout(Tone::Caution, cx).child(body_muted(
                 "Settings changed elsewhere. Your edits are kept and untouched values were refreshed from the latest saved configuration.",
                 cx,
             ))));
         }
-        let autostart_help = format!(
-            "Saved: {}. Registered with the system: {}.",
-            if self.saved.start_with_windows {
-                "on"
-            } else {
-                "off"
-            },
-            match self.autostart_registered {
-                Some(true) => "on",
-                Some(false) => "off",
-                None => "unknown",
-            }
-        );
+        // Only worth a word when the system disagrees with the saved choice.
+        let autostart_help = match self.autostart_registered {
+            Some(registered) if registered != self.saved.start_with_windows => format!(
+                "Saved {}, but the system has it {}. Toggle it again to re-register.",
+                if self.saved.start_with_windows {
+                    "on"
+                } else {
+                    "off"
+                },
+                if registered { "on" } else { "off" },
+            ),
+            _ => String::new(),
+        };
         out.push(any(card(cx)
             .child(self.switch_row(
                 "start-login",
@@ -40,23 +36,34 @@ impl SettingsView {
             .child(self.switch_row(
                 "start-min",
                 "Start hidden in the tray",
-                "When started at sign-in, stay in the tray until summoned.",
+                "",
                 d.start_minimized,
                 |c, v| c.start_minimized = v,
                 cx,
             ))
             .child(divider(cx))
             .child(self.choice_row(
-                "latch",
-                "Answer tray position",
-                Some("Where the tray opens when you send from the summon bar."),
+                "island-edge",
+                "Island edge",
+                None,
                 vec![
-                    ("right".to_string(), "Right edge"),
-                    ("left".to_string(), "Left edge"),
-                    ("never".to_string(), "Centered"),
+                    ("top".to_string(), "Top"),
+                    ("left".to_string(), "Left"),
+                    ("right".to_string(), "Right"),
                 ],
-                d.latch_position.clone(),
+                crate::shell::placement::Edge::from_config(&d.latch_position)
+                    .as_config()
+                    .to_string(),
                 |c, v| c.latch_position = v,
+                cx,
+            ))
+            .child(divider(cx))
+            .child(self.switch_row(
+                "edge-handle",
+                "Rest at the edge",
+                "When you switch to another app, the island shrinks to a dot at its edge and stays on top. Off: it goes behind other apps like any window.",
+                d.edge_handle_enabled,
+                |c, v| c.edge_handle_enabled = v,
                 cx,
             ))));
         let mut thinking_modes = vec![(ThinkingMode::On, "On"), (ThinkingMode::Off, "Off")];
@@ -66,7 +73,9 @@ impl SettingsView {
         let level_labels: Vec<String> = ["Quick", "Balanced", "Deep"]
             .iter()
             .zip(d.thinking_presets())
-            .map(|(name, tokens)| format!("{name} · {}", crate::views::bar::short_tokens(tokens)))
+            .map(|(name, tokens)| {
+                format!("{name} · {}", crate::views::composer::short_tokens(tokens))
+            })
             .collect();
         out.push(any(card(cx)
             .child(self.choice_row(
@@ -132,7 +141,7 @@ impl SettingsView {
             .child(divider(cx))
             .child(setting_row(
                 "Approval for changes",
-                Some("File changes, commands and other actions that change state always wait for your approval.".into()),
+                None,
                 badge(Tone::Success, "Always on", cx),
                 cx,
             ))));

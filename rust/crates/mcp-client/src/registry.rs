@@ -85,6 +85,13 @@ impl McpRegistry {
     /// Load and connect to all servers defined in a config file.
     /// Gracefully logs and skips servers that fail to connect (e.g. command not found).
     pub async fn init_from_config_file(path: &Path) -> Result<Self> {
+        Self::init_from_config_file_in(path, None).await
+    }
+
+    /// Like [`Self::init_from_config_file`], starting servers that name no
+    /// `cwd` in `default_cwd` instead of this process's working directory
+    /// (`/` when the app is launched from Finder or the Dock).
+    pub async fn init_from_config_file_in(path: &Path, default_cwd: Option<&Path>) -> Result<Self> {
         if !path.exists() {
             info!(
                 "MCP configuration file '{}' does not exist. Starting with 0 MCP servers.",
@@ -98,8 +105,8 @@ impl McpRegistry {
 
         for (name, entry) in config.mcp_servers {
             info!("Connecting to configured MCP server '{}'...", name);
-            let connect_fut =
-                McpClient::connect_stdio(&name, &entry.command, &entry.args, entry.cwd.as_deref());
+            let cwd = entry.cwd.as_deref().or(default_cwd);
+            let connect_fut = McpClient::connect_stdio(&name, &entry.command, &entry.args, cwd);
             match tokio::time::timeout(std::time::Duration::from_secs(3), connect_fut).await {
                 Ok(Ok(client)) => {
                     registry.register_client(&name, Arc::new(client));

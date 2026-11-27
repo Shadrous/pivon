@@ -645,8 +645,8 @@ impl Tool for ShellExecTool {
 
         let (stdout, stderr) = collect_readers(stdout, stderr).await;
 
-        let stdout = String::from_utf8_lossy(&stdout);
-        let stderr = String::from_utf8_lossy(&stderr);
+        let stdout = crate::pre_extract::clean_shell_output(&String::from_utf8_lossy(&stdout));
+        let stderr = crate::pre_extract::clean_shell_output(&String::from_utf8_lossy(&stderr));
         let exit_code = output_status.code().unwrap_or(-1);
 
         let mut result = format!("EXIT CODE: {}\n", exit_code);

@@ -93,6 +93,10 @@ pub struct MessageRecord {
     pub tool_calls_json: Option<String>,
     #[serde(default)]
     pub sources_json: Option<String>,
+    /// Files attached to a user message: a JSON list of references (content
+    /// hash, name, media type). The files live in the attachment store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments_json: Option<String>,
     pub token_count: usize,
     pub created_at: u64,
 }

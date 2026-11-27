@@ -187,7 +187,7 @@ async fn run_cli() -> Result<()> {
 
     // 3. Load MCP Servers from the same application-owned path used by GUI.
     match pivon_core::mcp::configured_mcp_tools(&config).await {
-        Ok(tools) => dispatcher.register_all(tools),
+        Ok(tools) => dispatcher.register_external(tools),
         Err(error) => eprintln!("MCP tools unavailable: {}", error),
     }
 

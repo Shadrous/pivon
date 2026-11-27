@@ -78,7 +78,7 @@ fn query_sessions(conn: &Connection) -> Result<Vec<SessionRecord>> {
 fn query_messages(conn: &Connection) -> Result<Vec<MessageRecord>> {
     let mut statement = conn.prepare(
         "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id,
-                tool_calls_json, sources_json, token_count, created_at
+                tool_calls_json, sources_json, token_count, created_at, attachments_json
          FROM messages ORDER BY session_id ASC, created_at ASC, rowid ASC",
     )?;
     let rows = statement.query_map([], |row| {
@@ -94,6 +94,7 @@ fn query_messages(conn: &Connection) -> Result<Vec<MessageRecord>> {
             sources_json: row.get(8)?,
             token_count: row.get::<_, i64>(9)? as usize,
             created_at: row.get::<_, i64>(10)? as u64,
+            attachments_json: row.get(11)?,
         })
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
@@ -323,6 +324,7 @@ mod tests {
             tool_call_id: None,
             tool_calls_json: None,
             sources_json: None,
+            attachments_json: None,
             token_count: 8,
             created_at: 11,
         }

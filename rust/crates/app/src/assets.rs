@@ -42,6 +42,7 @@ pub enum Icon {
     ArrowDown,
     External,
     Refresh,
+    Model,
 }
 
 impl Icon {
@@ -83,6 +84,7 @@ impl Icon {
             Icon::ArrowDown => "icons/arrow-down.svg",
             Icon::External => "icons/external.svg",
             Icon::Refresh => "icons/refresh.svg",
+            Icon::Model => "icons/model.svg",
         })
     }
 }
@@ -130,7 +132,7 @@ fn source(path: &str) -> Option<String> {
             r#"<circle cx="8" cy="8" r="2.5"/><path d="M8 1.5V3M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1"/>"#
         }
         "icons/settings.svg" => {
-            r#"<circle cx="8" cy="8" r="2"/><path d="M8 2v1.5M8 12.5V14M2 8h1.5M12.5 8H14M3.8 3.8l1 1M11.2 11.2l1 1M3.8 12.2l1-1M11.2 4.8l1-1"/>"#
+            r#"<path stroke-linejoin="round" d="M6.93 1.79 9.07 1.79 9.39 3.51 10.19 3.84 11.64 2.86 13.14 4.36 12.16 5.81 12.49 6.61 14.21 6.93 14.21 9.07 12.49 9.39 12.16 10.19 13.14 11.64 11.64 13.14 10.19 12.16 9.39 12.49 9.07 14.21 6.93 14.21 6.61 12.49 5.81 12.16 4.36 13.14 2.86 11.64 3.84 10.19 3.51 9.39 1.79 9.07 1.79 6.93 3.51 6.61 3.84 5.81 2.86 4.36 4.36 2.86 5.81 3.84 6.61 3.51Z"/><circle cx="8" cy="8" r="2"/>"#
         }
         "icons/plus.svg" => r#"<path d="M8 3v10M3 8h10"/>"#,
         "icons/more.svg" => {
@@ -160,6 +162,9 @@ fn source(path: &str) -> Option<String> {
             r#"<path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h2.5"/>"#
         }
         "icons/refresh.svg" => r#"<path d="M13 8a5 5 0 1 1-1.5-3.5M13 3v2.5h-2.5"/>"#,
+        "icons/model.svg" => {
+            r#"<rect x="4.5" y="4.5" width="7" height="7" rx="1.5"/><path d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14"/>"#
+        }
         _ => return None,
     };
     Some(glyph(body))
@@ -218,6 +223,7 @@ const ICONS: &[Icon] = &[
     Icon::ArrowDown,
     Icon::External,
     Icon::Refresh,
+    Icon::Model,
 ];
 
 #[cfg(test)]

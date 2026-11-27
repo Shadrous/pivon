@@ -17,15 +17,29 @@ mod imp {
         quit: MenuItem,
     }
 
-    /// A 32px accent disc with the latch-orange notch from the logo.
+    /// The logo: a disc with the latch notch. On macOS a menu-bar template
+    /// (black ring and notch on transparent, 18 pt at 2x) so the system
+    /// draws it like every other menu-bar icon; elsewhere the colored disc.
     fn icon() -> tray_icon::Icon {
-        const N: u32 = 32;
-        let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-        for y in 0..N {
-            for x in 0..N {
-                let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
+        let template = cfg!(target_os = "macos");
+        let n: u32 = if template { 36 } else { 32 };
+        let c = (n as f32 - 1.0) / 2.0;
+        let outer = n as f32 / 2.0 - if template { 3.0 } else { 1.0 };
+        let mut rgba = Vec::with_capacity((n * n * 4) as usize);
+        for y in 0..n {
+            for x in 0..n {
+                let (dx, dy) = (x as f32 - c, y as f32 - c);
                 let d = (dx * dx + dy * dy).sqrt();
-                let pixel = if d > 15.0 {
+                // Notch: a bar from the center to the right edge.
+                let notch = dx > 0.0 && dy.abs() < n as f32 / 14.0 && d <= outer;
+                let pixel = if template {
+                    let ring = d <= outer && d >= outer - n as f32 / 9.0;
+                    if ring || notch {
+                        [0, 0, 0, 0xff]
+                    } else {
+                        [0, 0, 0, 0]
+                    }
+                } else if d > outer {
                     [0, 0, 0, 0]
                 } else if dx > 4.0 && dy.abs() < 3.0 {
                     [0xb0, 0x5c, 0x00, 0xff]
@@ -35,7 +49,7 @@ mod imp {
                 rgba.extend_from_slice(&pixel);
             }
         }
-        tray_icon::Icon::from_rgba(rgba, N, N).expect("valid icon")
+        tray_icon::Icon::from_rgba(rgba, n, n).expect("valid icon")
     }
 
     impl Tray {
@@ -48,6 +62,8 @@ mod imp {
                 .with_menu(Box::new(menu))
                 .with_tooltip("Pivon")
                 .with_icon(icon())
+                // macOS tints template images to match the menu bar.
+                .with_icon_as_template(cfg!(target_os = "macos"))
                 .build()
                 .ok()?;
             Some(Self {

@@ -37,17 +37,68 @@ pub struct FunctionCall {
 }
 
 /// A single message in a conversation, with optional tool call support.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Serialized by hand: a message with media goes out as OpenAI content parts
+/// (the media, then the text); every other message keeps plain text content.
+#[derive(Debug, Clone, Deserialize)]
 pub struct ChatMessage {
     pub role: MessageRole,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_calls: Option<Vec<ToolCall>>,
+    /// The model's reasoning before these tool calls, sent back on the later
+    /// turns of the same request only (Qwen3.5 and LFM3 templates render it
+    /// after the latest user message). Never stored.
+    #[serde(default)]
+    pub reasoning_content: Option<String>,
+    /// Attachments sent to the model with this message.
+    #[serde(skip)]
+    pub media: MessageMedia,
+}
+
+/// Attachments a message carries to the model. Ones the model cannot read,
+/// or that the window had no room for, are already text placeholders in
+/// `content` and are not listed here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MessageMedia {
+    pub attachments: Vec<crate::attachments::MessageAttachment>,
+    /// Their context cost for the loaded model.
+    pub tokens: usize,
+    /// Content parts, filled for the outgoing request only.
+    pub parts: Vec<Value>,
+}
+
+impl Serialize for ChatMessage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("role", &self.role)?;
+        if self.media.parts.is_empty() {
+            if let Some(content) = &self.content {
+                map.serialize_entry("content", content)?;
+            }
+        } else {
+            let mut parts = self.media.parts.clone();
+            if let Some(text) = self.content.as_deref().filter(|text| !text.is_empty()) {
+                parts.push(serde_json::json!({"type": "text", "text": text}));
+            }
+            map.serialize_entry("content", &parts)?;
+        }
+        if let Some(name) = &self.name {
+            map.serialize_entry("name", name)?;
+        }
+        if let Some(id) = &self.tool_call_id {
+            map.serialize_entry("tool_call_id", id)?;
+        }
+        if let Some(calls) = &self.tool_calls {
+            map.serialize_entry("tool_calls", calls)?;
+        }
+        if let Some(reasoning) = &self.reasoning_content {
+            map.serialize_entry("reasoning_content", reasoning)?;
+        }
+        map.end()
+    }
 }
 
 impl ChatMessage {
@@ -58,6 +109,8 @@ impl ChatMessage {
             name: None,
             tool_call_id: None,
             tool_calls: None,
+            reasoning_content: None,
+            media: MessageMedia::default(),
         }
     }
 
@@ -68,6 +121,8 @@ impl ChatMessage {
             name: None,
             tool_call_id: None,
             tool_calls: None,
+            reasoning_content: None,
+            media: MessageMedia::default(),
         }
     }
 
@@ -78,6 +133,8 @@ impl ChatMessage {
             name: None,
             tool_call_id: None,
             tool_calls: None,
+            reasoning_content: None,
+            media: MessageMedia::default(),
         }
     }
 
@@ -92,6 +149,8 @@ impl ChatMessage {
             name: Some(name.into()),
             tool_call_id: Some(tool_call_id.into()),
             tool_calls: None,
+            reasoning_content: None,
+            media: MessageMedia::default(),
         }
     }
 }
@@ -144,7 +203,12 @@ pub(super) fn request_diagnostics(
         tool_turn,
     };
     for message in request.messages {
-        let bytes = message.content.as_deref().unwrap_or_default().len();
+        let bytes = message.content.as_deref().unwrap_or_default().len()
+            + message
+                .reasoning_content
+                .as_deref()
+                .unwrap_or_default()
+                .len();
         match &message.role {
             MessageRole::System => {
                 details.system_message_count += 1;
@@ -299,4 +363,7 @@ impl GenerationGuard {
 pub enum StreamChunkEvent {
     Thought(String),
     Content(String),
+    /// Answer text already sent that turned out to be a draft: remove this
+    /// exact text from the end of the response shown so far.
+    Retract(String),
 }

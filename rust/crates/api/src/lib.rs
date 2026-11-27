@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod chat;
 pub mod desktop;
 pub mod engine_setup;

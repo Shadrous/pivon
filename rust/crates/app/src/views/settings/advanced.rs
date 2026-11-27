@@ -161,7 +161,7 @@ impl SettingsView {
         let d = self.draft.clone();
         let app = self.app.clone();
         vec![
-            any(self.heading("Advanced", "Expert options. Defaults suit most setups.", cx)),
+            any(self.heading("Advanced", cx)),
             any(card(cx)
                 .child(self.switch_row(
                     "routing",
@@ -172,7 +172,7 @@ impl SettingsView {
                     cx,
                 ))
                 .child(divider(cx))
-                .child(self.switch_row("safe-mode", "Safe mode", "Block every tool that would change files, settings or other state.", d.safe_mode, |c, v| c.safe_mode = v, cx))
+                .child(self.switch_row("safe-mode", "Safe mode", "", d.safe_mode, |c, v| c.safe_mode = v, cx))
                 .child(divider(cx))
                 .child(self.switch_row(
                     "experimental-context",
@@ -188,11 +188,11 @@ impl SettingsView {
                 .child(caption("Replaces the default instructions. A poor prompt can break tool use and grounding.", cx))
                 .child(self.system_prompt.clone())),
             any(card(cx)
-                .child(self.switch_row("debug", "Diagnostic capture", "Record bounded, per-request diagnostics for the current conversation.", d.debug_mode, |c, v| c.debug_mode = v, cx))
+                .child(self.switch_row("debug", "Diagnostic capture", "", d.debug_mode, |c, v| c.debug_mode = v, cx))
                 .child(divider(cx))
                 .child(setting_row(
                     "Export diagnostic log",
-                    Some("Saves the current conversation's diagnostics to your desktop.".into()),
+                    None,
                     Button::new("export-debug", "Export").on_click(move |_, _, cx| app.update(cx, |s, cx| s.export_debug_log(cx))),
                     cx,
                 ))),

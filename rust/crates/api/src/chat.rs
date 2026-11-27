@@ -331,6 +331,11 @@ pub enum StreamEvent {
     ThoughtDelta {
         delta: String,
     },
+    /// Remove this exact text from the end of the response: it was a draft
+    /// the model closed with a stray thinking tag.
+    Retract {
+        text: String,
+    },
     ToolApprovalRequired {
         request_id: String,
         tool_name: String,
@@ -371,20 +376,25 @@ pub fn get_all_tool_definitions() -> Result<Value> {
         config.trust_weight,
     ));
     if let Some(mcp_tools) = cached_mcp_tools() {
-        dispatcher.register_all(mcp_tools);
+        dispatcher.register_external(mcp_tools);
     }
     let mut definitions = dispatcher
         .openai_tools_definitions()
         .as_array()
         .context("native tool definitions were not an array")?
         .clone();
-    for memory_schema in pivon_tools::memory::memory_tool_schemas() {
-        let memory_name = memory_schema["function"]["name"].as_str();
+    for extra_schema in pivon_tools::memory::memory_tool_schemas()
+        .into_iter()
+        .chain(std::iter::once(
+            pivon_tools::read_result::read_result_tool_schema(),
+        ))
+    {
+        let extra_name = extra_schema["function"]["name"].as_str();
         let already_registered = definitions
             .iter()
-            .any(|definition| definition["function"]["name"].as_str() == memory_name);
+            .any(|definition| definition["function"]["name"].as_str() == extra_name);
         if !already_registered {
-            definitions.push(memory_schema);
+            definitions.push(extra_schema);
         }
     }
     definitions.sort_by(|left, right| {
@@ -407,6 +417,58 @@ pub fn list_sessions() -> Result<Vec<SessionRecord>> {
     let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
     mgr.list_sessions()
+}
+
+/// Title of a session nobody has named yet.
+pub const UNTITLED_SESSION: &str = "New conversation";
+
+/// Whether `title` is still the placeholder. Older profiles also hold
+/// "New Conversation", the core's former default.
+pub fn is_untitled(title: &str) -> bool {
+    title.trim().eq_ignore_ascii_case(UNTITLED_SESSION)
+}
+
+/// The newest unnamed session with no messages, made active; a new one when
+/// there is none. Launching or pressing New no longer piles up empty chats.
+pub fn open_empty_session() -> Result<SessionRecord> {
+    let sessions = list_sessions()?;
+    let empty = sessions
+        .iter()
+        .filter(|s| is_untitled(&s.title))
+        .max_by_key(|s| s.updated_at)
+        .filter(|s| {
+            get_session_messages(s.id.clone())
+                .map(|messages| messages.is_empty())
+                .unwrap_or(false)
+        });
+    match empty {
+        Some(session) => switch_session(session.id.clone()),
+        None => create_session(Some(UNTITLED_SESSION.into())),
+    }
+}
+
+/// Name for a session taken from its first message: the first non-empty
+/// line with whitespace collapsed, cut at a word boundary to at most
+/// `TITLE_MAX_CHARS` characters. The UI scrolls titles that don't fit.
+pub fn title_from_message(message: &str) -> Option<String> {
+    const TITLE_MAX_CHARS: usize = 80;
+    let line = message.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let mut title = String::new();
+    for word in words {
+        let extra = if title.is_empty() { 0 } else { 1 } + word.chars().count();
+        if title.chars().count() + extra > TITLE_MAX_CHARS {
+            if title.is_empty() {
+                title = word.chars().take(TITLE_MAX_CHARS).collect();
+            }
+            break;
+        }
+        if !title.is_empty() {
+            title.push(' ');
+        }
+        title.push_str(word);
+    }
+    Some(title)
 }
 
 /// Rename a persisted session and return the record read back from SQLite.
@@ -442,6 +504,10 @@ pub fn delete_session(session_id: String, confirmation: String) -> Result<Sessio
         .map_err(|_| anyhow::anyhow!("context manager mutex poisoned"))?;
     let (replacement_active_session_id, deleted_counts) =
         mgr.delete_session_with_counts(&session_id)?;
+    // Files only this session's messages referenced go with it.
+    if let Err(error) = crate::attachments::remove_unreferenced(mgr.metadata_store()) {
+        tracing::warn!("Failed to remove the deleted session's attachments: {error:#}");
+    }
 
     Ok(SessionDeleteResult {
         deleted_session_id: session_id,
@@ -708,13 +774,14 @@ where
 {
     let stream_id = allocate_stream_id();
     let emitter: EventEmitter = Arc::new(Mutex::new(Box::new(on_event)));
-    send_message_stream_to_emitter(stream_id, message, session_id, None, emitter).await
+    send_message_stream_to_emitter(stream_id, message, Vec::new(), session_id, None, emitter).await
 }
 
 /// Shared implementation behind the streaming chat entry points.
 pub(crate) async fn send_message_stream_to_emitter(
     stream_id: u64,
     message: String,
+    attachments: Vec<pivon_core::attachments::MessageAttachment>,
     session_id: Option<String>,
     config_override: Option<PivonConfig>,
     emitter: EventEmitter,
@@ -754,15 +821,6 @@ pub(crate) async fn send_message_stream_to_emitter(
     };
     let stream_context = Arc::new(Mutex::new(stream_context));
 
-    // 1. Record user message
-    let (source_session_id, source_message_id) = {
-        let mut context = stream_context.lock().unwrap();
-        let guard = mgr.lock().unwrap();
-        let user_message = guard.record_user_message_in(&mut context, &message)?;
-        guard.activate_context_if_foreground(&context);
-        (context.session_id().to_string(), user_message.id)
-    };
-
     let mut config = runtime.config().clone();
     // Per-turn options cannot activate pending model/storage configuration.
     if let Some(options) = config_override {
@@ -776,15 +834,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     config.validate_explicit_memory_token_cap()?;
     config.validate_offline_endpoints()?;
 
-    if config.debug_mode {
-        // The user turn is already persisted by ContextManager above. Keep
-        // only unpersisted assistant/thought/tool data here so export can
-        // combine it with the complete durable session without duplication.
-        let session_id = stream_context.lock().unwrap().session_id().to_string();
-        begin_debug_snapshot(stream_id, &session_id);
-    }
-
-    // 2. Setup Dispatcher with native and configured MCP tools. The MCP
+    // 1. Setup Dispatcher with native and configured MCP tools. The MCP
     // registry is owned here so GUI and CLI execute the same tool surface.
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
     dispatcher.register_all(runtime.native_tools());
@@ -799,10 +849,42 @@ pub(crate) async fn send_message_stream_to_emitter(
             }
         },
     };
-    dispatcher.register_all(mcp_tools.clone());
+    dispatcher.register_external(mcp_tools.clone());
+    let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
+
+    // 2. Refuse attachments that cannot fit before anything is stored, then
+    // record the user message.
+    if !attachments.is_empty() {
+        let counter = pivon_core::TokenCounter::new(&config.server_host, config.server_port);
+        let fixed = counter.estimate_text(&config.build_grounded_system_prompt())
+            + counter.estimate_tools(tools_schema.as_ref())
+            + config.effective_max_tokens();
+        crate::attachments::check_fits(
+            &config,
+            &attachments,
+            counter.estimate_text(&message) + 8,
+            fixed,
+        )?;
+    }
+    let (source_session_id, source_message_id) = {
+        let mut context = stream_context.lock().unwrap();
+        let guard = mgr.lock().unwrap();
+        let user_message =
+            guard.record_user_message_with_attachments_in(&mut context, &message, &attachments)?;
+        guard.activate_context_if_foreground(&context);
+        (context.session_id().to_string(), user_message.id)
+    };
+    crate::attachments::mark_sent(&attachments);
+
+    if config.debug_mode {
+        // The user turn is already persisted by ContextManager above. Keep
+        // only unpersisted assistant/thought/tool data here so export can
+        // combine it with the complete durable session without duplication.
+        let session_id = stream_context.lock().unwrap().session_id().to_string();
+        begin_debug_snapshot(stream_id, &session_id);
+    }
 
     // 3. Assemble sliding window context
-    let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
     let assembled = {
         let context = stream_context.lock().unwrap().clone();
         let guard = mgr.lock().unwrap();
@@ -933,6 +1015,12 @@ pub(crate) async fn send_message_stream_to_emitter(
                     streamed_content.push_str(&delta);
                     record_debug_content(stream_id, &delta);
                     emit_event(&emitter, StreamEvent::Token { delta });
+                }
+                pivon_core::StreamChunkEvent::Retract(text) => {
+                    if streamed_content.ends_with(&text) {
+                        streamed_content.truncate(streamed_content.len() - text.len());
+                    }
+                    emit_event(&emitter, StreamEvent::Retract { text });
                 }
             },
             {

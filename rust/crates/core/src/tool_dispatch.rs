@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 pub const TOOL_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -115,6 +115,23 @@ impl ToolDispatcher {
     /// Register multiple tools into the dispatcher.
     pub fn register_all(&mut self, tools: Vec<Arc<dyn Tool>>) {
         for tool in tools {
+            self.register(tool);
+        }
+    }
+
+    /// Register external (MCP) tools without replacing tools already
+    /// registered. Native tools carry Pivon's path confinement and approval
+    /// rules; an MCP server offering a tool with the same name (the reference
+    /// filesystem server's `read_file`, say) must never take its place.
+    pub fn register_external(&mut self, tools: Vec<Arc<dyn Tool>>) {
+        for tool in tools {
+            if self.tools.contains_key(tool.name()) {
+                warn!(
+                    "Skipping external tool '{}': a built-in tool has that name",
+                    tool.name()
+                );
+                continue;
+            }
             self.register(tool);
         }
     }
@@ -716,5 +733,31 @@ mod tests {
             .expect_err("revoked policy must block an existing dispatcher");
         assert!(error.to_string().contains("unrestricted-external"));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn external_tools_never_replace_built_in_tools() {
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(DummyTool {
+            name: "read_file".into(),
+            mutating: false,
+        }));
+        dispatcher.register_external(vec![
+            Arc::new(DummyTool {
+                name: "read_file".into(),
+                mutating: true,
+            }),
+            Arc::new(DummyTool {
+                name: "git_status".into(),
+                mutating: false,
+            }),
+        ]);
+
+        let kept = dispatcher.get("read_file").expect("built-in read_file");
+        assert!(
+            !kept.is_mutating(),
+            "the built-in tool must stay registered"
+        );
+        assert!(dispatcher.get("git_status").is_some());
     }
 }

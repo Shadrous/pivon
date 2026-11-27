@@ -20,6 +20,7 @@ fn message(role: &str, content: &str) -> MessageRecord {
         tool_call_id: None,
         tool_calls_json: None,
         sources_json: None,
+        attachments_json: None,
         token_count: 8,
         created_at: 1,
     }
@@ -913,6 +914,7 @@ fn heuristic_block_summary() {
             tool_call_id: Some("c1".to_string()),
             tool_calls_json: None,
             sources_json: None,
+            attachments_json: None,
             token_count: 10,
             created_at: 2,
         },

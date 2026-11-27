@@ -59,6 +59,7 @@ fn dense(layers: u32, layer_mb: u64, host_mb: u64) -> ModelInfo {
         },
         mtp_companion: None,
         recommended_sampling: Default::default(),
+        input: Default::default(),
     }
 }
 
@@ -134,20 +135,36 @@ fn small_model_runs_fully_on_the_card_with_quantized_memory() {
 #[test]
 fn quantized_memory_is_what_lets_a_long_context_fit() {
     // ~2.4 GB of weights and buffers; 16k tokens of memory take 2 GB at
-    // f16 but about 0.8 GB with 8-bit keys and 4-bit values.
+    // f16 (spilling without quantized KV support) but fit FullGpu once the
+    // planner steps down to quantized KV.
     let model = dense(32, 60, 500);
     let mut long = prefs();
     long.kv_cache = KvCacheType::F16;
-    assert_ne!(
-        plan(&model, &rtx3060(), Some(&caps(false)), &long).strategy,
-        Strategy::FullGpu
-    );
+    // Without quantized KV capability, f16 cannot fit the full 16k context on
+    // GPU so the planner steps context down to preserve FullGpu.
+    let unquantized = plan(&model, &rtx3060(), None, &long);
+    assert_eq!(unquantized.strategy, Strategy::FullGpu);
+    assert!(unquantized.context < 16_384);
+    // With quantized KV capability, the planner steps KV down first and keeps
+    // the full 16k context on GPU.
+    let stepped = plan(&model, &rtx3060(), Some(&caps(false)), &long);
+    assert_eq!(stepped.strategy, Strategy::FullGpu);
+    assert_eq!(stepped.context, 16_384);
+    assert_ne!(stepped.kv_cache, KvCacheType::F16);
+
     long.kv_cache = KvCacheType::Q8Q4;
     let quantized = plan(&model, &rtx3060(), Some(&caps(false)), &long);
     assert_eq!(quantized.strategy, Strategy::FullGpu);
     // Keys stay at 8 bits; only values drop to 4.
     assert_eq!(arg_after(&quantized, "-ctk"), Some("q8_0"));
     assert_eq!(arg_after(&quantized, "-ctv"), Some("q4_0"));
+}
+
+#[test]
+fn recommended_context_scales_with_budget_and_trained_limit() {
+    let model = dense(32, 40, 200);
+    let rec = recommended_context(&model, &rtx3060(), Some(&caps(false)), &prefs());
+    assert!((8_192..=65_536).contains(&rec), "unexpected rec={rec}");
 }
 
 #[test]

@@ -279,6 +279,8 @@ async fn reused_or_missing_model_ids_are_normalized_before_envelopes_and_results
                     arguments: "{}".to_string(),
                 },
             }]),
+            reasoning_content: None,
+            media: Default::default(),
         },
         ChatMessage::tool("old result", "call_0", "evidence_fixture"),
         ChatMessage::user("repeat the same tool twice"),
@@ -411,8 +413,8 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
     assert_eq!(second_prompt.matches("<host_environment>").count(), 1);
     assert!(second_prompt.contains("Keep these system rules."));
 
-    // With a user message the block moves next to it, so the system
-    // prompt stays the same from minute to minute.
+    // With user messages the block moves before the previous one, so the
+    // system prompt stays the same from minute to minute.
     let conversation = [
         original.clone(),
         ChatMessage::user("first question"),
@@ -427,11 +429,12 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
     let system = early[0].content.as_deref().unwrap();
     assert!(!system.contains("<host_environment>"));
     assert!(system.starts_with("Keep these system rules."));
-    assert_eq!(early[1].content.as_deref(), Some("first question"));
-    let latest = late[3].content.as_deref().unwrap();
-    assert!(latest.starts_with("what time is it?\n\n<host_environment>\n"));
-    assert!(latest.contains("2026-09-27 09:07"));
-    assert!(latest.ends_with("</host_environment>"));
+    let block = late[1].content.as_deref().unwrap();
+    assert!(block.starts_with("<host_environment>\n"));
+    assert!(block.contains("2026-09-27 09:07"));
+    assert!(block.ends_with("</host_environment>"));
+    assert_eq!(late[3].content.as_deref(), Some("first question"));
+    assert_eq!(late[5].content.as_deref(), Some("what time is it?"));
 
     let make_call = || ToolCall {
         id: "call_0".to_string(),
@@ -451,7 +454,7 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
 }
 
 #[test]
-fn environment_follows_the_user_text_as_labelled_background() {
+fn environment_is_an_app_only_exchange_one_exchange_back() {
     let config = PivonConfig::default();
     let engine = InferenceEngine {
         client: reqwest::Client::new(),
@@ -492,22 +495,37 @@ fn environment_follows_the_user_text_as_labelled_background() {
         "<host_environment>\n{}\n",
         crate::config::HOST_ENVIRONMENT_LABEL
     )));
-    assert_eq!(
-        first[1].content.as_deref(),
-        Some(format!("hi\n\n{expected_block}").as_str())
-    );
-    // Earlier turns stay as stored; only the latest user turn carries it.
-    assert_eq!(second[1].content.as_deref(), Some("hi"));
-    let latest = second[3].content.as_deref().unwrap();
-    assert!(latest.starts_with("what day is it?\n\n<host_environment>"));
-    assert_eq!(latest.matches("<host_environment>").count(), 1);
-
-    // An empty user turn carries the block alone, without leading blanks.
-    let empty = engine.prepare_messages_with_environment(
-        &[ChatMessage::user("")],
-        &environment("2026-11-22 09:00"),
-    );
-    assert_eq!(empty[1].content.as_deref(), Some(expected_block.as_str()));
+    // The block is its own app-only exchange right before the latest user
+    // turn; the user's words stay untouched.
+    let ack = super::helpers::HOST_ENVIRONMENT_ACK;
+    assert_eq!(first[1].role, MessageRole::User);
+    assert_eq!(first[1].content.as_deref(), Some(expected_block.as_str()));
+    assert_eq!(first[2].role, MessageRole::Assistant);
+    assert_eq!(first[2].content.as_deref(), Some(ack));
+    assert_eq!(first[3].content.as_deref(), Some("hi"));
+    assert_eq!(first.len(), 4);
+    // Later, it comes one exchange back: the latest message follows a real
+    // reply, never the app's "Noted." (an unclear "Who??" was read as a
+    // question about the block).
+    assert!(second[1]
+        .content
+        .as_deref()
+        .unwrap()
+        .starts_with("<host_environment>"));
+    assert_eq!(second[2].content.as_deref(), Some(ack));
+    assert_eq!(second[3].content.as_deref(), Some("hi"));
+    assert_eq!(second[4].content.as_deref(), Some("Hello!"));
+    assert_eq!(second[5].content.as_deref(), Some("what day is it?"));
+    let blocks = second
+        .iter()
+        .filter(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("<host_environment>"))
+        })
+        .count();
+    assert_eq!(blocks, 1);
 }
 
 struct ConcurrentCancellationTool {
@@ -684,6 +702,7 @@ async fn repeated_failures_get_a_note_then_an_answer_with_a_visible_notice() {
         max_tokens: 256,
         max_tool_turns: 8,
         tool_routing: false,
+        selective_verification: false,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
         model_path: std::env::temp_dir().join("pivon-failnote-model-root"),
@@ -872,6 +891,61 @@ async fn habitual_markers_without_earlier_citations_are_not_retried() {
         .await
         .unwrap();
     assert_eq!(answer, "[1] Photosynthesis turns light into sugar.");
+}
+
+#[tokio::test]
+async fn reasoning_rides_on_later_tool_turns_of_the_same_request_only() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let (port, mut captured) = scripted_transport(vec![
+        json!({"reasoning_content": "The user wants Porto's population; search first.",
+            "tool_calls": [{"index": 0, "id": "call_s", "type": "function",
+            "function": {"name": "search", "arguments": "{\"query\":\"Porto population\"}"}}]}),
+        json!({"content": "Porto had 231,800 residents [1]."}),
+    ])
+    .await;
+    let config = PivonConfig {
+        context_length: 8192,
+        max_tokens: 256,
+        max_tool_turns: 5,
+        tool_routing: false,
+        server_host: "127.0.0.1".to_string(),
+        server_port: port,
+        model_path: std::env::temp_dir().join("pivon-reasoning-model-root"),
+        model_file: "reasoning-fixture.gguf".to_string(),
+        server_path: std::env::temp_dir().join("pivon-reasoning-server.exe"),
+        ..PivonConfig::default()
+    };
+    let engine = InferenceEngine {
+        model_name: config.model_file.clone(),
+        client: reqwest::Client::new(),
+        config,
+    };
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(SearchFixtureTool));
+    let mut messages = vec![ChatMessage::user("How many people live in Porto?")];
+    engine
+        .chat_with_tools(&mut messages, &dispatcher, |_, _| true, |_| Ok(()))
+        .await
+        .unwrap();
+    let first = captured.recv().await.unwrap();
+    let second = captured.recv().await.unwrap();
+    let carried = |request: &Value| -> Vec<String> {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message["reasoning_content"].as_str().map(str::to_string))
+            .collect()
+    };
+    assert!(carried(&first).is_empty());
+    assert_eq!(
+        carried(&second),
+        vec!["The user wants Porto's population; search first.".to_string()]
+    );
+    // The protocol history handed back for storage holds no reasoning.
+    assert!(messages
+        .iter()
+        .all(|message| message.reasoning_content.is_none()));
 }
 
 #[tokio::test]
@@ -1521,6 +1595,32 @@ fn test_stream_text_parser_handles_split_thought_tags() {
 }
 
 #[test]
+fn stream_text_parser_takes_back_a_draft_closed_by_a_stray_tag() {
+    // LFM3 with thinking off: a draft, a closing tag with no opening one,
+    // then the answer. The draft was already streamed and is taken back.
+    let mut parser = StreamTextParser::new();
+    let mut events = Vec::new();
+    let mut content = String::new();
+    let mut emit = |event| events.push(event);
+
+    parser.process("Hello! How can", &mut emit, &mut content);
+    parser.process(" I help?</th", &mut emit, &mut content);
+    parser.process("ink>\nHi there!", &mut emit, &mut content);
+    parser.flush(&mut emit, &mut content);
+
+    assert_eq!(content, "Hi there!");
+    assert_eq!(
+        events,
+        vec![
+            StreamChunkEvent::Content("Hello! How can".to_string()),
+            StreamChunkEvent::Content(" I help?".to_string()),
+            StreamChunkEvent::Retract("Hello! How can I help?".to_string()),
+            StreamChunkEvent::Content("Hi there!".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn test_stream_tool_call_delta_is_deserializable() {
     let chunk: ChatStreamChunk = serde_json::from_str(
         r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search","arguments":"{\"query\":\"Atatürk\"}"}}]}}]}"#,
@@ -2146,7 +2246,7 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
     let database = root.join("db").join("sessions.sqlite");
     let (port, mut captured) = single_response_transport().await;
     let config = PivonConfig {
-        context_length: 2048,
+        context_length: 2560,
         max_tokens: 256,
         max_tool_turns: 1,
         server_host: "127.0.0.1".to_string(),
@@ -2310,7 +2410,7 @@ async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
     ));
     let database = root.join("db").join("sessions.sqlite");
     let config = PivonConfig {
-        context_length: 2048,
+        context_length: 2560,
         max_tokens: 512,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
@@ -3157,4 +3257,30 @@ async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
     );
 
     policy.set_internet_enabled(previous_policy);
+}
+
+#[test]
+fn media_goes_out_as_content_parts_and_missing_files_as_placeholders() {
+    let store = std::env::temp_dir().join(format!("pivon-media-{}", uuid::Uuid::new_v4()));
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x04\0\0\0\x04\x08\x06\0\0\0".to_vec();
+    let stored = crate::attachments::import(&store, "chart.png", &png).unwrap();
+    let mut gone = stored.clone();
+    gone.id = "f".repeat(64);
+    gone.name = "gone.png".into();
+    let mut message = ChatMessage::user("What does this show?");
+    message.media.attachments = vec![stored, gone];
+    let mut messages = vec![ChatMessage::system("s"), message];
+    attach_media_parts(&mut messages, &store);
+    let wire = serde_json::to_value(&messages[1]).unwrap();
+    let parts = wire["content"].as_array().unwrap();
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["type"], "image_url");
+    assert_eq!(parts[1]["type"], "text");
+    assert_eq!(
+        parts[1]["text"],
+        "[image: gone.png]\n\nWhat does this show?"
+    );
+    // Messages without media keep plain string content.
+    let plain = serde_json::to_value(&messages[0]).unwrap();
+    assert_eq!(plain, json!({"role": "system", "content": "s"}));
 }

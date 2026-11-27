@@ -1,14 +1,17 @@
-//! Latch components for GPUI: buttons, switches, badges, segmented choices,
+//! Bead components for GPUI: buttons, switches, badges, segmented choices,
 //! meters, cards and text helpers. Every color and size comes from the theme.
 
 pub mod input;
 pub mod markdown;
+mod marquee;
+
+pub use marquee::marquee;
 
 use crate::assets::Icon;
 use crate::theme::*;
 use gpui::{
-    div, prelude::*, px, svg, AnyElement, App, ClickEvent, Div, ElementId, Hsla, SharedString,
-    Stateful, Window,
+    div, prelude::*, px, svg, AnyElement, App, ClickEvent, Context, Div, ElementId, Hsla,
+    SharedString, Stateful, Window,
 };
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -158,9 +161,9 @@ impl RenderOnce for Button {
                     theme.on_accent,
                 ),
                 Variant::Standard => (
-                    theme.surface_raised,
+                    theme.surface_sunken,
                     theme.surface_hover,
-                    theme.stroke,
+                    gpui::transparent_black(),
                     if self.critical {
                         theme.critical
                     } else {
@@ -203,7 +206,7 @@ impl RenderOnce for Button {
             .justify_center()
             .gap(SPACE_2)
             .h(height)
-            .rounded(RADIUS_SM)
+            .rounded_full()
             .border_1()
             .border_color(border)
             .bg(bg)
@@ -242,7 +245,7 @@ impl RenderOnce for Button {
     }
 }
 
-/// Latch toggle switch with a label.
+/// Toggle switch with a label.
 #[derive(IntoElement)]
 pub struct Switch {
     id: ElementId,
@@ -346,7 +349,7 @@ impl Tone {
     }
 }
 
-/// Status word paired with an icon (Latch InfoBadge).
+/// Status word paired with an icon.
 pub fn badge(tone: Tone, label: impl Into<SharedString>, cx: &App) -> Div {
     let theme = cx.theme();
     let color = tone.color(theme);
@@ -399,9 +402,10 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
     let theme = *cx.theme();
     let id: SharedString = id.into();
     let on_select = std::rc::Rc::new(on_select);
-    div()
+    let mut control = div()
         .flex()
         .flex_wrap()
+        .max_w_full()
         .gap(px(2.))
         .p(px(2.))
         .rounded(RADIUS_SM)
@@ -436,7 +440,10 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
                         .on_click(move |_, window, cx| on_select(value.clone(), window, cx))
                         .child(label)
                 }),
-        )
+        );
+    // Hug the options instead of stretching across a column; wrap when narrow.
+    control.style().align_self = Some(gpui::AlignSelf::FlexStart);
+    control
 }
 
 /// Card on surface-raised with a hairline edge.
@@ -518,27 +525,99 @@ pub fn mono(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A labelled settings row: label + help on the left, control on the right.
+/// A labelled settings row: label on the left, control on the right. `help`
+/// is only for settings people can get wrong (memory, context, risky
+/// switches); it shows on hover over a small "?" beside the label.
 pub fn setting_row(
     label: impl Into<SharedString>,
     help: Option<SharedString>,
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
+    let label: SharedString = label.into();
+    let hint_id = ElementId::Name(format!("hint-{label}").into());
+    row(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(div().text_size(TEXT_BODY).child(label))
+            .when_some(help, |el, help| el.child(hint(hint_id, help, cx))),
+        control,
+    )
+}
+
+/// A settings row whose caption says something the user needs to see
+/// without hovering: a current value, a path, what a destructive action
+/// deletes.
+pub fn detail_row(
+    label: impl Into<SharedString>,
+    detail: Option<SharedString>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    row(
+        div()
+            .flex()
+            .flex_col()
+            .child(div().text_size(TEXT_BODY).child(label.into()))
+            .when_some(detail, |el, detail| el.child(caption(detail, cx))),
+        control,
+    )
+}
+
+fn row(label: Div, control: impl IntoElement) -> Div {
+    // The control sits beside the label while the label keeps a readable
+    // width; on a narrow window it wraps onto its own line below the label.
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap(SPACE_4)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_size(TEXT_BODY).child(label.into()))
-                .when_some(help, |el, help| el.child(caption(help, cx))),
-        )
-        .child(control)
+        .child(label.flex_1().min_w(px(200.)))
+        .child(div().flex_none().max_w_full().child(control))
+}
+
+/// The small "?" beside a setting's title; its explanation shows on hover.
+pub fn hint(id: impl Into<ElementId>, text: SharedString, cx: &App) -> impl IntoElement {
+    let theme = *cx.theme();
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(16.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme.surface_hover)
+        .text_size(px(10.))
+        .font_weight(gpui::FontWeight::BOLD)
+        .text_color(theme.ink_muted)
+        .hover(move |s| s.text_color(theme.ink))
+        .child("?")
+        .tooltip(move |_, cx| cx.new(|_| Tip(text.clone())).into())
+}
+
+/// A plain text tooltip, as the hover hint shows.
+pub(crate) struct Tip(pub(crate) SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.theme();
+        div()
+            .max_w(px(280.))
+            .px(SPACE_3)
+            .py(SPACE_2)
+            .rounded(px(12.))
+            .bg(theme.surface_raised)
+            .border_1()
+            .border_color(theme.stroke)
+            .shadow_md()
+            .text_size(TEXT_CAPTION)
+            .line_height(px(17.))
+            .text_color(theme.ink)
+            .child(self.0.clone())
+    }
 }
 
 pub fn divider(cx: &App) -> Div {
@@ -584,7 +663,13 @@ pub fn stepper(
 
 /// Scrollable column helper.
 pub fn scroll_column(id: impl Into<ElementId>) -> Stateful<Div> {
-    div().id(id).flex().flex_col().min_h_0().overflow_y_scroll()
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .min_w_0()
+        .overflow_y_scroll()
 }
 
 pub fn any(el: impl IntoElement) -> AnyElement {

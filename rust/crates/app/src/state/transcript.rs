@@ -105,6 +105,23 @@ fn sources_for_turn(messages: &[MessageRecord], index: usize) -> Vec<SourceEvide
     sources
 }
 
+/// A user message as shown: one `[image: name]` line per attachment, then
+/// the text.
+pub fn with_attachment_names(
+    text: &str,
+    attachments: &[pivon_core::attachments::MessageAttachment],
+) -> String {
+    if attachments.is_empty() {
+        return text.to_string();
+    }
+    let mut shown: Vec<String> = attachments.iter().map(|a| a.placeholder()).collect();
+    if !text.is_empty() {
+        shown.push(String::new());
+        shown.push(text.to_string());
+    }
+    shown.join("\n")
+}
+
 pub fn build(
     messages: &[MessageRecord],
     thought_for: impl Fn(&str) -> Option<String>,
@@ -117,7 +134,12 @@ pub fn build(
             match message.role.as_str() {
                 "user" => Some(TranscriptItem::User {
                     id: message.id.clone(),
-                    content,
+                    content: with_attachment_names(
+                        &content,
+                        &pivon_core::attachments::MessageAttachment::list_from_json(
+                            message.attachments_json.as_deref(),
+                        ),
+                    ),
                 }),
                 "tool" => Some(TranscriptItem::ToolResult {
                     name: message.name.clone().unwrap_or_default(),
@@ -154,6 +176,7 @@ mod tests {
             tool_call_id: None,
             tool_calls_json: None,
             sources_json: None,
+            attachments_json: None,
             token_count: 0,
             created_at: 0,
         }

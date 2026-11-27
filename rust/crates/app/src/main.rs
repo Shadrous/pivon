@@ -26,6 +26,8 @@ fn main() {
     };
     // Start the async runtime before the UI so the first call does not pay for it.
     let _ = runtime::handle();
+    runtime::stop_services_on_signal();
+    runtime::stop_services_on_panic();
 
     let app = Application::new().with_assets(assets::Assets);
     app.on_reopen(|cx| {

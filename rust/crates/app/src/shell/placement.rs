@@ -1,32 +1,107 @@
-//! Window geometry for each surface. Pure so it can be tested.
+//! Window geometry: the island on its screen edge, and the centred windows.
+//! Pure so it can be tested.
 
 use crate::state::Mode;
-use gpui::{point, px, size, Bounds, Pixels};
+use gpui::{point, px, size, Bounds, Pixels, Point, Size};
 
-pub const LATCH_INSET: f32 = 8.0;
-const BAR: (f32, f32) = (660.0, 82.0);
-const WORKING_WIDTH: f32 = 440.0;
+const INSET: f32 = 8.0;
 const DOCKED: (f32, f32) = (1240.0, 820.0);
-const SETTINGS: (f32, f32) = (740.0, 600.0);
+const SETTINGS: (f32, f32) = (900.0, 640.0);
 
+/// The black rim around the summon card's composer on a side edge, and
+/// below it on every edge.
+pub const CARD_OUTLINE: f32 = 6.0;
+/// Content height assumed for the summon card until it has been measured.
+pub const CARD_CONTENT_GUESS: u16 = 96;
+
+/// Resting pill on a side edge: space before the pip, from the free end to
+/// the label's end, and the pip with its gap to the label.
+const PILL_LEAD: f32 = 16.0;
+const PILL_TAIL: f32 = 18.0;
+const PILL_PIP: f32 = 10.0 + 8.0;
+/// At the top edge the pill's content starts closer to its end and keeps a
+/// little air before the notch.
+const PILL_LEAD_TOP: f32 = 14.0;
+const PILL_TAIL_TOP: f32 = 10.0;
+
+/// Screen edge the island is fused to. The bottom stays free for the Dock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Latch {
-    Right,
+pub enum Edge {
+    Top,
     Left,
-    Never,
+    Right,
 }
 
-impl Latch {
+impl Edge {
     pub fn from_config(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {
-            "left" => Latch::Left,
-            "never" => Latch::Never,
-            _ => Latch::Right,
+            "left" => Edge::Left,
+            "right" => Edge::Right,
+            _ => Edge::Top,
+        }
+    }
+
+    pub fn as_config(self) -> &'static str {
+        match self {
+            Edge::Top => "top",
+            Edge::Left => "left",
+            Edge::Right => "right",
         }
     }
 }
 
-/// The area windows may occupy: the display minus the OS menu bar or taskbar.
+/// What the island is showing, which sets its size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// Resting while another app has focus: a dot (`label` 0), or a pill
+    /// naming what is happening, sized to its label `label` points wide.
+    Rest { label: u16 },
+    /// The summon card: a thin rim around content `content` points tall
+    /// (the composer, and the model list when open), as measured on screen.
+    Card { content: u16 },
+    /// The conversation stage.
+    Stage,
+}
+
+impl Shape {
+    pub fn for_mode(mode: Mode) -> Self {
+        match mode {
+            Mode::Working => Shape::Stage,
+            _ => Shape::Card {
+                content: CARD_CONTENT_GUESS,
+            },
+        }
+    }
+
+    pub fn is_rest(self) -> bool {
+        matches!(self, Shape::Rest { .. })
+    }
+
+    /// Whether going from `self` to `to` makes the island bigger.
+    pub fn grows_to(self, to: Shape) -> bool {
+        let rank = |s: Shape| match s {
+            Shape::Rest { label: 0 } => 0u32,
+            Shape::Rest { .. } => 1,
+            Shape::Card { content } => 2 + u32::from(content),
+            Shape::Stage => u32::MAX,
+        };
+        rank(to) > rank(self)
+    }
+}
+
+/// The display the island lives on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    /// The whole display (the island at the top sits flush with it).
+    pub display: Bounds<Pixels>,
+    /// The part windows may use: no menu bar, no Dock.
+    pub area: Bounds<Pixels>,
+    /// The camera housing at the top, when there is one.
+    pub notch: Option<Size<Pixels>>,
+}
+
+/// Fallback for the area windows may occupy when the OS cannot report it
+/// (see `native::visible_area`): the display minus a typical menu bar or taskbar.
 pub fn work_area(display: Bounds<Pixels>) -> Bounds<Pixels> {
     let (top, bottom) = if cfg!(target_os = "macos") {
         (32.0, 8.0)
@@ -40,8 +115,8 @@ pub fn work_area(display: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 fn centered(area: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> {
-    let width = px(width).min(area.size.width - px(2.0 * LATCH_INSET));
-    let height = px(height).min(area.size.height - px(2.0 * LATCH_INSET));
+    let width = px(width).min(area.size.width - px(2.0 * INSET));
+    let height = px(height).min(area.size.height - px(2.0 * INSET));
     Bounds::new(
         point(
             area.origin.x + (area.size.width - width) / 2.0,
@@ -51,70 +126,124 @@ fn centered(area: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> {
     )
 }
 
-pub fn bounds_for(mode: Mode, latch: Latch, area: Bounds<Pixels>) -> Bounds<Pixels> {
+/// Bounds of the full windows (history and settings).
+pub fn window_bounds(mode: Mode, area: Bounds<Pixels>) -> Bounds<Pixels> {
     match mode {
-        Mode::InputBar => {
-            let mut bounds = centered(area, BAR.0, BAR.1);
-            bounds.origin.y = area.origin.y + area.size.height / 3.0 - bounds.size.height / 2.0;
-            bounds
-        }
-        Mode::Working => {
-            let height = area.size.height - px(2.0 * LATCH_INSET);
-            let width = px(WORKING_WIDTH);
-            let x = match latch {
-                Latch::Right => area.origin.x + area.size.width - width - px(LATCH_INSET),
-                Latch::Left => area.origin.x + px(LATCH_INSET),
-                Latch::Never => return centered(area, WORKING_WIDTH, 720.0),
-            };
-            Bounds::new(
-                point(x, area.origin.y + px(LATCH_INSET)),
-                size(width, height),
-            )
-        }
-        Mode::Docked => centered(area, DOCKED.0, DOCKED.1),
         Mode::Settings => centered(area, SETTINGS.0, SETTINGS.1),
+        _ => centered(area, DOCKED.0, DOCKED.1),
+    }
+}
+
+/// Height of the island's resting band at the top: the housing's height when
+/// there is one, so the island reads as the housing grown wider.
+fn top_band(screen: &Screen) -> f32 {
+    screen
+        .notch
+        .map(|n| f32::from(n.height))
+        .unwrap_or(32.0)
+        .max(28.0)
+}
+
+/// Space between the top of the island and the card's content.
+pub fn card_inset_top(edge: Edge, screen: &Screen) -> f32 {
+    if edge == Edge::Top {
+        top_band(screen)
+    } else {
+        CARD_OUTLINE
+    }
+}
+
+pub fn island_size(shape: Shape, edge: Edge, screen: &Screen) -> Size<Pixels> {
+    let notch_width = screen.notch.map(|n| f32::from(n.width)).unwrap_or(0.0);
+    let (width, height) = match (shape, edge) {
+        (Shape::Rest { label: 0 }, Edge::Top) => {
+            ((notch_width + 2.0 * 28.0).max(72.0), top_band(screen))
+        }
+        (Shape::Rest { label }, Edge::Top) => {
+            // The label sits in the wing left of the notch; without a notch
+            // the pill just holds it.
+            let label = f32::from(label);
+            let width = if notch_width > 0.0 {
+                notch_width + 2.0 * (PILL_LEAD_TOP + PILL_PIP + label + PILL_TAIL_TOP)
+            } else {
+                PILL_LEAD_TOP + PILL_PIP + label + PILL_LEAD_TOP
+            };
+            (width, top_band(screen))
+        }
+        (Shape::Rest { label: 0 }, _) => (44.0, 36.0),
+        (Shape::Rest { label }, _) => (PILL_LEAD + PILL_PIP + f32::from(label) + PILL_TAIL, 36.0),
+        (Shape::Card { content }, edge) => {
+            // At the top the content hangs below the housing or menu bar;
+            // on a side it has only the rim above it.
+            let above = card_inset_top(edge, screen);
+            let height = above + f32::from(content) + CARD_OUTLINE;
+            let width = if edge == Edge::Top {
+                (notch_width + 200.0).max(420.0)
+            } else {
+                400.0
+            };
+            (width, height)
+        }
+        (Shape::Stage, _) => {
+            let tall = f32::from(screen.area.size.height) * 0.86;
+            ((notch_width + 160.0).max(460.0), tall.min(760.0))
+        }
+    };
+    // Never wider or taller than the room the edge leaves.
+    let max_width = f32::from(screen.area.size.width) - 2.0 * INSET;
+    let max_height = match edge {
+        Edge::Top => {
+            f32::from(screen.area.origin.y + screen.area.size.height - screen.display.origin.y)
+                - INSET
+        }
+        _ => f32::from(screen.area.size.height) - 2.0 * INSET,
+    };
+    size(px(width.min(max_width)), px(height.min(max_height)))
+}
+
+/// Where the island sits: flush with `edge`, centred on the top edge (around
+/// the housing), or at `along` (0 top, 1 bottom) of a side edge.
+pub fn island_bounds(shape: Shape, edge: Edge, along: f32, screen: &Screen) -> Bounds<Pixels> {
+    let size = island_size(shape, edge, screen);
+    let area = screen.area;
+    let origin = match edge {
+        Edge::Top => point(
+            screen.display.origin.x + (screen.display.size.width - size.width) / 2.0,
+            screen.display.origin.y,
+        ),
+        Edge::Left | Edge::Right => {
+            let x = if edge == Edge::Left {
+                area.origin.x
+            } else {
+                area.origin.x + area.size.width - size.width
+            };
+            let center = area.origin.y + area.size.height * along.clamp(0.0, 1.0);
+            let top = area.origin.y + px(INSET);
+            let bottom = area.origin.y + area.size.height - px(INSET) - size.height;
+            let y = (center - size.height / 2.0).min(bottom).max(top);
+            point(x, y)
+        }
+    };
+    Bounds::new(origin, size)
+}
+
+/// The edge a dropped island merges with: whichever of top, left and right is
+/// nearest its centre, and how far along that edge it was let go.
+pub fn nearest_edge(center: Point<Pixels>, screen: &Screen) -> (Edge, f32) {
+    let area = screen.area;
+    let top = f32::from(center.y - screen.display.origin.y);
+    let left = f32::from(center.x - area.origin.x);
+    let right = f32::from(area.origin.x + area.size.width - center.x);
+    let along = (f32::from(center.y - area.origin.y) / f32::from(area.size.height).max(1.0))
+        .clamp(0.0, 1.0);
+    if top <= left && top <= right {
+        (Edge::Top, 0.5)
+    } else if left <= right {
+        (Edge::Left, along)
+    } else {
+        (Edge::Right, along)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn area() -> Bounds<Pixels> {
-        Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1032.)))
-    }
-
-    #[test]
-    fn bar_sits_at_a_third_of_the_screen() {
-        let b = bounds_for(Mode::InputBar, Latch::Right, area());
-        assert_eq!(b.size, size(px(660.), px(82.)));
-        assert_eq!(b.origin.x, px(630.));
-        assert_eq!(b.origin.y, px(344.) - px(41.));
-    }
-
-    #[test]
-    fn working_latches_to_the_chosen_edge() {
-        let right = bounds_for(Mode::Working, Latch::Right, area());
-        assert_eq!(right.origin.x, px(1920. - 440. - 8.));
-        assert_eq!(right.size.height, px(1032. - 16.));
-        let left = bounds_for(Mode::Working, Latch::Left, area());
-        assert_eq!(left.origin.x, px(8.));
-        let never = bounds_for(Mode::Working, Latch::Never, area());
-        assert_eq!(never.origin.x, px(740.));
-    }
-
-    #[test]
-    fn large_surfaces_shrink_to_small_screens() {
-        let small = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(700.)));
-        let docked = bounds_for(Mode::Docked, Latch::Right, small);
-        assert_eq!(docked.size, size(px(984.), px(684.)));
-        assert_eq!(docked.origin, point(px(8.), px(8.)));
-    }
-
-    #[test]
-    fn latch_parsing_defaults_to_right() {
-        assert_eq!(Latch::from_config("left"), Latch::Left);
-        assert_eq!(Latch::from_config("NEVER"), Latch::Never);
-        assert_eq!(Latch::from_config(""), Latch::Right);
-    }
-}
+mod tests;

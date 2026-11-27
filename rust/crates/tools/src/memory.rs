@@ -73,7 +73,7 @@ impl MemoryTool {
             .and_then(Value::as_str)
             .context("memory action must be one of list, remember, update or forget")?;
         let allowed = match action {
-            "list" => &["action", "state", "include_forgotten"][..],
+            "list" => &["action", "scope", "state", "include_forgotten"][..],
             "remember" => &[
                 "action",
                 "key",

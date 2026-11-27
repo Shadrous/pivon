@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod auto_thinking;
 pub mod citations;
 pub mod config;
@@ -24,6 +25,7 @@ pub mod thinking;
 pub mod tool_dispatch;
 pub mod tuning;
 pub mod windows;
+pub mod workflows;
 
 pub use context::{
     AssembledContext, ContextAccounting, ContextBudget, ContextManager, ContextStats,

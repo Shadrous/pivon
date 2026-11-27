@@ -15,6 +15,7 @@ use pivon_api::desktop::{self, ChatOptions, StatusOverview};
 use pivon_api::settings::HardwareProfile;
 use pivon_api::setup::SetupStatusDto;
 use pivon_api::skills::{SkillCatalog, SkillManifest};
+use pivon_core::attachments::{InputModalities, MessageAttachment};
 use pivon_core::config::PivonConfig;
 use pivon_core::context::ContextStats;
 use pivon_memory::{MemoryRecord, MessageRecord, ScheduledTaskRecord, SessionRecord};
@@ -35,9 +36,9 @@ fn serialized<T>(f: impl FnOnce() -> T) -> T {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// Compact summon bar.
+    /// The island's summon card.
     InputBar,
-    /// Tray grown from the bar while an answer streams.
+    /// The island's conversation stage.
     Working,
     /// Full docked window: sessions, library, tasks.
     Docked,
@@ -79,10 +80,16 @@ pub enum Modal {
 pub enum AppEvent {
     /// The surface changed; the window shell re-presents it.
     ModeChanged,
-    /// Hide to the tray.
+    /// Rest the island at its edge, or hide to the tray when resting is off.
     Hide,
     /// The saved summon shortcut changed.
     RebindSummon(String),
+    /// The floating window gained or lost focus (another app took it).
+    WindowActive(bool),
+    /// The resting island was clicked: grow back to the surface.
+    Expand,
+    /// A mouse-down on the island's drag area: it may be moved to an edge.
+    DragStart,
 }
 
 pub struct AppState {
@@ -121,6 +128,16 @@ pub struct AppState {
     /// Memory suggestions from the background pass, shown under the answer
     /// of the conversation they came from until saved or dismissed.
     pub memory_suggestions: Vec<MemoryRecord>,
+    /// The model is being loaded at launch.
+    pub preloading: bool,
+    /// Files attached to the draft (already stored), sent with the next
+    /// message.
+    pub draft_attachments: Vec<MessageAttachment>,
+    /// What the chat model reads besides text.
+    pub input_modalities: InputModalities,
+    /// Send was pressed with attachments the model cannot read and the user
+    /// was told; the next press sends them as file names.
+    unreadable_warned: bool,
     _status_poll: Option<Task<()>>,
 }
 
@@ -202,6 +219,10 @@ impl AppState {
             domain_prefs_busy: false,
             domain_prefs_error: None,
             memory_suggestions: Vec::new(),
+            preloading: false,
+            draft_attachments: Vec::new(),
+            input_modalities: InputModalities::default(),
+            unreadable_warned: false,
             _status_poll: Some(poll),
         }
     }
@@ -248,12 +269,13 @@ impl AppState {
     pub fn boot(&mut self, cx: &mut Context<Self>) {
         runtime::handle().spawn(desktop::start_managed_search());
         self.config = pivon_api::settings::get_config();
+        self.refresh_input_modalities(cx);
         cx.spawn(async move |this, cx| {
             let setup = runtime::run(pivon_api::setup::get_setup_status()).await;
             let loaded = runtime::blocking(|| -> anyhow::Result<_> {
                 let hardware = pivon_api::settings::get_hardware_profile();
                 let sessions = chat::list_sessions()?;
-                let session = serialized(|| chat::create_session(Some("New conversation".into())))?;
+                let session = serialized(chat::open_empty_session)?;
                 let context = chat::get_context_stats().ok();
                 let skills = SkillCatalog::scan_snapshot();
                 Ok((hardware, sessions, session, context, skills))
@@ -296,6 +318,8 @@ impl AppState {
                 state.load_domain_prefs(cx);
                 if state.first_run_required {
                     state.set_mode(Mode::Docked, cx);
+                } else {
+                    state.preload_model(cx);
                 }
                 cx.notify();
             });
@@ -358,14 +382,17 @@ impl AppState {
         self.set_mode(previous, cx);
     }
 
-    /// Escape: leave settings, otherwise collapse to the bar.
+    /// Escape: leave settings, otherwise step the island down: stage to
+    /// card, card to rest.
     pub fn escape(&mut self, cx: &mut Context<Self>) {
         if self.modal.is_some() {
             self.modal = None;
             cx.notify();
         } else if self.mode == Mode::Settings {
             self.close_settings(cx);
-        } else if self.mode != Mode::InputBar {
+        } else if self.mode == Mode::InputBar {
+            self.hide(cx);
+        } else {
             self.set_mode(Mode::InputBar, cx);
         }
     }
@@ -404,7 +431,7 @@ impl AppState {
             .iter()
             .find(|s| s.id == self.active_session)
             .map(|s| s.title.clone())
-            .unwrap_or_else(|| "New conversation".into())
+            .unwrap_or_else(|| chat::UNTITLED_SESSION.into())
     }
 
     fn rebuild_transcript(&mut self) {
@@ -486,7 +513,7 @@ impl AppState {
         self.selection_generation += 1;
         let generation = self.selection_generation;
         cx.spawn(async move |this, cx| {
-            let created = runtime::blocking(|| serialized(|| chat::create_session(None))).await;
+            let created = runtime::blocking(|| serialized(chat::open_empty_session)).await;
             let _ = this.update(cx, |state, cx| match created {
                 Ok(session) => {
                     state.sessions.retain(|s| s.id != session.id);
@@ -637,7 +664,26 @@ impl AppState {
     /// draft) when it cannot be sent.
     pub fn submit(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
         let prompt = prompt.trim().to_string();
-        if prompt.is_empty() {
+        let attachments = self.draft_attachments.clone();
+        if prompt.is_empty() && attachments.is_empty() {
+            return false;
+        }
+        let mut unreadable: Vec<&str> = attachments
+            .iter()
+            .filter(|a| !self.input_modalities.accepts(a.kind))
+            .map(|a| a.kind.label())
+            .collect();
+        unreadable.dedup();
+        if !unreadable.is_empty() && !self.unreadable_warned {
+            self.unreadable_warned = true;
+            self.toast(
+                format!(
+                    "This model can't read {}. Press Send again to send only the file names, or remove them.",
+                    unreadable.join(" or ")
+                ),
+                Tone::Caution,
+                cx,
+            );
             return false;
         }
         if self.active_session.is_empty() {
@@ -653,12 +699,27 @@ impl AppState {
             return false;
         }
         let session_id = self.active_session.clone();
+        let untitled = self
+            .sessions
+            .iter()
+            .any(|s| s.id == session_id && chat::is_untitled(&s.title));
+        if untitled {
+            if let Some(title) = chat::title_from_message(&prompt) {
+                self.rename_session(session_id.clone(), title, cx);
+            }
+        }
         let stream_id = chat::allocate_stream_id();
         let options = ChatOptions::from_config(&self.config);
         self.terminal_status.remove(&session_id);
+        self.draft_attachments.clear();
+        self.unreadable_warned = false;
         self.streams.insert(
             session_id.clone(),
-            SessionStream::new(stream_id, prompt.clone(), !self.config.disable_thinking),
+            SessionStream::new(
+                stream_id,
+                transcript::with_attachment_names(&prompt, &attachments),
+                !self.config.disable_thinking,
+            ),
         );
         if self.mode == Mode::InputBar {
             self.set_mode(Mode::Working, cx);
@@ -674,6 +735,7 @@ impl AppState {
                 let result = desktop::start_chat(
                     stream_id,
                     prompt,
+                    attachments,
                     Some(session_id),
                     options,
                     move |event| {
@@ -980,6 +1042,7 @@ impl AppState {
             let result = runtime::run(desktop::save_settings(candidate)).await;
             this.update(cx, |state, cx| {
                 state.config = pivon_api::settings::get_config();
+                state.refresh_input_modalities(cx);
                 if let Ok(effects) = &result {
                     if effects.summon_hotkey_changed {
                         cx.emit(AppEvent::RebindSummon(hotkey));
@@ -991,7 +1054,117 @@ impl AppState {
         })
     }
 
+    // -- attachments --------------------------------------------------------
+
+    /// Re-read what the chat model accepts (its projector or folder config).
+    /// The first read may run the engine binary, so it is off the UI thread.
+    pub fn refresh_input_modalities(&mut self, cx: &mut Context<Self>) {
+        let config = self.config.clone();
+        cx.spawn(async move |this, cx| {
+            let modalities =
+                runtime::blocking(move || pivon_api::attachments::input_modalities(&config)).await;
+            let _ = this.update(cx, |state, cx| {
+                if state.input_modalities != modalities {
+                    state.input_modalities = modalities;
+                    state.unreadable_warned = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Store picked or dropped files and add them to the draft.
+    pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            let job = runtime::blocking(move || pivon_api::attachments::import_file(&path));
+            self.add_attachment(job, cx);
+        }
+    }
+
+    /// Store pasted bytes and add them to the draft.
+    pub fn attach_bytes(&mut self, name: String, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let job = runtime::blocking(move || pivon_api::attachments::import_bytes(&name, &bytes));
+        self.add_attachment(job, cx);
+    }
+
+    fn add_attachment(
+        &mut self,
+        job: impl std::future::Future<Output = anyhow::Result<MessageAttachment>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |state, cx| match result {
+                Ok(attachment) if !state.input_modalities.accepts(attachment.kind) => {
+                    let accepted = state.input_modalities.describe();
+                    let message = if accepted.is_empty() {
+                        "This model reads text only. Choose a model that reads images or audio to attach files.".to_string()
+                    } else {
+                        format!(
+                            "This model can't read {}; it reads {accepted}.",
+                            attachment.kind.label()
+                        )
+                    };
+                    state.toast(message, Tone::Caution, cx);
+                }
+                Ok(attachment) => {
+                    if !state.draft_attachments.iter().any(|a| a.id == attachment.id) {
+                        state.draft_attachments.push(attachment);
+                        state.unreadable_warned = false;
+                        cx.notify();
+                    }
+                }
+                Err(error) => state.error(format!("{error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.draft_attachments.retain(|a| a.id != id);
+        cx.notify();
+    }
+
     // -- model lifecycle ----------------------------------------------------
+
+    /// Make `file` the chat model and load it now. Waits for an answer in
+    /// progress: the engine cannot be replaced under a running stream.
+    pub fn select_model(&mut self, file: String, cx: &mut Context<Self>) {
+        if file == self.config.model_file {
+            return;
+        }
+        if self.streams.values().any(|s| !s.terminal) {
+            self.error("Switch models after the current answer finishes.", cx);
+            return;
+        }
+        let baseline = self.config.clone();
+        let mut requested = baseline.clone();
+        requested.model_file = file;
+        self.config = requested.clone();
+        self.preloading = true;
+        cx.notify();
+        let previous = self.quick_save.take();
+        self.quick_save = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result =
+                runtime::run(async move { desktop::switch_model(&baseline, &requested).await })
+                    .await;
+            let status = runtime::run(desktop::status_overview()).await;
+            let _ = this.update(cx, |state, cx| {
+                state.preloading = false;
+                state.status = status;
+                state.config = pivon_api::settings::get_config();
+                state.refresh_input_modalities(cx);
+                if let Err(error) = result {
+                    state.error(format!("Could not switch models: {error:#}"), cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
 
     pub fn toggle_sleep(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -999,9 +1172,30 @@ impl AppState {
             let status = runtime::run(desktop::status_overview()).await;
             let _ = this.update(cx, |state, cx| {
                 state.status = status;
-                match result {
-                    Ok(toggle) => state.toast(toggle.message(), Tone::Neutral, cx),
-                    Err(error) => state.error(format!("Model transition failed: {error:#}"), cx),
+                // Success shows in the status pip (Asleep, Ready); only a
+                // failure needs words.
+                if let Err(error) = result {
+                    state.error(format!("Model transition failed: {error:#}"), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Load the last used model right after launch, so the first message
+    /// does not wait for it.
+    fn preload_model(&mut self, cx: &mut Context<Self>) {
+        self.preloading = true;
+        cx.spawn(async move |this, cx| {
+            let result = runtime::run(desktop::preload_model()).await;
+            let status = runtime::run(desktop::status_overview()).await;
+            let _ = this.update(cx, |state, cx| {
+                state.preloading = false;
+                state.status = status;
+                state.refresh_input_modalities(cx);
+                if let Err(error) = result {
+                    state.error(format!("Could not switch models: {error:#}"), cx);
                 }
                 cx.notify();
             });
@@ -1030,7 +1224,7 @@ impl AppState {
                     let mut sessions = chat::list_sessions()?;
                     let mut next = active.clone();
                     if !sessions.iter().any(|s| s.id == active) {
-                        let created = chat::create_session(Some("New conversation".into()))?;
+                        let created = chat::create_session(Some(chat::UNTITLED_SESSION.into()))?;
                         next = created.id.clone();
                         sessions.insert(0, created);
                     } else {

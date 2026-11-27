@@ -30,6 +30,12 @@ impl GgufBuilder {
         self
     }
 
+    pub(crate) fn bool(mut self, key: &str, value: bool) -> Self {
+        self.key(key, 7);
+        self.kv.push(value as u8);
+        self
+    }
+
     pub(crate) fn u32(mut self, key: &str, value: u32) -> Self {
         self.key(key, 4);
         self.kv.extend(value.to_le_bytes());
@@ -363,9 +369,31 @@ fn hybrid_recurrent_layers_keep_fixed_state_instead_of_kv() {
     assert_eq!(kv, [3, 7]);
     // 4 KV heads × (256 + 256) elements per token on each attention layer.
     assert_eq!(info.kv_bytes(1000, 2.0), 2 * 4 * 512 * 1000 * 2);
-    // Four server slots × six recurrent layers × 4 bytes × (128 × 4096 + 3 × 8192).
+    // Per server slot: six recurrent layers × 4 bytes × (128 × 4096 + 3 × 8192).
     assert_eq!(
         info.recurrent_state_bytes,
-        4 * 6 * 4 * (128 * 4096 + 3 * 8192)
+        6 * 4 * (128 * 4096 + 3 * 8192)
+    );
+}
+
+#[test]
+fn quantization_label_recognizes_low_bit_and_ternary_formats() {
+    for (name, expected) in [
+        ("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf", "PTQ1_0"),
+        ("BitNet-b1.58-2B-TQ1_0.gguf", "TQ1_0"),
+        ("BitNet-b1.58-2B-I2_S.gguf", "I2_S"),
+        ("Model-IQ1_S.gguf", "IQ1_S"),
+        ("Model-IQ2_XXS.gguf", "IQ2_XXS"),
+    ] {
+        let label = quantization_label(Path::new(name), None);
+        assert_eq!(label.as_deref(), Some(expected), "name={name}");
+    }
+    assert_eq!(
+        quantization_label(Path::new("model.gguf"), Some(&GgufValue::Int(36))).as_deref(),
+        Some("TQ1_0")
+    );
+    assert_eq!(
+        quantization_label(Path::new("model.gguf"), Some(&GgufValue::Int(19))).as_deref(),
+        Some("IQ2_XXS")
     );
 }

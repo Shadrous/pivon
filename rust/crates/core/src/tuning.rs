@@ -215,11 +215,14 @@ struct Footprint {
     host: u64,
 }
 
+#[derive(Clone)]
 struct Estimator<'a> {
     model: &'a ModelInfo,
     context: u64,
     kv: KvCacheType,
     draft_bytes: u64,
+    /// The image/audio projector (`--mmproj`) plus its working memory.
+    projector_bytes: u64,
     /// Parallel slots, each with its own `context` of KV and recurrent state.
     slots: u64,
 }
@@ -278,10 +281,12 @@ impl Estimator<'_> {
         let kv_device = model.kv_bytes_from_layer(self.context * self.slots, bpe, first_gpu);
         let compute = self.compute_bytes();
         // Recurrent state is small and fixed; count it where the layers run.
+        // llama-server puts the projector on the graphics hardware whenever
+        // it uses it for layers.
         if gpu_layers > 0 {
-            device += model.recurrent_state_bytes * self.slots;
+            device += model.recurrent_state_bytes * self.slots + self.projector_bytes;
         } else {
-            host += model.recurrent_state_bytes * self.slots;
+            host += model.recurrent_state_bytes * self.slots + self.projector_bytes;
         }
         if gpu_layers >= layers && gpu_layers > 0 {
             device += weights.output + self.draft_bytes;
@@ -370,11 +375,36 @@ pub fn plan(
     } else {
         1
     };
-    let estimator = Estimator {
+    // A projector beside the model lets it read images or audio; only builds
+    // that list `--mmproj` can load one. Its working memory while encoding
+    // is an estimate (a quarter of its weights).
+    let projector = model
+        .input
+        .projector
+        .clone()
+        .filter(|_| caps.is_some_and(|caps| caps.has("--mmproj")));
+    let projector_bytes = if projector.is_some() {
+        model.input.projector_bytes + model.input.projector_bytes / 4
+    } else {
+        0
+    };
+    if projector.is_some() {
+        reasons.push(format!(
+            "The model's {} reader is loaded too, so you can attach {}.",
+            if model.input.modalities.image {
+                "image"
+            } else {
+                "audio"
+            },
+            model.input.modalities.describe()
+        ));
+    }
+    let mut estimator = Estimator {
         model,
         context,
         kv,
         draft_bytes,
+        projector_bytes,
         slots,
     };
     let host_limit = machine
@@ -418,7 +448,67 @@ pub fn plan(
         if fits(estimator.footprint(layers, 0)) {
             strategy = Strategy::FullGpu;
             gpu_layers = layers;
-        } else if model.is_moe() {
+        } else {
+            // Before spilling layers to the processor (PartialGpu), try stepping
+            // down KV cache precision (F16 -> Q8_0 -> Q8Q4) and then bounded
+            // context tiers to keep the whole model on the GPU.
+            let kv_fallbacks: &[KvCacheType] = match kv {
+                KvCacheType::F16 => &[KvCacheType::Q8_0, KvCacheType::Q8Q4],
+                KvCacheType::Q8_0 => &[KvCacheType::Q8Q4],
+                KvCacheType::Q8Q4 => &[],
+            };
+            for &candidate_kv in kv_fallbacks {
+                if !kv_supported(candidate_kv) {
+                    continue;
+                }
+                let mut probe = estimator.clone();
+                probe.kv = candidate_kv;
+                if fits(probe.footprint(layers, 0)) {
+                    kv = candidate_kv;
+                    estimator = probe;
+                    strategy = Strategy::FullGpu;
+                    gpu_layers = layers;
+                    reasons.push(format!(
+                        "Stepped conversation memory down to {} so the whole model stays on the {}.",
+                        kv.label(),
+                        words.gpu
+                    ));
+                    break;
+                }
+            }
+            if strategy == Strategy::TooBig && slots == 1 && context > 4096 {
+                let best_kv = if kv_supported(KvCacheType::Q8Q4) {
+                    KvCacheType::Q8Q4
+                } else if kv_supported(KvCacheType::Q8_0) {
+                    KvCacheType::Q8_0
+                } else {
+                    kv
+                };
+                for &tier in &[32_768_u64, 16_384, 8_192, 4_096] {
+                    if tier >= context {
+                        continue;
+                    }
+                    let mut probe = estimator.clone();
+                    probe.kv = best_kv;
+                    probe.context = tier;
+                    if fits(probe.footprint(layers, 0)) {
+                        kv = best_kv;
+                        context = tier;
+                        estimator = probe;
+                        strategy = Strategy::FullGpu;
+                        gpu_layers = layers;
+                        reasons.push(format!(
+                            "Adjusted context to {} tokens ({} KV) so the whole model stays on the {}.",
+                            context,
+                            kv.label(),
+                            words.gpu
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        if strategy == Strategy::TooBig && model.is_moe() {
             if let Some(n) = (1..=layers).find(|&n| fits(estimator.footprint(layers, n))) {
                 strategy = Strategy::ExpertsInRam;
                 gpu_layers = layers;
@@ -569,15 +659,40 @@ pub fn plan(
     } else {
         args.extend(["-c".into(), context.to_string()]);
     }
+    if has("-fa") {
+        args.extend(["-fa".into(), "on".into()]);
+    }
     if kv != KvCacheType::F16 {
         args.extend([
-            "-fa".into(),
-            "on".into(),
             "-ctk".into(),
             kv.key_arg().into(),
             "-ctv".into(),
             kv.value_arg().into(),
         ]);
+    }
+    if has("-ub")
+        && device_limit.is_some_and(|limit| {
+            limit <= 8192 * MIB
+                && (!machine.unified_memory
+                    || limit.saturating_sub(footprint.device) < 512 * MIB)
+        })
+    {
+        args.extend(["-ub".into(), "256".into()]);
+    }
+    if has("-cram") {
+        // Cap llama.cpp's prompt cache RAM (default 8192 MiB is too aggressive
+        // on 8–16 GB laptops).
+        let cram_mb = machine
+            .ram_total_mb
+            .map(|total| {
+                if total < 8192 {
+                    0
+                } else {
+                    (total / 8).clamp(512, 4096)
+                }
+            })
+            .unwrap_or(1024);
+        args.extend(["-cram".into(), cram_mb.to_string()]);
     }
     if let Some(draft) = &speculative_model {
         args.extend([
@@ -586,6 +701,16 @@ pub fn plan(
             "-md".into(),
             draft.to_string_lossy().into_owned(),
         ]);
+    } else if prefs.speculative
+        && caps.is_some_and(|caps| caps.has("--spec-type") && caps.spec_type("ngram-simple"))
+    {
+        args.extend(["--spec-type".into(), "ngram-simple".into()]);
+    }
+    if let Some(projector) = &projector {
+        args.extend(["--mmproj".into(), projector.to_string_lossy().into_owned()]);
+        if gpu_layers == 0 && has("--no-mmproj-offload") {
+            args.push("--no-mmproj-offload".into());
+        }
     }
     args.push("--no-warmup".into());
 
@@ -617,6 +742,36 @@ pub fn budget_mb(config: &crate::config::PivonConfig, machine: &MachineFacts) ->
         .model_memory_budget_mb
         .or_else(|| automatic_budget_mb(machine))
         .unwrap_or(0)
+}
+
+/// Hardware- and model-aware recommended initial context length.
+///
+/// Picks the largest safe tier in `[65536, 32768, 16384, 8192, 4096]` (capped
+/// by `model.trained_context`) that fits `FullGpu` under `prefs.budget_mb`
+/// without spilling to CPU. Falls back to `8192` if GPU telemetry is missing.
+pub fn recommended_context(
+    model: &ModelInfo,
+    machine: &MachineFacts,
+    caps: Option<&LlamaCapabilities>,
+    prefs: &TuningPrefs,
+) -> u64 {
+    let cap = model
+        .trained_context
+        .filter(|&c| c > 0)
+        .unwrap_or(65_536)
+        .min(65_536);
+    for &tier in &[65_536_u64, 32_768, 16_384, 8_192, 4_096] {
+        if tier > cap {
+            continue;
+        }
+        let mut probe = prefs.clone();
+        probe.context = tier;
+        let p = plan(model, machine, caps, &probe);
+        if p.strategy == Strategy::FullGpu && p.context == tier {
+            return tier;
+        }
+    }
+    4_096.min(cap)
 }
 
 /// The budget worked out from the hardware alone.

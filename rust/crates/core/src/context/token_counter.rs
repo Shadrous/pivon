@@ -144,6 +144,12 @@ impl TokenCounter {
             tokens += self.estimate_text(content);
         }
 
+        tokens += message.media.tokens;
+
+        if let Some(ref reasoning) = message.reasoning_content {
+            tokens += self.estimate_text(reasoning) + 2;
+        }
+
         if let Some(ref name) = message.name {
             tokens += self.estimate_text(name) + 1;
         }

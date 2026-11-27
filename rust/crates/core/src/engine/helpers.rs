@@ -7,31 +7,46 @@ use std::collections::HashMap;
 use tracing::info;
 
 /// Move the host environment block (date, time, OS) from the system message
-/// to the end of the latest user message, in the outgoing request only.
+/// to its own app-only exchange one exchange before the latest user message,
+/// in the outgoing request only.
 ///
 /// The engine reuses the prompt it already processed only up to the first
 /// changed token. In the system message the clock would change that prefix
 /// every minute and force the system prompt, the tool schemas and the whole
 /// conversation to be read again (~2,700 tokens, about 13 s for Qwen3.5-4B
-/// on an M1). Next to the latest message only that exchange is re-read. The
-/// same text moves, so request accounting is unchanged. Without a user
-/// message the block stays in the system message.
+/// on an M1). Here only the block and the last exchange are re-read.
+/// Without a user message the block stays in the system message.
 ///
-/// The user's words come first and the block follows, labelled as app-added
-/// background (see `config::HOST_ENVIRONMENT_LABEL` and the stable rule in
-/// the system prompt). Placed first and unlabelled, small models read it as
-/// the user's message and answer it ("Thanks for sharing your environment
-/// details").
+/// The block goes in a user turn of its own, acknowledged by a short
+/// assistant turn, never inside the user's words. Appended to "Hi", small
+/// models answered the block instead of the greeting ("Sure, how can I
+/// help?", "I don't have a specific request yet"). Right before the latest
+/// message, they read an unclear follow-up ("Who??") as a question about the
+/// block they had just "Noted.", so it sits before the previous user message
+/// and the latest one follows a real reply. On the first message there is no
+/// earlier one and it goes right before it. A second system message would be
+/// cleaner, but some templates (Qwen3.5) reject one after the first.
 pub(super) fn move_environment_to_latest_user_message(
-    messages: &mut [ChatMessage],
+    messages: &mut Vec<ChatMessage>,
     environment: &HostEnvironment,
 ) {
-    let Some(latest_user) = messages.iter().rposition(|message| {
+    let is_user = |message: &ChatMessage| {
         message.role == MessageRole::User
             && message.name.as_deref() != Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
-    }) else {
+    };
+    let Some(latest_user) = messages.iter().rposition(is_user) else {
         return;
     };
+    let mut at = messages[..latest_user]
+        .iter()
+        .rposition(is_user)
+        .unwrap_or(latest_user);
+    // Keep recalled memories next to the message they were recalled for.
+    while at > 0
+        && messages[at - 1].name.as_deref() == Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
+    {
+        at -= 1;
+    }
     if let Some(system) = messages
         .first_mut()
         .filter(|message| message.role == MessageRole::System)
@@ -41,14 +56,17 @@ pub(super) fn move_environment_to_latest_user_message(
         }
     }
     let block = crate::config::host_environment_block(environment);
-    let user = &mut messages[latest_user];
-    let text = user.content.take().unwrap_or_default();
-    user.content = Some(if text.is_empty() {
-        block
-    } else {
-        format!("{text}\n\n{block}")
-    });
+    messages.splice(
+        at..at,
+        [
+            ChatMessage::user(block),
+            ChatMessage::assistant(HOST_ENVIRONMENT_ACK),
+        ],
+    );
 }
+
+/// The assistant turn that closes the app-only environment exchange.
+pub(super) const HOST_ENVIRONMENT_ACK: &str = "Noted.";
 
 /// Repair common argument mistakes before validation, approval and dispatch,
 /// so the stored call, the approval prompt and the execution all agree.
@@ -102,7 +120,74 @@ pub(super) fn stream_failure_message(error: &str) -> String {
 }
 
 pub(super) const ANSWER_FROM_FINDINGS: &str = "[No tools are available for the rest of this message. Your previous draft was a tool call written as text, which cannot run. Answer the user now in plain text from the results above, and say plainly what you could not find.]";
+pub(super) const FORCED_ANSWER_NOTE: &str = "[No further tool calls are allowed for this request. Answer from what you found above, and say plainly what is missing.]";
 pub(super) const ANSWER_IN_TEXT: &str = "[Your previous draft was a tool call written as text, which cannot run. Answer the user directly in plain text now.]";
+pub(super) const ATTACHED_FILES_NOTE: &str =
+    "[The user attached file(s) to this message. Inspect the attached content directly.]";
+
+/// Wrap external tool outputs as untrusted data in outgoing requests only,
+/// mirroring `<confirmed_memories trust="untrusted_reference_data">`.
+pub(super) fn wrap_untrusted_tool_outputs(messages: &mut [ChatMessage]) {
+    for message in messages.iter_mut() {
+        if message.role != MessageRole::Tool {
+            continue;
+        }
+        let Some(content) = message.content.as_mut() else {
+            continue;
+        };
+        if content.trim_start().starts_with("<tool_output ") {
+            continue;
+        }
+        let tool = message.name.as_deref().unwrap_or("tool");
+        *content = format!(
+            "<tool_output tool=\"{tool}\" trust=\"untrusted_data\">\n{content}\n</tool_output>"
+        );
+    }
+}
+
+/// Append a request-only note to the latest tool result (keeping earlier
+/// turns' prompt prefix untouched), falling back to the latest user message.
+pub(super) fn append_to_latest_tool_or_user(messages: &mut [ChatMessage], note: &str) {
+    if let Some(tool) = messages
+        .iter_mut()
+        .rev()
+        .find(|message| message.role == MessageRole::Tool)
+    {
+        let content = tool.content.get_or_insert_with(String::new);
+        content.push_str("\n\n");
+        content.push_str(note);
+        return;
+    }
+    append_to_latest_user_message(messages, note);
+}
+
+/// Whether a failed tool result is a deterministic argument/lookup error that
+/// benefits from a clean-rollback selective N=2 retry (as opposed to a network
+/// outage, offline policy block, or user denial).
+pub(super) fn is_deterministic_retryable_tool_error(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    if lower.contains("offline")
+        || lower.contains("safe mode")
+        || lower.contains("rejected by the user")
+        || lower.contains("cancelled")
+        || lower.contains("503")
+        || lower.contains("502")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connection refused")
+        || lower.contains("service unavailable")
+        || lower.contains("network")
+    {
+        return false;
+    }
+    lower.contains("not valid")
+        || lower.contains("missing")
+        || lower.contains("invalid")
+        || lower.contains("required")
+        || lower.contains("unknown tool")
+        || lower.contains("cannot parse")
+        || lower.contains("must be")
+}
 
 /// Whether a request's tool schemas offer `name`.
 pub(super) fn offers_tool(tools: Option<&Value>, name: &str) -> bool {
@@ -130,6 +215,62 @@ pub(super) fn attach_failure_notes(messages: &mut [ChatMessage], notes: &HashMap
         let content = message.content.get_or_insert_with(String::new);
         content.push_str("\n\n");
         content.push_str(note);
+    }
+}
+
+/// Put each tool-call turn's reasoning back on its assistant message, in the
+/// outgoing request only. Turns are found by their first call id, so this
+/// holds when the frontend reassembles the history between turns.
+pub(super) fn attach_tool_turn_reasoning(
+    messages: &mut [ChatMessage],
+    reasoning: &HashMap<String, String>,
+) {
+    if reasoning.is_empty() {
+        return;
+    }
+    for message in messages.iter_mut() {
+        if message.role != MessageRole::Assistant {
+            continue;
+        }
+        let Some(text) = message
+            .tool_calls
+            .as_ref()
+            .and_then(|calls| calls.first())
+            .and_then(|call| reasoning.get(&call.id))
+        else {
+            continue;
+        };
+        message.reasoning_content = Some(text.clone());
+    }
+}
+
+/// Read each message's attachments into content parts for the outgoing
+/// request. A file that has gone missing is sent as its placeholder instead,
+/// so the model is never told about media it does not get.
+pub(super) fn attach_media_parts(messages: &mut [ChatMessage], store: &std::path::Path) {
+    for message in messages.iter_mut() {
+        if message.media.attachments.is_empty() {
+            continue;
+        }
+        let mut missing = Vec::new();
+        for attachment in &message.media.attachments {
+            match crate::attachments::content_part(store, attachment) {
+                Ok(part) => message.media.parts.push(part),
+                Err(error) => {
+                    tracing::warn!("Attachment not sent: {error:#}");
+                    missing.push(attachment.placeholder());
+                }
+            }
+        }
+        if !missing.is_empty() {
+            let text = message.content.take().unwrap_or_default();
+            let mut joined = missing.join("\n");
+            if !text.is_empty() {
+                joined.push_str("\n\n");
+                joined.push_str(&text);
+            }
+            message.content = Some(joined);
+        }
     }
 }
 

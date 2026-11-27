@@ -77,12 +77,28 @@ impl EngineLaunch {
                 }
                 let plan = plan.ok_or_else(|| anyhow::anyhow!("llama.cpp needs a launch plan"))?;
                 // Like every other flag, only when this build lists it.
-                let api_key = crate::engine_caps::probe(&program)
+                let caps = crate::engine_caps::probe(&program);
+                let api_key = caps
+                    .as_ref()
                     .is_some_and(|caps| caps.has("--api-key"))
                     .then(managed_engine_api_key);
-                Ok(Self::llama_cpp(
-                    config, program, model_path, &plan.args, api_key,
-                ))
+                let slot_save_path = caps
+                    .as_ref()
+                    .is_some_and(|caps| caps.has("--slot-save-path"))
+                    .then(|| config.resolve_data_dir().join("cache").join("slots"))
+                    .filter(|dir| std::fs::create_dir_all(dir).is_ok());
+                let mut launch = Self::llama_cpp(
+                    config,
+                    program,
+                    model_path,
+                    &plan.args,
+                    api_key,
+                );
+                if let Some(slot_dir) = slot_save_path {
+                    launch.args.push("--slot-save-path".into());
+                    launch.args.push(slot_dir.into_os_string());
+                }
+                Ok(launch)
             }
             EngineKind::Omlx => {
                 let program = crate::engines::find_omlx_executable(

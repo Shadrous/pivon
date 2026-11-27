@@ -84,6 +84,9 @@ pub struct ContextManager {
     last_request_accounting: Mutex<HashMap<String, ContextAccounting>>,
     system_prompt: String,
     environment_provider: HostEnvironmentProvider,
+    /// The configuration whose chat model decides which attachments are
+    /// sent as media.
+    model_config: PivonConfig,
 }
 
 impl ContextManager {
@@ -147,6 +150,7 @@ impl ContextManager {
             last_request_accounting: Mutex::new(HashMap::new()),
             system_prompt: config.build_grounded_system_prompt(),
             environment_provider: Arc::new(move || env_config.host_environment()),
+            model_config: config.clone(),
         }
     }
 
@@ -163,7 +167,7 @@ impl ContextManager {
 
         let sequence = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
         let session_id = format!("sess_{}_{}", now, sequence);
-        let session_title = title.unwrap_or("New Conversation");
+        let session_title = title.unwrap_or("New conversation");
 
         let record =
             self.metadata_store
@@ -263,6 +267,7 @@ impl ContextManager {
     pub fn update_system_prompt(&mut self, config: &PivonConfig) {
         self.system_prompt = config.build_grounded_system_prompt();
         self.budget.explicit_memory_token_cap = config.explicit_memory_token_cap;
+        self.model_config = config.clone();
     }
 
     /// Retrieve active session ID.
@@ -400,6 +405,17 @@ impl ContextManager {
         context: &mut SessionContext,
         content: &str,
     ) -> Result<MessageRecord> {
+        self.record_user_message_with_attachments_in(context, content, &[])
+    }
+
+    /// Record a user message with stored attachments (references only; the
+    /// files are already in the attachment store).
+    pub fn record_user_message_with_attachments_in(
+        &self,
+        context: &mut SessionContext,
+        content: &str,
+        attachments: &[crate::attachments::MessageAttachment],
+    ) -> Result<MessageRecord> {
         self.require_session(context)?;
         let parent_id = context.leaf_id.clone();
 
@@ -421,6 +437,7 @@ impl ContextManager {
             tool_call_id: None,
             tool_calls_json: None,
             sources_json: None,
+            attachments_json: crate::attachments::MessageAttachment::list_to_json(attachments),
             token_count,
             created_at: now,
         };
@@ -487,6 +504,7 @@ impl ContextManager {
             tool_call_id: None,
             tool_calls_json,
             sources_json: None,
+            attachments_json: None,
             token_count,
             created_at: now,
         };
@@ -575,6 +593,7 @@ impl ContextManager {
             } else {
                 Some(serde_json::to_string(sources)?)
             },
+            attachments_json: None,
             token_count,
             created_at: now,
         };
@@ -646,6 +665,7 @@ impl ContextManager {
                 tool_call_id: orig_msg.tool_call_id.clone(),
                 tool_calls_json: orig_msg.tool_calls_json.clone(),
                 sources_json: orig_msg.sources_json.clone(),
+                attachments_json: orig_msg.attachments_json.clone(),
                 token_count: orig_msg.token_count,
                 created_at: orig_msg.created_at,
             };
@@ -707,6 +727,7 @@ impl ContextManager {
             tools_schema,
             session_id: &context.session_id,
             explicit_memories: &explicit_memories,
+            model_input: &crate::attachments::model_input(&self.model_config),
         })?;
 
         self.last_request_accounting

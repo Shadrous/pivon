@@ -672,11 +672,7 @@ impl Render for SettingsView {
             Section::Setup => {
                 let setup = self.app.read(cx).setup_status.clone();
                 vec![
-                    any(self.heading(
-                        "Setup and dependencies",
-                        "What Pivon needs and whether it is ready.",
-                        cx,
-                    )),
+                    any(self.heading("Setup and dependencies", cx)),
                     any(super::setup::dependency_list(setup.as_ref(), cx)),
                 ]
             }
@@ -709,7 +705,7 @@ impl Render for SettingsView {
                     .border_b_1()
                     .border_color(theme.stroke)
                     .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                        window.start_window_move()
+                        crate::shell::native::begin_drag(window)
                     })
                     .child(
                         div()
@@ -765,7 +761,8 @@ impl Render for SettingsView {
                             })),
                     )
                     .child(
-                        scroll_column("settings-content")
+                        // One scroll position per section, so each opens at its top.
+                        scroll_column(SharedString::from(format!("settings-content-{current:?}")))
                             .flex_1()
                             .p(SPACE_6)
                             .gap(SPACE_4)

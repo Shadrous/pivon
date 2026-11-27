@@ -1,6 +1,7 @@
 pub mod budget;
 mod explicit_memory;
 pub mod injected_memory;
+pub mod ledger;
 pub mod manager;
 pub mod sliding_window;
 pub mod smart_truncator;

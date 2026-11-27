@@ -1,21 +1,26 @@
-//! Desktop shell: one window per surface, reopened at the surface's bounds
-//! when the mode changes (GPUI cannot move a window), the summon shortcut,
-//! the tray icon and single-instance summon requests.
+//! Desktop shell. On macOS the floating surfaces are one island window fused
+//! to a screen edge (top, left or right): it grows from a resting dot to the
+//! summon card or the conversation stage and back, and merges with the
+//! nearest edge when dragged. History and settings open as normal windows.
+//! Other platforms reopen a window per surface. Also owns the summon
+//! shortcut, the tray icon and single-instance summon requests.
 
 pub mod hotkey;
 pub mod instance;
+pub mod native;
 pub mod placement;
 pub mod tray;
 
 use crate::state::{self, AppEvent, AppState, Mode};
 use crate::theme::Theme;
-use crate::views::Root;
+use crate::views::{Island, Root};
 use gpui::{
-    point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Subscription,
-    TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions,
+    point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Pixels,
+    Subscription, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowHandle,
+    WindowKind, WindowOptions,
 };
-use placement::Latch;
+use native::Curve;
+use placement::{Edge, Screen, Shape};
 use std::time::Duration;
 
 pub struct Shell {
@@ -28,14 +33,32 @@ pub struct Shell {
     summon: hotkey::Summon,
     tray: Option<tray::Tray>,
     presented: Option<Mode>,
+    /// Bumped by every presentation so a stale delayed action does nothing.
+    generation: u64,
+    /// What the island shows now.
+    shape: Shape,
+    /// The pending approval the island last opened itself for.
+    opened_for: Option<String>,
+    /// A drag of the island is being tracked.
+    dragging: bool,
+    /// The edge and position the island was last placed at, to follow a
+    /// change made in Settings.
+    placed: Option<(Edge, f32)>,
     _subscription: Subscription,
 }
 
 impl Shell {
     pub fn new(state: Entity<AppState>, start_hidden: bool, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&state, |shell, _, event, cx| match event {
-            AppEvent::ModeChanged => shell.present(cx),
-            AppEvent::Hide => shell.hide(cx),
+            // On a later run-loop pass, never inside the click or key event
+            // that changed the mode: opening a window and switching the
+            // activation policy make AppKit call back into the window that is
+            // still dispatching that event, which GPUI cannot re-enter.
+            AppEvent::ModeChanged => shell.later(cx, Self::present),
+            AppEvent::Hide => shell.later(cx, Self::hide),
+            AppEvent::WindowActive(active) => shell.window_active(*active, cx),
+            AppEvent::Expand => shell.wake(cx),
+            AppEvent::DragStart => shell.start_drag(cx),
             AppEvent::RebindSummon(label) => {
                 let label = label.clone();
                 shell.bind_summon(&label, cx);
@@ -69,6 +92,11 @@ impl Shell {
             summon: hotkey::Summon::new(),
             tray: tray::Tray::new(),
             presented: None,
+            generation: 0,
+            shape: Shape::for_mode(Mode::InputBar),
+            opened_for: None,
+            dragging: false,
+            placed: None,
             _subscription: subscription,
         };
         let label = state.read(cx).config.hotkey_summon.clone();
@@ -107,12 +135,17 @@ impl Shell {
                 }
             }
         }
+        self.island_upkeep(cx);
     }
 
-    /// Summon shortcut: show the window, or hide it when it is already shown
-    /// and focused.
+    /// Summon shortcut: show the window, or put it away when it is already
+    /// shown and focused.
     fn summon_window(&mut self, cx: &mut Context<Self>) {
         if let Some(window) = self.window {
+            if self.shape.is_rest() && self.presented.is_some_and(is_floating) {
+                self.wake(cx);
+                return;
+            }
             let active = window
                 .update(cx, |_, window, _| window.is_window_active())
                 .unwrap_or(false);
@@ -120,18 +153,24 @@ impl Shell {
                 self.hide(cx);
                 return;
             }
-            let _ = window.update(cx, |root, window, cx| {
-                window.activate_window();
-                root.focus_primary(window, cx);
-            });
-            cx.activate(true);
+            let _ = window.update(cx, |root, window, cx| root.focus_primary(window, cx));
+            self.focus(window.into(), cx);
             return;
         }
         self.present(cx);
     }
 
+    /// Rest the island when that is on, otherwise hide to the tray.
     fn hide(&mut self, cx: &mut Context<Self>) {
+        if self.presented.is_some_and(is_floating) && self.window.is_some() && self.can_rest(cx) {
+            self.rest(cx);
+            native::deactivate_app();
+            return;
+        }
         self.presented = None;
+        self.generation += 1;
+        // Hidden to the tray: no Dock icon until a full window opens again.
+        native::set_dock_icon(false);
         if let Some(handle) = self.window.take() {
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -139,15 +178,45 @@ impl Shell {
         }
     }
 
+    fn screen(cx: &App) -> Screen {
+        let display = cx
+            .primary_display()
+            .map(|d| d.bounds())
+            .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.))));
+        Screen {
+            display,
+            area: native::visible_area(display).unwrap_or_else(|| placement::work_area(display)),
+            notch: native::notch(display),
+        }
+    }
+
+    fn edge(&self, cx: &App) -> (Edge, f32) {
+        let config = &self.state.read(cx).config;
+        (
+            Edge::from_config(&config.latch_position),
+            config.island_along,
+        )
+    }
+
+    fn island_bounds(&self, shape: Shape, cx: &App) -> Bounds<Pixels> {
+        let (edge, along) = self.edge(cx);
+        placement::island_bounds(shape, edge, along, &Self::screen(cx))
+    }
+
     fn options(&self, mode: Mode, cx: &App) -> WindowOptions {
         let display = cx.primary_display();
-        let area = display
-            .as_ref()
-            .map(|d| placement::work_area(d.bounds()))
-            .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.))));
-        let latch = Latch::from_config(&self.state.read(cx).config.latch_position);
-        let bounds = placement::bounds_for(mode, latch, area);
-        let floating = matches!(mode, Mode::InputBar | Mode::Working);
+        let floating = is_floating(mode);
+        let bounds = if floating {
+            self.island_bounds(Shape::for_mode(mode), cx)
+        } else {
+            placement::window_bounds(mode, Self::screen(cx).area)
+        };
+        // The island is made borderless before it is first shown, so AppKit
+        // never pushes it below the menu bar (see `native::make_island`).
+        let island = floating && native::SUPPORTED;
+        // On macOS windows open without focus; `focus` makes them key once
+        // the app is active.
+        let focus = !native::SUPPORTED;
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: display.map(|d| d.id()),
@@ -160,14 +229,14 @@ impl Shell {
                     traffic_light_position: Some(point(px(14.), px(14.))),
                 })
             },
-            focus: true,
-            show: true,
+            focus,
+            show: !island,
             kind: if floating {
                 WindowKind::PopUp
             } else {
                 WindowKind::Normal
             },
-            is_movable: true,
+            is_movable: !floating,
             is_resizable: !floating,
             is_minimizable: !floating,
             window_background: if floating {
@@ -181,9 +250,30 @@ impl Shell {
         }
     }
 
-    /// Show the current surface, reopening the window at its bounds.
+    /// Run `f` on a later run-loop pass (see the subscription in `new`).
+    fn later(&mut self, cx: &mut Context<Self>, f: fn(&mut Self, &mut Context<Self>)) {
+        cx.spawn(async move |this, cx| {
+            let _ = this.update(cx, f);
+        })
+        .detach();
+    }
+
+    /// Show the current surface: reshape the island in place, or open the
+    /// window for it.
     fn present(&mut self, cx: &mut Context<Self>) {
         let mode = self.state.read(cx).mode;
+        self.generation += 1;
+        let floating = is_floating(mode);
+        native::set_dock_icon(!floating);
+        if let (Some(from), Some(window)) = (self.presented, self.window) {
+            if floating && is_floating(from) && native::SUPPORTED {
+                self.presented = Some(mode);
+                let _ = window.update(cx, |_, window, _| native::set_on_top(window, true));
+                self.focus(window.into(), cx);
+                self.reshape(Shape::for_mode(mode), cx);
+                return;
+            }
+        }
         if self.presented == Some(mode) && self.window.is_some() {
             if let Some(window) = self.window {
                 let _ = window.update(cx, |_, window, _| window.refresh());
@@ -196,16 +286,38 @@ impl Shell {
             .get_or_insert_with(|| cx.new(|cx| Root::new(state, cx)))
             .clone();
         let options = self.options(mode, cx);
+        let bounds = match options.window_bounds {
+            Some(WindowBounds::Windowed(bounds)) => bounds,
+            _ => Bounds::default(),
+        };
+        let shape = Shape::for_mode(mode);
+        let (edge, _) = self.edge(cx);
+        let inset = px(placement::card_inset_top(edge, &Self::screen(cx)));
         let previous = self.window.take();
+        if !floating {
+            cx.activate(true);
+        }
         match cx.open_window(options, |window, cx| {
-            cx.set_global(Theme::for_appearance(window.appearance()));
-            root.update(cx, |root, cx| root.attach(window, cx));
+            cx.set_global(Theme::for_surface(floating, window.appearance()));
+            root.update(cx, |root, cx| {
+                root.island = Island::new(edge, shape, bounds.size).inset(inset);
+                root.attach(window, cx)
+            });
             root.clone()
         }) {
             Ok(handle) => {
+                if floating && native::SUPPORTED {
+                    let _ = handle.update(cx, |root, window, cx| {
+                        native::make_island(window);
+                        native::set_frame(window, bounds);
+                        root.focus_primary(window, cx);
+                    });
+                }
                 self.window = Some(handle);
                 self.presented = Some(mode);
-                cx.activate(true);
+                self.shape = shape;
+                self.placed = floating.then(|| self.edge(cx));
+                self.focus(handle.into(), cx);
             }
             Err(error) => {
                 state::notify_error(cx, format!("Could not open the window: {error:#}"));
@@ -216,5 +328,292 @@ impl Shell {
                 let _ = previous.update(cx, |_, window, _| window.remove_window());
             });
         }
+    }
+}
+
+impl Shell {
+    /// Bring Pivon forward and give the window keyboard focus once macOS
+    /// counts Pivon as the active app. Never earlier: GPUI 0.2 answers a
+    /// window becoming key while the app is inactive by resigning it from
+    /// inside the lock it holds, which re-enters that lock and freezes the
+    /// app. `activate_window` sends the request from a later task, racing the
+    /// activation, so opening or growing a window froze Pivon now and then.
+    /// If Pivon never becomes active the window stays shown and a click
+    /// focuses it.
+    fn focus(&self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
+        cx.activate(true);
+        cx.spawn(async move |_, cx| {
+            for _ in 0..40 {
+                let done = handle
+                    .update(cx, |_, window, _| native::focus_window(window))
+                    .unwrap_or(true);
+                if done {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+            }
+        })
+        .detach();
+    }
+}
+
+fn is_floating(mode: Mode) -> bool {
+    matches!(mode, Mode::InputBar | Mode::Working)
+}
+
+/// The island's life: reshaping, resting, waking and being dragged to an edge.
+impl Shell {
+    /// Grow or retract the island to `to` on its edge. The content switches
+    /// at once (laid out at its final size, anchored to the edge) and the
+    /// shape grows to reveal it or retracts around it.
+    fn reshape(&mut self, to: Shape, cx: &mut Context<Self>) {
+        let Some(handle) = self.window else {
+            return;
+        };
+        let target = self.island_bounds(to, cx);
+        let (edge, along) = self.edge(cx);
+        self.placed = Some((edge, along));
+        let inset = px(placement::card_inset_top(edge, &Self::screen(cx)));
+        let curve = if self.shape.grows_to(to) {
+            Curve::Grow
+        } else {
+            Curve::Retract
+        };
+        self.shape = to;
+        let _ = handle.update(cx, |root, window, cx| {
+            root.island = Island::new(edge, to, target.size).inset(inset);
+            if to.is_rest() {
+                root.show_thinking_menu = false;
+                root.show_model_menu = false;
+                root.show_context = false;
+            } else {
+                root.focus_primary(window, cx);
+            }
+            cx.notify();
+            native::animate_frame(window, target, curve);
+        });
+    }
+
+    fn can_rest(&self, cx: &App) -> bool {
+        native::SUPPORTED && self.state.read(cx).config.edge_handle_enabled
+    }
+
+    fn rest(&mut self, cx: &mut Context<Self>) {
+        let shape = crate::views::island::rest_shape(self.state.read(cx), cx);
+        self.generation += 1;
+        self.reshape(shape, cx);
+    }
+
+    /// Grow from rest back to the current surface.
+    fn wake(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.window else {
+            return;
+        };
+        if !self.shape.is_rest() {
+            return;
+        }
+        let mode = self.state.read(cx).mode;
+        self.generation += 1;
+        let _ = handle.update(cx, |_, window, _| native::set_on_top(window, true));
+        self.focus(handle.into(), cx);
+        self.reshape(Shape::for_mode(mode), cx);
+    }
+
+    /// Every poll: keep the resting pill's label in step with what is
+    /// happening, and open the island by itself for an approval (the only
+    /// thing allowed to do that).
+    fn island_upkeep(&mut self, cx: &mut Context<Self>) {
+        if !self.presented.is_some_and(is_floating) || self.dragging {
+            return;
+        }
+        let state = self.state.read(cx);
+        let approval = state
+            .active_stream()
+            .and_then(|s| s.approval.as_ref())
+            .map(|a| a.request_id.clone());
+        let rest_shape = crate::views::island::rest_shape(state, cx);
+        let mode = state.mode;
+        let edge = (
+            Edge::from_config(&state.config.latch_position),
+            state.config.island_along,
+        );
+        if self.placed.is_some_and(|placed| placed != edge) {
+            self.reshape(self.shape, cx);
+            return;
+        }
+        if let Some(id) = approval {
+            if self.opened_for.as_ref() != Some(&id) {
+                self.opened_for = Some(id);
+                if mode != Mode::Working {
+                    self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
+                } else if self.shape.is_rest() {
+                    self.wake(cx);
+                }
+                return;
+            }
+        }
+        // The card hugs its content: the draft's rows, and the model list
+        // when it is open. The view measures it on every paint.
+        if let (Shape::Card { content }, Some(root)) = (self.shape, &self.root) {
+            let measured = root.read(cx).card_content_height.get();
+            if measured > 0.0 {
+                let wanted = measured.ceil().min(f32::from(u16::MAX)) as u16;
+                if wanted != content {
+                    self.reshape(Shape::Card { content: wanted }, cx);
+                    return;
+                }
+            }
+        }
+        // The resting pill follows its label (Thinking, Answering, a tool).
+        if self.shape.is_rest() && self.shape != rest_shape {
+            self.reshape(rest_shape, cx);
+        }
+    }
+
+    fn window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        let Some(handle) = self.window else {
+            return;
+        };
+        if !self.presented.is_some_and(is_floating) {
+            return;
+        }
+        if active {
+            let _ = handle.update(cx, |_, window, _| native::set_on_top(window, true));
+            return;
+        }
+        // Wait out Pivon's own window changes (a surface switch, a dialog)
+        // and act only if focus really went to another app.
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            let _ = this.update(cx, |shell, cx| {
+                let still_inactive = handle
+                    .update(cx, |_, window, _| !window.is_window_active())
+                    .unwrap_or(false);
+                let state = shell.state.read(cx);
+                let busy = state.modal.is_some() || !is_floating(state.mode);
+                if shell.generation != generation
+                    || shell.shape.is_rest()
+                    || shell.dragging
+                    || !still_inactive
+                    || busy
+                {
+                    return;
+                }
+                if shell.can_rest(cx) {
+                    shell.rest(cx);
+                } else {
+                    let _ = handle.update(cx, |_, window, _| native::set_on_top(window, false));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Track a press on the island's drag area. Past a few points of travel
+    /// the island lifts free of its edge and follows the mouse; on release it
+    /// merges with the nearest edge (never the bottom), which is saved.
+    fn start_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.window else {
+            return;
+        };
+        if self.dragging || !native::SUPPORTED {
+            return;
+        }
+        let Some(start) = native::mouse_location() else {
+            return;
+        };
+        let Ok(frame) = handle.update(cx, |_, window, _| window.bounds()) else {
+            return;
+        };
+        self.dragging = true;
+        let offset = start - frame.origin;
+        cx.spawn(async move |this, cx| {
+            let mut moved = false;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(8))
+                    .await;
+                let mouse = native::mouse_location().unwrap_or(start);
+                if !native::left_button_down() {
+                    let _ = this.update(cx, |shell, cx| shell.end_drag(moved, cx));
+                    return;
+                }
+                let travel = mouse - start;
+                if !moved && f32::from(travel.x).hypot(f32::from(travel.y)) < 4.0 {
+                    continue;
+                }
+                let lifted = !moved;
+                moved = true;
+                let alive = handle
+                    .update(cx, |root, window, cx| {
+                        if lifted {
+                            root.island.lifted = true;
+                            root.island.dragged = true;
+                            root.show_thinking_menu = false;
+                            root.show_model_menu = false;
+                            root.show_context = false;
+                            cx.notify();
+                        }
+                        native::set_frame(window, Bounds::new(mouse - offset, frame.size));
+                    })
+                    .is_ok();
+                if !alive {
+                    let _ = this.update(cx, |shell, _| shell.dragging = false);
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn end_drag(&mut self, moved: bool, cx: &mut Context<Self>) {
+        self.dragging = false;
+        let Some(handle) = self.window else {
+            return;
+        };
+        if !moved {
+            return;
+        }
+        let Ok(frame) = handle.update(cx, |_, window, _| window.bounds()) else {
+            return;
+        };
+        let (edge, along) = placement::nearest_edge(frame.center(), &Self::screen(cx));
+        self.state.update(cx, |s, cx| {
+            s.update_quick_config(
+                |c| {
+                    c.latch_position = edge.as_config().into();
+                    c.island_along = along;
+                },
+                cx,
+            )
+        });
+        let shape = self.shape;
+        self.placed = Some((edge, along));
+        let screen = Self::screen(cx);
+        let target = placement::island_bounds(shape, edge, along, &screen);
+        let inset = px(placement::card_inset_top(edge, &screen));
+        let _ = handle.update(cx, |root, window, cx| {
+            root.island = Island::new(edge, shape, target.size).inset(inset);
+            root.island.dragged = true;
+            cx.notify();
+            native::animate_frame(window, target, Curve::Grow);
+        });
+        // The release also ends a click on whatever was pressed; let it pass
+        // unanswered, then accept clicks again.
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let _ = handle.update(cx, |root, _, cx| {
+                root.island.dragged = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }

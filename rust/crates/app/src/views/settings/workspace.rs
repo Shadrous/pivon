@@ -23,11 +23,7 @@ impl SettingsView {
             "Not sandboxed"
         };
 
-        let mut out = vec![any(self.heading(
-            "Workspace",
-            "Choose the project folder that file, search, shell, and scheduled tools can access.",
-            cx,
-        ))];
+        let mut out = vec![any(self.heading("Workspace", cx))];
 
         out.push(any(card(cx)
             .child(self.switch_row(
@@ -39,7 +35,7 @@ impl SettingsView {
                 cx,
             ))
             .child(divider(cx))
-            .child(setting_row(
+            .child(detail_row(
                 "Project folder",
                 Some(SharedString::from(if is_custom {
                     folder_label
@@ -64,7 +60,7 @@ impl SettingsView {
                 cx,
             ))
             .child(divider(cx))
-            .child(setting_row(
+            .child(detail_row(
                 "Shell OS sandbox",
                 Some(SharedString::from(sandbox.summary)),
                 badge(sandbox_tone, sandbox_badge, cx),

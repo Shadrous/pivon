@@ -1,8 +1,8 @@
+use crate::attachments::{MessageAttachment, ModelInput};
 use crate::context::budget::ContextBudget;
 use crate::context::injected_memory::InjectedMemory;
-use crate::context::smart_truncator::SmartTruncator;
 use crate::context::token_counter::TokenCounter;
-use crate::engine::{ChatMessage, MessageRole, ToolCall};
+use crate::engine::{ChatMessage, MessageMedia, MessageRole, ToolCall};
 use anyhow::Result;
 use pivon_memory::{MemoryRecord, MessageRecord, SummaryRecord};
 use serde_json::Value;
@@ -91,9 +91,21 @@ impl ContextAccounting {
         let mut explicit_memory_present = false;
         let mut included_history_messages = 0;
 
+        let mut after_environment = false;
         for message in messages.iter().skip(1) {
             let tokens = token_counter.estimate_message(message);
-            if is_explicit_memory_message(message) {
+            // The app-only environment exchange (block, then its short
+            // acknowledgement) is sent and counted, but it is not history.
+            let environment = message.role == MessageRole::User
+                && message
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("<host_environment>"));
+            let acknowledgement = std::mem::replace(&mut after_environment, environment)
+                && message.role == MessageRole::Assistant;
+            if environment || acknowledgement {
+                convo_tokens += tokens;
+            } else if is_explicit_memory_message(message) {
                 explicit_memory_tokens += tokens;
                 explicit_memory_present = true;
             } else if message.role == MessageRole::Tool
@@ -179,6 +191,8 @@ pub(crate) struct AssemblyInput<'a> {
     pub(crate) tools_schema: Option<&'a Value>,
     pub(crate) session_id: &'a str,
     pub(crate) explicit_memories: &'a [MemoryRecord],
+    /// What the loaded model reads besides text and what it costs.
+    pub(crate) model_input: &'a ModelInput,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -209,6 +223,7 @@ impl SlidingWindow {
             tools_schema,
             session_id: "",
             explicit_memories: &[],
+            model_input: &ModelInput::default(),
         })
     }
 
@@ -225,6 +240,7 @@ impl SlidingWindow {
             tools_schema,
             session_id,
             explicit_memories,
+            model_input,
         } = input;
 
         budget.validate_explicit_memory_token_cap()?;
@@ -239,7 +255,14 @@ impl SlidingWindow {
         }
 
         // 2. Attach Level 2 or latest Level 1 Hierarchical Summaries
-        let summary_text = Self::format_summary_block(summaries);
+        let summary_text = match (
+            Self::format_summary_block(summaries),
+            super::ledger::build_session_ledger(branch_messages),
+        ) {
+            (Some(summary), Some(ledger)) => Some(format!("{ledger}\n\n{summary}")),
+            (Some(summary), None) => Some(summary),
+            (None, _) => None,
+        };
         if let Some(ref sum_content) = summary_text {
             combined_system_text.push_str("\n\n<conversation_summary>\n");
             combined_system_text.push_str(sum_content);
@@ -263,10 +286,17 @@ impl SlidingWindow {
                 .iter()
                 .position(|unit| unit.start <= message_index && message_index < unit.end)
         });
+        let unit_tokens = |unit: HistoryUnit, keep_media: bool| {
+            Self::unit_tokens(
+                unit,
+                branch_messages,
+                token_counter,
+                model_input,
+                keep_media,
+            )
+        };
         let mandatory_tokens = mandatory_unit
-            .map(|unit_index| {
-                Self::unit_tokens(history_units[unit_index], branch_messages, token_counter)
-            })
+            .map(|unit_index| unit_tokens(history_units[unit_index], true))
             .unwrap_or_default();
 
         // Reserve enough room for the latest user unit and the full generation
@@ -320,8 +350,12 @@ impl SlidingWindow {
         // 4. Select protocol-complete history units backward from the latest
         // records. An assistant tool-call envelope and all of its results are
         // one indivisible unit; orphan or incomplete tool records are never
-        // eligible for a request.
+        // eligible for a request. Older units are chosen by their text (an
+        // attachment counted as its placeholder); their attachments come back
+        // afterwards, newest first, while room is left. Old attachments go
+        // before old text.
         let mut selected_units = vec![false; history_units.len()];
+        let mut keep_media = vec![false; history_units.len()];
         let mut accumulated_tokens = 0;
 
         // Reserve the latest user prompt before considering optional history.
@@ -329,13 +363,14 @@ impl SlidingWindow {
         // by the current prompt when reopening a session mid-turn.
         if let Some(unit_index) = mandatory_unit {
             let unit = history_units[unit_index];
-            let unit_tokens = Self::unit_tokens(unit, branch_messages, token_counter);
+            let unit_tokens = unit_tokens(unit, true);
             if !unit.complete || unit_tokens > working_budget {
                 anyhow::bail!(
                     "Context capacity exceeded: the current user prompt cannot fit in the configured request budget"
                 );
             }
             selected_units[unit_index] = true;
+            keep_media[unit_index] = true;
             accumulated_tokens = unit_tokens;
         }
 
@@ -349,7 +384,7 @@ impl SlidingWindow {
                 continue;
             }
 
-            let unit_tokens = Self::unit_tokens(unit, branch_messages, token_counter);
+            let unit_tokens = unit_tokens(unit, false);
             let is_after_mandatory = mandatory_unit.is_some_and(|mandatory| unit_index > mandatory);
             if accumulated_tokens + unit_tokens <= working_budget {
                 selected_units[unit_index] = true;
@@ -365,6 +400,18 @@ impl SlidingWindow {
             }
         }
 
+        for unit_index in (0..history_units.len()).rev() {
+            if !selected_units[unit_index] || keep_media[unit_index] {
+                continue;
+            }
+            let unit = history_units[unit_index];
+            let extra = unit_tokens(unit, true).saturating_sub(unit_tokens(unit, false));
+            if extra > 0 && accumulated_tokens + extra <= working_budget {
+                keep_media[unit_index] = true;
+                accumulated_tokens += extra;
+            }
+        }
+
         for (unit_index, unit) in history_units.iter().enumerate() {
             if !selected_units[unit_index] {
                 continue;
@@ -373,9 +420,18 @@ impl SlidingWindow {
             {
                 let absolute_index = unit.start + message_index;
                 let is_recent = branch_messages.len().saturating_sub(1) - absolute_index < 4;
-                final_messages.push(Self::convert_record_to_chat_message(message, is_recent));
+                final_messages.push(Self::convert_record_to_chat_message(
+                    message,
+                    is_recent,
+                    model_input,
+                    keep_media[unit_index],
+                ));
             }
         }
+        // Harness-automatic read-only context folding (1.20): collapse older
+        // >=3 read-only investigation bursts while keeping SQLite raw history
+        // intact for expandable UI inspection.
+        super::ledger::fold_read_only_bursts(&mut final_messages);
 
         // 5. Check if older turns outside the window need background compaction
         let first_selected_index = history_units
@@ -516,12 +572,18 @@ impl SlidingWindow {
         unit: HistoryUnit,
         branch_messages: &[MessageRecord],
         token_counter: &TokenCounter,
+        model_input: &ModelInput,
+        keep_media: bool,
     ) -> usize {
         (unit.start..unit.end)
             .map(|index| {
                 let is_recent = branch_messages.len().saturating_sub(1) - index < 4;
-                let message =
-                    Self::convert_record_to_chat_message(&branch_messages[index], is_recent);
+                let message = Self::convert_record_to_chat_message(
+                    &branch_messages[index],
+                    is_recent,
+                    model_input,
+                    keep_media,
+                );
                 token_counter.estimate_message(&message)
             })
             .sum()
@@ -552,8 +614,16 @@ impl SlidingWindow {
         }
     }
 
-    /// Convert a SQLite MessageRecord into a runtime ChatMessage, applying smart tool truncation to older turns.
-    fn convert_record_to_chat_message(rec: &MessageRecord, is_recent: bool) -> ChatMessage {
+    /// Convert a SQLite MessageRecord into a runtime ChatMessage, applying
+    /// smart tool truncation to older turns. Attachments the model reads are
+    /// kept as media when `keep_media`; the rest become text placeholders
+    /// ahead of the message text.
+    fn convert_record_to_chat_message(
+        rec: &MessageRecord,
+        is_recent: bool,
+        model_input: &ModelInput,
+        keep_media: bool,
+    ) -> ChatMessage {
         let role = match rec.role.as_str() {
             "user" => MessageRole::User,
             "assistant" => MessageRole::Assistant,
@@ -561,14 +631,34 @@ impl SlidingWindow {
             _ => MessageRole::System,
         };
 
-        let content = rec.content.clone().map(|text| {
-            if !is_recent && role == MessageRole::Tool {
+        let mut content = rec.content.clone().map(|text| {
+            if !is_recent && role == MessageRole::Tool && text.len() > 400 {
                 let tool_name = rec.name.as_deref().unwrap_or("tool");
-                SmartTruncator::truncate(tool_name, &text, 400)
+                super::ledger::pointerize_tool_output(&rec.id, tool_name, &text)
             } else {
                 text
             }
         });
+
+        let mut media = MessageMedia::default();
+        let mut placeholders = Vec::new();
+        for attachment in MessageAttachment::list_from_json(rec.attachments_json.as_deref()) {
+            if keep_media && model_input.accepts(attachment.kind) {
+                media.tokens += model_input.attachment_tokens(&attachment);
+                media.attachments.push(attachment);
+            } else {
+                placeholders.push(attachment.placeholder());
+            }
+        }
+        if !placeholders.is_empty() {
+            let text = content.unwrap_or_default();
+            let mut joined = placeholders.join("\n");
+            if !text.is_empty() {
+                joined.push_str("\n\n");
+                joined.push_str(&text);
+            }
+            content = Some(joined);
+        }
 
         let tool_calls = rec
             .tool_calls_json
@@ -581,6 +671,8 @@ impl SlidingWindow {
             name: rec.name.clone(),
             tool_call_id: rec.tool_call_id.clone(),
             tool_calls,
+            reasoning_content: None,
+            media,
         }
     }
 }
@@ -607,6 +699,7 @@ mod tests {
             tool_call_id: tool_call_id.map(str::to_string),
             tool_calls_json,
             sources_json: None,
+            attachments_json: None,
             token_count: 0,
             created_at: 0,
         }
@@ -676,6 +769,84 @@ mod tests {
     }
 
     #[test]
+    fn old_attachments_go_before_old_text() {
+        let image = |name: &str, id: char| MessageAttachment {
+            id: id.to_string().repeat(64),
+            name: name.into(),
+            mime: "image/png".into(),
+            kind: crate::attachments::MediaKind::Image,
+            bytes: 10,
+            width: Some(640),
+            height: Some(480),
+            duration_ms: None,
+        };
+        let mut old = record("m1", "user", "What is in this chart?", None, None, None);
+        old.attachments_json = MessageAttachment::list_to_json(&[image("old.png", 'a')]);
+        let reply = record("m2", "assistant", "A rising line.", None, None, None);
+        let mut latest = record("m3", "user", "And this one?", None, None, None);
+        latest.attachments_json = MessageAttachment::list_to_json(&[image("new.png", 'b')]);
+        let history = vec![old, reply, latest];
+        let input = ModelInput {
+            modalities: crate::attachments::InputModalities {
+                image: true,
+                ..Default::default()
+            },
+            profile: crate::attachments::MediaProfile {
+                fixed_image_tokens: Some(2000),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let assemble = |context: usize, input: &ModelInput| {
+            SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+                system_prompt: "system",
+                injected_memory: &InjectedMemory::new(),
+                summaries: &[],
+                branch_messages: &history,
+                budget: &ContextBudget::new(context, 1024),
+                token_counter: &TokenCounter::new("127.0.0.1", 1),
+                tools_schema: None,
+                session_id: "s",
+                explicit_memories: &[],
+                model_input: input,
+            })
+            .unwrap()
+            .messages
+        };
+        // Room for one image: the latest keeps it, the older message keeps
+        // its text with a placeholder.
+        let tight = assemble(4096, &input);
+        let first = tight
+            .iter()
+            .find(|m| m.content.as_deref().unwrap_or("").contains("chart"))
+            .unwrap();
+        assert!(first.media.attachments.is_empty());
+        assert_eq!(
+            first.content.as_deref(),
+            Some("[image: old.png]\n\nWhat is in this chart?")
+        );
+        let last = tight.last().unwrap();
+        assert_eq!(last.media.attachments.len(), 1);
+        assert_eq!(last.media.tokens, 2002);
+        // Room for both.
+        let roomy = assemble(16384, &input);
+        assert_eq!(
+            roomy
+                .iter()
+                .map(|m| m.media.attachments.len())
+                .sum::<usize>(),
+            2
+        );
+        // A text-only model sees placeholders only.
+        let text_only = assemble(16384, &ModelInput::default());
+        assert!(text_only.iter().all(|m| m.media.attachments.is_empty()));
+        assert_eq!(
+            text_only.last().unwrap().content.as_deref(),
+            Some("[image: new.png]\n\nAnd this one?")
+        );
+    }
+
+    #[test]
     fn grounding_is_reserved_before_filling_history() {
         let budget = ContextBudget::new(2048, 512);
         let counter = TokenCounter::new("127.0.0.1", 1);
@@ -696,6 +867,7 @@ mod tests {
                 content: Some("history word ".repeat(20)),
                 tool_calls_json: None,
                 sources_json: None,
+                attachments_json: None,
                 tool_call_id: None,
                 name: None,
                 token_count: 0,
@@ -747,6 +919,7 @@ mod tests {
                 tool_call_id: None,
                 tool_calls_json: None,
                 sources_json: None,
+                attachments_json: None,
                 token_count: 20,
                 created_at: i as u64 * 100,
             });

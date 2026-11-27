@@ -529,6 +529,7 @@ fn test_legacy_disconnected_roots_remain_in_context() {
             tool_call_id: None,
             tool_calls_json: None,
             sources_json: None,
+            attachments_json: None,
             token_count: 8,
             created_at: 1,
         })
@@ -545,6 +546,7 @@ fn test_legacy_disconnected_roots_remain_in_context() {
             tool_call_id: None,
             tool_calls_json: None,
             sources_json: None,
+            attachments_json: None,
             token_count: 8,
             created_at: 2,
         })

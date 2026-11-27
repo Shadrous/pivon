@@ -834,10 +834,18 @@ async fn run_case(
                 }
                 Ok(())
             },
-            |chunk| {
-                if let pivon_core::engine::StreamChunkEvent::Content(text) = chunk {
+            |chunk| match chunk {
+                pivon_core::engine::StreamChunkEvent::Content(text) => {
                     streamed.lock().unwrap().push_str(&text);
                 }
+                pivon_core::engine::StreamChunkEvent::Retract(text) => {
+                    let mut streamed = streamed.lock().unwrap();
+                    if streamed.ends_with(&text) {
+                        let keep = streamed.len() - text.len();
+                        streamed.truncate(keep);
+                    }
+                }
+                pivon_core::engine::StreamChunkEvent::Thought(_) => {}
             },
             None,
         )

@@ -6,6 +6,7 @@ pub mod retriever;
 pub mod search_graph;
 pub mod trust;
 pub mod vector_store;
+pub mod workflows;
 
 pub use net::{is_loopback_host, is_loopback_url};
 

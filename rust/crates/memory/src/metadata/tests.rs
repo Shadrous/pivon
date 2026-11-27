@@ -1072,6 +1072,7 @@ fn deleting_leaf_session_scrubs_pending_candidate_and_preserves_unrelated_memory
             tool_call_id: None,
             tool_calls_json: None,
             sources_json: None,
+            attachments_json: None,
             token_count: 7,
             created_at: 1,
         })
@@ -1244,6 +1245,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_call_id: None,
         tool_calls_json: None,
         sources_json: None,
+        attachments_json: None,
         token_count: 5,
         created_at: 100,
     };
@@ -1260,6 +1262,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_call_id: None,
         tool_calls_json: None,
         sources_json: None,
+        attachments_json: None,
         token_count: 8,
         created_at: 200,
     };
@@ -1276,6 +1279,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_call_id: None,
         tool_calls_json: None,
         sources_json: None,
+        attachments_json: None,
         token_count: 10,
         created_at: 300,
     };
@@ -1292,6 +1296,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_call_id: None,
         tool_calls_json: None,
         sources_json: None,
+        attachments_json: None,
         token_count: 12,
         created_at: 400,
     };
@@ -1465,6 +1470,7 @@ fn test_storage_stats_and_data_export_flow() {
         tool_call_id: None,
         tool_calls_json: None,
         sources_json: None,
+        attachments_json: None,
         token_count: 6,
         created_at: 100,
     };
@@ -1483,6 +1489,7 @@ fn test_storage_stats_and_data_export_flow() {
             r#"[{"name":"rag_search","arguments":"{\"query\":\"TurboVec\"}"}]"#.to_string(),
         ),
         sources_json: None,
+        attachments_json: None,
         token_count: 14,
         created_at: 200,
     };

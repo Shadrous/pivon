@@ -10,6 +10,9 @@ use serde_json::{json, Value};
 pub(super) struct StreamTextParser {
     buffer: String,
     pub(super) in_thought: bool,
+    /// Answer text sent so far, so it can be taken back when a stray
+    /// closing tag shows it was a draft.
+    sent: String,
 }
 
 #[derive(Default)]
@@ -25,6 +28,7 @@ impl StreamTextParser {
         Self {
             buffer: String::new(),
             in_thought: false,
+            sent: String::new(),
         }
     }
 
@@ -55,15 +59,39 @@ impl StreamTextParser {
                 break;
             }
 
-            if let Some((index, tag_len)) = find_first_tag(&self.buffer, &["<thought>", "<think>"])
+            let open = find_first_tag(&self.buffer, &["<thought>", "<think>"]);
+            let close = find_first_tag(&self.buffer, CLOSING_TAGS);
+            // A closing tag with no opening one: with thinking off, some
+            // models (LFM3) still write a draft, close it and then answer.
+            // Everything before the tag was that draft, so take it back.
+            if let Some((index, tag_len)) =
+                close.filter(|(close_at, _)| open.is_none_or(|(open_at, _)| *close_at < open_at))
             {
-                self.emit_content(&self.buffer[..index], emit, full_content);
+                self.buffer.drain(..index + tag_len);
+                let draft = std::mem::take(&mut self.sent);
+                if !draft.is_empty() {
+                    if full_content.ends_with(&draft) {
+                        full_content.truncate(full_content.len() - draft.len());
+                    }
+                    emit(StreamChunkEvent::Retract(draft));
+                }
+                // The answer after the tag usually starts on a new line.
+                let trimmed = self.buffer.trim_start().len();
+                self.buffer.drain(..self.buffer.len() - trimmed);
+                continue;
+            }
+            if let Some((index, tag_len)) = open {
+                let text = self.buffer[..index].to_string();
+                self.emit_content(&text, emit, full_content);
                 self.buffer.drain(..index + tag_len);
                 self.in_thought = true;
                 continue;
             }
 
-            let keep = partial_tag_suffix_length(&self.buffer, &["<thought>", "<think>"]);
+            let keep = partial_tag_suffix_length(
+                &self.buffer,
+                &["<thought>", "<think>", "</thought>", "</think>"],
+            );
             let emit_len = self.buffer.len().saturating_sub(keep);
             if emit_len > 0 {
                 let text = self.buffer[..emit_len].to_string();
@@ -95,16 +123,19 @@ impl StreamTextParser {
         }
     }
 
-    fn emit_content<F>(&self, text: &str, emit: &mut F, full_content: &mut String)
+    fn emit_content<F>(&mut self, text: &str, emit: &mut F, full_content: &mut String)
     where
         F: FnMut(StreamChunkEvent),
     {
         if !text.is_empty() {
+            self.sent.push_str(text);
             full_content.push_str(text);
             emit(StreamChunkEvent::Content(text.to_string()));
         }
     }
 }
+
+const CLOSING_TAGS: &[&str] = &["</thought>", "</think>"];
 
 fn find_first_tag(input: &str, tags: &[&str]) -> Option<(usize, usize)> {
     tags.iter()

@@ -3,69 +3,44 @@
 Set up 2026-11-21 on the M1 16 GB test rig. Everything except this guide lives outside the repo, in
 `~/Projects/local-model-storage/`. Paths assume the repo is checked out at `~/Projects/pivon`.
 
-## 1. One model server for both apps
+## 1. Model servers
 
-A fair comparison means both harnesses talk to the **same** llama.cpp server, with the same model,
-quant, context and KV settings. Any difference then comes from the harness, not the engine.
+Each app runs its own llama.cpp server on the same GGUF files from
+`~/Projects/local-model-storage/gguf/`, and each starts and stops that server itself.
 
-| Piece | Path |
-|---|---|
-| Models | `~/Projects/local-model-storage/gguf/` (Inkling in `gguf/Inkling-2-Mini/`) |
-| llama.cpp build: Unsloth fork b12588. Inkling needs it; it also runs Qwen and LFM | `~/Projects/local-model-storage/runtimes/llama-unsloth-b12588-mix/` |
-| Router presets, one section per model | `~/Projects/local-model-storage/hermes/models.ini` |
-| Router launcher (`127.0.0.1:8090`) | `~/Projects/local-model-storage/hermes/serve.sh` |
+- **Pivon** uses its own managed engine (pinned `b12387`), as in normal use. Point `model_file` at the
+  GGUF under test; no config switch is needed.
+- **Hermes** uses its built-in runtime (`local_runtime.enabled: true`): its own pinned llama.cpp
+  (`b12144`, official ggml release, SHA-checked by Hermes) in router mode, started when Hermes starts
+  and stopped when it quits. Open Hermes any way you like (Dock, Spotlight, `hermes`).
 
-```bash
-~/Projects/local-model-storage/hermes/serve.sh
-```
-
-- **Loading:** the router loads a model on its first request and keeps only one loaded
-  (`--models-max 1`). Switching models in either app swaps it automatically.
-- **Model ids:** `qwen3.5-4b-q4`, `qwen3.5-4b-q6`, `qwen3.5-9b-q4`, `lfm3-1.7b-q8`, `inkling-2-mini-iq3`,
-  `inkling-2-mini-iq3-dspark`, `inkling-2-mini-q3xl` and `nemotron-bolt-e4b-q4`.
-- **Adding a model:** put the GGUF in `gguf/` and add a section to `models.ini`. The folder has no
-  index file; it is shared by every app on this Mac.
+- **Engine install (once):** Hermes never downloads its engine silently. Install it from Hermes's
+  Local Models pane; until then Hermes reports the local server as unavailable.
+- **Models:** Hermes serves every GGUF in `~/.hermes/models`. These are symlinks into
+  `local-model-storage/gguf/`, so no file is copied: `Qwen3.5-4B-UD-Q4_K_XL` (default),
+  `Qwen3.5-4B-Q6_K`, `Qwen3.5-9B-UD-Q4_K_XL` and `LFM3-1.7B-Q8_0`. To add one, run
+  `ln -s ~/Projects/local-model-storage/gguf/<file>.gguf ~/.hermes/models/`.
 - **Which llama.cpp build runs what:** a GGUF names its architecture in `general.architecture`, and
-  a build's `libllama.dylib` lists the names it knows. Pinned `b12387` runs `qwen35`, `lfm3` and
-  `gemma4` (Nemotron 3.5 Bolt E4B). Only the Unsloth build runs `inkling2`.
+  a build's `libllama.dylib` lists the names it knows. Pivon's `b12387` runs `qwen35`, `lfm3` and
+  `gemma4` (Nemotron 3.5 Bolt E4B). Hermes's `b12144` can't run `inkling2`, probably not `gemma4`,
+  and `lfm3` is unchecked until its engine is installed. Inkling and Nemotron aren't staged for Hermes.
+- **Engine difference:** Pivon `b12387` vs Hermes `b12144`. For small models this should matter
+  little, but note it in results. For a strictly fair run, compare on a model both builds support.
 - **oMLX folders:** MLX models live in `mlx/`. oMLX serves one folder, so Pivon needs an oMLX
   embedding model in the same folder as the oMLX chat model.
-- **Shared settings:** every preset uses a 64K context (Hermes refuses anything smaller), flash
-  attention and a q8_0 KV cache.
-- **Inkling memory:** 64K context is tight on 16 GB. Raise the GPU memory limit by hand first
-  (`sudo sysctl iogpu.wired_limit_mb=13312`, which resets on reboot), and read
-  `docs/research/reports/Pushing big models on 16GB M1.md`.
+- **Inkling (optional, by hand):** `~/Projects/local-model-storage/hermes/serve.sh` still runs the
+  Unsloth `b12588` router with the presets in `models.ini`, including Inkling sized for 64K
+  (12.9 GB; needs `sudo sysctl iogpu.wired_limit_mb=13312` first). Hermes isn't wired to it.
 
-Checked 2026-11-21: the router listed all seven presets, and `qwen3.5-4b-q4` answered at about 12 tok/s
-while downloads were still running. Inkling was **not** loaded yet.
+### Hermes configuration
 
-### Point Pivon at it
-
-Pivon's own managed engine stays available. For A/B runs, switch to the external engine in the app's
-`config/default.toml` (in `~/Library/Application Support/Pivon/`):
-
-```toml
-server_port = 8090
-model_file = "qwen3.5-4b-q4"   # the router's model id; Pivon sends model_file as "model"
-
-[engine]
-kind = "openai_compatible"
-```
-
-To switch back, restore `kind = "llama_cpp"`, `server_port = 8080` and the GGUF file name.
-
-### Hermes (already configured)
-
-- **Install:** stable channel, commit `caafe53`, with the desktop-control driver (cua-driver) left out.
-  It also added `~/.local/bin` to `PATH` in `~/.zshrc` and `~/.zprofile`.
-- **Config:** `~/.hermes/config.yaml` has `model.provider: custom`, `model.base_url:
-  http://127.0.0.1:8090/v1`, `model.default: qwen3.5-4b-q4`, `model.context_length: 65536` and
+- **Install:** stable channel, with the desktop-control driver (cua-driver) left out. The desktop app
+  reuses the CLI install in `~/.hermes/hermes-agent`.
+- **Config:** `~/.hermes/config.yaml` has `model.provider: llamacpp` (no `base_url` or `api_key`: the
+  managed server supplies both), `model.default: Qwen3.5-4B-UD-Q4_K_XL`, `model.context_length:
+  65536`, `local_runtime: {enabled: true, models_max: 1}` (one resident model, like Pivon) and
   `approvals.mode: manual`.
-- **API key:** a placeholder is stored as `HERMES_MODEL_API_KEY` in `~/.hermes/.env`. The router needs
-  none, but Hermes refuses to connect without one.
-- **Choosing a model:** use `hermes --model inkling-2-mini-iq3`, or `/model` inside a session.
-- **Model folder:** Hermes has no "model folder" setting. It sees the folder through the router, which
-  lists every preset at `/v1/models`.
+- **Choosing a model:** `hermes --model LFM3-1.7B-Q8_0`, or `/model` inside a session.
 
 ## 2. Keeping small models inside one folder
 

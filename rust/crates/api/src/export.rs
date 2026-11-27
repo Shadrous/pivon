@@ -469,6 +469,13 @@ pub fn export_full_backup_to_file(dest_path: Option<&Path>) -> Result<PathBuf> {
 
     fs::write(&target_file, json_str)
         .with_context(|| format!("Failed to write backup JSON to {}", target_file.display()))?;
+    let copied = crate::attachments::copy_into_backup(&store, &target_file)?;
+    if copied > 0 {
+        info!(
+            "Copied {copied} attachment files to {}",
+            crate::attachments::backup_folder(&target_file).display()
+        );
+    }
 
     info!("Full database backup written to: {}", target_file.display());
     Ok(target_file)
@@ -565,6 +572,13 @@ pub(crate) fn run_full_backup_restore(
             return Err(error);
         }
         committed = true;
+        // Attachment files saved beside the backup; the messages reference
+        // them by content hash. Missing files show as placeholders.
+        match crate::attachments::restore_from_backup(&path) {
+            Ok(0) => {}
+            Ok(count) => info!("Restored {count} attachment files"),
+            Err(error) => tracing::warn!("Attachment files were not restored: {error:#}"),
+        }
 
         // The database now carries a durable dirty marker; even if cache-file
         // removal fails, later RAG reads refuse the stale generation and require rebuild.
@@ -679,7 +693,11 @@ pub fn reset_trust_scores() -> Result<usize> {
 pub fn clear_all_conversations() -> Result<()> {
     let runtime = crate::chat::get_runtime_services()?;
     let store = runtime.metadata_store();
-    store.clear_session_history()
+    store.clear_session_history()?;
+    if let Err(error) = crate::attachments::remove_unreferenced(&store) {
+        tracing::warn!("Failed to remove attachments after clearing conversations: {error:#}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

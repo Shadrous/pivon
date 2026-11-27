@@ -1,15 +1,17 @@
 //! Root view: picks the surface for the current mode and layers toasts and
 //! dialogs over it. Surfaces share one composer so a draft survives a switch.
 
-mod bar;
+mod composer;
 mod conversation;
 mod dialogs;
 mod docked;
 mod engine;
+pub mod island;
 pub mod library;
 pub mod settings;
 pub mod setup;
-mod working;
+
+pub use island::Island;
 
 use crate::components::input::{InputEvent, TextInput};
 use crate::components::*;
@@ -58,6 +60,19 @@ pub struct Root {
     pub(crate) show_context: bool,
     /// The composer's thinking menu (mode and level) is open.
     pub(crate) show_thinking_menu: bool,
+    /// When an outside click last closed the thinking menu.
+    pub(crate) thinking_menu_closed: Option<std::time::Instant>,
+    /// The composer's model list is open.
+    pub(crate) show_model_menu: bool,
+    /// When an outside click last closed the model list.
+    pub(crate) model_menu_closed: Option<std::time::Instant>,
+    /// Model files found when the list was last opened.
+    pub(crate) models: Vec<String>,
+    /// The island's edge and shape, set by the shell.
+    pub(crate) island: Island,
+    /// Natural height of the summon card's content, measured each paint;
+    /// the shell sizes the card to it.
+    pub(crate) card_content_height: std::rc::Rc<std::cell::Cell<f32>>,
     focus: FocusHandle,
     dock_label: String,
     _subscriptions: Vec<Subscription>,
@@ -65,7 +80,7 @@ pub struct Root {
 
 impl Root {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
-        let composer = cx.new(|cx| TextInput::new(cx, "Ask anything").multiline(1, 8));
+        let composer = cx.new(|cx| TextInput::new(cx, "Ask anything").multiline(1, 8).bare());
         let dialog_input = cx.new(|cx| TextInput::new(cx, ""));
         let dock_label = state.read(cx).config.hotkey_dock.clone();
         bind_keys(&dock_label, cx);
@@ -92,6 +107,11 @@ impl Root {
                 }
                 InputEvent::Escape => root.state.update(cx, |s, cx| s.escape(cx)),
                 InputEvent::Changed => {}
+                InputEvent::PastedImage(bytes) => {
+                    let bytes = bytes.clone();
+                    root.state
+                        .update(cx, |s, cx| s.attach_bytes("pasted image".into(), bytes, cx));
+                }
             }),
         ];
         Self {
@@ -104,6 +124,12 @@ impl Root {
             expanded: HashSet::new(),
             show_context: false,
             show_thinking_menu: false,
+            thinking_menu_closed: None,
+            show_model_menu: false,
+            model_menu_closed: None,
+            models: Vec::new(),
+            island: Island::default(),
+            card_content_height: Default::default(),
             focus: cx.focus_handle(),
             dock_label,
             _subscriptions: subscriptions,
@@ -112,9 +138,18 @@ impl Root {
 
     /// Called for every newly opened window.
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.observe_window_appearance(window, |_, window, cx| {
-            cx.set_global(Theme::for_appearance(window.appearance()));
+        cx.observe_window_appearance(window, |root, window, cx| {
+            let floating = matches!(root.state.read(cx).mode, Mode::InputBar | Mode::Working);
+            cx.set_global(Theme::for_surface(floating, window.appearance()));
             cx.notify();
+        })
+        .detach();
+        let active = self.state.clone();
+        cx.observe_window_activation(window, move |_, window, cx| {
+            let is_active = window.is_window_active();
+            active.update(cx, |_, cx| {
+                cx.emit(crate::state::AppEvent::WindowActive(is_active))
+            });
         })
         .detach();
         let state = self.state.clone();
@@ -173,8 +208,7 @@ impl Render for Root {
         let first_run = state.first_run_required;
         let has_modal = state.modal.is_some();
         let surface = match mode {
-            Mode::InputBar => any(self.render_bar(window, cx)),
-            Mode::Working => any(self.render_working(window, cx)),
+            Mode::InputBar | Mode::Working => any(self.render_island(window, cx)),
             Mode::Docked if first_run => match &self.setup {
                 Some(setup) => any(docked::frame(setup.clone().into_any_element(), self, cx)),
                 None => any(div()),
@@ -210,20 +244,23 @@ impl Render for Root {
             .when(!floating, |el| el.bg(theme.surface))
             .child(surface)
             .when(has_modal, |el| el.child(self.render_dialog(window, cx)))
-            .child(self.render_toasts(cx))
+            .when(!(floating && self.island.shape.is_rest()), |el| {
+                el.child(self.render_toasts(cx))
+            })
     }
 }
 
 impl Root {
     fn render_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
+        let floating = matches!(self.state.read(cx).mode, Mode::InputBar | Mode::Working);
         let toasts = self.state.read(cx).toasts.clone();
         let state = self.state.clone();
         div()
             .absolute()
-            .bottom(SPACE_4)
-            .right(SPACE_4)
-            .left(SPACE_4)
+            .bottom(SPACE_3)
+            .right(SPACE_3)
+            .left(SPACE_3)
             .flex()
             .flex_col()
             .items_end()
@@ -233,13 +270,20 @@ impl Root {
                 let color = toast.tone.color(&theme);
                 div()
                     .id(("toast", toast.id as usize))
-                    .max_w(px(420.))
+                    // Within the island's width, so long text wraps.
+                    .map(|el| {
+                        if floating {
+                            el.max_w_full()
+                        } else {
+                            el.max_w(px(420.))
+                        }
+                    })
                     .flex()
                     .items_start()
                     .gap(SPACE_2)
                     .px(SPACE_3)
                     .py(SPACE_2)
-                    .rounded(RADIUS_MD)
+                    .rounded(RADIUS_WELL)
                     .bg(theme.surface_raised)
                     .border_1()
                     .border_color(theme.stroke)
@@ -252,7 +296,7 @@ impl Root {
                     .when_some(toast.tone.icon(), |el, i| {
                         el.child(div().pt(px(2.)).child(icon(i, color, px(14.))))
                     })
-                    .child(div().flex_1().child(toast.message.clone()))
+                    .child(div().flex_1().min_w_0().child(toast.message.clone()))
             }))
     }
 }

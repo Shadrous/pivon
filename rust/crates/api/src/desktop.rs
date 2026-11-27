@@ -70,14 +70,57 @@ impl SleepToggle {
     /// User-facing summary; shutdown time is not a VRAM-release claim.
     pub fn message(&self) -> String {
         if self.sleeping {
-            format!(
-                "Model unloaded in {} ms (VRAM telemetry is sampled separately)",
-                self.elapsed_ms
-            )
+            format!("Model unloaded in {} ms", self.elapsed_ms)
         } else {
             format!("Model resumed in {} ms", self.elapsed_ms)
         }
     }
+}
+
+/// Load the chat model now instead of on the first message: the app calls
+/// this at launch so the last used model is ready when the user types.
+/// Does nothing when an engine is already up.
+pub async fn preload_model() -> Result<()> {
+    if crate::system::is_daemon_sleeping() {
+        crate::system::trigger_wake().await?;
+    }
+    Ok(())
+}
+
+/// Make `requested` (a quick change of the chat model) the saved config and
+/// load its model. When that model cannot start (too little free memory, a
+/// broken file), the previous model is saved and loaded again so chat keeps
+/// working, and the error says so.
+pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Result<PivonConfig> {
+    let saved = save_quick_config(baseline, requested).await?;
+    let Err(error) = load_model().await else {
+        return Ok(saved);
+    };
+    let mut restore = saved.clone();
+    restore.model_file = baseline.model_file.clone();
+    save_quick_config(&saved, &restore).await?;
+    let kept = std::path::Path::new(&baseline.model_file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    match load_model().await {
+        Ok(()) => Err(anyhow::anyhow!("{error:#} Kept {kept}.")),
+        Err(second) => Err(anyhow::anyhow!(
+            "{error:#} {kept} did not start again either: {second:#}"
+        )),
+    }
+}
+
+/// Load the configured chat model now, replacing a running engine that
+/// serves another one (after the user picks a model), or waking it.
+pub async fn load_model() -> Result<()> {
+    if crate::system::is_daemon_sleeping() {
+        crate::system::trigger_wake().await?;
+        return Ok(());
+    }
+    let config = crate::settings::get_config();
+    pivon_core::engine::InferenceEngine::load(&config).await?;
+    Ok(())
 }
 
 /// Unload the model when awake, load it when sleeping, then report the
@@ -141,6 +184,7 @@ pub fn effective_config(options: &ChatOptions) -> PivonConfig {
 pub async fn start_chat<F>(
     stream_id: u64,
     message: String,
+    attachments: Vec<pivon_core::attachments::MessageAttachment>,
     session_id: Option<String>,
     options: ChatOptions,
     on_event: F,
@@ -152,6 +196,7 @@ where
     chat::send_message_stream_to_emitter(
         stream_id,
         message,
+        attachments,
         session_id,
         Some(effective_config(&options)),
         emitter,
@@ -396,6 +441,27 @@ pub async fn shutdown_for_quit() -> Result<()> {
         }
     }
     shutdown_runtime().await
+}
+
+/// Stop everything when the process is told to end from outside (Ctrl-C, a
+/// terminate signal). Nobody can be asked, so running requests are cancelled
+/// first, and the model server is stopped even if a request will not let go.
+pub async fn shutdown_for_signal() -> Result<()> {
+    let services = shutdown_runtime().await;
+    let registry = pivon_core::process::ProcessRegistry::global();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while registry.active_lease_count() > 0 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    if registry.active_lease_count() == 0 && registry.unload_server().await.is_ok() {
+        return services;
+    }
+    let server = registry.get_server_process();
+    let mut server = server.lock().await;
+    if let Some(process) = server.as_mut() {
+        process.kill().await?;
+    }
+    services
 }
 
 // ---------------------------------------------------------------------------

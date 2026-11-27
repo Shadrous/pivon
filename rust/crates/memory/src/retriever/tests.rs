@@ -1074,14 +1074,14 @@ fn r06_pipeline_child_updates_shared_root() {
         ChunkerConfig::default(),
     )
     .unwrap();
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(pipeline.index_file(&source))
-        .unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
     if role == "interrupt" {
+        runtime.block_on(pipeline.index_file(&source)).unwrap();
         std::process::exit(0);
     }
-    pipeline.persist().unwrap();
+    runtime
+        .block_on(pipeline.index_file_and_persist(&source))
+        .unwrap();
 }
 
 #[test]

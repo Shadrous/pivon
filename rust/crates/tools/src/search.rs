@@ -175,7 +175,7 @@ impl Tool for RipgrepTool {
             ))
         } else {
             let total = matches.len();
-            let mut output = matches.join("\n");
+            let mut output = crate::pre_extract::compact_ripgrep_matches(&matches, 8);
             if total >= max_results {
                 output.push_str(&format!("\n\n(Truncated to max {} results)", max_results));
             }

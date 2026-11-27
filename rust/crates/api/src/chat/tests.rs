@@ -376,6 +376,7 @@ fn gui_schema_snapshot_matches_the_configured_runtime_registry() {
             "list_scheduled_tasks",
             "memory",
             "read_file",
+            "read_result",
             "read_skills",
             "ripgrep_search",
             "schedule_task",
@@ -804,6 +805,7 @@ async fn overlapping_send_returns_busy_before_runtime_or_storage_work() {
     let result = send_message_stream_to_emitter(
         stream_id,
         "draft must remain with caller".to_string(),
+        Vec::new(),
         None,
         None,
         Arc::new(Mutex::new(
@@ -914,6 +916,7 @@ async fn test_cancelled_stream_does_not_start_inference() {
     let res = send_message_stream_to_emitter(
         stream_id,
         "Hello test".to_string(),
+        Vec::new(),
         None,
         None,
         Arc::new(Mutex::new(Box::new(move |evt| {
@@ -981,4 +984,23 @@ fn offline_policy_immediately_clears_cached_mcp_tools() {
         .and_then(|cached| cached.clone())
         .is_none());
     ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
+}
+
+#[test]
+fn title_from_message_uses_first_line_collapsed() {
+    assert_eq!(
+        super::title_from_message("\n  Plan   my\ttrip  \nsecond line").as_deref(),
+        Some("Plan my trip")
+    );
+    assert_eq!(super::title_from_message("  \n "), None);
+}
+
+#[test]
+fn title_from_message_cuts_long_text_at_a_word() {
+    let long = "word ".repeat(40);
+    let title = super::title_from_message(&long).unwrap();
+    assert!(title.chars().count() <= 80);
+    assert!(title.ends_with("word"));
+    let one = "x".repeat(200);
+    assert_eq!(super::title_from_message(&one).unwrap().chars().count(), 80);
 }

@@ -119,6 +119,11 @@ pub struct EngineSettings {
     /// harness sets it to run cases concurrently; it is not shown in Settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parallel_slots: Option<u32>,
+    /// What an external OpenAI-compatible server's model reads besides
+    /// text. Pivon cannot inspect such a model, so nothing is offered until
+    /// the user says so.
+    #[serde(skip_serializing_if = "crate::attachments::InputModalities::is_none")]
+    pub external_modalities: crate::attachments::InputModalities,
 }
 
 impl Default for EngineSettings {
@@ -133,6 +138,7 @@ impl Default for EngineSettings {
             kv_cache: crate::tuning::KvCacheType::default(),
             speculative: false,
             parallel_slots: None,
+            external_modalities: crate::attachments::InputModalities::default(),
         }
     }
 }

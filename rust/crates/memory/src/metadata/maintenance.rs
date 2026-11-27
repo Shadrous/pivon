@@ -97,6 +97,11 @@ impl MetadataStore {
                 md.push_str("\n\n");
             }
 
+            // Attachments are listed by name; their files stay in the store.
+            for (name, kind) in attachment_names(msg.attachments_json.as_deref()) {
+                md.push_str(&format!("📎 Attached {kind}: {name}\n\n"));
+            }
+
             if let Some(ref tool_calls) = msg.tool_calls_json {
                 md.push_str(
                     "<details>\n<summary><b>🛠️ Tool Invocations</b></summary>\n\n```json\n",
@@ -249,4 +254,25 @@ pub(super) fn escape_like_pattern(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
+}
+
+/// `(name, kind)` of each attachment in a message's stored list.
+fn attachment_names(json: Option<&str>) -> Vec<(String, String)> {
+    let Some(list) = json.and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+    else {
+        return Vec::new();
+    };
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                item.get("name")?.as_str()?.to_string(),
+                item.get("kind")
+                    .and_then(|kind| kind.as_str())
+                    .unwrap_or("file")
+                    .to_string(),
+            ))
+        })
+        .collect()
 }

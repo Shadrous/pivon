@@ -205,20 +205,23 @@ impl ToolRoute {
 
 /// Choose the tools to offer for this request.
 pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute {
-    let latest = messages
+    let latest_msg = messages
         .iter()
         .rev()
-        .find(|message| message.role == MessageRole::User)
+        .find(|message| message.role == MessageRole::User);
+    let latest = latest_msg
         .and_then(|message| message.content.as_deref())
         .unwrap_or("");
+    let has_attachments =
+        latest_msg.is_some_and(|message| !message.media.attachments.is_empty());
 
-    if is_small_talk(latest) {
+    if !has_attachments && is_small_talk(latest) {
         return ToolRoute {
             tools: BTreeSet::new(),
             reason: "small talk",
         };
     }
-    if is_plain_arithmetic(latest) {
+    if !has_attachments && is_plain_arithmetic(latest) {
         return ToolRoute {
             tools: BTreeSet::new(),
             reason: "arithmetic",
@@ -228,16 +231,25 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
     let lower = latest.to_lowercase();
     let path_like = mentions_path(latest);
     let recently_used = recently_used_tools(messages);
+    let has_result_handles = messages.iter().any(|m| {
+        m.content
+            .as_deref()
+            .is_some_and(|c| c.contains("[#r") || c.contains("read_result(id="))
+    });
     let mut tools = BTreeSet::new();
     for name in available {
-        let offered = !known_native_tool(name)
-            || CORE_TOOLS.contains(&name.as_str())
-            || recently_used.contains(name.as_str())
-            || GROUPS.iter().any(|group| {
-                group.tools.contains(&name.as_str())
-                    && ((group.path_like && path_like)
-                        || group.cues.iter().any(|cue| lower.contains(cue)))
-            });
+        let offered = if name == "read_result" {
+            has_result_handles || recently_used.contains("read_result")
+        } else {
+            !known_native_tool(name)
+                || CORE_TOOLS.contains(&name.as_str())
+                || recently_used.contains(name.as_str())
+                || GROUPS.iter().any(|group| {
+                    group.tools.contains(&name.as_str())
+                        && ((group.path_like && path_like)
+                            || group.cues.iter().any(|cue| lower.contains(cue)))
+                })
+        };
         if offered {
             tools.insert(name.clone());
         }
@@ -602,6 +614,8 @@ mod tests {
                     arguments: "{}".to_string(),
                 },
             }]),
+            reasoning_content: None,
+            media: Default::default(),
         });
         messages.push(ChatMessage::assistant("Here they are."));
         messages.push(ChatMessage::user("now the second one"));

@@ -93,7 +93,12 @@ impl Tool for FileReadTool {
             .map(|(idx, line)| format!("{:4} | {}", start_line + idx + 1, line))
             .collect();
 
-        Ok(selected.join("\n"))
+        let slice = selected.join("\n");
+        if let Some(outline) = crate::pre_extract::extract_file_outline(&lines, 15) {
+            Ok(format!("{outline}\n\n{slice}"))
+        } else {
+            Ok(slice)
+        }
     }
 }
 

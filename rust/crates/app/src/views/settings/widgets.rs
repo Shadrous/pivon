@@ -1,13 +1,8 @@
 use super::*;
 
 impl SettingsView {
-    pub(super) fn heading(&self, title: &str, help: &str, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
-            .gap(SPACE_1)
-            .child(subtitle(title.to_string()))
-            .child(body_muted(help.to_string(), cx))
+    pub(super) fn heading(&self, title: &str, _cx: &Context<Self>) -> impl IntoElement {
+        subtitle(title.to_string())
     }
 
     pub(super) fn switch_row(
@@ -23,7 +18,7 @@ impl SettingsView {
         let set = std::rc::Rc::new(set);
         setting_row(
             label.to_string(),
-            Some(help.to_string().into()),
+            (!help.is_empty()).then(|| help.to_string().into()),
             Switch::new(id, "", value).on_toggle(move |on, _, cx| {
                 let set = set.clone();
                 let _ = this.update(cx, |view, cx| view.edit(cx, |c| set(c, on)));
@@ -48,7 +43,7 @@ impl SettingsView {
             "graphics memory"
         };
         let Some(current) = d.model_memory_budget_mb.or(automatic) else {
-            return setting_row(
+            return detail_row(
                 "Model memory budget",
                 Some("No graphics memory was found, so the model runs on the processor.".into()),
                 div(),
@@ -164,7 +159,7 @@ impl SettingsView {
         if let Some(error) = &self.auto_error {
             control = control.child(caption(error.clone(), cx));
         }
-        setting_row("Auto thinking model", Some(help), control, cx)
+        detail_row("Auto thinking model", Some(help), control, cx)
     }
 
     pub(super) fn install_auto_model(&mut self, cx: &mut Context<Self>) {
@@ -303,9 +298,16 @@ impl SettingsView {
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
                     .child(div().text_size(TEXT_BODY).child(label.to_string()))
-                    .when_some(help, |el, help| el.child(caption(help.to_string(), cx))),
+                    .when_some(help, |el, help| {
+                        el.child(hint(
+                            SharedString::from(format!("hint-{id}")),
+                            help.to_string().into(),
+                            cx,
+                        ))
+                    }),
             )
             .child(segmented(
                 id,

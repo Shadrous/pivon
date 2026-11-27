@@ -73,6 +73,8 @@ pub enum InputEvent {
     Submit,
     Changed,
     Escape,
+    /// An image was pasted where there was no text to paste (its bytes).
+    PastedImage(Vec<u8>),
 }
 
 pub struct TextInput {
@@ -80,6 +82,8 @@ pub struct TextInput {
     content: String,
     placeholder: SharedString,
     multiline: bool,
+    /// No box of its own: it sits inside a composer that draws the frame.
+    bare: bool,
     masked: bool,
     min_lines: usize,
     max_lines: usize,
@@ -108,6 +112,7 @@ impl TextInput {
             content: String::new(),
             placeholder: placeholder.into(),
             multiline: false,
+            bare: false,
             masked: false,
             min_lines: 1,
             max_lines: 1,
@@ -125,6 +130,12 @@ impl TextInput {
         self.multiline = true;
         self.min_lines = min_lines.max(1);
         self.max_lines = max_lines.max(self.min_lines);
+        self
+    }
+
+    /// Drop the field's own border and fill; the surrounding box draws them.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -321,7 +332,19 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let image = item.entries().iter().find_map(|entry| match entry {
+            gpui::ClipboardEntry::Image(image) => Some(image.bytes().to_vec()),
+            _ => None,
+        });
+        let text = item.text().filter(|text| !text.is_empty());
+        if let (None, Some(bytes)) = (&text, image) {
+            cx.emit(InputEvent::PastedImage(bytes));
+            return;
+        }
+        if let Some(text) = text {
             let text = if self.multiline {
                 text.replace("\r\n", "\n")
             } else {
@@ -878,15 +901,17 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .min_h(CONTROL_MD)
-            .px(SPACE_3)
             .py(px(6.))
-            .rounded(RADIUS_SM)
-            .bg(theme.surface_raised)
-            .border_1()
-            .border_color(if focused {
-                theme.accent
-            } else {
-                theme.stroke_control
+            .when(!self.bare, |el| {
+                el.px(SPACE_3)
+                    .rounded(RADIUS_SM)
+                    .bg(theme.surface_raised)
+                    .border_1()
+                    .border_color(if focused {
+                        theme.accent
+                    } else {
+                        theme.stroke_control
+                    })
             })
             .text_size(TEXT_BODY)
             .line_height(px(20.))

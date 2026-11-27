@@ -1,8 +1,11 @@
 use super::client::{is_loopback_host, next_inference_stream_item, send_inference_request};
 use super::helpers::{
-    append_to_latest_user_message, attach_failure_notes, ensure_unique_tool_call_ids, offers_tool,
-    repair_tool_call_arguments, stream_failure_message, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT,
-    CITED_WITHOUT_SEARCH, SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
+    append_to_latest_tool_or_user, append_to_latest_user_message, attach_failure_notes,
+    attach_media_parts, attach_tool_turn_reasoning, ensure_unique_tool_call_ids,
+    is_deterministic_retryable_tool_error, offers_tool, repair_tool_call_arguments,
+    stream_failure_message, wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT,
+    ATTACHED_FILES_NOTE, CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING,
+    STOPPED_ANSWER, UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, FunctionCall,
@@ -105,10 +108,13 @@ impl InferenceEngine {
         // prompt that changes between tool turns stops the engine reusing the
         // prompt it already processed.
         let environment = self.config.host_environment();
+        let attachment_store = crate::attachments::store_dir(&self.config);
         // Set when a draft answer needs one retry (it cited sources without
         // searching, or was only tool-call markup): the retry's request
         // carries this note, never stored. Each kind of retry happens once.
         let mut request_note: Option<&'static str> = None;
+        let mut selective_retry_used = false;
+        let mut selective_retry_note: Option<String> = None;
         let mut search_retry_used = false;
         let mut markup_retry_used = false;
         // A forced answer that came back as a tool call written as text gets
@@ -122,6 +128,11 @@ impl InferenceEngine {
         // Auto thinking: the vector model decides once per request from the
         // latest message and the reply before it. Without the model, Auto
         // thinks as On.
+        let latest_user_has_attachments = messages
+            .iter()
+            .rev()
+            .find(|message| message.role == MessageRole::User)
+            .is_some_and(|message| !message.media.attachments.is_empty());
         let auto_thinking = (self.config.thinking_mode() == crate::thinking::ThinkingMode::Auto)
             .then(|| {
                 crate::auto_thinking::install_from_config(&self.config);
@@ -131,6 +142,9 @@ impl InferenceEngine {
                 let text = latest_user
                     .and_then(|index| messages[index].content.as_deref())
                     .unwrap_or("");
+                if latest_user_has_attachments && text.trim().is_empty() {
+                    return Some(crate::thinking::AutoThinking::Quick);
+                }
                 let previous_reply = latest_user.and_then(|index| {
                     messages[..index]
                         .iter()
@@ -162,6 +176,12 @@ impl InferenceEngine {
         // tool result in every later request of this one (so the prompt
         // prefix stays the same) and are never stored.
         let mut failure_notes: HashMap<String, String> = HashMap::new();
+        // The reasoning behind each tool-call turn of this request, by the
+        // turn's first call id. Later turns of this request send it back on
+        // that assistant message (vendor guidance for Qwen3.5 and LFM3, and
+        // the engine's cached prompt already holds it); it is never stored,
+        // so the next message starts without it.
+        let mut tool_turn_reasoning: HashMap<String, String> = HashMap::new();
         let offers_search = offers_tool(tools_schema.as_ref(), "search");
         // Earlier search results or cited answers in this conversation. Only
         // then are `[n]` markers without a new search a sign of reused
@@ -205,10 +225,31 @@ impl InferenceEngine {
 
             let mut prepared_messages =
                 self.prepare_messages_with_environment(messages, &environment);
+            if latest_user_has_attachments {
+                append_to_latest_user_message(&mut prepared_messages, ATTACHED_FILES_NOTE);
+            }
             if let Some(note) = request_note {
                 append_to_latest_user_message(&mut prepared_messages, note);
             }
+            if let Some(note) = selective_retry_note.take() {
+                append_to_latest_tool_or_user(&mut prepared_messages, &note);
+            }
+            wrap_untrusted_tool_outputs(&mut prepared_messages);
             attach_failure_notes(&mut prepared_messages, &failure_notes);
+            if answer_now && !rescue_turn {
+                append_to_latest_tool_or_user(&mut prepared_messages, FORCED_ANSWER_NOTE);
+            } else if turn > 0 && !answer_now {
+                let turns_left = self.config.max_tool_turns.saturating_sub(turn + 1);
+                if turns_left > 0 && turns_left <= 2 {
+                    let note = format!(
+                        "[{turns_left} tool turn{} left; wrap up soon or answer from what you found.]",
+                        if turns_left == 1 { "" } else { "s" }
+                    );
+                    append_to_latest_tool_or_user(&mut prepared_messages, &note);
+                }
+            }
+            attach_tool_turn_reasoning(&mut prepared_messages, &tool_turn_reasoning);
+            attach_media_parts(&mut prepared_messages, &attachment_store);
             let accounting = ContextAccounting::for_request(
                 &prepared_messages,
                 tools_schema.as_ref(),
@@ -336,8 +377,15 @@ impl InferenceEngine {
             let mut thought_watch = crate::stream_watch::RepetitionDetector::new();
             let mut answer_watch = crate::stream_watch::RepetitionDetector::new();
             let mut stop: Option<crate::stream_watch::GenerationStop> = None;
+            let mut turn_reasoning = String::new();
             let mut emit_chunk = |event| match event {
                 StreamChunkEvent::Thought(_) if !thinking_enabled => {}
+                StreamChunkEvent::Thought(text) => {
+                    if thinking_this_turn {
+                        turn_reasoning.push_str(&text);
+                    }
+                    on_chunk(StreamChunkEvent::Thought(text));
+                }
                 other => on_chunk(other),
             };
 
@@ -559,6 +607,12 @@ impl InferenceEngine {
 
             if let Some(tool_calls) = detected_tool_calls {
                 if !tool_calls.is_empty() {
+                    let msg_len_before_turn = messages.len();
+                    // External servers may reject the extra field.
+                    let reasoning = turn_reasoning.trim();
+                    if !reasoning.is_empty() && self.config.engine.kind.is_managed() {
+                        tool_turn_reasoning.insert(tool_calls[0].id.clone(), reasoning.to_string());
+                    }
                     // Record assistant message with tool calls — immediate truncation (empty content)
                     // ensuring no trailing monologue or simulated waiting leaks into the history
                     messages.push(ChatMessage {
@@ -567,6 +621,8 @@ impl InferenceEngine {
                         name: None,
                         tool_call_id: None,
                         tool_calls: Some(tool_calls.clone()),
+                        reasoning_content: None,
+                        media: Default::default(),
                     });
 
                     // Persist/observe the complete protocol envelope before
@@ -881,6 +937,23 @@ impl InferenceEngine {
 
                     results.sort_by_key(|result| result.index);
 
+                    let policy_or_repeat_block = cancellation_observed
+                        || results.iter().any(|r| {
+                            r.output.starts_with("[Safe Mode Active]")
+                                || r.output.starts_with("Tool execution was rejected")
+                                || r.output.starts_with("Tool execution cancelled")
+                                || r.output.contains("earlier result")
+                        });
+                    let do_selective_n2 = self.config.selective_verification
+                        && !selective_retry_used
+                        && !policy_or_repeat_block
+                        && !results.is_empty()
+                        && turn + 1 < self.config.max_tool_turns
+                        && results
+                            .iter()
+                            .all(|r| !r.success && is_deterministic_retryable_tool_error(&r.output));
+
+                    let mut first_retry_summary: Option<(String, String)> = None;
                     for result in results {
                         let ToolExecutionRecord {
                             call_id,
@@ -897,6 +970,10 @@ impl InferenceEngine {
                             success,
                             sources: &sources,
                         })?;
+                        if do_selective_n2 && first_retry_summary.is_none() {
+                            let brief: String = output.chars().take(240).collect();
+                            first_retry_summary = Some((tool_name.clone(), brief));
+                        }
                         if success {
                             numbered_sources = numbered_sources.max(sources.len());
                             request_sources.extend(sources.iter().cloned());
@@ -947,7 +1024,25 @@ impl InferenceEngine {
                             }
                         }
 
-                        messages.push(ChatMessage::tool(output, call_id, tool_name));
+                        if !do_selective_n2 {
+                            messages.push(ChatMessage::tool(output, call_id, tool_name));
+                        }
+                    }
+
+                    if do_selective_n2 {
+                        // Tool-Gated Selective N=2 Verification: rewind the
+                        // failed turn out of prompt context so Candidate 2 is
+                        // not anchored to the broken call (0 extra VRAM).
+                        messages.truncate(msg_len_before_turn);
+                        selective_retry_used = true;
+                        on_event(ToolEngineEvent::Decision {
+                            code: "selective_n2_retry",
+                        })?;
+                        if let Some((tool_name, brief)) = first_retry_summary {
+                            selective_retry_note = Some(format!(
+                                "[Previous tool call to `{tool_name}` failed: {brief}. Re-check the arguments or use a different tool/approach.]"
+                            ));
+                        }
                     }
 
                     if matches!(
