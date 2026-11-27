@@ -67,6 +67,44 @@ impl SettingsView {
                 cx,
             ))));
 
+        // Saved procedural workflows (`1.17`): list and delete.
+        let workflows = self.app.read(cx).workflows.clone();
+        let mut wf_card = card(cx).child(detail_row(
+            "Saved workflows",
+            Some(SharedString::from(if workflows.is_empty() {
+                "No saved workflows yet. Repeated multi-step patterns are offered quietly after succeeding twice.".to_string()
+            } else {
+                format!(
+                    "{} saved {}. Trigger with /wf <name> in the composer.",
+                    workflows.len(),
+                    if workflows.len() == 1 { "workflow" } else { "workflows" }
+                )
+            })),
+            div(),
+            cx,
+        ));
+        for wf in workflows {
+            let wf_id = wf.id.clone();
+            let title = format!("/wf {} — {}", wf.name, wf.title);
+            let meta = format!("{} steps · verified {}×", wf.steps.len(), wf.verified_count);
+            wf_card = wf_card.child(divider(cx)).child(detail_row(
+                title,
+                Some(SharedString::from(meta)),
+                Button::new(SharedString::from(format!("delete-wf-{wf_id}")), "Delete")
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let _ = pivon_api::workflows::delete_workflow(&wf_id);
+                        let refreshed = pivon_api::workflows::list_workflows().unwrap_or_default();
+                        view.app.update(cx, |s, cx| {
+                            s.workflows = refreshed;
+                            cx.notify();
+                        });
+                        cx.notify();
+                    })),
+                cx,
+            ));
+        }
+        out.push(any(wf_card));
+
         out
     }
 
