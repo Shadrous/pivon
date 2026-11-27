@@ -20,6 +20,7 @@ const READ_ONLY_FOLD_TOOLS: &[&str] = &[
     "read_file",
     "ripgrep_search",
     "read_result",
+    "read_page",
 ];
 
 /// Detect a contiguous run of read-only tool requests/results with >= 3 tool

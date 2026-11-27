@@ -113,7 +113,6 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(app: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = pivon_api::settings::get_config();
-        let saved_model = saved.model_file.clone();
         let summon = cx.new(|cx| {
             TextInput::new(cx, "Ctrl + Shift + Space").with_text(saved.hotkey_summon.clone())
         });
@@ -127,11 +126,15 @@ impl SettingsView {
         let confirm_input = cx.new(|cx| TextInput::new(cx, "DELETE"));
         let engine = cx.new(EngineCard::new);
         let subs = vec![
+            cx.observe(&app, |_, _, cx| cx.notify()),
             cx.subscribe(&engine, |view, _, EngineCardEvent::Saved, cx| {
-                // The engine card saves its own fields; refresh the baseline
-                // so a later settings save does not revert them.
+                // The engine card saves its own fields; refresh only those fields
+                // so a later settings save does not revert them or clobber unsaved
+                // tuning/oMLX toggles in `view.draft.engine`.
                 let latest = pivon_api::settings::get_config();
-                view.draft.engine = latest.engine.clone();
+                view.draft.engine.kind = latest.engine.kind;
+                view.draft.engine.embedding_kind = latest.engine.embedding_kind;
+                view.draft.engine.omlx_executable = latest.engine.omlx_executable.clone();
                 view.draft.model_path = latest.model_path.clone();
                 view.draft.model_file = latest.model_file.clone();
                 view.draft.embedding_model_file = latest.embedding_model_file.clone();
@@ -190,13 +193,13 @@ impl SettingsView {
             auto_model: pivon_api::setup::auto_thinking_status(),
             auto_download: None,
             auto_error: None,
-            learned_fixes: pivon_api::learned_fixes::list_learned_fixes(Some(&saved_model))
-                .unwrap_or_default(),
+            learned_fixes: Vec::new(),
             _poll: poll,
             _subs: subs,
         };
         view.refresh_runtime(cx);
         view.scan_models(cx);
+        view.refresh_learned_fixes(cx);
         view
     }
 
@@ -204,6 +207,8 @@ impl SettingsView {
         self.section = section;
         self.confirm = None;
         match section {
+            Section::Model => self.refresh_learned_fixes(cx),
+            Section::Workspace => self.app.update(cx, |s, cx| s.reload_workflows(cx)),
             Section::Resources => self.refresh_vram(cx),
             Section::Search => self.load_trust(cx),
             Section::Data => self.load_storage(cx),

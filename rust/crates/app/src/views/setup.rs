@@ -177,6 +177,7 @@ impl SetupView {
         let subs = vec![
             cx.subscribe(&engine, |view, _, EngineCardEvent::Saved, cx| {
                 view.synced_paths = false;
+                view.preset_fits.clear();
                 view.load_presets(cx);
                 view.load_tuning(cx);
                 view.app.update(cx, |s, cx| s.refresh_setup_status(cx));
@@ -237,6 +238,14 @@ impl SetupView {
                     view.error = Some(format!("Could not save the memory setting: {error:#}"));
                 }
                 view.load_tuning(cx);
+                view.preset_fits.clear();
+                let to_probe: Vec<String> = view
+                    .presets
+                    .iter()
+                    .filter(|p| p.purpose == ModelPurpose::Inference && !p.is_folder)
+                    .map(|p| p.id.clone())
+                    .collect();
+                view.probe_preset_fits(to_probe, cx);
             });
         })
         .detach();

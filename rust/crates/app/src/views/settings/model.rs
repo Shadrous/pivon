@@ -70,7 +70,10 @@ impl SettingsView {
                     .when(!selected, |el| el.hover(move |s| s.bg(theme.surface_hover)))
                     .on_click(move |_, _, cx| {
                         let value = value.clone();
-                        let _ = this.update(cx, |v, cx| v.edit(cx, |c| c.model_file = value));
+                        let _ = this.update(cx, |v, cx| {
+                            v.edit(cx, |c| c.model_file = value);
+                            v.refresh_learned_fixes(cx);
+                        });
                     })
                     .child(icon(
                         if selected { Icon::Check } else { Icon::Book },
@@ -284,20 +287,49 @@ impl SettingsView {
 
     pub(super) fn refresh_learned_fixes(&mut self, cx: &mut Context<Self>) {
         let model = self.draft.model_file.clone();
-        self.learned_fixes =
-            pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default();
-        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let fixes = runtime::blocking(move || {
+                pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default()
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.learned_fixes = fixes;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn remove_learned_fix(&mut self, id: String, cx: &mut Context<Self>) {
-        let _ = pivon_api::learned_fixes::delete_learned_fix(&id);
-        self.refresh_learned_fixes(cx);
+        let model = self.draft.model_file.clone();
+        cx.spawn(async move |this, cx| {
+            let fixes = runtime::blocking(move || {
+                let _ = pivon_api::learned_fixes::delete_learned_fix(&id);
+                pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default()
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.learned_fixes = fixes;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn reset_learned_fixes(&mut self, cx: &mut Context<Self>) {
         let model = self.draft.model_file.clone();
-        let _ = pivon_api::learned_fixes::reset_learned_fixes(Some(&model));
-        self.refresh_learned_fixes(cx);
+        cx.spawn(async move |this, cx| {
+            let fixes = runtime::blocking(move || {
+                let _ = pivon_api::learned_fixes::reset_learned_fixes(Some(&model));
+                pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default()
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.learned_fixes = fixes;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn resources(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {

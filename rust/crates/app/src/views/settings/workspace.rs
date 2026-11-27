@@ -92,13 +92,21 @@ impl SettingsView {
                 Some(SharedString::from(meta)),
                 Button::new(SharedString::from(format!("delete-wf-{wf_id}")), "Delete")
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        let _ = pivon_api::workflows::delete_workflow(&wf_id);
-                        let refreshed = pivon_api::workflows::list_workflows().unwrap_or_default();
-                        view.app.update(cx, |s, cx| {
-                            s.workflows = refreshed;
-                            cx.notify();
-                        });
-                        cx.notify();
+                        let wf_id = wf_id.clone();
+                        let app = view.app.clone();
+                        cx.spawn(async move |this, cx| {
+                            let refreshed = crate::runtime::blocking(move || {
+                                let _ = pivon_api::workflows::delete_workflow(&wf_id);
+                                pivon_api::workflows::list_workflows().unwrap_or_default()
+                            })
+                            .await;
+                            let _ = app.update(cx, |s, cx| {
+                                s.workflows = refreshed;
+                                cx.notify();
+                            });
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        })
+                        .detach();
                     })),
                 cx,
             ));

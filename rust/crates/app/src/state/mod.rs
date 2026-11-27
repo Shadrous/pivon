@@ -331,6 +331,21 @@ impl AppState {
         .detach();
     }
 
+    /// Reload saved procedural workflows from SQLite off the UI thread.
+    pub fn reload_workflows(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let workflows = runtime::blocking(|| {
+                pivon_api::workflows::list_workflows().unwrap_or_default()
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                state.workflows = workflows;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Re-read setup status; leaves first-run mode once local chat is ready.
     pub fn refresh_setup_status(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {

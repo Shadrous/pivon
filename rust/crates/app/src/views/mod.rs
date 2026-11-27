@@ -75,6 +75,7 @@ pub struct Root {
     pub(crate) card_content_height: std::rc::Rc<std::cell::Cell<f32>>,
     focus: FocusHandle,
     dock_label: String,
+    last_session: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -83,14 +84,21 @@ impl Root {
         let composer = cx.new(|cx| TextInput::new(cx, "Ask anything").multiline(1, 8).bare());
         let dialog_input = cx.new(|cx| TextInput::new(cx, ""));
         let dock_label = state.read(cx).config.hotkey_dock.clone();
+        let last_session = state.read(cx).active_session.clone();
         bind_keys(&dock_label, cx);
         let subscriptions = vec![
             cx.observe(&state, |root, state, cx| {
-                let mode = state.read(cx).mode;
+                let s = state.read(cx);
+                let mode = s.mode;
+                let active_session = s.active_session.clone();
+                let dock = s.config.hotkey_dock.clone();
                 if mode != Mode::Settings && root.settings.is_some() {
                     root.settings = None;
                 }
-                let dock = state.read(cx).config.hotkey_dock.clone();
+                if active_session != root.last_session {
+                    root.last_session = active_session;
+                    root.expanded.clear();
+                }
                 if dock != root.dock_label {
                     root.dock_label = dock.clone();
                     bind_keys(&dock, cx);
@@ -106,7 +114,7 @@ impl Root {
                     }
                 }
                 InputEvent::Escape => root.state.update(cx, |s, cx| s.escape(cx)),
-                InputEvent::Changed => {}
+                InputEvent::Changed => cx.notify(),
                 InputEvent::PastedImage(bytes) => {
                     let bytes = bytes.clone();
                     root.state
@@ -132,6 +140,7 @@ impl Root {
             card_content_height: Default::default(),
             focus: cx.focus_handle(),
             dock_label,
+            last_session,
             _subscriptions: subscriptions,
         }
     }
