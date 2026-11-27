@@ -319,7 +319,7 @@ fn semantic_matched_groups(latest: &str) -> [bool; 5] {
     if trimmed.is_empty() {
         return matched;
     }
-    let Some(embedder) = crate::minilm::active_embedder() else {
+    let Some(embedder) = crate::minilm::active_router_embedder() else {
         return matched;
     };
     let Ok(query_vec) = embedder.embed_text_sync(trimmed) else {

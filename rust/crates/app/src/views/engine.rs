@@ -25,6 +25,7 @@ pub struct EngineCard {
     draft: Option<EngineSelectionDto>,
     chat: Entity<TextInput>,
     embedding: Entity<TextInput>,
+    router: Entity<TextInput>,
     load_error: Option<String>,
     saving: bool,
     message: Option<String>,
@@ -39,12 +40,14 @@ impl EventEmitter<EngineCardEvent> for EngineCard {}
 impl EngineCard {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| TextInput::new(cx, "Chat model file or folder"));
-        let embedding = cx.new(|cx| TextInput::new(cx, "Embedding model (optional)"));
+        let embedding = cx.new(|cx| TextInput::new(cx, "RAG embedding model file or ONNX folder"));
+        let router = cx.new(|cx| TextInput::new(cx, "Routing model (ONNX folder)"));
         let mut card = Self {
             setup: None,
             draft: None,
             chat,
             embedding,
+            router,
             load_error: None,
             saving: false,
             message: None,
@@ -91,6 +94,9 @@ impl EngineCard {
         self.embedding.update(cx, |i, cx| {
             i.set_text(selection.embedding_model_path.clone(), cx)
         });
+        self.router.update(cx, |i, cx| {
+            i.set_text(selection.router_model_path.clone(), cx)
+        });
         self.draft = Some(selection);
     }
 
@@ -98,6 +104,7 @@ impl EngineCard {
         let mut selection = self.draft.clone()?;
         selection.chat_model_path = self.chat.read(cx).text().trim().to_string();
         selection.embedding_model_path = self.embedding.read(cx).text().trim().to_string();
+        selection.router_model_path = self.router.read(cx).text().trim().to_string();
         Some(selection)
     }
 
@@ -178,9 +185,14 @@ impl EngineCard {
         let folder = self
             .option(engine)
             .is_some_and(|o| o.model_selection == "folder");
+        let (allow_files, allow_dirs) = if role == ModelRole::Embedding {
+            (true, true)
+        } else {
+            (!folder, folder)
+        };
         let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: !folder,
-            directories: folder,
+            files: allow_files,
+            directories: allow_dirs,
             multiple: false,
             prompt: Some("Use this model".into()),
         });
@@ -199,6 +211,29 @@ impl EngineCard {
                     &card.chat
                 };
                 input.update(cx, |i, cx| i.set_text(text, cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_router_model(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this routing model folder".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update(cx, |card, cx| {
+                let text = path.display().to_string();
+                card.router.update(cx, |i, cx| i.set_text(text, cx));
                 cx.notify();
             });
         })
@@ -350,7 +385,11 @@ impl Render for EngineCard {
                             cx.listener(|c, _, w, cx| c.pick_model(ModelRole::Chat, w, cx)),
                         )),
                 )
-                .child(strong("Embedding engine"))
+                .child(strong(if draft.separate_router_model {
+                    "RAG embedding engine"
+                } else {
+                    "Embedding & routing engine"
+                }))
                 .child(self.engine_choice(ModelRole::Embedding, draft.embedding_kind, cx))
                 .child(
                     div()
@@ -360,7 +399,66 @@ impl Render for EngineCard {
                         .child(Button::icon("pick-embed", Icon::Folder).on_click(
                             cx.listener(|c, _, w, cx| c.pick_model(ModelRole::Embedding, w, cx)),
                         )),
-                );
+                )
+                .child({
+                    let this = cx.entity().downgrade();
+                    div()
+                        .pt(SPACE_1)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            Switch::new(
+                                "separate-router-model",
+                                "Use separate models for RAG and routing",
+                                draft.separate_router_model,
+                            )
+                            .on_toggle(move |value, _, cx| {
+                                let _ = this.update(cx, |c, cx| {
+                                    if let Some(d) = &mut c.draft {
+                                        d.separate_router_model = value;
+                                    }
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                        .child(caption(
+                            if draft.separate_router_model {
+                                "Select two different models: one for RAG embeddings above and an ONNX folder for routing below."
+                            } else {
+                                "Off by default: one unified model handles both RAG knowledge search and routing."
+                            },
+                            cx,
+                        ))
+                });
+        if draft.separate_router_model {
+            let emb_text = self.embedding.read(cx).text().trim().to_string();
+            let router_text = self.router.read(cx).text().trim().to_string();
+            let same_path = !emb_text.is_empty()
+                && !router_text.is_empty()
+                && (emb_text == router_text
+                    || std::fs::canonicalize(&emb_text)
+                        .ok()
+                        .zip(std::fs::canonicalize(&router_text).ok())
+                        .is_some_and(|(a, b)| a == b));
+            card = card
+                .child(strong("Routing model"))
+                .child(
+                    div()
+                        .flex()
+                        .gap(SPACE_2)
+                        .child(div().flex_1().child(self.router.clone()))
+                        .child(Button::icon("pick-router", Icon::Folder).on_click(
+                            cx.listener(|c, _, w, cx| c.pick_router_model(w, cx)),
+                        )),
+                )
+                .when(same_path, |el| {
+                    el.child(caption(
+                        "Matches the RAG embedding model — Pivon will treat this as unified and load only one copy.",
+                        cx,
+                    ))
+                });
+        }
         // Install offers for engines that need one.
         for option in self
             .setup

@@ -398,6 +398,9 @@ pub fn check_model(
         // External servers own their model selection.
         return None;
     }
+    if role == ModelRole::Embedding && pivon_memory::is_valid_onnx_embedder_dir(model_path) {
+        return None;
+    }
 
     let format = match detect_model_format(model_path) {
         Ok(format) => format,

@@ -507,10 +507,9 @@ pub fn install_from_config(config: &crate::config::PivonConfig) {
 /// the same session used for RAG, tool routing, and workflow matching), and
 /// falls back to the legacy 28 MB static encoder otherwise.
 pub fn reload_from_config(config: &crate::config::PivonConfig) -> Result<()> {
-    if let Some(embedder) = crate::minilm::shared_embedder(config) {
-        crate::minilm::set_active_embedder(Some(std::sync::Arc::clone(&embedder)));
+    if let Some(embedder) = crate::minilm::ensure_active_router_embedder(config) {
         if let Ok(model) = MiniLmAutoThinking::from_embedder(embedder) {
-            tracing::info!("Auto thinking model loaded (unified in-process ONNX MiniLM)");
+            tracing::info!("Auto thinking model loaded (in-process ONNX MiniLM)");
             crate::thinking::set_auto_model(Some(std::sync::Arc::new(model)));
             return Ok(());
         }

@@ -8,6 +8,7 @@
 
 use crate::config::PivonConfig;
 use pivon_memory::{is_valid_onnx_embedder_dir, OnnxMiniLmEmbedder};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -18,11 +19,11 @@ const ONNX_FOLDER_CANDIDATES: &[&str] = &[
     "paraphrase-multilingual-MiniLM-L12-v2",
 ];
 
-type CacheSlot = Mutex<Option<(PathBuf, Arc<OnnxMiniLmEmbedder>)>>;
+type CacheSlot = Mutex<HashMap<PathBuf, Arc<OnnxMiniLmEmbedder>>>;
 
 fn cache() -> &'static CacheSlot {
     static CACHE: OnceLock<CacheSlot> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn active_slot() -> &'static Mutex<Option<Arc<OnnxMiniLmEmbedder>>> {
@@ -30,7 +31,12 @@ fn active_slot() -> &'static Mutex<Option<Arc<OnnxMiniLmEmbedder>>> {
     ACTIVE.get_or_init(|| Mutex::new(None))
 }
 
-/// Locate an installed in-process ONNX MiniLM folder for `config`.
+fn active_router_slot() -> &'static Mutex<Option<Arc<OnnxMiniLmEmbedder>>> {
+    static ACTIVE_ROUTER: OnceLock<Mutex<Option<Arc<OnnxMiniLmEmbedder>>>> = OnceLock::new();
+    ACTIVE_ROUTER.get_or_init(|| Mutex::new(None))
+}
+
+/// Locate an installed in-process ONNX MiniLM folder for `config` (unified / RAG role).
 pub fn resolve_onnx_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
     if let Ok(env_dir) = std::env::var("PIVON_ONNX_EMBEDDER_DIR") {
         let path = PathBuf::from(env_dir);
@@ -54,10 +60,12 @@ pub fn resolve_onnx_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
     };
 
     if let Some(root) = model_dir {
-        for rel in ONNX_FOLDER_CANDIDATES {
-            let candidate = root.join(rel);
-            if is_valid_onnx_embedder_dir(&candidate) {
-                return Some(candidate);
+        for base in std::iter::once(root.as_path()).chain(root.parent()) {
+            for rel in ONNX_FOLDER_CANDIDATES {
+                let candidate = base.join(rel);
+                if is_valid_onnx_embedder_dir(&candidate) {
+                    return Some(candidate);
+                }
             }
         }
     }
@@ -70,9 +78,28 @@ pub fn resolve_onnx_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
     None
 }
 
+/// Locate the ONNX MiniLM folder for routing (tool routing, Auto-thinking, workflows).
+///
+/// Uses `config.effective_router_model_path()` when `separate_router_model` is
+/// enabled with a distinct valid ONNX folder; otherwise shares `resolve_onnx_minilm_dir`.
+pub fn resolve_router_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
+    if let Some(router_path) = config.effective_router_model_path() {
+        if is_valid_onnx_embedder_dir(&router_path) {
+            return Some(router_path);
+        }
+    }
+    resolve_onnx_minilm_dir(config)
+}
+
 /// Return (and cache) the shared in-process `OnnxMiniLmEmbedder` for `config`.
 pub fn shared_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
     let dir = resolve_onnx_minilm_dir(config)?;
+    shared_embedder_at(&dir).ok()
+}
+
+/// Return (and cache) the routing `OnnxMiniLmEmbedder` (same `Arc` as RAG unless distinct).
+pub fn router_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
+    let dir = resolve_router_minilm_dir(config)?;
     shared_embedder_at(&dir).ok()
 }
 
@@ -82,13 +109,11 @@ pub fn shared_embedder_at(dir: &Path) -> anyhow::Result<Arc<OnnxMiniLmEmbedder>>
     let mut guard = cache()
         .lock()
         .map_err(|_| anyhow::anyhow!("ONNX embedder cache mutex poisoned"))?;
-    if let Some((cached_path, embedder)) = guard.as_ref() {
-        if cached_path == &canonical {
-            return Ok(Arc::clone(embedder));
-        }
+    if let Some(embedder) = guard.get(&canonical) {
+        return Ok(Arc::clone(embedder));
     }
     let embedder = Arc::new(OnnxMiniLmEmbedder::new(&canonical)?);
-    *guard = Some((canonical, Arc::clone(&embedder)));
+    guard.insert(canonical, Arc::clone(&embedder));
     Ok(embedder)
 }
 
@@ -97,16 +122,33 @@ pub fn active_embedder() -> Option<Arc<OnnxMiniLmEmbedder>> {
     active_slot().lock().ok().and_then(|g| g.clone())
 }
 
+/// Return the currently active routing ONNX MiniLM embedder, falling back to `active_embedder`.
+pub fn active_router_embedder() -> Option<Arc<OnnxMiniLmEmbedder>> {
+    active_router_slot()
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .or_else(active_embedder)
+}
+
 /// Return the active ONNX MiniLM embedder, lazily installing it from `config` if present on disk.
-///
-/// Construction is lazy (only validates file paths and directory metadata; the ONNX session
-/// is not loaded into RAM until an embedding is actually requested).
 pub fn ensure_active_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
     if let Some(active) = active_embedder() {
         return Some(active);
     }
     let embedder = shared_embedder(config)?;
     set_active_embedder(Some(Arc::clone(&embedder)));
+    Some(embedder)
+}
+
+/// Return the active routing ONNX MiniLM embedder, lazily installing it from `config`.
+/// Shares the exact same `Arc` as `ensure_active_embedder` when unified or same-path.
+pub fn ensure_active_router_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
+    let embedder = router_embedder(config)?;
+    set_active_router_embedder(Some(Arc::clone(&embedder)));
+    if config.effective_router_model_path().is_none() && active_embedder().is_none() {
+        set_active_embedder(Some(Arc::clone(&embedder)));
+    }
     Some(embedder)
 }
 
@@ -117,17 +159,28 @@ pub fn set_active_embedder(embedder: Option<Arc<OnnxMiniLmEmbedder>>) {
     }
 }
 
+/// Install or clear the process-wide active routing ONNX MiniLM embedder.
+pub fn set_active_router_embedder(embedder: Option<Arc<OnnxMiniLmEmbedder>>) {
+    if let Ok(mut guard) = active_router_slot().lock() {
+        *guard = embedder;
+    }
+}
+
 /// Drop the loaded ONNX runtime session for any active or cached MiniLM embedder (e.g. on Sleep).
-///
-/// Returns `true` if an embedder instance was present and asked to unload.
 pub fn unload_active_embedder() -> bool {
     let mut unloaded = false;
     if let Some(active) = active_embedder() {
         active.unload();
         unloaded = true;
     }
+    if let Ok(guard) = active_router_slot().lock() {
+        if let Some(router) = guard.as_ref() {
+            router.unload();
+            unloaded = true;
+        }
+    }
     if let Ok(guard) = cache().lock() {
-        if let Some((_, cached)) = guard.as_ref() {
+        for cached in guard.values() {
             cached.unload();
             unloaded = true;
         }
