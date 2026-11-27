@@ -86,11 +86,6 @@ impl MetadataStore {
         })
     }
 
-    /// Return the last generation committed by the durable vector index.
-    pub fn get_vector_generation(&self) -> Result<u64> {
-        Ok(self.get_vector_publication_state()?.committed_generation)
-    }
-
     fn mark_vector_dirty_transaction(tx: &Transaction<'_>) -> Result<()> {
         tx.execute(
             "UPDATE vector_index_state

@@ -380,14 +380,6 @@ impl TurboVecIndex {
         Ok(())
     }
 
-    /// Batch insert vectors into the index.
-    pub fn add_batch(&mut self, items: Vec<(String, Vec<f32>)>) -> Result<()> {
-        for (id, vec) in items {
-            self.add(id, &vec)?;
-        }
-        Ok(())
-    }
-
     /// Remove a vector entry by ID.
     pub fn remove(&mut self, id: &str) -> bool {
         if let Some(pos) = self.entries.iter().position(|e| e.id == id) {

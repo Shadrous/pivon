@@ -72,8 +72,9 @@ pub enum EmbeddingError {
 
 /// Embedding backend abstraction used by the RAG pipeline.
 ///
-/// Production uses [`CpuEmbedder`]. Tests inject a deterministic provider so no
-/// network service or model process is required by the default test suite.
+/// Production prefers the in-process [`OnnxMiniLmEmbedder`] and falls back to
+/// [`CpuEmbedder`]. Tests inject a deterministic provider so no network service
+/// or model process is required by the default test suite.
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
     fn dimension(&self) -> usize;
@@ -1087,16 +1088,6 @@ impl CpuEmbedder {
             })?;
         validate_embedding_response(&parsed.data, texts.len(), self.config.dimension)
     }
-
-    /// Generate a query embedding with the model-card-required query prefix.
-    pub async fn embed(&self, text: &str) -> Result<Vec<f32>> {
-        self.embed_query(text).await
-    }
-
-    /// Generate document embeddings with the model-card-required document prefix.
-    pub async fn embed_batch(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-        self.embed_documents(texts).await
-    }
 }
 
 #[async_trait]
@@ -1441,7 +1432,7 @@ impl EmbeddingProvider for DeterministicTestEmbedder {
 }
 
 pub mod onnx;
-pub mod unigram;
+mod unigram;
 pub use onnx::{
     find_onnx_model_file, is_valid_onnx_embedder_dir, OnnxMiniLmEmbedder, ONNX_MINILM_DIMENSION,
     ONNX_MINILM_MODEL_NAME,

@@ -179,26 +179,6 @@ impl RagPipeline {
         Self::with_metadata_store(vector_store_path, metadata_store, embedder, chunker_config)
     }
 
-    /// Initialize a pipeline with an injected embedding provider.
-    pub fn with_embedding_provider(
-        vector_store_path: Option<&Path>,
-        db_path: Option<&Path>,
-        embedder: Arc<dyn EmbeddingProvider>,
-        chunker_config: ChunkerConfig,
-    ) -> Result<Self> {
-        let metadata_store = if let Some(dp) = db_path {
-            MetadataStore::open(dp)?
-        } else {
-            MetadataStore::open_in_memory()?
-        };
-        Self::with_metadata_store_provider(
-            vector_store_path,
-            metadata_store,
-            embedder,
-            chunker_config,
-        )
-    }
-
     /// Initialize a RAG pipeline using an already-open metadata store.
     pub fn with_metadata_store<E: EmbeddingProvider + 'static>(
         vector_store_path: Option<&Path>,

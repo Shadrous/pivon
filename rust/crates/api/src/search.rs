@@ -1,29 +1,15 @@
 use anyhow::Result;
-use pivon_core::config::PivonConfig;
 use pivon_memory::{
     DomainPreference, IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult,
     TrustRecord, TrustStore,
 };
-use pivon_tools::{rag_pipeline_for_store, run_with_public_policy};
+use pivon_tools::run_with_public_policy;
 use std::path::Path;
 
 /// Perform RAG semantic vector search over indexed documents.
 pub async fn search_knowledge_base(query: String, top_k: usize) -> Result<Vec<SearchResult>> {
     let runtime = crate::chat::get_runtime_services()?;
     runtime.rag_pipeline().search(&query, top_k, 0.0).await
-}
-
-#[allow(dead_code)]
-async fn search_knowledge_base_with_config(
-    query: String,
-    top_k: usize,
-    config: &PivonConfig,
-) -> Result<Vec<SearchResult>> {
-    let data_dir = config.resolve_data_dir();
-    let store =
-        pivon_memory::MetadataStore::open(&config.resolve_data_dir().join("db").join("pivon.db"))?;
-    let pipeline = rag_pipeline_for_store(&data_dir.join("vectors").join("index.tvec"), store)?;
-    pipeline.search(&query, top_k, 0.0).await
 }
 
 /// Recursively index a folder of code / markdown documents for RAG grounding.
@@ -105,6 +91,20 @@ pub fn delete_trusted_domain(domain: String) -> Result<bool> {
     let runtime = crate::chat::get_runtime_services()?;
     let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
     store.delete_domain(&domain)
+}
+
+#[cfg(test)]
+async fn search_knowledge_base_with_config(
+    query: String,
+    top_k: usize,
+    config: &pivon_core::config::PivonConfig,
+) -> Result<Vec<SearchResult>> {
+    let data_dir = config.resolve_data_dir();
+    let store =
+        pivon_memory::MetadataStore::open(&config.resolve_data_dir().join("db").join("pivon.db"))?;
+    let pipeline =
+        pivon_tools::rag_pipeline_for_store(&data_dir.join("vectors").join("index.tvec"), store)?;
+    pipeline.search(&query, top_k, 0.0).await
 }
 
 #[cfg(test)]

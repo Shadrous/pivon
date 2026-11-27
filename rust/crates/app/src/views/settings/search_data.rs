@@ -416,7 +416,7 @@ impl SettingsView {
                     .child(
                         div()
                             .text_size(TEXT_BODY)
-                            .child("Switch between bar and docked window"),
+                            .child("Switch between island and docked window"),
                     )
                     .child(caption("Works while Pivon is focused.", cx))
                     .child(self.dock.clone()),
@@ -431,7 +431,7 @@ impl SettingsView {
             })));
         out.push(any(card(cx).child(strong("Built in")).children(
             [
-                ("Escape", "Close settings or return to the bar"),
+                ("Escape", "Close settings or return to the island"),
                 ("Enter", "Send"),
                 ("Shift + Enter", "New line"),
                 (

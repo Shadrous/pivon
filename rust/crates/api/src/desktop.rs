@@ -914,6 +914,43 @@ pub fn remove_skill(install_path: &Path) -> Result<bool> {
     pivon_tools::skills::remove_installed_skill(install_path)
 }
 
+/// Everything the setup screen shows about how the chat model will run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TuningOverview {
+    pub machine: MachineFacts,
+    pub engine: pivon_core::engines::EngineKind,
+    /// `None` for engines Pivon does not tune.
+    pub plan: Option<Result<LaunchPlan, String>>,
+    pub model_summary: Option<String>,
+    pub kv_cache: KvCacheType,
+    pub speculative: bool,
+}
+
+/// Sample the machine and plan the saved chat model. Reads the model header
+/// and may run `llama-server --help` once, so call it off the UI thread.
+pub fn tuning_overview() -> TuningOverview {
+    let config = crate::settings::get_config();
+    let machine = pivon_core::hardware::machine_facts(None);
+    TuningOverview {
+        plan: launch_plan(&config, &machine),
+        model_summary: model_summary(&config),
+        engine: config.engine.kind,
+        kv_cache: config.engine.kv_cache,
+        speculative: config.engine.speculative,
+        machine,
+    }
+}
+
+/// Save how llama.cpp stores conversation memory. A running engine picks the
+/// change up on its next start.
+pub fn save_kv_cache(kind: KvCacheType) -> anyhow::Result<()> {
+    crate::settings::update_config(|config| {
+        config.engine.kv_cache = kind;
+        Ok(())
+    })
+    .map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1054,41 +1091,4 @@ mod tests {
         assert!(matches!(source, SkillSource::Repository { .. }));
         assert_eq!(name, "writing-skill");
     }
-}
-
-/// Everything the setup screen shows about how the chat model will run.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TuningOverview {
-    pub machine: MachineFacts,
-    pub engine: pivon_core::engines::EngineKind,
-    /// `None` for engines Pivon does not tune.
-    pub plan: Option<Result<LaunchPlan, String>>,
-    pub model_summary: Option<String>,
-    pub kv_cache: KvCacheType,
-    pub speculative: bool,
-}
-
-/// Sample the machine and plan the saved chat model. Reads the model header
-/// and may run `llama-server --help` once, so call it off the UI thread.
-pub fn tuning_overview() -> TuningOverview {
-    let config = crate::settings::get_config();
-    let machine = pivon_core::hardware::machine_facts(None);
-    TuningOverview {
-        plan: launch_plan(&config, &machine),
-        model_summary: model_summary(&config),
-        engine: config.engine.kind,
-        kv_cache: config.engine.kv_cache,
-        speculative: config.engine.speculative,
-        machine,
-    }
-}
-
-/// Save how llama.cpp stores conversation memory. A running engine picks the
-/// change up on its next start.
-pub fn save_kv_cache(kind: KvCacheType) -> anyhow::Result<()> {
-    crate::settings::update_config(|config| {
-        config.engine.kv_cache = kind;
-        Ok(())
-    })
-    .map(|_| ())
 }

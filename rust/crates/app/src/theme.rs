@@ -3,12 +3,9 @@
 
 use gpui::{px, rgb, rgba, App, Global, Hsla, Pixels, WindowAppearance};
 
-/// The full token set; not every token is used by every surface.
-#[allow(dead_code)]
+/// The Bead design token set.
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
-    pub dark: bool,
-    pub canvas: Hsla,
     pub surface: Hsla,
     pub surface_raised: Hsla,
     pub surface_sunken: Hsla,
@@ -23,19 +20,10 @@ pub struct Theme {
     pub on_accent: Hsla,
     pub accent_soft: Hsla,
     pub latch: Hsla,
-    pub latch_soft: Hsla,
-    pub on_latch: Hsla,
     pub success: Hsla,
     pub caution: Hsla,
     pub critical: Hsla,
-    pub on_critical: Hsla,
-    pub focus: Hsla,
     pub scrim: Hsla,
-    /// Glossy material fill for floating bars.
-    pub mat_glossy: Hsla,
-    /// Matte material fill for app windows.
-    pub mat_matte: Hsla,
-    pub mat_opaque: Hsla,
 }
 
 impl Global for Theme {}
@@ -44,8 +32,6 @@ impl Theme {
     /// Bead, light. Windows following a light system appearance.
     pub fn light() -> Self {
         Self {
-            dark: false,
-            canvas: rgb(0xe9e9e5).into(),
             surface: rgb(0xfafaf8).into(),
             surface_raised: rgb(0xffffff).into(),
             surface_sunken: rgb(0xeeeeea).into(),
@@ -62,25 +48,16 @@ impl Theme {
             accent_soft: rgb(0xe4e4df).into(),
             // The agent's tide: activity, never decoration.
             latch: rgb(0x0e7490).into(),
-            latch_soft: rgba(0x0e74901f).into(),
-            on_latch: rgb(0xfafaf8).into(),
             success: rgb(0x2f7a4f).into(),
             caution: rgb(0x8a6100).into(),
             critical: rgb(0xb3261e).into(),
-            on_critical: rgb(0xffffff).into(),
-            focus: rgb(0x151514).into(),
             scrim: rgba(0x0e0e1059).into(),
-            mat_glossy: rgb(0xfafaf8).into(),
-            mat_matte: rgb(0xfafaf8).into(),
-            mat_opaque: rgb(0xfafaf8).into(),
         }
     }
 
     /// Bead, dark. Windows following a dark system appearance.
     pub fn dark() -> Self {
         Self {
-            dark: true,
-            canvas: rgb(0x060607).into(),
             surface: rgb(0x0e0e10).into(),
             surface_raised: rgb(0x1c1c1f).into(),
             surface_sunken: rgb(0x1c1c1f).into(),
@@ -95,17 +72,10 @@ impl Theme {
             on_accent: rgb(0x0e0e10).into(),
             accent_soft: rgb(0x27272b).into(),
             latch: rgb(0x4cc3e8).into(),
-            latch_soft: rgba(0x4cc3e826).into(),
-            on_latch: rgb(0x0e0e10).into(),
             success: rgb(0x6fcf97).into(),
             caution: rgb(0xe8c26a).into(),
             critical: rgb(0xff8a80).into(),
-            on_critical: rgb(0x1a0503).into(),
-            focus: rgb(0xf4f4f1).into(),
             scrim: rgba(0x0000008c).into(),
-            mat_glossy: rgb(0x0e0e10).into(),
-            mat_matte: rgb(0x0e0e10).into(),
-            mat_opaque: rgb(0x0e0e10).into(),
         }
     }
 

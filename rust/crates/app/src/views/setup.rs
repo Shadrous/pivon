@@ -170,6 +170,14 @@ pub struct SetupView {
     _subs: Vec<Subscription>,
 }
 
+fn fit_tone(fit: FitClass) -> Tone {
+    match fit {
+        FitClass::Fits => Tone::Success,
+        FitClass::FitsWithTricks => Tone::Caution,
+        FitClass::TooBig => Tone::Critical,
+    }
+}
+
 impl SetupView {
     pub fn new(app: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let engine = cx.new(EngineCard::new);
@@ -298,10 +306,11 @@ impl SetupView {
         el = el.child(divider(cx));
         match &tuning.plan {
             Some(Ok(plan)) => {
-                let (tone, label) = match plan.fit {
-                    FitClass::Fits => (Tone::Success, "Fits"),
-                    FitClass::FitsWithTricks => (Tone::Caution, "Fits with tricks"),
-                    FitClass::TooBig => (Tone::Critical, "Too big"),
+                let tone = fit_tone(plan.fit);
+                let label = match plan.fit {
+                    FitClass::Fits => "Fits",
+                    FitClass::FitsWithTricks => "Fits with tricks",
+                    FitClass::TooBig => "Too big",
                 };
                 el = el
                     .child(
@@ -586,12 +595,7 @@ impl SetupView {
                     .child(strong(preset.label.clone()))
                     .child(badge(tone, tier, cx))
                     .when_some(self.preset_fits.get(&preset.id), |el, fit| {
-                        let fit_tone = match fit.fit {
-                            pivon_core::tuning::FitClass::Fits => Tone::Success,
-                            pivon_core::tuning::FitClass::FitsWithTricks => Tone::Caution,
-                            pivon_core::tuning::FitClass::TooBig => Tone::Critical,
-                        };
-                        el.child(badge(fit_tone, fit.badge.clone(), cx))
+                        el.child(badge(fit_tone(fit.fit), fit.badge.clone(), cx))
                     })
                     .child(div().flex_1())
                     .child(caption(size, cx))

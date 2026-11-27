@@ -38,7 +38,7 @@ fn main() {
     });
     app.run(move |cx| {
         cx.set_global(theme::Theme::for_appearance(cx.window_appearance()));
-        let state = cx.new(|cx| state::AppState::new(start_minimized, cx));
+        let state = cx.new(state::AppState::new);
         cx.set_global(state::AppStateHandle(state.clone()));
         state.update(cx, |s, cx| s.boot(cx));
         let shell = cx.new(|cx| shell::Shell::new(state, start_minimized, cx));

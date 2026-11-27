@@ -72,16 +72,6 @@ impl SearchGraphRanker {
             .collect()
     }
 
-    /// Synthesizes a structured summary with trust citations.
-    pub fn synthesize_graph(
-        query: &str,
-        atomic_queries: &[AtomicQuery],
-        ranked_nodes: &[SearchNode],
-        max_citations: usize,
-    ) -> String {
-        Self::synthesize_graph_with_status(query, atomic_queries, ranked_nodes, &[], max_citations)
-    }
-
     /// Synthesize source findings while distinguishing no matches from provider outage.
     pub fn synthesize_graph_with_status(
         query: &str,

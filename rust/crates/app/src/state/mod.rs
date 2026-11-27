@@ -115,7 +115,6 @@ pub struct AppState {
     pub first_run_required: bool,
     pub setup_status: Option<SetupStatusDto>,
     pub setup_error: Option<String>,
-    pub booted: bool,
     pub toasts: Vec<Toast>,
     next_toast: u64,
     pub modal: Option<Modal>,
@@ -170,8 +169,7 @@ enum StreamMsg {
 }
 
 impl AppState {
-    pub fn new(start_minimized: bool, cx: &mut Context<Self>) -> Self {
-        let _ = start_minimized;
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let status = runtime::run(desktop::status_overview()).await;
@@ -210,7 +208,6 @@ impl AppState {
             first_run_required: false,
             setup_status: None,
             setup_error: None,
-            booted: false,
             toasts: Vec::new(),
             next_toast: 1,
             modal: None,
@@ -318,7 +315,6 @@ impl AppState {
                         state.setup_error.get_or_insert(format!("{error:#}"));
                     }
                 }
-                state.booted = true;
                 state.load_domain_prefs(cx);
                 if state.first_run_required {
                     state.set_mode(Mode::Docked, cx);

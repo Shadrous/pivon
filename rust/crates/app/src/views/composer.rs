@@ -769,13 +769,6 @@ impl Root {
         };
         let total = stats.total_context.max(1);
         let free = total.saturating_sub(used).saturating_sub(reserve);
-        let short = |n: usize| {
-            if n >= 1000 {
-                format!("{:.1}K", n as f64 / 1000.0)
-            } else {
-                n.to_string()
-            }
-        };
         let open = self.show_context;
         let rows: Vec<(&str, usize)> = vec![
             ("System prompt", stats.system_tokens),
@@ -815,7 +808,7 @@ impl Root {
                             .font_family(FONT_MONO)
                             .text_size(TEXT_CAPTION)
                             .text_color(theme.ink_muted)
-                            .child(format!("{} / {}", short(used), short(total))),
+                            .child(format!("{} / {}", short_tokens(used), short_tokens(total))),
                     ),
             )
             .when(open, |el| {

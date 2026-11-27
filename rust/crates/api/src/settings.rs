@@ -1,4 +1,4 @@
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use pivon_core::config::PivonConfig;
 use pivon_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
@@ -169,44 +169,6 @@ fn calculate_safe_context_limit(
         })
         .last()
         .unwrap_or(0)
-}
-
-/// Estimated graphics memory, in MB, for the configured model at
-/// `context_length` with conversation memory stored as `kv_quant`
-/// (`f16`/`fp16`, `q8_0`/`q8`, `q8_q4` (also `q4_0`/`q4`)). 0 when it cannot be estimated.
-pub fn estimate_vram_usage(context_length: usize, kv_quant: &str) -> usize {
-    let mut config = get_config();
-    config.engine.kv_cache = match kv_quant.to_ascii_lowercase().as_str() {
-        "f16" | "fp16" => pivon_core::tuning::KvCacheType::F16,
-        "q4" | "q4_0" | "q8_q4" => pivon_core::tuning::KvCacheType::Q8Q4,
-        _ => pivon_core::tuning::KvCacheType::Q8_0,
-    };
-    let machine = pivon_core::hardware::machine_facts_recent();
-    pivon_core::tuning::plan_for_config_with(&config, &machine, context_length as u64)
-        .map_or(0, |plan| plan.device_mb as usize)
-}
-
-/// Validate that a requested context length is safe, unless experimental override is allowed.
-pub fn validate_context_length(length: usize, allow_override: bool) -> Result<()> {
-    let profile = get_hardware_profile();
-    if !profile.telemetry_available && !allow_override {
-        bail!("GPU telemetry is unavailable; enable experimental settings to override hardware validation");
-    } else if profile.telemetry_available && length <= profile.safe_limit {
-        Ok(())
-    } else if allow_override {
-        info!(
-            "Experimental context override active: {} tokens (safe limit is {})",
-            length, profile.safe_limit
-        );
-        Ok(())
-    } else {
-        bail!(
-            "Context length {} exceeds safe hardware limit of {} for {} (6 GB VRAM). Enable experimental settings to override.",
-            length,
-            profile.safe_limit,
-            profile.gpu_name
-        );
-    }
 }
 
 /// Get the active Pivon configuration.
@@ -405,20 +367,5 @@ mod tests {
             .expect("concurrent updates should reach the persisted config");
         assert_eq!(persisted.model_file, saved.model_file);
         assert_eq!(persisted.system_prompt, saved.system_prompt);
-    }
-
-    #[test]
-    fn test_validate_context_length_safe_and_override() {
-        let profile = get_hardware_profile();
-        if profile.telemetry_available && profile.safe_limit > 0 {
-            validate_context_length(profile.safe_limit, false).unwrap_or_else(|error| {
-                panic!("reported safe context should be accepted: {error:#}")
-            });
-            assert!(validate_context_length(profile.safe_limit.saturating_add(1), false).is_err());
-        } else {
-            assert!(validate_context_length(16384, false).is_err());
-        }
-        validate_context_length(65536, true)
-            .unwrap_or_else(|error| panic!("override should accept 65K context: {error:#}"));
     }
 }

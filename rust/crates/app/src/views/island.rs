@@ -149,25 +149,7 @@ fn label_width(text: &str, cx: &gpui::App) -> f32 {
 const LABEL_SIZE: Pixels = px(13.);
 
 fn tool_label(name: &str) -> String {
-    let name = name.to_ascii_lowercase();
-    let label = if name.contains("search") && (name.contains("web") || name.contains("internet")) {
-        "Searching the web"
-    } else if name.contains("page") || name.contains("fetch") || name.contains("url") {
-        "Reading a page"
-    } else if name.contains("ripgrep") || name.contains("grep") {
-        "Searching files"
-    } else if name.contains("write") {
-        "Writing a file"
-    } else if name.contains("read") {
-        "Reading a file"
-    } else if name.contains("shell") || name.contains("command") {
-        "Running a command"
-    } else if name.contains("memory") {
-        "Checking memory"
-    } else {
-        "Using a tool"
-    };
-    label.to_string()
+    crate::state::stream::friendly_tool_name(name)
 }
 
 /// "Qwen3.5 4B" from "Qwen3.5-4B-UD-Q4_K_XL.gguf".

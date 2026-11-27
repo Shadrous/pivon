@@ -35,10 +35,7 @@ pub use search::{
     delete_trusted_domain, execute_deep_search, get_domain_trust, index_folder,
     list_trusted_domains, record_domain_rating, search_knowledge_base, set_domain_trust,
 };
-pub use settings::{
-    estimate_vram_usage, get_config, get_hardware_profile, save_config, validate_context_length,
-    HardwareProfile,
-};
+pub use settings::{get_config, get_hardware_profile, save_config, HardwareProfile};
 pub use skills::{SkillCatalog, SkillManifest};
 pub use system::{
     cancel_scheduled_task, get_active_agent_tasks, get_daemon_journal_entries, get_system_status,

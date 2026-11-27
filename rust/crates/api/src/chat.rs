@@ -574,9 +574,7 @@ pub fn approve_tool(request_id: String, approved: bool) -> Result<()> {
 
 /// Cancel an ongoing inference stream by ID.
 pub fn cancel_stream(stream_id: u64) -> Result<()> {
-    let map = get_active_streams().lock().unwrap();
-    if let Some(token) = map.get(&stream_id) {
-        token.cancel();
+    if crate::state::api_state().cancel_stream(stream_id) {
         info!("Cancelled active stream ID {}", stream_id);
         Ok(())
     } else {
@@ -586,14 +584,7 @@ pub fn cancel_stream(stream_id: u64) -> Result<()> {
 
 /// Allocate a cancellable stream ID before starting asynchronous FFI work.
 pub fn allocate_stream_id() -> u64 {
-    let stream_id = crate::state::api_state()
-        .stream_counter
-        .fetch_add(1, Ordering::SeqCst);
-    get_active_streams()
-        .lock()
-        .unwrap()
-        .insert(stream_id, CancellationToken::new());
-    stream_id
+    crate::state::api_state().allocate_stream_id()
 }
 
 /// Return the number of active Rust-owned inference streams.
