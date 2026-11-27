@@ -67,19 +67,14 @@ fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
     use crate::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
 
     let settings = &config.engine;
-    let embedding_model_path = config.resolve_embedding_model_path();
-    // If the user explicitly enabled a separate router model and picked an
-    // existing non-ONNX GGUF file for RAG embeddings, honor that GGUF for RAG
-    // instead of hijacking it with an auto-discovered ONNX MiniLM folder.
-    let explicit_non_onnx_rag = config.effective_router_model_path().is_some()
-        && embedding_model_path.is_file()
-        && !pivon_memory::is_valid_onnx_embedder_dir(&embedding_model_path);
-    if settings.embedding_kind == EngineKind::LlamaCpp && !explicit_non_onnx_rag {
+    if settings.embedding_kind == EngineKind::LlamaCpp {
         if let Some(onnx) = crate::minilm::shared_embedder(config) {
             crate::minilm::set_active_embedder(Some(Arc::clone(&onnx)));
             return Ok(onnx as Arc<dyn EmbeddingProvider>);
         }
     }
+
+    let embedding_model_path = config.resolve_embedding_model_path();
     let model_name = config.embedding_model_file.clone();
     let profile = pivon_memory::EmbeddingProfile::for_model_name(&model_name);
     let mut embedding_config = EmbedderConfig {

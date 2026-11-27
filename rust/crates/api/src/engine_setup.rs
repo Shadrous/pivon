@@ -61,14 +61,6 @@ pub struct EngineSelectionDto {
     /// Full path to the embedding model; empty leaves RAG unconfigured.
     #[serde(default)]
     pub embedding_model_path: String,
-    /// Use a separate model for routing, Auto-thinking, and workflow matching.
-    /// Default false (one unified model). Selecting the same path as
-    /// `embedding_model_path` behaves identically to disabled.
-    #[serde(default)]
-    pub separate_router_model: bool,
-    /// Full path to the separate routing ONNX model folder (when enabled).
-    #[serde(default)]
-    pub router_model_path: String,
 }
 
 impl EngineOptionDto {
@@ -213,33 +205,6 @@ fn issues_for(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
             ));
         }
     }
-    if selection.separate_router_model {
-        let router = selection.router_model_path.trim();
-        if !router.is_empty() {
-            let router_path = PathBuf::from(router);
-            let same_as_embedding = embedding.as_deref().is_some_and(|emb| {
-                let rk = router_path
-                    .canonicalize()
-                    .unwrap_or_else(|_| router_path.clone());
-                let ek = emb.canonicalize().unwrap_or_else(|_| emb.to_path_buf());
-                rk == ek
-            });
-            if !same_as_embedding && !pivon_memory::is_valid_onnx_embedder_dir(&router_path) {
-                issues.push(CompatibilityIssueDto {
-                    role: ModelRole::Embedding,
-                    engine: selection.embedding_kind,
-                    model_path: router_path.display().to_string(),
-                    reason: "The separate routing model must be a valid ONNX MiniLM folder (containing tokenizer.json and model_int8.onnx/model.onnx).".into(),
-                    resolutions: vec![ResolutionDto {
-                        resolution: Resolution::ChooseAnotherModel {
-                            role: ModelRole::Embedding,
-                        },
-                        description: "Choose a valid ONNX routing model folder".into(),
-                    }],
-                });
-            }
-        }
-    }
     issues
 }
 
@@ -285,8 +250,6 @@ fn apply_selection(config: &mut PivonConfig, selection: &EngineSelectionDto) -> 
             embedding.to_string_lossy().into_owned()
         };
     }
-    config.separate_router_model = selection.separate_router_model;
-    config.router_model_path = selection.router_model_path.trim().to_string();
     Ok(())
 }
 
@@ -296,11 +259,6 @@ fn saved_selection(config: &PivonConfig) -> EngineSelectionDto {
         embedding_kind: config.engine.embedding_kind,
         chat_model_path: config.resolve_model_path().display().to_string(),
         embedding_model_path: config.resolve_embedding_model_path().display().to_string(),
-        separate_router_model: config.separate_router_model,
-        router_model_path: config
-            .resolve_router_model_path()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default(),
     }
 }
 
@@ -664,8 +622,6 @@ mod tests {
             embedding_kind: EngineKind::LlamaCpp,
             chat_model_path: "chat".into(),
             embedding_model_path: "embed".into(),
-            separate_router_model: false,
-            router_model_path: String::new(),
         };
         let switched = selection.apply(
             &Resolution::SwitchEngine {
@@ -728,8 +684,6 @@ mod tests {
             embedding_kind: EngineKind::LlamaCpp,
             chat_model_path: chat.display().to_string(),
             embedding_model_path: String::new(),
-            separate_router_model: false,
-            router_model_path: String::new(),
         };
         let issues = check_engine_selection(&selection);
         assert_eq!(issues.len(), 1);
@@ -760,8 +714,6 @@ mod tests {
             embedding_kind: EngineKind::LlamaCpp,
             chat_model_path: "models/chat.gguf".to_string(),
             embedding_model_path: String::new(),
-            separate_router_model: false,
-            router_model_path: String::new(),
         };
         let issues = check_engine_selection(&selection);
         assert_eq!(issues[0].reason, "Select the full path of the chat model.");
@@ -778,8 +730,6 @@ mod tests {
             embedding_kind: EngineKind::Omlx,
             chat_model_path: chat.display().to_string(),
             embedding_model_path: embedding.display().to_string(),
-            separate_router_model: false,
-            router_model_path: String::new(),
         };
         apply_selection(&mut config, &selection).unwrap();
         assert_eq!(config.engine.kind, EngineKind::Omlx);

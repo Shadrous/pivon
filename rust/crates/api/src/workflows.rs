@@ -17,7 +17,7 @@ pub fn save_workflow(record: &WorkflowRecord) -> Result<()> {
     let config = crate::settings::get_config();
     let mut record = record.clone();
     if record.embedding.is_none() {
-        if let Some(embedder) = pivon_core::minilm::ensure_active_router_embedder(&config) {
+        if let Some(embedder) = pivon_core::minilm::ensure_active_embedder(&config) {
             let text = format!(
                 "{} {} {}",
                 record.name,
@@ -42,7 +42,7 @@ pub fn match_top_workflow(
 ) -> Result<Option<WorkflowRecord>> {
     let config = crate::settings::get_config();
     let computed = if query_embedding.is_none() {
-        pivon_core::minilm::ensure_active_router_embedder(&config)
+        pivon_core::minilm::ensure_active_embedder(&config)
             .and_then(|e| e.embed_text_sync(query).ok())
     } else {
         None
