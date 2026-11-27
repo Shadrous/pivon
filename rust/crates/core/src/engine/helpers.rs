@@ -68,6 +68,31 @@ pub(super) fn move_environment_to_latest_user_message(
 /// The assistant turn that closes the app-only environment exchange.
 pub(super) const HOST_ENVIRONMENT_ACK: &str = "Noted.";
 
+/// Tighten OpenAI tool parameter schemas for `llama.cpp`'s lazy tool-call
+/// grammar (`1.18`): sets `"additionalProperties": false` on object parameter
+/// schemas that define `"properties"` (while keeping optional keys optional)
+/// so the lazy grammar forbids hallucinated argument keys after `<tool_call>`
+/// triggers without constraining prose or `<think>` blocks.
+pub(super) fn apply_llama_strict_tool_schemas(tools: &mut Value) {
+    let Some(arr) = tools.as_array_mut() else {
+        return;
+    };
+    for tool in arr {
+        let Some(params) = tool
+            .get_mut("function")
+            .and_then(|f| f.get_mut("parameters"))
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        let is_object = params.get("type").and_then(Value::as_str) == Some("object");
+        let has_props = params.get("properties").is_some_and(Value::is_object);
+        if is_object && has_props && !params.contains_key("additionalProperties") {
+            params.insert("additionalProperties".to_string(), Value::Bool(false));
+        }
+    }
+}
+
 /// Apply active per-model learned tool & argument aliases (`2.3`) before
 /// deterministic schema coercion, approval, and dispatch.
 pub(super) fn apply_learned_fixes_to_calls(
@@ -366,3 +391,33 @@ pub(super) fn append_to_latest_user_message(messages: &mut [ChatMessage], note: 
 /// Said instead of an answer that held only tool calls that could not run.
 pub(super) const STOPPED_ANSWER: &str = "I couldn't finish this answer: the reply stopped before it was complete. Please try again, or rephrase the request.";
 pub(super) const UNFINISHED_ANSWER: &str = "I couldn't finish this request: I kept trying to use tools without reaching an answer. Please try again, or rephrase the request.";
+
+#[cfg(test)]
+mod strict_grammar_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn strict_tool_schemas_set_additional_properties_false_without_touching_required() {
+        let mut tools = json!([
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "start_line": { "type": "integer" }
+                        },
+                        "required": ["path"]
+                    }
+                }
+            }
+        ]);
+        apply_llama_strict_tool_schemas(&mut tools);
+        let params = &tools[0]["function"]["parameters"];
+        assert_eq!(params["additionalProperties"], false);
+        assert_eq!(params["required"], json!(["path"]));
+    }
+}

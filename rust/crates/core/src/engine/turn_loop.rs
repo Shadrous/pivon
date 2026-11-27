@@ -1,12 +1,12 @@
 use super::client::{is_loopback_host, next_inference_stream_item, send_inference_request};
 use super::helpers::{
     append_to_latest_tool_or_user, append_to_latest_user_message, apply_learned_fixes_to_calls,
-    attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning,
-    ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error, offers_tool,
-    record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
-    wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
-    CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
-    UNFINISHED_ANSWER,
+    apply_llama_strict_tool_schemas, attach_failure_notes, attach_media_parts,
+    attach_tool_turn_reasoning, ensure_unique_tool_call_ids,
+    is_deterministic_retryable_tool_error, offers_tool, record_learned_recovery,
+    repair_tool_call_arguments, stream_failure_message, wrap_untrusted_tool_outputs,
+    ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE, CITED_WITHOUT_SEARCH,
+    FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, FunctionCall,
@@ -68,7 +68,7 @@ impl InferenceEngine {
             self.config.server_host, self.config.server_port
         );
 
-        let tools_schema = if dispatcher.is_empty() {
+        let mut tools_schema = if dispatcher.is_empty() {
             None
         } else if self.config.tool_routing {
             let route = crate::routing::route_tools(messages, &dispatcher.list_tools());
@@ -93,6 +93,14 @@ impl InferenceEngine {
         } else {
             Some(dispatcher.openai_tools_definitions())
         };
+        let strict_grammars = self.config.engine.kind == crate::engines::EngineKind::LlamaCpp
+            && (self.config.engine.strict_tool_grammars
+                || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
+        if strict_grammars {
+            if let Some(ref mut defs) = tools_schema {
+                apply_llama_strict_tool_schemas(defs);
+            }
+        }
         let token_counter = TokenCounter::new(&self.config.server_host, self.config.server_port);
         let mut semantic_accounting = initial_accounting.unwrap_or_default();
         let diagnostic = runtime_diagnostic()?;

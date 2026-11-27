@@ -144,6 +144,10 @@ pub struct EngineSettings {
     /// Use a multi-token-prediction companion (`mtp-*.gguf`) beside the chat
     /// model for speculative decoding, when the llama.cpp build supports it.
     pub speculative: bool,
+    /// Constrain llama.cpp's lazy tool-call grammar with `additionalProperties: false`
+    /// on tool parameter schemas (`1.18`). Prose and `<think>` remain unconstrained.
+    #[serde(default)]
+    pub strict_tool_grammars: bool,
     /// llama.cpp requests served at once, each with the full context
     /// (`-np N`, `-c N×context`, separate KV per slot). Unset keeps
     /// llama.cpp's own default, where slots share one context pool. The eval
@@ -171,6 +175,7 @@ impl Default for EngineSettings {
             embedding_document_prefix: None,
             kv_cache: crate::tuning::KvCacheType::default(),
             speculative: false,
+            strict_tool_grammars: false,
             parallel_slots: None,
             external_modalities: crate::attachments::InputModalities::default(),
         }
