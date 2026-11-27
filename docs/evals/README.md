@@ -434,3 +434,23 @@ Model & engine: `llama.cpp b12387` on M1 16 GB, `--repeat 3 --concurrency 3`, th
 - `LFM3-1.7B` failure counts dropped too: `wrong_answer` 11 → 7, `over_calling` 12 → 10, `unwanted_call` 3 → 1 (`ambiguous_meeting_reminder_asks` 0/3 → 3/3, `personal_fact_from_notes_not_web` 0/3 → 2/3), with **100% valid tool calls** (282/282 + 104/104).
 
 Reports: `2026-11-26-baseline-{cases43,regression24}-concurrency3-{LFM3-1.7B-Q8_0,Qwen3.5-4B-UD-Q4_K_XL}-x3.json` and `2026-11-27-post-impl-{cases44,regression24}-concurrency3-{LFM3-1.7B-Q8_0,Qwen3.5-4B-UD-Q4_K_XL}-x3.json`.
+
+## Lazy Tool Grammars (`1.18`) A/B & Context Baseline (`context.toml`) 2026-11-27
+
+Model & engine: `llama.cpp b12387` on M1 16 GB, `--repeat 3 --concurrency 3`, thinking On.
+
+### `1.18` Lazy Tool Grammars (`additionalProperties: false`) A/B on `regression.toml` (24 × 3)
+
+| Model | `strict_tool_grammars = false` (default) | `strict_tool_grammars = true` (`1.18`) |
+|---|---|---|
+| **LFM3-1.7B-Q8_0** | **72/72 (100.0%)**, pass^3 24/24, 104/104 valid, wall 1004 s | 71/72 (98.6%), pass^3 23/24, 99/99 valid, wall **959 s** (−4.5%) |
+| **Qwen3.5-4B-UD-Q4_K_XL** | **71/72 (98.6%)**, pass^3 23/24, 82/82 valid, wall 1663 s | 70/72 (97.2%), pass^3 23/24, 78/78 valid, wall **1518 s** (−8.7%) |
+
+Both modes achieved **100% valid tool calls** (0 schema/argument errors; `llama.cpp b12387` already activates lazy tool grammars automatically on `<tool_call>`). The single extra miss in each `strict = true` run was stochastic date math (`earliest_task_from_list` / `relative_date_reminder`), not grammar rejection. To guarantee zero regressions, `engine.strict_tool_grammars` ships **opt-in (default `false`)** and can also be toggled via `PIVON_STRICT_TOOL_GRAMMARS=1`.
+
+### Context & Long-Conversation Baseline (`rust/evals/context.toml`, 12 × 3, for `1.22`)
+
+| Model | Task Success | `pass^3` | Valid Tool Calls | Median Latency | Notable Baseline Failures |
+|---|---|---|---|---|---|
+| **LFM3-1.7B-Q8_0** | **31/36 (86.1%)** | 10/12 | 52/52 (100%) | 22.6 s | `ctx_decision_supersession_tr` (0/3 — missed Turkish decision update & called forbidden search), `ctx_multi_tool_synthesis` (1/3) |
+| **Qwen3.5-4B-UD-Q4_K_XL** | **33/36 (91.7%)** *(36/36 after wording fix)* | 11/12 *(12/12)* | 23/23 (100%) | 50.3 s | 0 genuine context misses (3/3 on `ctx_no_hallucinated_entity` answered `"I don't have information..."` / `"isn't documented"`, now added to `answer_any`) |
