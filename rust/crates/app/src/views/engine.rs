@@ -40,8 +40,8 @@ impl EventEmitter<EngineCardEvent> for EngineCard {}
 impl EngineCard {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| TextInput::new(cx, "Chat model file or folder"));
-        let embedding = cx.new(|cx| TextInput::new(cx, "Embedding model file or ONNX folder"));
-        let router = cx.new(|cx| TextInput::new(cx, "Routing & auto-thinking ONNX folder"));
+        let embedding = cx.new(|cx| TextInput::new(cx, "RAG embedding model file or ONNX folder"));
+        let router = cx.new(|cx| TextInput::new(cx, "Routing model (ONNX folder)"));
         let mut card = Self {
             setup: None,
             draft: None,
@@ -386,7 +386,11 @@ impl Render for EngineCard {
                             cx.listener(|c, _, w, cx| c.pick_model(ModelRole::Chat, w, cx)),
                         )),
                 )
-                .child(strong("Embedding engine"))
+                .child(strong(if draft.separate_router_model {
+                    "RAG embedding engine"
+                } else {
+                    "Embedding & routing engine"
+                }))
                 .child(self.engine_choice(ModelRole::Embedding, draft.embedding_kind, cx))
                 .child(
                     div()
@@ -407,7 +411,7 @@ impl Render for EngineCard {
                         .child(
                             Switch::new(
                                 "separate-router-model",
-                                "Use a separate model for routing & auto-thinking",
+                                "Use separate models for RAG and routing",
                                 draft.separate_router_model,
                             )
                             .on_toggle(move |value, _, cx| {
@@ -421,9 +425,9 @@ impl Render for EngineCard {
                         )
                         .child(caption(
                             if draft.separate_router_model {
-                                "Pick two different models: one for knowledge embeddings above and an ONNX folder below."
+                                "Select two different models: one for RAG embeddings above and an ONNX folder for routing below."
                             } else {
-                                "Off by default: one unified model handles both knowledge search and routing."
+                                "Off by default: one unified model handles both RAG knowledge search and routing."
                             },
                             cx,
                         ))
@@ -439,7 +443,7 @@ impl Render for EngineCard {
                         .zip(std::fs::canonicalize(&router_text).ok())
                         .is_some_and(|(a, b)| a == b));
             card = card
-                .child(strong("Routing & auto-thinking model"))
+                .child(strong("Routing model"))
                 .child(
                     div()
                         .flex()
@@ -451,7 +455,7 @@ impl Render for EngineCard {
                 )
                 .when(same_path, |el| {
                     el.child(caption(
-                        "Matches the embedding model — Pivon will reuse one loaded copy.",
+                        "Matches the RAG embedding model — Pivon will treat this as unified and load only one copy.",
                         cx,
                     ))
                 });
