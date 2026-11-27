@@ -116,6 +116,13 @@ impl EngineLaunch {
                 std::fs::create_dir_all(&base_path).with_context(|| {
                     format!("failed to create oMLX state folder {}", base_path.display())
                 })?;
+                if config.engine.omlx_paged_ssd_cache {
+                    let cache_dir = base_path.join("paged-ssd-cache");
+                    let _ = std::fs::create_dir_all(&cache_dir);
+                }
+                if let Some(model_id) = model_path.file_name().and_then(|n| n.to_str()) {
+                    sync_omlx_model_settings(&base_path, model_id, config.engine.omlx_speculative_mode)?;
+                }
                 Ok(Self::omlx(
                     config,
                     program,
@@ -170,7 +177,7 @@ impl EngineLaunch {
         base_path: &std::path::Path,
         api_key: &str,
     ) -> Self {
-        let args = vec![
+        let mut args: Vec<std::ffi::OsString> = vec![
             "serve".into(),
             "--model-dir".into(),
             model_dir.as_os_str().to_owned(),
@@ -183,9 +190,21 @@ impl EngineLaunch {
             "--api-key".into(),
             api_key.into(),
             "--headless".into(),
+            "--no-hf-cache".into(),
             "--log-level".into(),
             "warning".into(),
         ];
+        if config.engine.omlx_paged_ssd_cache {
+            let max_gb = config.engine.omlx_paged_ssd_cache_max_gb.clamp(1, 64);
+            args.extend([
+                "--paged-ssd-cache-dir".into(),
+                base_path.join("paged-ssd-cache").into_os_string(),
+                "--paged-ssd-cache-max-size".into(),
+                format!("{max_gb}GB").into(),
+            ]);
+        } else {
+            args.push("--no-cache".into());
+        }
         Self {
             program,
             args,
@@ -194,6 +213,59 @@ impl EngineLaunch {
             secret_values: vec![api_key.to_string()],
         }
     }
+}
+
+/// Write or merge `mtp_enabled` / `dflash_enabled` for `model_id` inside
+/// `<base_path>/model_settings.json` (oMLX's per-model settings file),
+/// preserving any unrelated model entries and enforcing mutual exclusion.
+pub(crate) fn sync_omlx_model_settings(
+    base_path: &std::path::Path,
+    model_id: &str,
+    mode: crate::engines::OmlxSpeculativeMode,
+) -> Result<()> {
+    use crate::engines::OmlxSpeculativeMode;
+
+    let path = base_path.join("model_settings.json");
+    let mut root: serde_json::Map<String, serde_json::Value> = if path.is_file() {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+
+    let entry = root
+        .entry(model_id.to_string())
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    if !entry.is_object() {
+        *entry = serde_json::Value::Object(serde_json::Map::new());
+    }
+    if let Some(obj) = entry.as_object_mut() {
+        match mode {
+            OmlxSpeculativeMode::Off => {
+                obj.insert("mtp_enabled".to_string(), serde_json::Value::Bool(false));
+                obj.insert("dflash_enabled".to_string(), serde_json::Value::Bool(false));
+            }
+            OmlxSpeculativeMode::Mtp => {
+                obj.insert("mtp_enabled".to_string(), serde_json::Value::Bool(true));
+                obj.insert("dflash_enabled".to_string(), serde_json::Value::Bool(false));
+            }
+            OmlxSpeculativeMode::Dflash => {
+                obj.insert("mtp_enabled".to_string(), serde_json::Value::Bool(false));
+                obj.insert("dflash_enabled".to_string(), serde_json::Value::Bool(true));
+            }
+        }
+    }
+
+    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(root))?;
+    std::fs::write(&path, serialized).with_context(|| {
+        format!("failed to write oMLX model settings at {}", path.display())
+    })?;
+    Ok(())
+}
+
+impl EngineLaunch {
 
     fn redacted_args(&self) -> String {
         self.args
@@ -1838,6 +1910,15 @@ mod tests {
         };
         assert_eq!(args[0], "serve");
         assert!(args.contains(&"--headless".to_string()));
+        assert!(args.contains(&"--no-hf-cache".to_string()));
+        assert_eq!(
+            value_after("--paged-ssd-cache-dir").as_deref(),
+            Some("data/engines/omlx/paged-ssd-cache")
+        );
+        assert_eq!(
+            value_after("--paged-ssd-cache-max-size").as_deref(),
+            Some("8GB")
+        );
         assert_eq!(
             value_after("--model-dir").as_deref(),
             Some("data/models/mlx")
@@ -1852,6 +1933,57 @@ mod tests {
         let logged = launch.redacted_args();
         assert!(!logged.contains("secret-key"), "{logged}");
         assert!(logged.contains("--api-key <redacted>"), "{logged}");
+
+        // Disabling paged SSD cache passes --no-cache.
+        let mut no_cache_config = config.clone();
+        no_cache_config.engine.omlx_paged_ssd_cache = false;
+        let no_cache_launch = EngineLaunch::omlx(
+            &no_cache_config,
+            "omlx".into(),
+            std::path::Path::new("data/models/mlx"),
+            std::path::Path::new("data/engines/omlx"),
+            "secret-key",
+        );
+        let no_cache_args: Vec<String> = no_cache_launch
+            .args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(no_cache_args.contains(&"--no-cache".to_string()));
+        assert!(!no_cache_args.contains(&"--paged-ssd-cache-dir".to_string()));
+    }
+
+    #[test]
+    fn omlx_model_settings_writes_mutually_exclusive_mtp_and_dflash() {
+        let dir = std::env::temp_dir().join(format!(
+            "pivon-omlx-settings-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("model_settings.json"),
+            r#"{"other-model":{"temperature":0.5}}"#,
+        )
+        .unwrap();
+
+        sync_omlx_model_settings(&dir, "qwen3.5-4b", crate::engines::OmlxSpeculativeMode::Dflash)
+            .unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("model_settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(parsed["other-model"]["temperature"], 0.5);
+        assert_eq!(parsed["qwen3.5-4b"]["dflash_enabled"], true);
+        assert_eq!(parsed["qwen3.5-4b"]["mtp_enabled"], false);
+
+        sync_omlx_model_settings(&dir, "qwen3.5-4b", crate::engines::OmlxSpeculativeMode::Mtp)
+            .unwrap();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("model_settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(parsed["qwen3.5-4b"]["mtp_enabled"], true);
+        assert_eq!(parsed["qwen3.5-4b"]["dflash_enabled"], false);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
