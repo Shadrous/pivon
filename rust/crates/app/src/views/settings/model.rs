@@ -199,7 +199,61 @@ impl SettingsView {
             ));
         }
         out.push(any(tuning));
+
+        // Per-model learned tool & argument aliases (`2.3` / `2.4`).
+        let fixes = self.learned_fixes.clone();
+        let mut fixes_card = card(cx).child(detail_row(
+            "Learned fixes",
+            Some(SharedString::from(if fixes.is_empty() {
+                "No learned tool or argument aliases for this model yet.".to_string()
+            } else {
+                format!(
+                    "{} active {} for {}.",
+                    fixes.len(),
+                    if fixes.len() == 1 { "alias" } else { "aliases" },
+                    d.model_file
+                )
+            })),
+            div().when(!fixes.is_empty(), |el| {
+                el.child(Button::new("reset-learned-fixes", "Reset all").on_click(
+                    cx.listener(|view, _, _, cx| view.reset_learned_fixes(cx)),
+                ))
+            }),
+            cx,
+        ));
+        for fix in fixes {
+            let id = fix.id.clone();
+            let summary = fix.summary();
+            fixes_card = fixes_card.child(divider(cx)).child(detail_row(
+                summary,
+                None,
+                Button::new(SharedString::from(format!("remove-fix-{id}")), "Remove")
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.remove_learned_fix(id.clone(), cx);
+                    })),
+                cx,
+            ));
+        }
+        out.push(any(fixes_card));
         out
+    }
+
+    pub(super) fn refresh_learned_fixes(&mut self, cx: &mut Context<Self>) {
+        let model = self.draft.model_file.clone();
+        self.learned_fixes =
+            pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default();
+        cx.notify();
+    }
+
+    fn remove_learned_fix(&mut self, id: String, cx: &mut Context<Self>) {
+        let _ = pivon_api::learned_fixes::delete_learned_fix(&id);
+        self.refresh_learned_fixes(cx);
+    }
+
+    fn reset_learned_fixes(&mut self, cx: &mut Context<Self>) {
+        let model = self.draft.model_file.clone();
+        let _ = pivon_api::learned_fixes::reset_learned_fixes(Some(&model));
+        self.refresh_learned_fixes(cx);
     }
 
     pub(super) fn resources(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {

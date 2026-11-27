@@ -1,11 +1,12 @@
 use super::client::{is_loopback_host, next_inference_stream_item, send_inference_request};
 use super::helpers::{
-    append_to_latest_tool_or_user, append_to_latest_user_message, attach_failure_notes,
-    attach_media_parts, attach_tool_turn_reasoning, ensure_unique_tool_call_ids,
-    is_deterministic_retryable_tool_error, offers_tool, repair_tool_call_arguments,
-    stream_failure_message, wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT,
-    ATTACHED_FILES_NOTE, CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING,
-    STOPPED_ANSWER, UNFINISHED_ANSWER,
+    append_to_latest_tool_or_user, append_to_latest_user_message, apply_learned_fixes_to_calls,
+    attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning,
+    ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error, offers_tool,
+    record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
+    wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
+    CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
+    UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, FunctionCall,
@@ -114,6 +115,7 @@ impl InferenceEngine {
         // carries this note, never stored. Each kind of retry happens once.
         let mut request_note: Option<&'static str> = None;
         let mut selective_retry_used = false;
+        let mut failed_tool_attempts: Vec<(String, Vec<String>, bool)> = Vec::new();
         let mut selective_retry_note: Option<String> = None;
         let mut search_retry_used = false;
         let mut markup_retry_used = false;
@@ -602,6 +604,7 @@ impl InferenceEngine {
 
             if let Some(calls) = detected_tool_calls.as_mut() {
                 ensure_unique_tool_call_ids(calls);
+                apply_learned_fixes_to_calls(calls, dispatcher, &self.config);
                 repair_tool_call_arguments(calls, dispatcher);
             }
 
@@ -936,6 +939,28 @@ impl InferenceEngine {
                     }
 
                     results.sort_by_key(|result| result.index);
+
+                    for r in &results {
+                        let keys: Vec<String> = call_arguments
+                            .get(&r.call_id)
+                            .and_then(Value::as_object)
+                            .map(|obj| obj.keys().cloned().collect())
+                            .unwrap_or_default();
+                        if r.success {
+                            if !failed_tool_attempts.is_empty() {
+                                record_learned_recovery(
+                                    &self.config,
+                                    &failed_tool_attempts,
+                                    &r.tool_name,
+                                    &keys,
+                                );
+                                failed_tool_attempts.clear();
+                            }
+                        } else if is_deterministic_retryable_tool_error(&r.output) {
+                            let is_unknown = r.output.to_ascii_lowercase().contains("unknown tool");
+                            failed_tool_attempts.push((r.tool_name.clone(), keys, is_unknown));
+                        }
+                    }
 
                     let policy_or_repeat_block = cancellation_observed
                         || results.iter().any(|r| {

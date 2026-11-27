@@ -10,6 +10,7 @@ pub mod engines;
 pub mod hardware;
 pub mod honesty;
 pub mod journal;
+pub mod learned_fixes;
 pub mod loop_guard;
 pub mod mcp;
 pub mod memory_candidates;

@@ -68,6 +68,85 @@ pub(super) fn move_environment_to_latest_user_message(
 /// The assistant turn that closes the app-only environment exchange.
 pub(super) const HOST_ENVIRONMENT_ACK: &str = "Noted.";
 
+/// Apply active per-model learned tool & argument aliases (`2.3`) before
+/// deterministic schema coercion, approval, and dispatch.
+pub(super) fn apply_learned_fixes_to_calls(
+    calls: &mut [ToolCall],
+    dispatcher: &ToolDispatcher,
+    config: &crate::config::PivonConfig,
+) {
+    if cfg!(test) {
+        return;
+    }
+    let model = config.model_file.trim();
+    if model.is_empty() {
+        return;
+    }
+    let store = crate::learned_fixes::LearnedFixStore::open(
+        crate::learned_fixes::LearnedFixStore::default_path(&config.resolve_data_dir()),
+    );
+    let known_tools: std::collections::BTreeSet<String> =
+        dispatcher.list_tools().into_iter().collect();
+    for call in calls {
+        if let Some(canonical) = store.apply_tool_alias(model, &call.function.name, &known_tools) {
+            info!(
+                "Applied learned tool alias '{}' -> '{}' for {}",
+                call.function.name, canonical, model
+            );
+            call.function.name = canonical;
+        }
+        if let Some(mut repaired) = pivon_tools::repair::parse_arguments(&call.function.arguments) {
+            let notes = store.apply_arg_aliases(model, &call.function.name, &mut repaired.value);
+            if !notes.is_empty() {
+                info!(
+                    "Applied learned argument aliases for '{}': {}",
+                    call.function.name,
+                    notes.join("; ")
+                );
+                call.function.arguments = repaired.value.to_string();
+            }
+        }
+    }
+}
+
+/// Record a deterministic tool-name or single-key argument recovery when a
+/// model fails with an unknown tool or invalid arguments and recovers in the
+/// same request. Content-free (tool names and key names only).
+pub(super) fn record_learned_recovery(
+    config: &crate::config::PivonConfig,
+    failed_attempts: &[(String, Vec<String>, bool)],
+    success_tool: &str,
+    success_keys: &[String],
+) {
+    if cfg!(test) || failed_attempts.is_empty() {
+        return;
+    }
+    let model = config.model_file.trim();
+    if model.is_empty() {
+        return;
+    }
+    let store = crate::learned_fixes::LearnedFixStore::open(
+        crate::learned_fixes::LearnedFixStore::default_path(&config.resolve_data_dir()),
+    );
+    let success_set: std::collections::BTreeSet<&str> =
+        success_keys.iter().map(String::as_str).collect();
+    for (failed_tool, failed_keys, is_unknown_tool) in failed_attempts {
+        if *is_unknown_tool && failed_tool != success_tool {
+            let _ = store.record_tool_alias_recovery(model, failed_tool, success_tool);
+            continue;
+        }
+        if failed_tool == success_tool {
+            let failed_set: std::collections::BTreeSet<&str> =
+                failed_keys.iter().map(String::as_str).collect();
+            let removed: Vec<&str> = failed_set.difference(&success_set).copied().collect();
+            let added: Vec<&str> = success_set.difference(&failed_set).copied().collect();
+            if removed.len() == 1 && added.len() == 1 {
+                let _ = store.record_arg_alias_recovery(model, success_tool, removed[0], added[0]);
+            }
+        }
+    }
+}
+
 /// Repair common argument mistakes before validation, approval and dispatch,
 /// so the stored call, the approval prompt and the execution all agree.
 pub(super) fn repair_tool_call_arguments(calls: &mut [ToolCall], dispatcher: &ToolDispatcher) {

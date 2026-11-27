@@ -104,6 +104,8 @@ pub struct SettingsView {
     auto_model: AutoThinkingStatusDto,
     auto_download: Option<ModelDownloadStatusDto>,
     auto_error: Option<String>,
+    /// Active per-model learned tool & argument aliases (`2.3` / `2.4`).
+    learned_fixes: Vec<pivon_core::learned_fixes::LearnedFix>,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -111,6 +113,7 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(app: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let saved = pivon_api::settings::get_config();
+        let saved_model = saved.model_file.clone();
         let summon = cx.new(|cx| {
             TextInput::new(cx, "Ctrl + Shift + Space").with_text(saved.hotkey_summon.clone())
         });
@@ -135,6 +138,7 @@ impl SettingsView {
                 view.saved = latest;
                 view.app.update(cx, |s, cx| s.refresh_setup_status(cx));
                 view.scan_models(cx);
+                view.refresh_learned_fixes(cx);
             }),
             cx.subscribe(&trust_filter, |view, _, _, cx| view.load_trust(cx)),
             cx.observe(&confirm_input, |_, _, cx| cx.notify()),
@@ -186,6 +190,8 @@ impl SettingsView {
             auto_model: pivon_api::setup::auto_thinking_status(),
             auto_download: None,
             auto_error: None,
+            learned_fixes: pivon_api::learned_fixes::list_learned_fixes(Some(&saved_model))
+                .unwrap_or_default(),
             _poll: poll,
             _subs: subs,
         };

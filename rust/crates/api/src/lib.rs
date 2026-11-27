@@ -3,6 +3,7 @@ pub mod chat;
 pub mod desktop;
 pub mod engine_setup;
 pub mod export;
+pub mod learned_fixes;
 pub mod memory;
 pub mod search;
 pub mod searxng;
