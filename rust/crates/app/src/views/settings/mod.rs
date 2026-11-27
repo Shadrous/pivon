@@ -138,6 +138,8 @@ impl SettingsView {
                 view.draft.model_path = latest.model_path.clone();
                 view.draft.model_file = latest.model_file.clone();
                 view.draft.embedding_model_file = latest.embedding_model_file.clone();
+                view.draft.separate_router_model = latest.separate_router_model;
+                view.draft.router_model_path = latest.router_model_path.clone();
                 view.saved = latest;
                 view.app.update(cx, |s, cx| s.refresh_setup_status(cx));
                 view.scan_models(cx);

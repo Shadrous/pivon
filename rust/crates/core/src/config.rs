@@ -365,6 +365,18 @@ pub struct PivonConfig {
     #[serde(default = "default_embedding_model")]
     pub embedding_model_file: String,
 
+    /// When enabled, use a separate model for routing, Auto-thinking, and
+    /// workflow matching instead of sharing the embedding model. If both
+    /// resolve to the same path, Pivon treats this as disabled so only one
+    /// copy is loaded.
+    #[serde(default = "default_false")]
+    pub separate_router_model: bool,
+
+    /// Optional path (or filename under `model_path`) to a separate routing /
+    /// Auto-thinking ONNX model folder when `separate_router_model` is enabled.
+    #[serde(default)]
+    pub router_model_path: String,
+
     /// Max chunk character length for RAG indexing.
     #[serde(default = "default_chunk_chars")]
     pub chunk_size_chars: usize,
@@ -627,6 +639,8 @@ impl Default for PivonConfig {
             safe_mode: false,
             embedding_server_port: default_embedding_port(),
             embedding_model_file: default_embedding_model(),
+            separate_router_model: false,
+            router_model_path: String::new(),
             chunk_size_chars: default_chunk_chars(),
             chunk_overlap_chars: default_overlap_chars(),
             internet_enabled: true,
@@ -969,6 +983,39 @@ impl PivonConfig {
     /// bundled-model rules as the inference model path.
     pub fn resolve_embedding_model_path(&self) -> PathBuf {
         self.resolve_embedding_model_path_at(&user_profile_root())
+    }
+
+    /// Resolve the configured separate routing/Auto-thinking model path, if non-empty.
+    pub fn resolve_router_model_path(&self) -> Option<PathBuf> {
+        let trimmed = self.router_model_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut config = self.clone();
+        config.model_file = trimmed.to_string();
+        Some(config.resolve_model_path_at(&user_profile_root()))
+    }
+
+    /// Return the distinct routing model path when `separate_router_model` is
+    /// enabled and points to a different file/folder than the embedding model.
+    ///
+    /// If the user enables the option but selects the same path as the
+    /// embedding model, this returns `None` so Pivon acts as if the option
+    /// were disabled and never loads the same model twice.
+    pub fn effective_router_model_path(&self) -> Option<PathBuf> {
+        if !self.separate_router_model {
+            return None;
+        }
+        let router = self.resolve_router_model_path()?;
+        let embedding = self.resolve_embedding_model_path();
+        let router_key = router.canonicalize().unwrap_or_else(|_| router.clone());
+        let embedding_key = embedding
+            .canonicalize()
+            .unwrap_or_else(|_| embedding.clone());
+        if router_key == embedding_key {
+            return None;
+        }
+        Some(router)
     }
 
     fn resolve_embedding_model_path_at(&self, profile_root: &Path) -> PathBuf {
@@ -1655,5 +1702,33 @@ mod tests {
         assert!(error.to_string().contains("loopback"));
 
         ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
+    }
+
+    #[test]
+    fn separate_router_model_deduplicates_matching_path() {
+        let mut config = PivonConfig {
+            model_path: PathBuf::from("/tmp/models"),
+            embedding_model_file: "/tmp/models/embedding/minilm-onnx".to_string(),
+            separate_router_model: false,
+            router_model_path: "/tmp/models/embedding/other-router-onnx".to_string(),
+            ..PivonConfig::default()
+        };
+        assert!(
+            config.effective_router_model_path().is_none(),
+            "disabled toggle must ignore router_model_path"
+        );
+
+        config.separate_router_model = true;
+        assert_eq!(
+            config.effective_router_model_path(),
+            Some(PathBuf::from("/tmp/models/embedding/other-router-onnx")),
+            "distinct router path should be returned when enabled"
+        );
+
+        config.router_model_path = "/tmp/models/embedding/minilm-onnx".to_string();
+        assert!(
+            config.effective_router_model_path().is_none(),
+            "picking the same path as the embedding model must act as disabled"
+        );
     }
 }

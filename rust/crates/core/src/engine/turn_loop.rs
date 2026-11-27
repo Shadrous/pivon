@@ -68,9 +68,11 @@ impl InferenceEngine {
             self.config.server_host, self.config.server_port
         );
 
-        // Lazily register the in-process ONNX MiniLM embedder (zero RAM until first embed)
-        // so semantic tool routing and Auto-thinking both see it on turn 1.
-        let _ = crate::minilm::ensure_active_embedder(&self.config);
+        // Lazily register the in-process ONNX MiniLM router embedder (zero RAM
+        // until first embed; shares the unified RAG embedder unless a distinct
+        // separate routing model is configured) so semantic tool routing and
+        // Auto-thinking both see it on turn 1.
+        let _ = crate::minilm::ensure_active_router_embedder(&self.config);
 
         let tools_schema =
             resolve_routed_tools_schema(&self.config, messages, dispatcher, &mut on_event)?;
