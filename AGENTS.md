@@ -11,7 +11,7 @@
 - **Memory Limits:** Always derived from observed hardware (`tuning::automatic_budget_mb`: half of unified RAM on macOS, or GPU VRAM minus `max(1 GiB, 15%)` on discrete GPUs), never hardcoded example numbers. Missing hardware telemetry is reported as unavailable, never zero or fabricated.
 - **Inference Engines:** Pluggable OpenAI-compatible SSE (`core/src/engines.rs`): `llama_cpp` (pinned `b12387`), `omlx` (Apple Silicon MLX), or external `openai_compatible`.
 - **Chat Models:** Primary `Qwen3.5-4B-UD-Q4_K_XL.gguf`, lighter `LFM3-1.7B-Q8_0.gguf` (8-bit for <2B tool reliability), optional `Qwen3.5-9B`, and MLX 4-bit equivalents. Agent testing is limited to models ≤4B.
-- **Embeddings:** `embeddinggemma-2-Q8_0.gguf` (768-dim) on **CPU** via managed `llama-server` (or `EmbeddingGemma 300M MLX` on oMLX). Optional for local chat; never falls back to pseudo-vectors.
+- **Embeddings & Micro-Router:** Unified in-process `paraphrase-multilingual-MiniLM-L12-v2` (384-dim int8 ONNX via `ort` + compact pure-Rust Unigram tokenizer, ~139 MiB physical RAM, cross-platform CPU on Windows/Linux/macOS; `memory/src/embedder/onnx.rs`, shared via `core/src/minilm.rs`) powering Local RAG, Auto-thinking (`1.15`), semantic tool routing, and workflow matching (`1.17`) without spawning a 500–762 MiB `llama-server` CPU embedder. Falls back cleanly to `llama-server` GGUF (`embeddinggemma-2-Q8_0.gguf`) / `oMLX` or the 28 MB static Auto-thinking encoder when absent. Optional for local chat; never falls back to pseudo-vectors.
 - **Web Search:** Optional local SearXNG (`127.0.0.1:8888`) with DuckDuckGo API and Wikipedia Search API fallbacks, plus built-in page reading (`tools/src/page_reader.rs`).
 
 ## 2. Repository Layout

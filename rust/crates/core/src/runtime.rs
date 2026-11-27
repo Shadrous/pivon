@@ -1,8 +1,8 @@
 use crate::config::PivonConfig;
 use anyhow::{bail, Context, Result};
 use pivon_memory::{
-    ChunkerConfig, CpuEmbedder, EmbedderConfig, ManagedEmbeddingServerConfig, MetadataStore,
-    RagPipeline, TrustStore,
+    ChunkerConfig, CpuEmbedder, EmbedderConfig, EmbeddingProvider, ManagedEmbeddingServerConfig,
+    MetadataStore, RagPipeline, TrustStore,
 };
 use pivon_tools::{
     native_tools_with_context, HardwareDiagnostics, HardwareDiagnosticsReader, NativeToolContext,
@@ -63,10 +63,17 @@ pub struct RuntimeConfigStatus {
 ///
 /// An incompatible embedding selection never blocks chat: RAG reports the
 /// compatibility issue (reason and choices) until the user fixes it.
-fn build_embedder(config: &PivonConfig) -> Result<CpuEmbedder> {
+fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
     use crate::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
 
     let settings = &config.engine;
+    if settings.embedding_kind == EngineKind::LlamaCpp {
+        if let Some(onnx) = crate::minilm::shared_embedder(config) {
+            crate::minilm::set_active_embedder(Some(Arc::clone(&onnx)));
+            return Ok(onnx as Arc<dyn EmbeddingProvider>);
+        }
+    }
+
     let embedding_model_path = config.resolve_embedding_model_path();
     let model_name = config.embedding_model_file.clone();
     let profile = pivon_memory::EmbeddingProfile::for_model_name(&model_name);
@@ -98,17 +105,17 @@ fn build_embedder(config: &PivonConfig) -> Result<CpuEmbedder> {
                 settings.kind,
                 &embedding_model_path,
             ) {
-                return Ok(CpuEmbedder::unavailable(
+                return Ok(Arc::new(CpuEmbedder::unavailable(
                     embedding_config,
                     issue.to_string(),
-                ));
+                )));
             }
         }
         let executable_path = config.resolve_server_path();
         let api_key = crate::engine_caps::probe(&executable_path)
             .is_some_and(|caps| caps.has("--api-key"))
             .then(|| crate::process::managed_engine_api_key().to_string());
-        return CpuEmbedder::with_managed_server(
+        return Ok(Arc::new(CpuEmbedder::with_managed_server(
             embedding_config,
             ManagedEmbeddingServerConfig {
                 executable_path,
@@ -118,7 +125,7 @@ fn build_embedder(config: &PivonConfig) -> Result<CpuEmbedder> {
                 readiness_timeout: Duration::from_secs(10),
                 api_key,
             },
-        );
+        )?));
     }
 
     // oMLX and external servers share the chat server.
@@ -135,27 +142,27 @@ fn build_embedder(config: &PivonConfig) -> Result<CpuEmbedder> {
     )
     .or_else(|| check_embedding_sharing(settings, &chat_model_path, &embedding_model_path));
     if let Some(issue) = issue {
-        return Ok(CpuEmbedder::unavailable(
+        return Ok(Arc::new(CpuEmbedder::unavailable(
             embedding_config,
             issue.to_string(),
-        ));
+        )));
     }
     if !crate::engine::is_loopback_host(&config.server_host) {
-        return Ok(CpuEmbedder::unavailable(
+        return Ok(Arc::new(CpuEmbedder::unavailable(
             embedding_config,
             "embeddings require a loopback inference server",
-        ));
+        )));
     }
     let bearer =
         (settings.embedding_kind == EngineKind::Omlx).then(crate::process::managed_engine_api_key);
-    CpuEmbedder::with_shared_engine(
+    Ok(Arc::new(CpuEmbedder::with_shared_engine(
         embedding_config,
         Arc::new(ChatEngineEmbeddingAccess {
             config: config.clone(),
         }),
         bearer,
         &embedding_model_path,
-    )
+    )?))
 }
 
 /// Starts (or reuses) the configured chat engine and holds an inference lease
@@ -202,7 +209,7 @@ impl RuntimeServices {
         let data_dir = config.resolve_data_dir();
         let vector_path = data_dir.join("vectors").join("index.tvec");
         let embedder = build_embedder(config)?;
-        let rag_pipeline = Arc::new(RagPipeline::with_metadata_store(
+        let rag_pipeline = Arc::new(RagPipeline::with_metadata_store_provider(
             Some(&vector_path),
             metadata_store.clone(),
             embedder,

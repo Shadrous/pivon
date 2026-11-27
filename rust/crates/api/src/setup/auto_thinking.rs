@@ -54,6 +54,14 @@ pub struct AutoThinkingStatusDto {
 
 pub fn auto_thinking_status() -> AutoThinkingStatusDto {
     let config = crate::settings::get_config();
+    if let Some(onnx_dir) = pivon_core::minilm::resolve_onnx_minilm_dir(&config) {
+        return AutoThinkingStatusDto {
+            installed: true,
+            folder: onnx_dir.to_string_lossy().into_owned(),
+            download_bytes: 135_000_000,
+            installed_bytes: 135_000_000,
+        };
+    }
     let folder = pivon_core::auto_thinking::folder_for(&config);
     AutoThinkingStatusDto {
         installed: pivon_core::auto_thinking::is_installed(&folder),

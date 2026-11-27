@@ -214,7 +214,7 @@ impl RagPipeline {
         )
     }
 
-    fn with_metadata_store_provider(
+    pub fn with_metadata_store_provider(
         vector_store_path: Option<&Path>,
         metadata_store: MetadataStore,
         embedder: Arc<dyn EmbeddingProvider>,

@@ -110,6 +110,13 @@ impl EmbeddingProfile {
     /// historical default so existing index identities are unchanged.
     pub fn for_model_name(model_name: &str) -> Self {
         let lower = model_name.to_ascii_lowercase();
+        if lower.contains("minilm") {
+            return Self {
+                dimension: onnx::ONNX_MINILM_DIMENSION,
+                query_prefix: String::new(),
+                document_prefix: String::new(),
+            };
+        }
         if lower.contains("embeddinggemma") {
             return Self {
                 dimension: 768,
@@ -1432,6 +1439,13 @@ impl EmbeddingProvider for DeterministicTestEmbedder {
             .deterministic_fallback_embedding(Self::strip_prefix(text)))
     }
 }
+
+pub mod onnx;
+pub mod unigram;
+pub use onnx::{
+    find_onnx_model_file, is_valid_onnx_embedder_dir, OnnxMiniLmEmbedder, ONNX_MINILM_DIMENSION,
+    ONNX_MINILM_MODEL_NAME,
+};
 
 #[cfg(test)]
 mod tests;

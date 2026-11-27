@@ -13,9 +13,10 @@ pub use net::{is_loopback_host, is_loopback_url};
 #[cfg(any(test, feature = "test-helpers"))]
 pub use embedder::DeterministicTestEmbedder;
 pub use embedder::{
-    CpuEmbedder, EmbedderConfig, EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity,
-    EmbeddingProfile, EmbeddingProvider, ManagedEmbeddingServerConfig, SharedEngineAccess,
-    DEFAULT_EMBEDDING_DIMENSION,
+    find_onnx_model_file, is_valid_onnx_embedder_dir, CpuEmbedder, EmbedderConfig,
+    EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity, EmbeddingProfile,
+    EmbeddingProvider, ManagedEmbeddingServerConfig, OnnxMiniLmEmbedder, SharedEngineAccess,
+    DEFAULT_EMBEDDING_DIMENSION, ONNX_MINILM_DIMENSION, ONNX_MINILM_MODEL_NAME,
 };
 pub use metadata::explicit_memory::{
     MemoryFilter, MemoryProvenance, MemoryRecord, MemoryRevision, MemoryScope, MemoryState,

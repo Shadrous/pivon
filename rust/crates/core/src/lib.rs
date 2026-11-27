@@ -13,6 +13,7 @@ pub mod journal;
 pub mod loop_guard;
 pub mod mcp;
 pub mod memory_candidates;
+pub mod minilm;
 pub mod model_info;
 pub(crate) mod native_diagnostics;
 pub mod process;

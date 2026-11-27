@@ -19,6 +19,7 @@
 
 use crate::engine::{ChatMessage, MessageRole};
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Tools offered for every request that is not small talk or arithmetic.
 const CORE_TOOLS: &[&str] = &["search", "knowledge_search", "memory", "read_skills"];
@@ -231,6 +232,7 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
     let lower = latest.to_lowercase();
     let path_like = mentions_path(latest);
     let recently_used = recently_used_tools(messages);
+    let semantic_groups = semantic_matched_groups(latest);
     let has_result_handles = messages.iter().any(|m| {
         m.content
             .as_deref()
@@ -244,10 +246,11 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
             !known_native_tool(name)
                 || CORE_TOOLS.contains(&name.as_str())
                 || recently_used.contains(name.as_str())
-                || GROUPS.iter().any(|group| {
+                || GROUPS.iter().enumerate().any(|(idx, group)| {
                     group.tools.contains(&name.as_str())
                         && ((group.path_like && path_like)
-                            || group.cues.iter().any(|cue| lower.contains(cue)))
+                            || group.cues.iter().any(|cue| lower.contains(cue))
+                            || semantic_groups[idx])
                 })
         };
         if offered {
@@ -258,6 +261,129 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
         tools,
         reason: "intent cues",
     }
+}
+
+/// Short natural EN/TR prototype sentences for each entry in `GROUPS` (same order).
+const GROUP_PROTOTYPES: &[&[&str]] = &[
+    // 0: files
+    &[
+        "Read or edit a local file on my computer",
+        "Search inside my project folder",
+        "Bilgisayarımdaki bir dosyayı oku veya düzenle",
+    ],
+    // 1: shell
+    &[
+        "Run a terminal command",
+        "Check free disk space on my computer",
+        "Bilgisayarımda boş disk alanını kontrol et",
+    ],
+    // 2: reminders
+    &[
+        "Remind me later to do something",
+        "Notify me in a few minutes",
+        "Bana belirli bir zamanda haber ver veya uyar",
+        "Cancel or list my scheduled reminders",
+    ],
+    // 3: hardware
+    &[
+        "Check my GPU, CPU, RAM, or battery status",
+        "Bilgisayarımın donanım ve bellek durumunu kontrol et",
+    ],
+    // 4: skills
+    &[
+        "Find or install an assistant skill or plugin",
+        "Bir eklenti veya yetenek bul ve kur",
+    ],
+];
+
+const GENERAL_PROTOTYPES: &[&str] = &[
+    "Explain a general knowledge topic or science question",
+    "Search my personal notes or memory",
+    "Help me write, plan, or translate something",
+    "Genel bir konuyu açıkla veya notlarımda ara",
+];
+
+struct SemanticPrototypes {
+    embedder_ptr: usize,
+    groups: Vec<Vec<Vec<f32>>>,
+    general: Vec<Vec<f32>>,
+}
+
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn semantic_matched_groups(latest: &str) -> [bool; 5] {
+    let mut matched = [false; 5];
+    let trimmed = latest.trim();
+    if trimmed.is_empty() {
+        return matched;
+    }
+    let Some(embedder) = crate::minilm::active_embedder() else {
+        return matched;
+    };
+    let Ok(query_vec) = embedder.embed_text_sync(trimmed) else {
+        return matched;
+    };
+
+    static CACHE: OnceLock<Mutex<Option<SemanticPrototypes>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    let embedder_ptr = Arc::as_ptr(&embedder) as usize;
+
+    let Ok(mut guard) = cache.lock() else {
+        return matched;
+    };
+    let needs_init = guard
+        .as_ref()
+        .is_none_or(|cached| cached.embedder_ptr != embedder_ptr);
+    if needs_init {
+        let mut groups = Vec::with_capacity(GROUP_PROTOTYPES.len());
+        for protos in GROUP_PROTOTYPES {
+            let Ok(vecs) = embedder.embed_texts_sync(protos) else {
+                return matched;
+            };
+            groups.push(vecs);
+        }
+        let Ok(general) = embedder.embed_texts_sync(GENERAL_PROTOTYPES) else {
+            return matched;
+        };
+        *guard = Some(SemanticPrototypes {
+            embedder_ptr,
+            groups,
+            general,
+        });
+    }
+
+    let Some(protos) = guard.as_ref() else {
+        return matched;
+    };
+
+    let general_max = protos
+        .general
+        .iter()
+        .map(|v| dot(&query_vec, v))
+        .fold(f32::NEG_INFINITY, f32::max);
+
+    let mut best_idx = None;
+    let mut best_score = f32::NEG_INFINITY;
+    for (idx, group_vecs) in protos.groups.iter().enumerate() {
+        let score = group_vecs
+            .iter()
+            .map(|v| dot(&query_vec, v))
+            .fold(f32::NEG_INFINITY, f32::max);
+        if score > best_score {
+            best_score = score;
+            best_idx = Some(idx);
+        }
+    }
+
+    // Require strong absolute similarity and clear margin above general-question anchor.
+    if let Some(idx) = best_idx {
+        if best_score >= 0.52 && best_score >= general_max + 0.10 {
+            matched[idx] = true;
+        }
+    }
+    matched
 }
 
 /// Tools called in the last few exchanges, so short follow-ups ("now cancel

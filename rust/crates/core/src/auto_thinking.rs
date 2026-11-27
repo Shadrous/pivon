@@ -30,11 +30,15 @@ use crate::thinking::{AutoThinking, AutoThinkingModel};
 
 /// Dimensions kept from the Matryoshka embedding.
 pub const DIMS: usize = 256;
+/// Dimensions of the unified in-process ONNX MiniLM embedder.
+pub const MINILM_DIMS: usize = pivon_memory::ONNX_MINILM_DIMENSION;
 const MAGIC: &[u8; 8] = b"PTAT1\0\0\0";
 /// Folder name under the model path.
 pub const FOLDER: &str = "auto-thinking";
-/// The trained head that ships with the app.
+/// The trained head that ships with the app for the 28 MB static model.
 const BUNDLED_HEAD: &str = include_str!("../../../config/auto_thinking_head.json");
+/// The trained head that ships with the app for the unified ONNX MiniLM model.
+const BUNDLED_MINILM_HEAD: &str = include_str!("../../../config/auto_thinking_minilm_head.json");
 
 // ---------------------------------------------------------------------------
 // Tokenizer (BERT WordPiece: clean, lowercase, strip accents, split on
@@ -257,9 +261,67 @@ pub fn write_embeddings(path: &Path, rows: &[Vec<f32>]) -> Result<()> {
 pub const CLASSES: [AutoThinking; 3] =
     [AutoThinking::Off, AutoThinking::Quick, AutoThinking::Chosen];
 
-/// Number of features: message, previous reply, their product, and three
-/// sizes (has a previous reply, message length, reply length).
+/// Number of features for the 256-dim static model: message, previous reply,
+/// their product, and three sizes (has a previous reply, message length, reply length).
 pub const FEATURES: usize = DIMS * 3 + 3;
+/// Number of features for the 384-dim ONNX MiniLM model.
+pub const MINILM_FEATURES: usize = MINILM_DIMS * 3 + 3;
+
+/// Mean-center and L2-normalize a dense embedding vector.
+pub fn center_and_normalize(vec: &[f32], mean: &[f32]) -> Vec<f32> {
+    let mut out: Vec<f32> = if mean.len() == vec.len() {
+        vec.iter().zip(mean).map(|(v, m)| v - m).collect()
+    } else {
+        vec.to_vec()
+    };
+    let norm = out.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        out.iter_mut().for_each(|v| *v /= norm);
+    }
+    out
+}
+
+/// Build the 1,155-dim feature vector from precomputed (mean-centered, L2-normalized)
+/// MiniLM embeddings for a message and its optional previous reply.
+pub fn minilm_features_from_vectors(
+    user: &[f32],
+    reply: Option<&[f32]>,
+    message: &str,
+    previous: Option<&str>,
+) -> Vec<f32> {
+    let zero = [0.0_f32; MINILM_DIMS];
+    let reply_vec = reply.unwrap_or(&zero);
+    let user_words = message.split_whitespace().count();
+    let reply_chars = previous.map(|text| text.chars().count()).unwrap_or(0);
+    let mut out = Vec::with_capacity(MINILM_FEATURES);
+    out.extend_from_slice(user);
+    out.extend_from_slice(reply_vec);
+    out.extend(user.iter().zip(reply_vec).map(|(a, b)| a * b * 8.0));
+    out.push(if previous.is_some() { 1.0 } else { 0.0 });
+    out.push(((1 + user_words) as f32).ln() / 4.0);
+    out.push(((1 + reply_chars) as f32).ln() / 8.0);
+    out
+}
+
+/// Feature vector for a message and the reply before it using the in-process ONNX MiniLM embedder.
+pub fn minilm_features(
+    embedder: &pivon_memory::OnnxMiniLmEmbedder,
+    mean: &[f32],
+    message: &str,
+    previous: Option<&str>,
+) -> Result<Vec<f32>> {
+    let user = center_and_normalize(&embedder.embed_text_sync(message)?, mean);
+    let reply = match previous {
+        Some(text) => Some(center_and_normalize(&embedder.embed_text_sync(text)?, mean)),
+        None => None,
+    };
+    Ok(minilm_features_from_vectors(
+        &user,
+        reply.as_deref(),
+        message,
+        previous,
+    ))
+}
 
 /// Feature vector for a message and the reply before it.
 pub fn features(embedding: &StaticEmbedding, message: &str, previous: Option<&str>) -> Vec<f32> {
@@ -289,6 +351,9 @@ pub struct Head {
     pub chosen_threshold: f32,
     /// Skip thinking only when "off" is at least this likely.
     pub off_threshold: f32,
+    /// Optional training-set mean vector for mean-centering dense embeddings.
+    #[serde(default)]
+    pub mean: Vec<f32>,
 }
 
 impl Head {
@@ -354,6 +419,51 @@ impl AutoThinkingModel for VectorAutoThinking {
     }
 }
 
+/// Auto-thinking model backed by the unified in-process ONNX MiniLM embedder.
+pub struct MiniLmAutoThinking {
+    embedder: std::sync::Arc<pivon_memory::OnnxMiniLmEmbedder>,
+    head: Head,
+}
+
+impl MiniLmAutoThinking {
+    pub fn from_embedder(
+        embedder: std::sync::Arc<pivon_memory::OnnxMiniLmEmbedder>,
+    ) -> Result<Self> {
+        let head: Head = match std::fs::read_to_string(
+            embedder.model_dir().join("auto_thinking_head.json"),
+        ) {
+            Ok(text) => serde_json::from_str(&text)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::from_str(BUNDLED_MINILM_HEAD)?
+            }
+            Err(error) => return Err(error).context("cannot read MiniLM auto thinking head"),
+        };
+        if head.weights.len() != CLASSES.len()
+            || head.weights.iter().any(|row| row.len() != MINILM_FEATURES)
+        {
+            bail!("MiniLM auto thinking head does not match this version");
+        }
+        Ok(Self { embedder, head })
+    }
+}
+
+impl AutoThinkingModel for MiniLmAutoThinking {
+    fn decide(&self, latest_user_message: &str, previous_reply: Option<&str>) -> AutoThinking {
+        match minilm_features(
+            &self.embedder,
+            &self.head.mean,
+            latest_user_message,
+            previous_reply,
+        ) {
+            Ok(feats) => self.head.decide(&feats),
+            Err(error) => {
+                tracing::warn!("MiniLM auto-thinking failed ({error:#}); defaulting to Chosen");
+                AutoThinking::Chosen
+            }
+        }
+    }
+}
+
 /// The Auto model folder for a configuration: `auto_thinking_dir`, or
 /// `auto-thinking` beside the chat model.
 pub fn folder_for(config: &crate::config::PivonConfig) -> std::path::PathBuf {
@@ -391,9 +501,21 @@ pub fn install_from_config(config: &crate::config::PivonConfig) {
 }
 
 /// Load the Auto model now (after an install) and install it.
+///
+/// Prefers the unified in-process ONNX MiniLM embedder when present (sharing
+/// the same session used for RAG, tool routing, and workflow matching), and
+/// falls back to the legacy 28 MB static encoder otherwise.
 pub fn reload_from_config(config: &crate::config::PivonConfig) -> Result<()> {
+    if let Some(embedder) = crate::minilm::shared_embedder(config) {
+        crate::minilm::set_active_embedder(Some(std::sync::Arc::clone(&embedder)));
+        if let Ok(model) = MiniLmAutoThinking::from_embedder(embedder) {
+            tracing::info!("Auto thinking model loaded (unified in-process ONNX MiniLM)");
+            crate::thinking::set_auto_model(Some(std::sync::Arc::new(model)));
+            return Ok(());
+        }
+    }
     let model = VectorAutoThinking::load(&folder_for(config))?;
-    tracing::info!("Auto thinking model loaded");
+    tracing::info!("Auto thinking model loaded (static WordPiece fallback)");
     crate::thinking::set_auto_model(Some(std::sync::Arc::new(model)));
     Ok(())
 }
@@ -530,6 +652,7 @@ mod tests {
             bias: vec![0.2, 0.0, 0.0],
             chosen_threshold: 0.35,
             off_threshold: 0.6,
+            mean: Vec::new(),
         };
         // Near-even probabilities: chosen (~0.31) misses, off (~0.38) misses.
         assert_eq!(head.decide(&vec![0.0; FEATURES]), AutoThinking::Quick);
