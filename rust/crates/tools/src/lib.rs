@@ -39,6 +39,24 @@ pub use search_adapter::{KnowledgeSearchTool, SearchTool};
 pub use shell::ShellExecTool;
 pub use skills::{SkillFinderTool, SkillInstallTool, SkillsReaderTool};
 
+/// Shared redirect policy for tools that perform public HTTP requests: blocks
+/// loopback-to-public redirects and enforces the live `PublicNetwork` policy.
+pub(crate) fn public_network_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let source_is_loopback = attempt
+            .previous()
+            .first()
+            .is_some_and(pivon_memory::is_loopback_url);
+        if source_is_loopback && !pivon_memory::is_loopback_url(attempt.url()) {
+            return attempt.error("loopback endpoint cannot redirect to public host");
+        }
+        if !ToolExecutionPolicy::current().allows(ToolCapability::PublicNetwork) {
+            return attempt.error("public request revoked by application policy");
+        }
+        attempt.follow()
+    })
+}
+
 /// Capability required by a tool execution.
 ///
 /// This is separate from [`Tool::is_mutating`]: a local file write is

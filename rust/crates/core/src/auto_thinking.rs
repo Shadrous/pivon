@@ -281,6 +281,23 @@ pub fn center_and_normalize(vec: &[f32], mean: &[f32]) -> Vec<f32> {
     out
 }
 
+fn assemble_pair_features(
+    user: &[f32],
+    reply: &[f32],
+    user_len: usize,
+    previous: Option<&str>,
+) -> Vec<f32> {
+    let reply_chars = previous.map(|text| text.chars().count()).unwrap_or(0);
+    let mut out = Vec::with_capacity(user.len() * 3 + 3);
+    out.extend_from_slice(user);
+    out.extend_from_slice(reply);
+    out.extend(user.iter().zip(reply).map(|(a, b)| a * b * 8.0));
+    out.push(if previous.is_some() { 1.0 } else { 0.0 });
+    out.push(((1 + user_len) as f32).ln() / 4.0);
+    out.push(((1 + reply_chars) as f32).ln() / 8.0);
+    out
+}
+
 /// Build the 1,155-dim feature vector from precomputed (mean-centered, L2-normalized)
 /// MiniLM embeddings for a message and its optional previous reply.
 pub fn minilm_features_from_vectors(
@@ -292,15 +309,7 @@ pub fn minilm_features_from_vectors(
     let zero = [0.0_f32; MINILM_DIMS];
     let reply_vec = reply.unwrap_or(&zero);
     let user_words = message.split_whitespace().count();
-    let reply_chars = previous.map(|text| text.chars().count()).unwrap_or(0);
-    let mut out = Vec::with_capacity(MINILM_FEATURES);
-    out.extend_from_slice(user);
-    out.extend_from_slice(reply_vec);
-    out.extend(user.iter().zip(reply_vec).map(|(a, b)| a * b * 8.0));
-    out.push(if previous.is_some() { 1.0 } else { 0.0 });
-    out.push(((1 + user_words) as f32).ln() / 4.0);
-    out.push(((1 + reply_chars) as f32).ln() / 8.0);
-    out
+    assemble_pair_features(user, reply_vec, user_words, previous)
 }
 
 /// Feature vector for a message and the reply before it using the in-process ONNX MiniLM embedder.
@@ -329,15 +338,7 @@ pub fn features(embedding: &StaticEmbedding, message: &str, previous: Option<&st
     let (reply, _) = previous
         .map(|text| embedding.embed(text))
         .unwrap_or((vec![0.0; DIMS], 0));
-    let reply_chars = previous.map(|text| text.chars().count()).unwrap_or(0);
-    let mut out = Vec::with_capacity(FEATURES);
-    out.extend_from_slice(&user);
-    out.extend_from_slice(&reply);
-    out.extend(user.iter().zip(&reply).map(|(a, b)| a * b * 8.0));
-    out.push(if previous.is_some() { 1.0 } else { 0.0 });
-    out.push(((1 + user_tokens) as f32).ln() / 4.0);
-    out.push(((1 + reply_chars) as f32).ln() / 8.0);
-    out
+    assemble_pair_features(&user, &reply, user_tokens, previous)
 }
 
 /// A trained softmax head with decision thresholds.

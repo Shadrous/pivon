@@ -250,23 +250,6 @@ impl InferenceEngine {
         Ok(content)
     }
 
-    /// Send a streaming chat completion request and yield tokens in real time.
-    pub async fn chat_stream<F>(&self, messages: &[ChatMessage], mut on_token: F) -> Result<String>
-    where
-        F: FnMut(&str) + Send,
-    {
-        self.chat_stream_detailed(
-            messages,
-            |event| {
-                if let StreamChunkEvent::Content(delta) = event {
-                    on_token(&delta);
-                }
-            },
-            None,
-        )
-        .await
-    }
-
     /// Send a streaming chat completion request yielding structured thought and content tokens, with cancellation support.
     pub async fn chat_stream_detailed<F>(
         &self,

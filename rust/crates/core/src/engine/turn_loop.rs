@@ -72,39 +72,8 @@ impl InferenceEngine {
         // so semantic tool routing and Auto-thinking both see it on turn 1.
         let _ = crate::minilm::ensure_active_embedder(&self.config);
 
-        let mut tools_schema = if dispatcher.is_empty() {
-            None
-        } else if self.config.tool_routing {
-            let route = crate::routing::route_tools(messages, &dispatcher.list_tools());
-            info!(
-                "Tool routing ({}): offering {} of {} tools",
-                route.reason,
-                route.tools.len(),
-                dispatcher.len()
-            );
-            on_event(ToolEngineEvent::Decision {
-                code: match route.reason {
-                    "small talk" => "route_small_talk",
-                    "arithmetic" => "route_arithmetic",
-                    _ => "route_intent_cues",
-                },
-            })?;
-            let definitions = dispatcher.openai_tools_definitions_where(|name| route.allows(name));
-            definitions
-                .as_array()
-                .is_some_and(|definitions| !definitions.is_empty())
-                .then_some(definitions)
-        } else {
-            Some(dispatcher.openai_tools_definitions())
-        };
-        let strict_grammars = self.config.engine.kind == crate::engines::EngineKind::LlamaCpp
-            && (self.config.engine.strict_tool_grammars
-                || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
-        if strict_grammars {
-            if let Some(ref mut defs) = tools_schema {
-                apply_llama_strict_tool_schemas(defs);
-            }
-        }
+        let tools_schema =
+            resolve_routed_tools_schema(&self.config, messages, dispatcher, &mut on_event)?;
         let token_counter = TokenCounter::new(&self.config.server_host, self.config.server_port);
         let mut semantic_accounting = initial_accounting.unwrap_or_default();
         let diagnostic = runtime_diagnostic()?;
@@ -147,41 +116,12 @@ impl InferenceEngine {
             .rev()
             .find(|message| message.role == MessageRole::User)
             .is_some_and(|message| !message.media.attachments.is_empty());
-        let auto_thinking = (self.config.thinking_mode() == crate::thinking::ThinkingMode::Auto)
-            .then(|| {
-                crate::auto_thinking::install_from_config(&self.config);
-                let latest_user = messages
-                    .iter()
-                    .rposition(|message| message.role == MessageRole::User);
-                let text = latest_user
-                    .and_then(|index| messages[index].content.as_deref())
-                    .unwrap_or("");
-                if latest_user_has_attachments && text.trim().is_empty() {
-                    return Some(crate::thinking::AutoThinking::Quick);
-                }
-                let previous_reply = latest_user.and_then(|index| {
-                    messages[..index]
-                        .iter()
-                        .rev()
-                        .find(|message| {
-                            message.role == MessageRole::Assistant
-                                && message.content.as_deref().is_some_and(|c| !c.is_empty())
-                        })
-                        .and_then(|message| message.content.as_deref())
-                });
-                crate::thinking::auto_decision(text, previous_reply)
-            })
-            .flatten();
-        if self.config.thinking_mode() == crate::thinking::ThinkingMode::Auto {
-            on_event(ToolEngineEvent::Decision {
-                code: match auto_thinking {
-                    None => "auto_thinking_unavailable",
-                    Some(crate::thinking::AutoThinking::Off) => "auto_thinking_off",
-                    Some(crate::thinking::AutoThinking::Quick) => "auto_thinking_quick",
-                    Some(crate::thinking::AutoThinking::Chosen) => "auto_thinking_chosen",
-                },
-            })?;
-        }
+        let auto_thinking = resolve_auto_thinking(
+            &self.config,
+            messages,
+            latest_user_has_attachments,
+            &mut on_event,
+        )?;
         let auto_quick_config = PivonConfig {
             thinking_level: 1,
             ..self.config.clone()
@@ -200,14 +140,7 @@ impl InferenceEngine {
         // Earlier search results or cited answers in this conversation. Only
         // then are `[n]` markers without a new search a sign of reused
         // findings; some models also write "[1]" as a habit in plain answers.
-        let earlier_citations = messages.iter().any(|message| match message.role {
-            MessageRole::Tool => message.name.as_deref() == Some("search"),
-            MessageRole::Assistant => message
-                .content
-                .as_deref()
-                .is_some_and(|text| !crate::citations::citation_markers(text).is_empty()),
-            _ => false,
-        });
+        let earlier_citations = has_earlier_citations(messages);
 
         for turn in 0..=self.config.max_tool_turns {
             if turn == self.config.max_tool_turns && !rescue_turn {
@@ -1260,4 +1193,110 @@ impl InferenceEngine {
             self.config.max_tool_turns
         )
     }
+}
+
+/// Resolve the tool definitions offered to the model for this request, applying
+/// semantic/heuristic routing and optional llama.cpp strict lazy grammars.
+fn resolve_routed_tools_schema<E>(
+    config: &PivonConfig,
+    messages: &[ChatMessage],
+    dispatcher: &ToolDispatcher,
+    on_event: &mut E,
+) -> Result<Option<Value>>
+where
+    E: FnMut(ToolEngineEvent<'_>) -> Result<()>,
+{
+    let mut tools_schema = if dispatcher.is_empty() {
+        None
+    } else if config.tool_routing {
+        let route = crate::routing::route_tools(messages, &dispatcher.list_tools());
+        info!(
+            "Tool routing ({}): offering {} of {} tools",
+            route.reason,
+            route.tools.len(),
+            dispatcher.len()
+        );
+        on_event(ToolEngineEvent::Decision {
+            code: match route.reason {
+                "small talk" => "route_small_talk",
+                "arithmetic" => "route_arithmetic",
+                _ => "route_intent_cues",
+            },
+        })?;
+        let definitions = dispatcher.openai_tools_definitions_where(|name| route.allows(name));
+        definitions
+            .as_array()
+            .is_some_and(|definitions| !definitions.is_empty())
+            .then_some(definitions)
+    } else {
+        Some(dispatcher.openai_tools_definitions())
+    };
+
+    let strict_grammars = config.engine.kind == crate::engines::EngineKind::LlamaCpp
+        && (config.engine.strict_tool_grammars
+            || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
+    if strict_grammars {
+        if let Some(ref mut defs) = tools_schema {
+            apply_llama_strict_tool_schemas(defs);
+        }
+    }
+    Ok(tools_schema)
+}
+
+/// Resolve the once-per-request Auto-thinking decision from the latest user
+/// message and the previous assistant reply.
+fn resolve_auto_thinking<E>(
+    config: &PivonConfig,
+    messages: &[ChatMessage],
+    latest_user_has_attachments: bool,
+    on_event: &mut E,
+) -> Result<Option<crate::thinking::AutoThinking>>
+where
+    E: FnMut(ToolEngineEvent<'_>) -> Result<()>,
+{
+    if config.thinking_mode() != crate::thinking::ThinkingMode::Auto {
+        return Ok(None);
+    }
+    crate::auto_thinking::install_from_config(config);
+    let latest_user = messages
+        .iter()
+        .rposition(|message| message.role == MessageRole::User);
+    let text = latest_user
+        .and_then(|index| messages[index].content.as_deref())
+        .unwrap_or("");
+    let decision = if latest_user_has_attachments && text.trim().is_empty() {
+        Some(crate::thinking::AutoThinking::Quick)
+    } else {
+        let previous_reply = latest_user.and_then(|index| {
+            messages[..index]
+                .iter()
+                .rev()
+                .find(|message| {
+                    message.role == MessageRole::Assistant
+                        && message.content.as_deref().is_some_and(|c| !c.is_empty())
+                })
+                .and_then(|message| message.content.as_deref())
+        });
+        crate::thinking::auto_decision(text, previous_reply)
+    };
+    on_event(ToolEngineEvent::Decision {
+        code: match decision {
+            None => "auto_thinking_unavailable",
+            Some(crate::thinking::AutoThinking::Off) => "auto_thinking_off",
+            Some(crate::thinking::AutoThinking::Quick) => "auto_thinking_quick",
+            Some(crate::thinking::AutoThinking::Chosen) => "auto_thinking_chosen",
+        },
+    })?;
+    Ok(decision)
+}
+
+fn has_earlier_citations(messages: &[ChatMessage]) -> bool {
+    messages.iter().any(|message| match message.role {
+        MessageRole::Tool => message.name.as_deref() == Some("search"),
+        MessageRole::Assistant => message
+            .content
+            .as_deref()
+            .is_some_and(|text| !crate::citations::citation_markers(text).is_empty()),
+        _ => false,
+    })
 }

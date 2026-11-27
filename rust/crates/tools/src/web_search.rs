@@ -12,19 +12,8 @@ use std::time::Duration;
 use tracing::info;
 
 fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        let source_is_loopback = attempt.previous().first().is_some_and(is_loopback_url);
-        if source_is_loopback && !is_loopback_url(attempt.url()) {
-            return attempt.error("loopback endpoint cannot redirect to public host");
-        }
-        if !crate::ToolExecutionPolicy::current().allows(ToolCapability::PublicNetwork) {
-            return attempt.error("public request revoked by application policy");
-        }
-        attempt.follow()
-    })
+    crate::public_network_redirect_policy()
 }
-
-use pivon_memory::is_loopback_url;
 
 /// Native web search tool powered by SearXNG and supported JSON APIs with structured source evidence.
 pub struct WebSearchTool {

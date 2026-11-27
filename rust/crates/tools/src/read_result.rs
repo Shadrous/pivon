@@ -10,34 +10,38 @@ use async_trait::async_trait;
 use pivon_memory::MetadataStore;
 use serde_json::{json, Value};
 
+fn read_result_parameters_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": {
+                "type": "string",
+                "description": "Handle of the stored tool output, e.g. \"#r3f2a1c8b\"."
+            },
+            "query": {
+                "type": "string",
+                "description": "Optional case-insensitive substring to filter matching lines."
+            },
+            "start_line": {
+                "type": "integer",
+                "description": "Optional 1-based starting line number (default: 1)."
+            },
+            "max_lines": {
+                "type": "integer",
+                "description": "Optional maximum lines to return (default: 60, max: 120)."
+            }
+        },
+        "required": ["id"]
+    })
+}
+
 pub fn read_result_tool_schema() -> Value {
     json!({
         "type": "function",
         "function": {
             "name": "read_result",
             "description": "Read exact lines or search inside a previously stored tool output handle (like #r3f2a1c8b).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "id": {
-                        "type": "string",
-                        "description": "Handle of the stored tool output, e.g. \"#r3f2a1c8b\"."
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": "Optional case-insensitive substring to filter matching lines."
-                    },
-                    "start_line": {
-                        "type": "integer",
-                        "description": "Optional 1-based starting line number (default: 1)."
-                    },
-                    "max_lines": {
-                        "type": "integer",
-                        "description": "Optional maximum lines to return (default: 60, max: 120)."
-                    }
-                },
-                "required": ["id"]
-            }
+            "parameters": read_result_parameters_schema()
         }
     })
 }
@@ -63,28 +67,7 @@ impl Tool for ReadResultTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "string",
-                    "description": "Handle of the stored tool output, e.g. \"#r3f2a1c8b\"."
-                },
-                "query": {
-                    "type": "string",
-                    "description": "Optional case-insensitive substring to filter matching lines."
-                },
-                "start_line": {
-                    "type": "integer",
-                    "description": "Optional 1-based starting line number (default: 1)."
-                },
-                "max_lines": {
-                    "type": "integer",
-                    "description": "Optional maximum lines to return (default: 60, max: 120)."
-                }
-            },
-            "required": ["id"]
-        })
+        read_result_parameters_schema()
     }
 
     fn supports_offline(&self) -> bool {

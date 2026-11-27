@@ -1,0 +1,404 @@
+use super::*;
+
+fn record(
+    id: &str,
+    role: &str,
+    content: &str,
+    tool_call_id: Option<&str>,
+    tool_calls_json: Option<String>,
+    name: Option<&str>,
+) -> MessageRecord {
+    MessageRecord {
+        id: id.to_string(),
+        session_id: "c01-session".to_string(),
+        parent_message_id: None,
+        role: role.to_string(),
+        content: Some(content.to_string()),
+        name: name.map(str::to_string),
+        tool_call_id: tool_call_id.map(str::to_string),
+        tool_calls_json,
+        sources_json: None,
+        attachments_json: None,
+        token_count: 0,
+        created_at: 0,
+    }
+}
+
+fn two_calls() -> String {
+    serde_json::to_string(&vec![
+        ToolCall {
+            id: "call_a".to_string(),
+            call_type: "function".to_string(),
+            function: crate::engine::FunctionCall {
+                name: "first_tool".to_string(),
+                arguments: "{}".to_string(),
+            },
+        },
+        ToolCall {
+            id: "call_b".to_string(),
+            call_type: "function".to_string(),
+            function: crate::engine::FunctionCall {
+                name: "second_tool".to_string(),
+                arguments: "{}".to_string(),
+            },
+        },
+    ])
+    .unwrap()
+}
+
+#[test]
+fn explicit_memory_refresh_replaces_only_the_ephemeral_message() {
+    let mut old_memory = ChatMessage::user("old confirmed memory");
+    old_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+    let mut fresh_memory = ChatMessage::user("fresh confirmed memory");
+    fresh_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
+    let mut messages = vec![
+        ChatMessage::system("system"),
+        old_memory,
+        ChatMessage::user("latest user prompt"),
+        ChatMessage::assistant("tool call envelope"),
+        ChatMessage::tool("tool result", "call-1", "fixture"),
+    ];
+
+    replace_explicit_memory_message(
+        &mut messages,
+        &[ChatMessage::system("fresh system"), fresh_memory],
+    );
+    assert_eq!(messages.len(), 5);
+    assert_eq!(
+        messages[1].name.as_deref(),
+        Some(EXPLICIT_MEMORY_MESSAGE_NAME)
+    );
+    assert_eq!(
+        messages[1].content.as_deref(),
+        Some("fresh confirmed memory")
+    );
+    assert_eq!(messages[2].content.as_deref(), Some("latest user prompt"));
+    assert_eq!(messages[3].content.as_deref(), Some("tool call envelope"));
+    assert_eq!(messages[4].content.as_deref(), Some("tool result"));
+
+    replace_explicit_memory_message(&mut messages, &[ChatMessage::system("fresh system")]);
+    assert_eq!(messages.len(), 4);
+    assert!(messages
+        .iter()
+        .all(|message| !is_explicit_memory_message(message)));
+    assert_eq!(messages[1].content.as_deref(), Some("latest user prompt"));
+    assert_eq!(messages[2].content.as_deref(), Some("tool call envelope"));
+    assert_eq!(messages[3].content.as_deref(), Some("tool result"));
+}
+
+#[test]
+fn old_attachments_go_before_old_text() {
+    let image = |name: &str, id: char| MessageAttachment {
+        id: id.to_string().repeat(64),
+        name: name.into(),
+        mime: "image/png".into(),
+        kind: crate::attachments::MediaKind::Image,
+        bytes: 10,
+        width: Some(640),
+        height: Some(480),
+        duration_ms: None,
+    };
+    let mut old = record("m1", "user", "What is in this chart?", None, None, None);
+    old.attachments_json = MessageAttachment::list_to_json(&[image("old.png", 'a')]);
+    let reply = record("m2", "assistant", "A rising line.", None, None, None);
+    let mut latest = record("m3", "user", "And this one?", None, None, None);
+    latest.attachments_json = MessageAttachment::list_to_json(&[image("new.png", 'b')]);
+    let history = vec![old, reply, latest];
+    let input = ModelInput {
+        modalities: crate::attachments::InputModalities {
+            image: true,
+            ..Default::default()
+        },
+        profile: crate::attachments::MediaProfile {
+            fixed_image_tokens: Some(2000),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let assemble = |context: usize, input: &ModelInput| {
+        SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+            system_prompt: "system",
+            injected_memory: &InjectedMemory::new(),
+            summaries: &[],
+            branch_messages: &history,
+            budget: &ContextBudget::new(context, 1024),
+            token_counter: &TokenCounter::new("127.0.0.1", 1),
+            tools_schema: None,
+            session_id: "s",
+            explicit_memories: &[],
+            model_input: input,
+        })
+        .unwrap()
+        .messages
+    };
+    // Room for one image: the latest keeps it, the older message keeps
+    // its text with a placeholder.
+    let tight = assemble(4096, &input);
+    let first = tight
+        .iter()
+        .find(|m| m.content.as_deref().unwrap_or("").contains("chart"))
+        .unwrap();
+    assert!(first.media.attachments.is_empty());
+    assert_eq!(
+        first.content.as_deref(),
+        Some("[image: old.png]\n\nWhat is in this chart?")
+    );
+    let last = tight.last().unwrap();
+    assert_eq!(last.media.attachments.len(), 1);
+    assert_eq!(last.media.tokens, 2002);
+    // Room for both.
+    let roomy = assemble(16384, &input);
+    assert_eq!(
+        roomy
+            .iter()
+            .map(|m| m.media.attachments.len())
+            .sum::<usize>(),
+        2
+    );
+    // A text-only model sees placeholders only.
+    let text_only = assemble(16384, &ModelInput::default());
+    assert!(text_only.iter().all(|m| m.media.attachments.is_empty()));
+    assert_eq!(
+        text_only.last().unwrap().content.as_deref(),
+        Some("[image: new.png]\n\nAnd this one?")
+    );
+}
+
+#[test]
+fn grounding_is_reserved_before_filling_history() {
+    let budget = ContextBudget::new(2048, 512);
+    let counter = TokenCounter::new("127.0.0.1", 1);
+    let mut injected = InjectedMemory::new();
+    injected.add(crate::context::injected_memory::InjectedChunk {
+        id: "fixture".into(),
+        source_path: "fixture.md".into(),
+        content: "grounding reference ".repeat(120),
+        score: 1.0,
+        pinned: false,
+    });
+    let history: Vec<_> = (0..40)
+        .map(|i| MessageRecord {
+            id: format!("m{i}"),
+            session_id: "fixture".into(),
+            parent_message_id: None,
+            role: "user".into(),
+            content: Some("history word ".repeat(20)),
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_call_id: None,
+            name: None,
+            token_count: 0,
+            created_at: i,
+        })
+        .collect();
+    let assembled =
+        SlidingWindow::assemble("system", &injected, &[], &history, &budget, &counter, None)
+            .unwrap();
+    assert!(assembled.accounting.injected_tokens > 0);
+    assert!(assembled.accounting.included_history_messages > 0);
+    assert!(
+        assembled.total_tokens + budget.generation_reserve <= budget.total_context,
+        "request {} + reserve {} exceeds {}",
+        assembled.total_tokens,
+        budget.generation_reserve,
+        budget.total_context
+    );
+}
+
+#[test]
+fn test_sliding_window_assembly_and_budget_respect() {
+    let budget = ContextBudget::new(4096, 1024);
+    let token_counter = TokenCounter::new("127.0.0.1", 8080);
+    let injected_memory = InjectedMemory::new();
+    let summaries = Vec::new();
+
+    // Create 20 conversation messages
+    let mut messages = Vec::new();
+    for i in 1..=20 {
+        messages.push(MessageRecord {
+            id: format!("m{}", i),
+            session_id: "s1".to_string(),
+            parent_message_id: if i > 1 {
+                Some(format!("m{}", i - 1))
+            } else {
+                None
+            },
+            role: if i % 2 == 1 {
+                "user".to_string()
+            } else {
+                "assistant".to_string()
+            },
+            content: Some(format!(
+                "This is message turn {} with detailed explanation content repeating...",
+                i
+            )),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            token_count: 20,
+            created_at: i as u64 * 100,
+        });
+    }
+
+    let assembled = SlidingWindow::assemble(
+        "System instructions",
+        &injected_memory,
+        &summaries,
+        &messages,
+        &budget,
+        &token_counter,
+        None,
+    )
+    .unwrap();
+
+    assert!(!assembled.messages.is_empty());
+    assert_eq!(assembled.messages[0].role, MessageRole::System);
+    assert_eq!(
+        assembled
+            .messages
+            .iter()
+            .filter(|message| message.role == MessageRole::System)
+            .count(),
+        1,
+        "Gemma chat templates require one leading system message"
+    );
+    assert!(assembled.total_tokens < budget.total_context);
+}
+
+#[test]
+fn large_tool_group_is_omitted_as_a_whole_and_latest_prompt_is_retained() {
+    let budget = ContextBudget::new(2048, 512);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let calls = serde_json::to_string(&vec![ToolCall {
+        id: "old_call".to_string(),
+        call_type: "function".to_string(),
+        function: crate::engine::FunctionCall {
+            name: "old_tool".to_string(),
+            arguments: "{}".to_string(),
+        },
+    }])
+    .unwrap();
+    let history = vec![
+        record(
+            "old-assistant",
+            "assistant",
+            &"large old context ".repeat(2_000),
+            None,
+            Some(calls),
+            None,
+        ),
+        record(
+            "old-tool",
+            "tool",
+            "small result",
+            Some("old_call"),
+            None,
+            Some("old_tool"),
+        ),
+        record("latest", "user", "next prompt", None, None, None),
+    ];
+
+    let assembled = SlidingWindow::assemble(
+        "system",
+        &InjectedMemory::new(),
+        &[],
+        &history,
+        &budget,
+        &counter,
+        None,
+    )
+    .unwrap();
+
+    assert!(assembled
+        .messages
+        .iter()
+        .any(|message| message.content.as_deref() == Some("next prompt")));
+    assert!(!assembled
+        .messages
+        .iter()
+        .any(|message| message.role == MessageRole::Tool));
+    assert!(!assembled.messages.iter().any(|message| {
+        message.role == MessageRole::Assistant && message.tool_calls.is_some()
+    }));
+}
+
+#[test]
+fn fitting_multi_call_group_keeps_envelope_and_all_results() {
+    let budget = ContextBudget::new(4096, 512);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let history = vec![
+        record("user", "user", "run both", None, None, None),
+        record("assistant", "assistant", "", None, Some(two_calls()), None),
+        record(
+            "tool-a",
+            "tool",
+            "first result",
+            Some("call_a"),
+            None,
+            Some("first_tool"),
+        ),
+        record(
+            "tool-b",
+            "tool",
+            "second result",
+            Some("call_b"),
+            None,
+            Some("second_tool"),
+        ),
+        record("latest", "user", "continue", None, None, None),
+    ];
+
+    let assembled = SlidingWindow::assemble(
+        "system",
+        &InjectedMemory::new(),
+        &[],
+        &history,
+        &budget,
+        &counter,
+        None,
+    )
+    .unwrap();
+    let messages = &assembled.messages;
+    let assistant_index = messages
+        .iter()
+        .position(|message| message.tool_calls.is_some())
+        .expect("assistant envelope must be selected");
+    let selected_tools = &messages[assistant_index + 1..assistant_index + 3];
+    assert_eq!(selected_tools.len(), 2);
+    assert!(selected_tools
+        .iter()
+        .all(|message| message.role == MessageRole::Tool));
+    assert!(messages
+        .iter()
+        .any(|message| message.content.as_deref() == Some("continue")));
+}
+
+#[test]
+fn oversized_latest_prompt_returns_capacity_error_instead_of_system_only_request() {
+    let budget = ContextBudget::new(2048, 512);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let history = vec![record(
+        "latest",
+        "user",
+        &"latest prompt ".repeat(10_000),
+        None,
+        None,
+        None,
+    )];
+
+    let error = SlidingWindow::assemble(
+        "system",
+        &InjectedMemory::new(),
+        &[],
+        &history,
+        &budget,
+        &counter,
+        None,
+    )
+    .expect_err("latest prompt overflow must be explicit");
+    assert!(error.to_string().contains("current user prompt"));
+}

@@ -1,6 +1,7 @@
 use crate::{Tool, ToolCapability};
 use anyhow::Context;
 use async_trait::async_trait;
+use pivon_memory::is_loopback_url;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -13,19 +14,8 @@ use walkdir::WalkDir;
 pub const PROVENANCE_FILE_NAME: &str = ".pivon-source.json";
 
 fn redirect_policy() -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(|attempt| {
-        let source_is_loopback = attempt.previous().first().is_some_and(is_loopback_url);
-        if source_is_loopback && !is_loopback_url(attempt.url()) {
-            return attempt.error("loopback endpoint cannot redirect to public host");
-        }
-        if !crate::ToolExecutionPolicy::current().allows(crate::ToolCapability::PublicNetwork) {
-            return attempt.error("public request revoked by application policy");
-        }
-        attempt.follow()
-    })
+    crate::public_network_redirect_policy()
 }
-
-use pivon_memory::is_loopback_url;
 
 /// Frontmatter metadata parsed from SKILL.md.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

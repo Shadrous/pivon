@@ -45,7 +45,6 @@ data_dir = "data"
 confine_tools = true
 
 # --- RAG & Vector Knowledge Base Settings ---
-rag_enabled = true
 embedding_server_port = 8081
 embedding_model_file = "embeddinggemma-2-Q8_0.gguf"
 chunk_size_chars = 1500

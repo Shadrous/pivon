@@ -21,6 +21,17 @@ impl Default for ContextBudget {
     }
 }
 
+pub(crate) fn validate_explicit_memory_token_cap_value(cap: usize) -> anyhow::Result<()> {
+    if cap > crate::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP {
+        anyhow::bail!(
+            "explicit memory token cap {} exceeds maximum {}",
+            cap,
+            crate::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP
+        );
+    }
+    Ok(())
+}
+
 impl ContextBudget {
     /// Create a new ContextBudget with proportional partition allocations.
     pub fn new(total_context: usize, max_generation_tokens: usize) -> Self {
@@ -53,14 +64,7 @@ impl ContextBudget {
     }
 
     pub fn validate_explicit_memory_token_cap(&self) -> anyhow::Result<()> {
-        if self.explicit_memory_token_cap > crate::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP {
-            anyhow::bail!(
-                "explicit memory token cap {} exceeds maximum {}",
-                self.explicit_memory_token_cap,
-                crate::config::MAX_EXPLICIT_MEMORY_TOKEN_CAP
-            );
-        }
-        Ok(())
+        validate_explicit_memory_token_cap_value(self.explicit_memory_token_cap)
     }
 
     /// Calculate the available token capacity for the active sliding window of raw conversation turns.

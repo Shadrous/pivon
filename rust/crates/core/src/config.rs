@@ -357,10 +357,6 @@ pub struct PivonConfig {
     #[serde(default = "default_false")]
     pub safe_mode: bool,
 
-    /// Whether RAG knowledge base tools are enabled.
-    #[serde(default = "default_true")]
-    pub rag_enabled: bool,
-
     /// Port for CPU embedding server.
     #[serde(default = "default_embedding_port")]
     pub embedding_server_port: u16,
@@ -629,7 +625,6 @@ impl Default for PivonConfig {
             selective_verification: true,
             require_tool_confirmation: true,
             safe_mode: false,
-            rag_enabled: true,
             embedding_server_port: default_embedding_port(),
             embedding_model_file: default_embedding_model(),
             chunk_size_chars: default_chunk_chars(),
@@ -667,14 +662,9 @@ impl PivonConfig {
     /// Keep user-configured persistent-memory injection bounded independently
     /// of the overall request context.
     pub fn validate_explicit_memory_token_cap(&self) -> anyhow::Result<()> {
-        if self.explicit_memory_token_cap > MAX_EXPLICIT_MEMORY_TOKEN_CAP {
-            anyhow::bail!(
-                "explicit memory token cap {} exceeds maximum {}",
-                self.explicit_memory_token_cap,
-                MAX_EXPLICIT_MEMORY_TOKEN_CAP
-            );
-        }
-        Ok(())
+        crate::context::budget::validate_explicit_memory_token_cap_value(
+            self.explicit_memory_token_cap,
+        )
     }
 
     /// Validate the `-ngl` value before it reaches llama-server.
