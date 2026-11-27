@@ -171,9 +171,11 @@ pub(super) async fn get_setup_status_for(config: &PivonConfig) -> Result<SetupSt
     let inference_file_ready = inference_model.ready == Some(true);
     let endpoint_compatible = inference_probe.running != Some(true) || inference_probe.ready;
     let local_chat_ready = inference_file_ready && runtime_available && endpoint_compatible;
-    let rag_dependencies_ready = cpu_embedding_model.ready == Some(true)
-        && runtime_available
-        && (embedding_probe.running != Some(true) || embedding_probe.ready);
+    let onnx_minilm_ready = pivon_core::minilm::resolve_onnx_minilm_dir(config).is_some();
+    let rag_dependencies_ready = onnx_minilm_ready
+        || (cpu_embedding_model.ready == Some(true)
+            && runtime_available
+            && (embedding_probe.running != Some(true) || embedding_probe.ready));
 
     Ok(SetupStatusDto {
         engine_kind: config.engine.kind,
@@ -330,11 +332,13 @@ pub(super) async fn engine_setup_status_for(
             }),
         })
     };
-    let rag_dependencies_ready = embedding_issue.is_none()
-        && cpu_embedding_model.ready == Some(true)
-        && cpu_embedding_backend.ready != Some(false)
-        && (embedding_engine != EngineKind::LlamaCpp
-            || cpu_embedding_backend.installed == Some(true));
+    let onnx_minilm_ready = pivon_core::minilm::resolve_onnx_minilm_dir(config).is_some();
+    let rag_dependencies_ready = onnx_minilm_ready
+        || (embedding_issue.is_none()
+            && cpu_embedding_model.ready == Some(true)
+            && cpu_embedding_backend.ready != Some(false)
+            && (embedding_engine != EngineKind::LlamaCpp
+                || cpu_embedding_backend.installed == Some(true)));
 
     let offline_mode = !config.internet_enabled;
     let searxng = managed_searxng_dependency(crate::searxng::status().await, offline_mode);

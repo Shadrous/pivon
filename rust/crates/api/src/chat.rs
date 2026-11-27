@@ -929,10 +929,11 @@ pub(crate) async fn send_message_stream_to_emitter(
     }
 
     // 5. In production/test: execute or wake daemon and stream
+    let health_path = config.engine.kind.health_path();
     let is_server_reachable = reqwest::Client::new()
         .get(format!(
-            "http://{}:{}/health",
-            config.server_host, config.server_port
+            "http://{}:{}{}",
+            config.server_host, config.server_port, health_path
         ))
         .send()
         .await

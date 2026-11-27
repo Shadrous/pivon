@@ -113,8 +113,10 @@ pub async fn probe_remote_gguf_fit(
         match inspect_gguf_bytes(&bytes, effective_total, Path::new(filename)) {
             Ok(info) => return Ok(assess_model_fit(&info, machine, kv_cache)),
             Err(ModelInfoError::Io(ref msg))
-                if msg.to_ascii_lowercase().contains("unexpected end of file")
-                    || msg.to_ascii_lowercase().contains("failed to fill whole buffer")
+                if (msg.to_ascii_lowercase().contains("unexpected end of file")
+                    || msg
+                        .to_ascii_lowercase()
+                        .contains("failed to fill whole buffer"))
                     && max_bytes < FALLBACK_RANGE_BYTES =>
             {
                 last_err = Some(anyhow::anyhow!("GGUF header exceeded {max_bytes} bytes"));

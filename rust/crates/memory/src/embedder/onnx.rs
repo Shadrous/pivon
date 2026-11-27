@@ -77,7 +77,7 @@ struct LoadedOnnxModel {
 
 /// Thread-safe, lazily loaded in-process ONNX embedder.
 ///
-/// The ONNX session is loaded on first use and can be dropped via [`Self::shutdown`]
+/// The ONNX session is loaded on first use and can be dropped via [`Self::unload`]
 /// (e.g., when entering Sleep mode) to return RAM to the OS.
 pub struct OnnxMiniLmEmbedder {
     model_dir: PathBuf,
@@ -105,7 +105,7 @@ impl OnnxMiniLmEmbedder {
                 model_dir.display()
             )
         })?;
-        let fingerprint = super::fingerprint_model(&model_path);
+        let fingerprint = super::fingerprint_model_dir(&model_dir);
         let identity = EmbeddingIdentity {
             endpoint_url: format!("in-process://onnx/{ONNX_MINILM_MODEL_NAME}"),
             model_name: ONNX_MINILM_MODEL_NAME.to_string(),
@@ -186,25 +186,7 @@ impl OnnxMiniLmEmbedder {
 
     /// Synchronously embed a slice of texts in memory-bounded micro-batches.
     pub fn embed_texts_sync(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-        if texts.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("ONNX embedder mutex poisoned"))?;
-        if guard.is_none() {
-            *guard = Some(Self::load_model(&self.model_path, &self.tokenizer_path)?);
-        }
-        let loaded = guard.as_mut().expect("just initialized");
-
-        let mut results = Vec::with_capacity(texts.len());
-        for chunk in texts.chunks(MAX_BATCH_SIZE) {
-            let batch_vecs = run_batch(loaded, chunk)?;
-            results.extend(batch_vecs);
-        }
-        release_allocator_pressure();
-        Ok(results)
+        embed_texts_with_state(&self.state, &self.model_path, &self.tokenizer_path, texts)
     }
 
     /// Drop the loaded ONNX session to release RAM (e.g., on Sleep).
@@ -214,6 +196,32 @@ impl OnnxMiniLmEmbedder {
         }
         release_allocator_pressure();
     }
+}
+
+fn embed_texts_with_state(
+    state: &Mutex<Option<LoadedOnnxModel>>,
+    model_path: &Path,
+    tokenizer_path: &Path,
+    texts: &[&str],
+) -> Result<Vec<Vec<f32>>> {
+    if texts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut guard = state
+        .lock()
+        .map_err(|_| anyhow::anyhow!("ONNX embedder mutex poisoned"))?;
+    if guard.is_none() {
+        *guard = Some(OnnxMiniLmEmbedder::load_model(model_path, tokenizer_path)?);
+    }
+    let loaded = guard.as_mut().expect("just initialized");
+
+    let mut results = Vec::with_capacity(texts.len());
+    for chunk in texts.chunks(MAX_BATCH_SIZE) {
+        let batch_vecs = run_batch(loaded, chunk)?;
+        results.extend(batch_vecs);
+    }
+    release_allocator_pressure();
+    Ok(results)
 }
 
 /// Ask the platform allocator to return freed temporary buffers (such as ONNX
@@ -379,27 +387,16 @@ impl EmbeddingProvider for OnnxMiniLmEmbedder {
     }
 
     async fn embed_documents(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
         let owned: Vec<String> = texts.iter().map(|s| (*s).to_string()).collect();
         let state = Arc::clone(&self.state);
         let model_path = self.model_path.clone();
         let tokenizer_path = self.tokenizer_path.clone();
         tokio::task::spawn_blocking(move || {
-            let mut guard = state
-                .lock()
-                .map_err(|_| anyhow::anyhow!("ONNX embedder mutex poisoned"))?;
-            if guard.is_none() {
-                *guard = Some(OnnxMiniLmEmbedder::load_model(
-                    &model_path,
-                    &tokenizer_path,
-                )?);
-            }
-            let loaded = guard.as_mut().expect("just initialized");
             let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-            let mut results = Vec::with_capacity(refs.len());
-            for chunk in refs.chunks(MAX_BATCH_SIZE) {
-                results.extend(run_batch(loaded, chunk)?);
-            }
-            Ok(results)
+            embed_texts_with_state(&state, &model_path, &tokenizer_path, &refs)
         })
         .await
         .context("ONNX embed_documents task panicked")?

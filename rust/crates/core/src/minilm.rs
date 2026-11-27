@@ -97,9 +97,40 @@ pub fn active_embedder() -> Option<Arc<OnnxMiniLmEmbedder>> {
     active_slot().lock().ok().and_then(|g| g.clone())
 }
 
+/// Return the active ONNX MiniLM embedder, lazily installing it from `config` if present on disk.
+///
+/// Construction is lazy (only validates file paths and directory metadata; the ONNX session
+/// is not loaded into RAM until an embedding is actually requested).
+pub fn ensure_active_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
+    if let Some(active) = active_embedder() {
+        return Some(active);
+    }
+    let embedder = shared_embedder(config)?;
+    set_active_embedder(Some(Arc::clone(&embedder)));
+    Some(embedder)
+}
+
 /// Install or clear the process-wide active ONNX MiniLM embedder.
 pub fn set_active_embedder(embedder: Option<Arc<OnnxMiniLmEmbedder>>) {
     if let Ok(mut guard) = active_slot().lock() {
         *guard = embedder;
     }
+}
+
+/// Drop the loaded ONNX runtime session for any active or cached MiniLM embedder (e.g. on Sleep).
+///
+/// Returns `true` if an embedder instance was present and asked to unload.
+pub fn unload_active_embedder() -> bool {
+    let mut unloaded = false;
+    if let Some(active) = active_embedder() {
+        active.unload();
+        unloaded = true;
+    }
+    if let Ok(guard) = cache().lock() {
+        if let Some((_, cached)) = guard.as_ref() {
+            cached.unload();
+            unloaded = true;
+        }
+    }
+    unloaded
 }

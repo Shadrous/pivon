@@ -68,6 +68,10 @@ impl InferenceEngine {
             self.config.server_host, self.config.server_port
         );
 
+        // Lazily register the in-process ONNX MiniLM embedder (zero RAM until first embed)
+        // so semantic tool routing and Auto-thinking both see it on turn 1.
+        let _ = crate::minilm::ensure_active_embedder(&self.config);
+
         let mut tools_schema = if dispatcher.is_empty() {
             None
         } else if self.config.tool_routing {
@@ -636,11 +640,31 @@ impl InferenceEngine {
                         media: Default::default(),
                     });
 
-                    // Persist/observe the complete protocol envelope before
-                    // any result is produced. A callback failure aborts the
-                    // turn, so callers cannot report a complete transcript
-                    // after the envelope or result write failed.
-                    on_event(ToolEngineEvent::AssistantToolCalls { calls: &tool_calls })?;
+                    // Only defer persisting `AssistantToolCalls` when this turn is
+                    // eligible for Selective N=2 rollback (all calls non-mutating and
+                    // retry budget remaining). If Candidate 1 triggers rollback, neither
+                    // `AssistantToolCalls` nor `ToolResult` is persisted to SQLite so
+                    // DB-backed `prepare_request` cannot resurrect the failed turn.
+                    let may_selective_n2 = self.config.selective_verification
+                        && !selective_retry_used
+                        && turn + 1 < self.config.max_tool_turns
+                        && tool_calls.iter().all(|call| {
+                            let args_val: Value = serde_json::from_str(&call.function.arguments)
+                                .unwrap_or(json!({ "raw": call.function.arguments }));
+                            !dispatcher
+                                .mutation_for_args(&call.function.name, &args_val)
+                                .unwrap_or(false)
+                        });
+                    let deferred_envelope = if may_selective_n2 {
+                        Some(tool_calls.clone())
+                    } else {
+                        // Persist/observe the complete protocol envelope before
+                        // any result is produced. A callback failure aborts the
+                        // turn, so callers cannot report a complete transcript
+                        // after the envelope or result write failed.
+                        on_event(ToolEngineEvent::AssistantToolCalls { calls: &tool_calls })?;
+                        None
+                    };
 
                     // 1. First pass: Emit CallingTool events and process permissions.
                     // Cancellation still completes the persisted tool group with
@@ -977,14 +1001,18 @@ impl InferenceEngine {
                                 || r.output.starts_with("Tool execution cancelled")
                                 || r.output.contains("earlier result")
                         });
-                    let do_selective_n2 = self.config.selective_verification
-                        && !selective_retry_used
+                    let do_selective_n2 = may_selective_n2
                         && !policy_or_repeat_block
                         && !results.is_empty()
-                        && turn + 1 < self.config.max_tool_turns
                         && results
                             .iter()
                             .all(|r| !r.success && is_deterministic_retryable_tool_error(&r.output));
+
+                    if !do_selective_n2 {
+                        if let Some(ref envelope) = deferred_envelope {
+                            on_event(ToolEngineEvent::AssistantToolCalls { calls: envelope })?;
+                        }
+                    }
 
                     let mut first_retry_summary: Option<(String, String)> = None;
                     for result in results {
@@ -996,14 +1024,15 @@ impl InferenceEngine {
                             sources,
                             ..
                         } = result;
-                        on_event(ToolEngineEvent::ToolResult {
-                            call_id: &call_id,
-                            name: &tool_name,
-                            output: &output,
-                            success,
-                            sources: &sources,
-                        })?;
-                        if do_selective_n2 && first_retry_summary.is_none() {
+                        if !do_selective_n2 {
+                            on_event(ToolEngineEvent::ToolResult {
+                                call_id: &call_id,
+                                name: &tool_name,
+                                output: &output,
+                                success,
+                                sources: &sources,
+                            })?;
+                        } else if first_retry_summary.is_none() {
                             let brief: String = output.chars().take(240).collect();
                             first_retry_summary = Some((tool_name.clone(), brief));
                         }
