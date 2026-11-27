@@ -197,6 +197,50 @@ impl SettingsView {
                 |c, v| c.engine.speculative = v,
                 cx,
             ));
+        } else if d.engine.kind == pivon_core::engines::EngineKind::Omlx {
+            use pivon_core::engines::OmlxSpeculativeMode;
+            tuning = tuning
+                .child(divider(cx))
+                .child(self.switch_row(
+                    "omlx-paged-ssd-cache",
+                    "Paged SSD prefix cache",
+                    "Caches conversation KV prefixes on SSD so long chats resume quickly without holding extra unified memory.",
+                    d.engine.omlx_paged_ssd_cache,
+                    |c, v| c.engine.omlx_paged_ssd_cache = v,
+                    cx,
+                ))
+                .child(self.choice_row(
+                    "omlx-ssd-cache-gb",
+                    "SSD cache cap",
+                    None,
+                    vec![(4u32, "4 GB"), (8, "8 GB"), (16, "16 GB"), (32, "32 GB")],
+                    d.engine.omlx_paged_ssd_cache_max_gb,
+                    |c, v| c.engine.omlx_paged_ssd_cache_max_gb = v,
+                    cx,
+                ));
+            let spec_this = this.clone();
+            tuning = tuning.child(divider(cx)).child(setting_row(
+                "Speculative decoding",
+                Some(
+                    "Experimental oMLX acceleration (written to model_settings.json; MTP and DFlash are mutually exclusive)."
+                        .into(),
+                ),
+                segmented(
+                    "omlx-speculative",
+                    vec![
+                        (OmlxSpeculativeMode::Off, SharedString::from("Off")),
+                        (OmlxSpeculativeMode::Mtp, SharedString::from("MTP")),
+                        (OmlxSpeculativeMode::Dflash, SharedString::from("DFlash")),
+                    ],
+                    &d.engine.omlx_speculative_mode,
+                    move |value, _, cx| {
+                        let _ = spec_this
+                            .update(cx, |v, cx| v.edit(cx, |c| c.engine.omlx_speculative_mode = value));
+                    },
+                    cx,
+                ),
+                cx,
+            ));
         }
         out.push(any(tuning));
 

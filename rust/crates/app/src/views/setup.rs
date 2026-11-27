@@ -158,6 +158,7 @@ pub struct SetupView {
     engine: Entity<EngineCard>,
     runtime_path: Entity<TextInput>,
     presets: Vec<ModelPresetDto>,
+    preset_fits: std::collections::HashMap<String, pivon_core::model_info::ModelFitSummary>,
     preset_error: Option<String>,
     download: Option<ModelDownloadStatusDto>,
     download_error: Option<String>,
@@ -194,6 +195,7 @@ impl SetupView {
             engine,
             runtime_path,
             presets: Vec::new(),
+            preset_fits: std::collections::HashMap::new(),
             preset_error: None,
             download: None,
             download_error: None,
@@ -391,8 +393,14 @@ impl SetupView {
             let _ = this.update(cx, |view, cx| {
                 match result {
                     Ok(presets) => {
+                        let to_probe: Vec<String> = presets
+                            .iter()
+                            .filter(|p| p.purpose == ModelPurpose::Inference && !p.is_folder)
+                            .map(|p| p.id.clone())
+                            .collect();
                         view.presets = presets;
                         view.preset_error = None;
+                        view.probe_preset_fits(to_probe, cx);
                     }
                     Err(error) => view.preset_error = Some(format!("{error:#}")),
                 }
@@ -400,6 +408,28 @@ impl SetupView {
             });
         })
         .detach();
+    }
+
+    fn probe_preset_fits(&mut self, preset_ids: Vec<String>, cx: &mut Context<Self>) {
+        for preset_id in preset_ids {
+            if self.preset_fits.contains_key(&preset_id) {
+                continue;
+            }
+            cx.spawn(async move |this, cx| {
+                let id_for_probe = preset_id.clone();
+                let result = runtime::run(async move {
+                    setup_api::probe_preset_fit(&id_for_probe).await
+                })
+                .await;
+                if let Ok(fit) = result {
+                    let _ = this.update(cx, |view, cx| {
+                        view.preset_fits.insert(preset_id, fit);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     fn pick_runtime(&mut self, cx: &mut Context<Self>) {
@@ -546,6 +576,14 @@ impl SetupView {
                     .gap(SPACE_2)
                     .child(strong(preset.label.clone()))
                     .child(badge(tone, tier, cx))
+                    .when_some(self.preset_fits.get(&preset.id), |el, fit| {
+                        let fit_tone = match fit.fit {
+                            pivon_core::tuning::FitClass::Fits => Tone::Success,
+                            pivon_core::tuning::FitClass::FitsWithTricks => Tone::Caution,
+                            pivon_core::tuning::FitClass::TooBig => Tone::Critical,
+                        };
+                        el.child(badge(fit_tone, fit.badge.clone(), cx))
+                    })
                     .child(div().flex_1())
                     .child(caption(size, cx))
                     .child(
