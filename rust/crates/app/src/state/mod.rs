@@ -109,6 +109,7 @@ pub struct AppState {
     pub terminal_status: HashMap<String, String>,
     pub context: Option<ContextStats>,
     pub skills: Vec<SkillManifest>,
+    pub workflows: Vec<pivon_memory::workflows::WorkflowRecord>,
     pub skill_sources: Vec<pivon_api::skills::SkillSourceStatus>,
     skill_ops: HashSet<String>,
     pub first_run_required: bool,
@@ -203,6 +204,7 @@ impl AppState {
             terminal_status: HashMap::new(),
             context: None,
             skills: Vec::new(),
+            workflows: Vec::new(),
             skill_sources: Vec::new(),
             skill_ops: HashSet::new(),
             first_run_required: false,
@@ -278,7 +280,8 @@ impl AppState {
                 let session = serialized(chat::open_empty_session)?;
                 let context = chat::get_context_stats().ok();
                 let skills = SkillCatalog::scan_snapshot();
-                Ok((hardware, sessions, session, context, skills))
+                let workflows = pivon_api::workflows::list_workflows().unwrap_or_default();
+                Ok((hardware, sessions, session, context, skills, workflows))
             })
             .await;
             let status = runtime::run(desktop::status_overview()).await;
@@ -296,7 +299,7 @@ impl AppState {
                     }
                 }
                 match loaded {
-                    Ok((hardware, sessions, session, context, skills)) => {
+                    Ok((hardware, sessions, session, context, skills, workflows)) => {
                         state.hardware = Some(hardware);
                         state.sessions = std::iter::once(session.clone())
                             .chain(sessions.into_iter().filter(|s| s.id != session.id))
@@ -308,6 +311,7 @@ impl AppState {
                         state.context = context;
                         state.skills = skills.skills;
                         state.skill_sources = skills.sources;
+                        state.workflows = workflows;
                     }
                     Err(error) => {
                         state.first_run_required = true;

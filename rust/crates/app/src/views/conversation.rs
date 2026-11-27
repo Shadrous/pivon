@@ -14,6 +14,40 @@ use pivon_memory::search_graph::models::SourceEvidence;
 
 const MAX_TOOL_OUTPUT: usize = 4000;
 
+const READ_ONLY_FOLD_TOOLS: &[&str] = &[
+    "search",
+    "knowledge_search",
+    "read_file",
+    "ripgrep_search",
+    "read_result",
+];
+
+/// Detect a contiguous run of read-only tool requests/results with >= 3 tool
+/// calls (`1.20` UI expandable disclosure).
+fn folded_read_only_run(items: &[TranscriptItem], start: usize) -> Option<(usize, usize)> {
+    let mut i = start;
+    let mut calls = 0usize;
+    while i < items.len() {
+        match &items[i] {
+            TranscriptItem::ToolRequest { calls: c, .. }
+                if !c.is_empty()
+                    && c.iter()
+                        .all(|call| READ_ONLY_FOLD_TOOLS.contains(&call.name.as_str())) =>
+            {
+                calls += c.len();
+                i += 1;
+            }
+            TranscriptItem::ToolResult { name, .. }
+                if READ_ONLY_FOLD_TOOLS.contains(&name.as_str()) =>
+            {
+                i += 1;
+            }
+            _ => break,
+        }
+    }
+    (calls >= 3).then_some((i, calls))
+}
+
 fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
@@ -54,8 +88,20 @@ impl Root {
                 cx,
             )));
         }
-        for (index, item) in items.iter().enumerate() {
-            column = column.child(self.render_item(index, item, docked, cx));
+        let mut index = 0;
+        while index < items.len() {
+            if let Some((end, call_count)) = folded_read_only_run(&items, index) {
+                column = column.child(self.render_folded_investigation(
+                    index,
+                    call_count,
+                    &items[index..end],
+                    cx,
+                ));
+                index = end;
+            } else {
+                column = column.child(self.render_item(index, &items[index], docked, cx));
+                index += 1;
+            }
         }
         if let Some(stream) = live {
             column = column.child(self.render_live(&stream, cx));
@@ -329,6 +375,59 @@ impl Root {
             Icon::Check,
             format!("{} result", friendly_tool_name(name)),
             move || any(mono(output)),
+            cx,
+        )
+    }
+
+    /// Expandable disclosure for a folded read-only investigation burst (`1.20`).
+    fn render_folded_investigation(
+        &self,
+        start_index: usize,
+        call_count: usize,
+        slice: &[TranscriptItem],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let muted = cx.theme().ink_muted;
+        let rows: Vec<(String, String)> = slice
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::ToolRequest { calls, .. } => {
+                    let names: Vec<String> = calls
+                        .iter()
+                        .map(|c| friendly_tool_name(&c.name))
+                        .collect();
+                    let args = calls
+                        .iter()
+                        .map(|c| clip(&pretty_args(&c.arguments), 400))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Some((format!("Used {}", names.join(", ")), args))
+                }
+                TranscriptItem::ToolResult { name, output } => Some((
+                    format!("{} result", friendly_tool_name(name)),
+                    clip(output, MAX_TOOL_OUTPUT),
+                )),
+                _ => None,
+            })
+            .collect();
+        self.disclosure(
+            format!("folded-investigation-{start_index}"),
+            Icon::Search,
+            format!("Investigated {call_count} sources"),
+            move || {
+                any(div()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_2)
+                    .children(rows.into_iter().map(move |(title, body)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(SPACE_1)
+                            .child(div().text_size(TEXT_CAPTION).text_color(muted).child(title))
+                            .child(mono(body))
+                    })))
+            },
             cx,
         )
     }

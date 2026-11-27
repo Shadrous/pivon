@@ -257,6 +257,7 @@ impl Root {
             .when(!self.state.read(cx).draft_attachments.is_empty(), |el| {
                 el.child(self.attachment_chips(cx))
             })
+            .when_some(self.command_palette(cx), |el, palette| el.child(palette))
             .child(self.composer.clone())
             .child(
                 div()
@@ -270,6 +271,120 @@ impl Root {
                     .when(compact, |el| el.child(self.card_controls(cx)))
                     .child(self.send_button(cx)),
             )
+    }
+
+    /// Unified `/` and `@` composer auto-suggest popup (`1.17`) surfacing
+    /// slash commands, `/wf` saved workflows, skills, attached files, and
+    /// recent chats.
+    fn command_palette(&self, cx: &Context<Self>) -> Option<Div> {
+        let draft = self.composer.read(cx).text().to_string();
+        let token_start = draft
+            .rfind(|c: char| c.is_whitespace())
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let token = &draft[token_start..];
+        if !token.starts_with('/') && !token.starts_with('@') {
+            return None;
+        }
+
+        let state = self.state.read(cx);
+        let skills: Vec<(String, String)> = state
+            .skills
+            .iter()
+            .map(|s| (s.name.clone(), s.description.clone()))
+            .collect();
+        let attachments: Vec<String> = state
+            .draft_attachments
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
+        let chats: Vec<(String, String)> = state
+            .sessions
+            .iter()
+            .filter(|s| s.id != state.active_session)
+            .take(8)
+            .map(|s| (s.id.clone(), s.title.clone()))
+            .collect();
+
+        let items = pivon_core::workflows::suggest_palette_items(
+            token,
+            &state.workflows,
+            &skills,
+            &attachments,
+            &chats,
+            7,
+        );
+        if items.is_empty() {
+            return None;
+        }
+
+        let theme = *cx.theme();
+        let prefix = draft[..token_start].to_string();
+        let composer = self.composer.clone();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .p(px(4.))
+                .rounded(RADIUS_MD)
+                .border_1()
+                .border_color(theme.stroke)
+                .bg(theme.surface_raised)
+                .children(items.into_iter().enumerate().map(move |(idx, item)| {
+                    let kind_icon = match item.kind {
+                        pivon_core::workflows::PaletteKind::Command => Icon::Clock,
+                        pivon_core::workflows::PaletteKind::Workflow => Icon::Thinking,
+                        pivon_core::workflows::PaletteKind::Skill => Icon::Skills,
+                        pivon_core::workflows::PaletteKind::Attachment => Icon::Folder,
+                        pivon_core::workflows::PaletteKind::Chat => Icon::Chat,
+                    };
+                    let replacement = format!("{prefix}{}", item.insert_text);
+                    let composer = composer.clone();
+                    let badge = item.kind.badge();
+                    div()
+                        .id(SharedString::from(format!("palette-item-{idx}")))
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .px(SPACE_2)
+                        .py(px(5.))
+                        .rounded(RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.surface_hover))
+                        .on_click(move |_, _, cx| {
+                            let text = replacement.clone();
+                            composer.update(cx, |input, cx| input.set_text(text, cx));
+                        })
+                        .child(icon(kind_icon, theme.ink_muted, px(13.)))
+                        .child(
+                            div()
+                                .text_size(TEXT_CAPTION)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.ink)
+                                .whitespace_nowrap()
+                                .child(item.title),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(TEXT_CAPTION)
+                                .text_color(theme.ink_muted)
+                                .child(item.description),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.ink_muted)
+                                .whitespace_nowrap()
+                                .child(badge),
+                        )
+                })),
+        )
     }
 
     /// `+`: attach files. Shown disabled, with a hint, when the model reads

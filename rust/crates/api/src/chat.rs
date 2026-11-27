@@ -893,6 +893,34 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     let initial_accounting = assembled.accounting.clone();
     let mut chat_messages = assembled.messages;
+    // Inject matched procedural workflow (`1.17`) as request-only advisory
+    // guidance (never stored, never mutates static system prompt prefix).
+    if let Ok(workflows) = crate::workflows::list_workflows() {
+        let matched = if let Some((wf_name, _)) = pivon_core::workflows::parse_workflow_command(&message) {
+            if wf_name.is_empty() {
+                None
+            } else {
+                workflows
+                    .into_iter()
+                    .find(|wf| wf.name.eq_ignore_ascii_case(wf_name))
+            }
+        } else {
+            crate::workflows::match_top_workflow(&message, None)
+                .ok()
+                .flatten()
+        };
+        if let Some(wf) = matched {
+            if let Some(user_idx) = chat_messages
+                .iter()
+                .rposition(|m| m.role == pivon_core::MessageRole::User)
+            {
+                let block = wf.render_advisory_block();
+                let user = &mut chat_messages[user_idx];
+                let text = user.content.take().unwrap_or_default();
+                user.content = Some(format!("{block}\n\n{text}"));
+            }
+        }
+    }
 
     // 4. Check if cancellation fired early
     if cancel_token.is_cancelled() {
