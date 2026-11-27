@@ -394,3 +394,47 @@ pub fn list_model_presets() -> Result<Vec<ModelPresetDto>> {
 pub(super) fn preset_by_id(id: &str) -> Option<&'static ModelPreset> {
     MODEL_PRESETS.iter().find(|preset| preset.id == id)
 }
+
+/// Assess hardware fit for a curated catalog preset (`4.2`).
+///
+/// If the preset is already installed locally, inspects it offline from disk.
+/// Otherwise, for GGUF presets when internet is enabled, fetches only the
+/// leading GGUF header via HTTP `Range` and runs the hardware planner.
+pub async fn probe_preset_fit(
+    preset_id: &str,
+) -> Result<pivon_core::model_info::ModelFitSummary> {
+    let preset = preset_by_id(preset_id)
+        .ok_or_else(|| anyhow::anyhow!("unknown model preset '{preset_id}'"))?;
+    let config = crate::settings::get_config();
+    let machine = pivon_core::hardware::machine_facts(None);
+    let model_dir = configured_model_storage_dir(&config);
+    let local_path = model_dir.join(preset.filename);
+
+    if local_path.exists() {
+        let info = pivon_core::model_info::inspect_model(&local_path)
+            .with_context(|| format!("failed to inspect local model {}", local_path.display()))?;
+        return Ok(pivon_core::model_info::assess_model_fit(
+            &info,
+            &machine,
+            config.engine.kv_cache,
+        ));
+    }
+
+    if !preset.folder.is_empty() {
+        anyhow::bail!("pre-download GGUF Range probe applies to GGUF presets only");
+    }
+    if !config.internet_enabled {
+        anyhow::bail!("offline mode is active; enable internet access to probe remote model fit");
+    }
+
+    let client = super::download::secure_model_download_client()?;
+    pivon_core::model_info::probe_remote_gguf_fit(
+        &client,
+        preset.source_url,
+        preset.expected_bytes,
+        preset.filename,
+        &machine,
+        config.engine.kv_cache,
+    )
+    .await
+}

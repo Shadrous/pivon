@@ -919,5 +919,19 @@ fn inspect_mlx(path: &Path) -> Result<ModelInfo, ModelInfoError> {
     })
 }
 
+/// Inspect a GGUF header already buffered in memory (for example from a
+/// bounded HTTP `Range` read before downloading a catalog model).
+pub fn inspect_gguf_bytes(
+    bytes: &[u8],
+    total_file_bytes: u64,
+    virtual_path: &Path,
+) -> Result<ModelInfo, ModelInfoError> {
+    let header = read_gguf(std::io::Cursor::new(bytes), total_file_bytes)?;
+    header.into_model_info(virtual_path, total_file_bytes)
+}
+
+pub mod remote_fit;
+pub use remote_fit::{assess_model_fit, probe_remote_gguf_fit, ModelFitSummary};
+
 #[cfg(test)]
 pub(crate) mod tests;
