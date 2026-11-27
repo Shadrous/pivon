@@ -2,27 +2,9 @@
 
 > Unified active plan (merged `AUTO_TUNING_PLAN.md` into Section 4 on 2026-11-21; `AUTO_TUNING_PLAN.md` archived in `docs/archive/legacy-docs-and-evals-2026-11.zip`). Cleaned up and re-audited 2026-11-24.
 
-**Active roadmap (updated 2026-11-26):**
-- **Priority / build next:**
-  - `1.14` **Baseline eval FIRST (gate before `1.18`):** Primary model (`Qwen3.5-4B-UD-Q4_K_XL.gguf`, already local) + `LFM3-1.7B` text/tool baseline eval (`1.3` reasoning carry + env snapshot + `1.1` embedded sampling check). **Must run before implementing `1.18` Lazy Grammars.**
-  - `4.5` **High priority — Planner & GGUF metadata bugs:** fix 4× `SWA_PARALLEL` double-multiplication (`model_info.rs:621` × `tuning.rs:286`), step down KV precision/context before `PartialGpu` spill (`tuning.rs:446-492`), and recognize `TQ*`/`PTQ*`/`I2_S` + `llama_ftype >= 19` in `quantization_label`.
-  - `4.6` **High priority — Zero-VRAM engine wins & auto-context:** `--spec-type ngram-simple`, `-fa on` for `f16`, `-ub` stepping on 4–8 GB GPUs, `--slot-save-path` prefix KV warming + hardware-derived `-cram` cap, hardware+model-aware auto-recommended initial context, plus `oMLX` native `MTP`/`DFlash` and paged SSD KV caching.
-  - `1.17` **Urgent — AWM-lite Procedural Workflow Memory + Unified Composer Command Palette:** quiet proposal (only after a similar pattern succeeds ≥2 times), matched via the upgraded CPU embedding/micro-router model (lexical fallback), plus `/wf` / `/workflow` and a unified composer auto-suggest popup (commands, saved workflows, skills, attached files/context, other chats; vector DB semantic ranking).
-  - `1.22` **Next Hunt Target — Infinite-Memory Context Management for SLMs:** beyond the 16k–32k sliding window, combine hierarchical memory tiers (active turn window + deterministic `[Session ledger]` + `#rN` pointerized outputs + episodic semantic recall via our 139 MiB in-process ONNX MiniLM over archived conversation turns/summaries) so long sessions stay sharp and coherent on 4–12 GB GPUs without blowing KV cache or silently degrading.
-  - `1.18` **High priority (after baseline eval `1.14`) — Lazy Grammars / `LLGuidance` in `llama.cpp`:** unconstrained prose/thinking with strict schema activation only after `<tool_call>` triggers (`<think>`-isolated, 0 extra VRAM).
-  - `1.21` **High priority (after baseline eval `1.14`) — Tool-Gated Selective $N=2$ Verification:** clean turn rollback + single alternative retry only on deterministic failures (invalid schema after repair, tool error, loop/honesty stop) on the same single KV slot (0 extra VRAM).
-  - `1.19` **Context & Compaction v2:** Pointerized tool outputs (`#rN` + `read_result`), Deterministic State Ledger + tiny intent summary, deterministic pre-extraction (`shell_exec`/`ripgrep_search`/`read_file`), and compaction evals.
-  - `1.13` Untrusted tool output & exfiltration defense (wrap tool outputs as untrusted data, system-prompt line, visible-text search-exfiltration eval).
-  - `1.4` Turns-left (`≤2` internal tool turns within one request) and forced-answer request-only notes.
-  - `1.12` step 5: Fix image-only messages in `routing.rs` / `turn_loop.rs` auto-thinking + prompt note for attached files.
-  - `4.4` Server API contract tests for pinned `llama.cpp` (`thinking_budget_tokens`, `reasoning_content`, `/props` `modalities`, `--mmproj`, `/apply-template` rendering of carried reasoning).
-  - `1.16` RAG cross-process publication lock (`r06`): serialize index + persist across processes (GUI + `pivon` CLI/daemon) to eliminate the ~1/3 test flake.
-  - `1.15` Auto-thinking Turkish encoder (held-out Turkish is 54% vs English 80%; Stage 1 char 3–5-grams + structural features first, Stage 2 multi-head int8 encoder if needed).
-  - `1.11` Long-conversation quality warning triggered on an observable fact (first context compaction/summary or context-utilization share).
-  - `2.3` (narrowed) & `2.4` (narrowed): Learned per-model tool/arg aliases + unoffered-tool routing recall from deterministic journal signals, plus Settings › Model › Learned fixes list with reset.
-  - `4.2` Pre-download fit labels on catalog entries via HTTP Range header read.
-- **Planned / detail further:**
-  - `1.20` **Sub-Agent Context Folding:** isolate noisy multi-step search/file subtasks in a short-lived sequential context and fold back only distilled results + `#rN` pointers.
+**Active roadmap (updated 2026-11-27):**
+- **Next hunt target:**
+  - `1.22` **Infinite-Memory Context Management for SLMs:** beyond the 16k–32k sliding window, combine hierarchical memory tiers (hot active window + deterministic `[Session ledger]` + `#rN` pointerized outputs + episodic semantic recall via our 139 MiB in-process ONNX MiniLM over archived conversation turns/summaries + explicit `recall_history` tool) so long sessions stay sharp and coherent on 4–12 GB GPUs without blowing KV cache or silently degrading. Baseline suite ready in `rust/evals/context.toml`.
 - **Low priority / future experiment:**
   - `2.5` **Hot-Swappable Task LoRAs (`llama-server` `/lora-adapters`):** evaluate on **both** targeted and unrelated tasks (`regression.toml` + non-target `cases.toml`) to measure cross-task degradation and KV-prefix swap overhead before ever shipping.
 - **Deferred / awaits trigger:**
@@ -35,7 +17,7 @@
   - `1.11` Long-conversation quality warning popup/banner (dropped 2026-11-27: context bar turning red when near full is sufficient; replaced by `1.22` Infinite-Memory Context Management for SLMs).
   - `2.3` On-device A/B alternating targeted hints (hints are developer-curated from evals only).
   - `2.4` Per-route-class model comparisons and trends (too little data per user; keep only Learned fixes + reset).
-  - `3` Thinking off for small talk, thinking escalation, adaptive thinking level (superseded by `core/src/auto_thinking.rs`), tool-turn sampling preset, developer-side tool names, unconditional token-1 grammar-blocking every tool (superseded by `1.18` Lazy Grammars).
+  - `3` Thinking off for small talk, thinking escalation, adaptive thinking level (superseded by `core/src/auto_thinking.rs`), tool-turn sampling preset, developer-side tool names, unconditional token-1 grammar-blocking every tool (superseded by `1.18`).
   - `4.2`/`4.3` Larger catalog entries (30B) and Gemma 4 MTP (outside the <15B SLM / 4–12 GB VRAM focus and ≤4B test rule; optional 12 GB+ power-user tiers like Ternary Bonsai 2.5 27B wait on upstream `llama.cpp` support).
   - `4.4` Two-channel "latest" `llama.cpp` shipping & automated release watcher.
 

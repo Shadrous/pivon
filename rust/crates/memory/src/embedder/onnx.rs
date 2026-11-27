@@ -19,9 +19,6 @@ use async_trait::async_trait;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
-use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::info;
@@ -108,7 +105,7 @@ impl OnnxMiniLmEmbedder {
                 model_dir.display()
             )
         })?;
-        let fingerprint = compute_file_fingerprint(&model_path)?;
+        let fingerprint = super::fingerprint_model(&model_path);
         let identity = EmbeddingIdentity {
             endpoint_url: format!("in-process://onnx/{ONNX_MINILM_MODEL_NAME}"),
             model_name: ONNX_MINILM_MODEL_NAME.to_string(),
@@ -350,21 +347,6 @@ fn run_batch(loaded: &mut LoadedOnnxModel, texts: &[&str]) -> Result<Vec<Vec<f32
     }
 
     Ok(pooled)
-}
-
-fn compute_file_fingerprint(path: &Path) -> Result<String> {
-    let mut file = File::open(path)
-        .with_context(|| format!("failed to open ONNX model file {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-    }
-    Ok(format!("sha256:{:x}", hasher.finalize()))
 }
 
 #[async_trait]
