@@ -308,7 +308,9 @@ fn run_batch(loaded: &mut LoadedOnnxModel, texts: &[&str]) -> Result<Vec<Vec<f32
         .map_err(|e| EmbeddingError::Protocol(format!("ONNX output extraction failed: {e}")))?;
 
     let dims: &[i64] = out_shape;
-    if dims.len() == 2 && dims[0] as usize == batch_size && dims[1] as usize == ONNX_MINILM_DIMENSION
+    if dims.len() == 2
+        && dims[0] as usize == batch_size
+        && dims[1] as usize == ONNX_MINILM_DIMENSION
     {
         // Already pooled [batch, hidden]
         let mut pooled = Vec::with_capacity(batch_size);
@@ -342,7 +344,10 @@ fn run_batch(loaded: &mut LoadedOnnxModel, texts: &[&str]) -> Result<Vec<Vec<f32
             }
             mask_sum += m;
             let base = (row * seq_len + col) * ONNX_MINILM_DIMENSION;
-            for (slot, &val) in sum.iter_mut().zip(&data[base..base + ONNX_MINILM_DIMENSION]) {
+            for (slot, &val) in sum
+                .iter_mut()
+                .zip(&data[base..base + ONNX_MINILM_DIMENSION])
+            {
                 *slot += val * m;
             }
         }

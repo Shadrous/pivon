@@ -321,9 +321,10 @@ fn large_tool_group_is_omitted_as_a_whole_and_latest_prompt_is_retained() {
         .messages
         .iter()
         .any(|message| message.role == MessageRole::Tool));
-    assert!(!assembled.messages.iter().any(|message| {
-        message.role == MessageRole::Assistant && message.tool_calls.is_some()
-    }));
+    assert!(!assembled
+        .messages
+        .iter()
+        .any(|message| { message.role == MessageRole::Assistant && message.tool_calls.is_some() }));
 }
 
 #[test]

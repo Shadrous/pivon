@@ -96,11 +96,6 @@ impl ToolDispatcher {
         }
     }
 
-    /// Replace the policy used for schema filtering and dispatch checks.
-    pub fn set_policy(&mut self, policy: ToolExecutionPolicy) {
-        self.policy = policy;
-    }
-
     /// Return the policy currently applied by this dispatcher.
     pub fn policy(&self) -> ToolExecutionPolicy {
         self.policy.clone()

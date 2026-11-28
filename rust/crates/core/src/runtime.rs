@@ -9,7 +9,7 @@ use pivon_tools::{
     Tool,
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -59,11 +59,28 @@ pub struct RuntimeConfigStatus {
     pub pending_reason: Option<String>,
 }
 
-/// Build the embedder for the configured embedding engine.
-///
-/// An incompatible embedding selection never blocks chat: RAG reports the
-/// compatibility issue (reason and choices) until the user fixes it.
-fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
+/// Resolved embedding backend selection shared by runtime construction and Setup probes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EmbeddingBackendSelection {
+    /// In-process ONNX MiniLM embedder at `dir` (no background server required).
+    OnnxMiniLm { dir: PathBuf },
+    /// Managed `llama-server` CPU embedder using `model_path` on `port`.
+    ManagedLlamaCpp {
+        model_path: PathBuf,
+        port: u16,
+        issue: Option<String>,
+    },
+    /// Shared embedding endpoint on the `oMLX` or external chat server.
+    SharedChatServer {
+        engine: crate::engines::EngineKind,
+        model_path: PathBuf,
+        issue: Option<String>,
+    },
+}
+
+/// Pure, side-effect-free embedding backend resolver shared by runtime construction
+/// and Setup readiness probes. Never spawns processes or loads weights.
+pub fn resolve_embedding_backend(config: &PivonConfig) -> EmbeddingBackendSelection {
     use crate::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
 
     let settings = &config.engine;
@@ -71,12 +88,66 @@ fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
     let explicit_non_onnx_rag = config.effective_router_model_path().is_some()
         && embedding_model_path.is_file()
         && !pivon_memory::is_valid_onnx_embedder_dir(&embedding_model_path);
+
     if settings.embedding_kind == EngineKind::LlamaCpp && !explicit_non_onnx_rag {
-        if let Some(onnx) = crate::minilm::shared_embedder(config) {
+        if let Some(dir) = crate::minilm::resolve_onnx_minilm_dir(config) {
+            return EmbeddingBackendSelection::OnnxMiniLm { dir };
+        }
+    }
+
+    if settings.embedding_kind == EngineKind::LlamaCpp {
+        // A present model in the wrong format is refused up front; a missing
+        // model keeps the historical lazy "missing" status.
+        let issue = if embedding_model_path.exists() {
+            check_model(
+                ModelRole::Embedding,
+                EngineKind::LlamaCpp,
+                settings.kind,
+                &embedding_model_path,
+            )
+            .map(|issue| issue.to_string())
+        } else {
+            None
+        };
+        return EmbeddingBackendSelection::ManagedLlamaCpp {
+            model_path: embedding_model_path,
+            port: config.embedding_server_port,
+            issue,
+        };
+    }
+
+    let chat_model_path = config.resolve_model_path();
+    let issue = check_model(
+        ModelRole::Embedding,
+        settings.embedding_kind,
+        settings.kind,
+        &embedding_model_path,
+    )
+    .or_else(|| check_embedding_sharing(settings, &chat_model_path, &embedding_model_path))
+    .map(|issue| issue.to_string());
+    EmbeddingBackendSelection::SharedChatServer {
+        engine: settings.embedding_kind,
+        model_path: embedding_model_path,
+        issue,
+    }
+}
+
+/// Build the embedder for the configured embedding engine.
+///
+/// An incompatible embedding selection never blocks chat: RAG reports the
+/// compatibility issue (reason and choices) until the user fixes it.
+fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
+    use crate::engines::EngineKind;
+
+    let settings = &config.engine;
+    let selection = resolve_embedding_backend(config);
+    if let EmbeddingBackendSelection::OnnxMiniLm { dir } = &selection {
+        if let Ok(onnx) = crate::minilm::shared_embedder_at(dir) {
             crate::minilm::set_active_embedder(Some(Arc::clone(&onnx)));
             return Ok(onnx as Arc<dyn EmbeddingProvider>);
         }
     }
+
     let model_name = config.embedding_model_file.clone();
     let profile = pivon_memory::EmbeddingProfile::for_model_name(&model_name);
     let mut embedding_config = EmbedderConfig {
@@ -95,76 +166,71 @@ fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
         ..EmbedderConfig::default()
     };
 
-    if settings.embedding_kind == EngineKind::LlamaCpp {
-        let embedding_port = config.embedding_server_port;
-        embedding_config.endpoint_url = format!("http://127.0.0.1:{embedding_port}/v1/embeddings");
-        // A present model in the wrong format is refused up front; a missing
-        // model keeps the historical lazy "missing" status.
-        if embedding_model_path.exists() {
-            if let Some(issue) = check_model(
-                ModelRole::Embedding,
-                EngineKind::LlamaCpp,
-                settings.kind,
-                &embedding_model_path,
-            ) {
+    match selection {
+        EmbeddingBackendSelection::OnnxMiniLm { .. }
+        | EmbeddingBackendSelection::ManagedLlamaCpp { .. } => {
+            let (embedding_model_path, embedding_port, issue) = match selection {
+                EmbeddingBackendSelection::ManagedLlamaCpp {
+                    model_path,
+                    port,
+                    issue,
+                } => (model_path, port, issue),
+                _ => (
+                    config.resolve_embedding_model_path(),
+                    config.embedding_server_port,
+                    None,
+                ),
+            };
+            embedding_config.endpoint_url =
+                format!("http://127.0.0.1:{embedding_port}/v1/embeddings");
+            if let Some(issue) = issue {
+                return Ok(Arc::new(CpuEmbedder::unavailable(embedding_config, issue)));
+            }
+            let executable_path = config.resolve_server_path();
+            let api_key = crate::engine_caps::probe(&executable_path)
+                .is_some_and(|caps| caps.has("--api-key"))
+                .then(|| crate::process::managed_engine_api_key().to_string());
+            Ok(Arc::new(CpuEmbedder::with_managed_server(
+                embedding_config,
+                ManagedEmbeddingServerConfig {
+                    executable_path,
+                    model_path: embedding_model_path,
+                    host: "127.0.0.1".to_string(),
+                    port: embedding_port,
+                    readiness_timeout: Duration::from_secs(10),
+                    api_key,
+                },
+            )?))
+        }
+        EmbeddingBackendSelection::SharedChatServer {
+            engine,
+            model_path,
+            issue,
+        } => {
+            embedding_config.endpoint_url = format!(
+                "http://{}:{}/v1/embeddings",
+                config.server_host, config.server_port
+            );
+            if let Some(issue) = issue {
+                return Ok(Arc::new(CpuEmbedder::unavailable(embedding_config, issue)));
+            }
+            if !crate::engine::is_loopback_host(&config.server_host) {
                 return Ok(Arc::new(CpuEmbedder::unavailable(
                     embedding_config,
-                    issue.to_string(),
+                    "embeddings require a loopback inference server",
                 )));
             }
+            let bearer = (engine == EngineKind::Omlx).then(crate::process::managed_engine_api_key);
+            Ok(Arc::new(CpuEmbedder::with_shared_engine(
+                embedding_config,
+                Arc::new(ChatEngineEmbeddingAccess {
+                    config: config.clone(),
+                }),
+                bearer,
+                &model_path,
+            )?))
         }
-        let executable_path = config.resolve_server_path();
-        let api_key = crate::engine_caps::probe(&executable_path)
-            .is_some_and(|caps| caps.has("--api-key"))
-            .then(|| crate::process::managed_engine_api_key().to_string());
-        return Ok(Arc::new(CpuEmbedder::with_managed_server(
-            embedding_config,
-            ManagedEmbeddingServerConfig {
-                executable_path,
-                model_path: embedding_model_path,
-                host: "127.0.0.1".to_string(),
-                port: embedding_port,
-                readiness_timeout: Duration::from_secs(10),
-                api_key,
-            },
-        )?));
     }
-
-    // oMLX and external servers share the chat server.
-    embedding_config.endpoint_url = format!(
-        "http://{}:{}/v1/embeddings",
-        config.server_host, config.server_port
-    );
-    let chat_model_path = config.resolve_model_path();
-    let issue = check_model(
-        ModelRole::Embedding,
-        settings.embedding_kind,
-        settings.kind,
-        &embedding_model_path,
-    )
-    .or_else(|| check_embedding_sharing(settings, &chat_model_path, &embedding_model_path));
-    if let Some(issue) = issue {
-        return Ok(Arc::new(CpuEmbedder::unavailable(
-            embedding_config,
-            issue.to_string(),
-        )));
-    }
-    if !crate::engine::is_loopback_host(&config.server_host) {
-        return Ok(Arc::new(CpuEmbedder::unavailable(
-            embedding_config,
-            "embeddings require a loopback inference server",
-        )));
-    }
-    let bearer =
-        (settings.embedding_kind == EngineKind::Omlx).then(crate::process::managed_engine_api_key);
-    Ok(Arc::new(CpuEmbedder::with_shared_engine(
-        embedding_config,
-        Arc::new(ChatEngineEmbeddingAccess {
-            config: config.clone(),
-        }),
-        bearer,
-        &embedding_model_path,
-    )?))
 }
 
 /// Starts (or reuses) the configured chat engine and holds an inference lease

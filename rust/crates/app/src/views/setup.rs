@@ -435,10 +435,9 @@ impl SetupView {
             }
             cx.spawn(async move |this, cx| {
                 let id_for_probe = preset_id.clone();
-                let result = runtime::run(async move {
-                    setup_api::probe_preset_fit(&id_for_probe).await
-                })
-                .await;
+                let result =
+                    runtime::run(async move { setup_api::probe_preset_fit(&id_for_probe).await })
+                        .await;
                 if let Ok(fit) = result {
                     let _ = this.update(cx, |view, cx| {
                         view.preset_fits.insert(preset_id, fit);

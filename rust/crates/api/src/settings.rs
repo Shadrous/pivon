@@ -24,6 +24,19 @@ fn test_data_dir() -> PathBuf {
     test_config_root().join("data")
 }
 
+/// Seed or replace the process-global API configuration before initializing
+/// runtime services (used by `pivon-cli --config` and headless callers).
+pub fn seed_config(config: PivonConfig) {
+    ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
+    if let Some(lock) = crate::state::api_state().config.get() {
+        if let Ok(mut guard) = lock.lock() {
+            *guard = config;
+        }
+    } else {
+        let _ = crate::state::api_state().config.set(Mutex::new(config));
+    }
+}
+
 /// Global configuration access.
 pub fn get_cached_config() -> &'static Mutex<PivonConfig> {
     crate::state::api_state().config.get_or_init(|| {

@@ -249,12 +249,6 @@ impl TaskScheduler {
         show_tray_notification(title, message).await
     }
 
-    /// Set a custom poll interval.
-    pub fn with_poll_interval(mut self, interval: Duration) -> Self {
-        self.poll_interval = interval;
-        self
-    }
-
     /// Set a custom VRAM contention retry delay in seconds.
     pub fn with_vram_retry_delay_secs(mut self, delay_secs: u64) -> Self {
         self.vram_retry_delay_secs = AtomicU64::new(delay_secs);
@@ -864,22 +858,18 @@ impl TaskScheduler {
             });
         dispatcher.register_all(native_tools);
 
+        // Scheduled prompts run under `ToolExecutionPolicy::new(false)`, which
+        // blocks `UnrestrictedExternal` (including all MCP tools). Never start
+        // or discover configured MCP transports here — doing so would spawn
+        // unusable external processes and could mark unrelated tasks as needing
+        // attention. In unit tests, an explicitly injected tool list can still
+        // exercise the defense-in-depth dispatch denial boundary.
+        #[cfg(not(test))]
+        let mcp_error: Option<String> = None;
+        #[cfg(test)]
         let mut mcp_error = None;
-        if config.internet_enabled
-            && ToolExecutionPolicy::current().allows(ToolCapability::UnrestrictedExternal)
-        {
-            #[cfg(test)]
-            let mcp_result = if let Some(result) = self.test_mcp_tools.clone() {
-                result
-            } else {
-                pivon_core::mcp::configured_mcp_tools(&config)
-                    .await
-                    .map_err(|error| format!("{error:#}"))
-            };
-            #[cfg(not(test))]
-            let mcp_result = pivon_core::mcp::configured_mcp_tools(&config)
-                .await
-                .map_err(|error| format!("{error:#}"));
+        #[cfg(test)]
+        if let Some(mcp_result) = self.test_mcp_tools.clone() {
             match mcp_result {
                 Ok(tools) => dispatcher.register_external(tools),
                 Err(error) => mcp_error = Some(format!("configured MCP unavailable: {error}")),

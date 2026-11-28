@@ -11,16 +11,14 @@ pub(crate) use client::{
     inference_client, is_loopback_host, read_inference_response_body, send_inference_request,
     streaming_inference_client,
 };
-use helpers::{move_environment_to_latest_user_message, stream_failure_message};
+use helpers::move_environment_to_latest_user_message;
 pub use protocol::{
     ChatMessage, FunctionCall, MessageMedia, MessageRole, StreamChunkEvent, ToolCall,
     ToolEngineEvent,
 };
 
-use client::next_inference_stream_item;
 use protocol::{
-    record_request_built, ChatCompletionRequest, ChatCompletionResponse, ChatStreamChunk,
-    GenerationGuard,
+    record_request_built, ChatCompletionRequest, ChatCompletionResponse, GenerationGuard,
 };
 use stream_parser::strip_thought_tags;
 
@@ -29,10 +27,9 @@ use crate::context::ContextAccounting;
 use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase};
 use crate::tool_dispatch::ToolDispatcher;
 use anyhow::{Context, Result};
-use eventsource_stream::Eventsource;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
-use tracing::{info, warn};
+use tracing::info;
 
 /// The core inference engine, managing llama-server and streaming completions.
 pub struct InferenceEngine {
@@ -248,209 +245,6 @@ impl InferenceEngine {
             diagnostic.record_phase(DiagnosticPhase::RequestComplete)?;
         }
         Ok(content)
-    }
-
-    /// Send a streaming chat completion request yielding structured thought and content tokens, with cancellation support.
-    pub async fn chat_stream_detailed<F>(
-        &self,
-        messages: &[ChatMessage],
-        mut on_chunk: F,
-        cancel_token: Option<CancellationToken>,
-    ) -> Result<String>
-    where
-        F: FnMut(StreamChunkEvent) + Send,
-    {
-        self.config.validate_offline_endpoints()?;
-        let _guard = GenerationGuard::new().await?;
-        let url = format!(
-            "http://{}:{}/v1/chat/completions",
-            self.config.server_host, self.config.server_port
-        );
-
-        let prepared_messages = self.prepare_messages(messages);
-
-        let req_body = ChatCompletionRequest {
-            model: &self.config.model_file,
-            messages: &prepared_messages,
-            extra: self.config.generation_request_fields(),
-            max_tokens: self.config.effective_max_tokens(),
-            chat_template_kwargs: self.config.chat_template_kwargs(),
-            stream: true,
-            tools: None,
-            tool_choice: None,
-        };
-
-        let diagnostic = runtime_diagnostic()?;
-        record_request_built(
-            diagnostic.as_deref(),
-            &req_body,
-            self.config.context_length,
-            !self.config.disable_thinking,
-            1,
-        )?;
-
-        let req_future = send_inference_request(
-            self.client.post(&url).json(&req_body),
-            &self.config.server_host,
-        );
-
-        let response_result = if let Some(ref token) = cancel_token {
-            tokio::select! {
-                res = req_future => res,
-                _ = token.cancelled() => {
-                    if let Some(diagnostic) = &diagnostic {
-                        diagnostic.record_phase(DiagnosticPhase::RequestCancelled)?;
-                        diagnostic.record_error("cancel")?;
-                    }
-                    anyhow::bail!("Streaming cancelled by user.");
-                }
-            }
-        } else {
-            req_future.await
-        };
-        let resp = match response_result {
-            Ok(response) => response,
-            Err(error) => {
-                if let Some(diagnostic) = &diagnostic {
-                    diagnostic.record_error("transport")?;
-                    diagnostic.record_phase(DiagnosticPhase::RequestFailed)?;
-                }
-                return Err(error).context("Failed to send streaming request to llama-server");
-            }
-        };
-        if let Some(diagnostic) = &diagnostic {
-            diagnostic.record_phase(DiagnosticPhase::ResponseStatus(resp.status().as_u16()))?;
-        }
-
-        if !resp.status().is_success() {
-            if let Some(diagnostic) = &diagnostic {
-                diagnostic.record_error("stream")?;
-                diagnostic.record_phase(DiagnosticPhase::RequestFailed)?;
-            }
-            let err_text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("llama-server streaming error: {}", err_text);
-        }
-
-        let mut stream = resp.bytes_stream().eventsource();
-        let mut full_response = String::new();
-        let mut in_thought_block = false;
-        let mut first_sse_event = false;
-        let mut stream_failed = false;
-        let mut stream_error: Option<String> = None;
-
-        loop {
-            let next_item = match next_inference_stream_item(
-                &mut stream,
-                !is_loopback_host(&self.config.server_host),
-                cancel_token.as_ref(),
-            )
-            .await
-            {
-                Ok(item) => item,
-                Err(error) => {
-                    if let Some(diagnostic) = &diagnostic {
-                        let cancelled = cancel_token
-                            .as_ref()
-                            .is_some_and(CancellationToken::is_cancelled);
-                        diagnostic.record_error(if cancelled { "cancel" } else { "stream" })?;
-                        diagnostic.record_phase(if cancelled {
-                            DiagnosticPhase::RequestCancelled
-                        } else {
-                            DiagnosticPhase::RequestFailed
-                        })?;
-                    }
-                    return Err(error);
-                }
-            };
-
-            let event_res = match next_item {
-                Some(res) => res,
-                None => break,
-            };
-
-            match event_res {
-                Ok(event) => {
-                    if !first_sse_event {
-                        first_sse_event = true;
-                        if let Some(diagnostic) = &diagnostic {
-                            diagnostic.record_phase(DiagnosticPhase::FirstSseEvent)?;
-                        }
-                    }
-                    if event.data == "[DONE]" {
-                        break;
-                    }
-
-                    if let Ok(chunk) = serde_json::from_str::<ChatStreamChunk>(&event.data) {
-                        for choice in chunk.choices {
-                            if let Some(delta) = choice.delta.content {
-                                if !delta.is_empty() {
-                                    if delta.contains("<thought>") {
-                                        in_thought_block = true;
-                                        let parts: Vec<&str> = delta.split("<thought>").collect();
-                                        if !parts[0].is_empty() {
-                                            on_chunk(StreamChunkEvent::Content(
-                                                parts[0].to_string(),
-                                            ));
-                                            full_response.push_str(parts[0]);
-                                        }
-                                        if parts.len() > 1
-                                            && !parts[1].is_empty()
-                                            && !self.config.disable_thinking
-                                        {
-                                            on_chunk(StreamChunkEvent::Thought(
-                                                parts[1].to_string(),
-                                            ));
-                                        }
-                                        continue;
-                                    }
-
-                                    if delta.contains("</thought>") {
-                                        in_thought_block = false;
-                                        let parts: Vec<&str> = delta.split("</thought>").collect();
-                                        if parts.len() > 1 && !parts[1].is_empty() {
-                                            on_chunk(StreamChunkEvent::Content(
-                                                parts[1].to_string(),
-                                            ));
-                                            full_response.push_str(parts[1]);
-                                        }
-                                        continue;
-                                    }
-
-                                    if in_thought_block {
-                                        if !self.config.disable_thinking {
-                                            on_chunk(StreamChunkEvent::Thought(delta.clone()));
-                                        }
-                                    } else {
-                                        on_chunk(StreamChunkEvent::Content(delta.clone()));
-                                        full_response.push_str(&delta);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    warn!("Error in event stream: {}", e);
-                    stream_failed = true;
-                    stream_error = Some(e.to_string());
-                    if let Some(diagnostic) = &diagnostic {
-                        diagnostic.record_error("stream")?;
-                        diagnostic.record_phase(DiagnosticPhase::RequestFailed)?;
-                    }
-                    break;
-                }
-            }
-        }
-
-        if !stream_failed {
-            if let Some(diagnostic) = &diagnostic {
-                diagnostic.record_phase(DiagnosticPhase::RequestComplete)?;
-            }
-        }
-        if let Some(error) = stream_error {
-            anyhow::bail!(stream_failure_message(&error));
-        }
-        Ok(full_response)
     }
 
     /// Multi-turn tool execution loop with synchronous permission gating.

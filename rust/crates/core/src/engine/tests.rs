@@ -3006,7 +3006,7 @@ impl Tool for ExternalMutationFixture {
 }
 
 #[tokio::test]
-async fn policy_revocation_interrupts_both_stalled_inference_streams() {
+async fn policy_revocation_interrupts_stalled_inference_stream() {
     let _test_lock = INFERENCE_POLICY_TEST_LOCK
         .get_or_init(|| AsyncMutex::new(()))
         .lock()
@@ -3016,45 +3016,37 @@ async fn policy_revocation_interrupts_both_stalled_inference_streams() {
     policy.set_internet_enabled(true);
     ProcessRegistry::global().mark_ready_for_test().await;
 
-    for tool_stream in [false, true] {
-        let (port, ready, release) = stalled_inference_fixture().await;
-        let engine = isolated_remote_engine(port);
-        let mut messages = vec![ChatMessage::user("fixture request")];
+    let (port, ready, release) = stalled_inference_fixture().await;
+    let engine = isolated_remote_engine(port);
+    let mut messages = vec![ChatMessage::user("fixture request")];
 
-        let task = tokio::spawn(async move {
-            if tool_stream {
-                let dispatcher = ToolDispatcher::new();
-                engine
-                    .chat_with_tools_async_approval_streaming(
-                        &mut messages,
-                        &dispatcher,
-                        |_call_id, _tool_name, _args| async { true },
-                        |_| Ok(()),
-                        |_| {},
-                        None,
-                    )
-                    .await
-            } else {
-                engine.chat_stream_detailed(&messages, |_| {}, None).await
-            }
-        });
-
-        ready.await.expect("fixture should send an initial event");
-        policy.set_internet_enabled(false);
-
-        let result = tokio::time::timeout(Duration::from_secs(2), task)
+    let task = tokio::spawn(async move {
+        let dispatcher = ToolDispatcher::new();
+        engine
+            .chat_with_tools_async_approval_streaming(
+                &mut messages,
+                &dispatcher,
+                |_call_id, _tool_name, _args| async { true },
+                |_| Ok(()),
+                |_| {},
+                None,
+            )
             .await
-            .expect("policy revocation should interrupt a stalled stream")
-            .expect("stream task should not panic");
-        let error = result.expect_err("revoked remote stream must fail");
-        assert!(
-            pivon_tools::is_policy_revoked(&error),
-            "unexpected stream error: {error:#}"
-        );
-        let _ = release.send(());
-        policy.set_internet_enabled(true);
-    }
+    });
 
+    ready.await.expect("fixture should send an initial event");
+    policy.set_internet_enabled(false);
+
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("policy revocation should interrupt a stalled stream")
+        .expect("stream task should not panic");
+    let error = result.expect_err("revoked remote stream must fail");
+    assert!(
+        pivon_tools::is_policy_revoked(&error),
+        "unexpected stream error: {error:#}"
+    );
+    let _ = release.send(());
     policy.set_internet_enabled(previous_policy);
 }
 
@@ -3079,9 +3071,14 @@ async fn cancellation_interrupts_stalled_http_stream() {
     let task = tokio::spawn({
         let cancellation = cancellation.clone();
         async move {
+            let mut messages = vec![ChatMessage::user("cancel this HTTP stream")];
+            let dispatcher = ToolDispatcher::new();
             engine
-                .chat_stream_detailed(
-                    &[ChatMessage::user("cancel this HTTP stream")],
+                .chat_with_tools_async_approval_streaming(
+                    &mut messages,
+                    &dispatcher,
+                    |_call_id, _tool_name, _args| async { true },
+                    |_| Ok(()),
                     |_| {},
                     Some(cancellation),
                 )

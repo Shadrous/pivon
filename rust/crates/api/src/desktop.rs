@@ -38,11 +38,10 @@ pub struct StatusOverview {
     pub storage_error: Option<String>,
 }
 
-/// Read runtime status. A previous instance may have exited without reaping its
-/// server, so a healthy configured server is registered first; the frontend then
-/// sees a controllable runtime rather than only HTTP health.
+/// Read runtime status without triggering process registration or discovery.
+/// Process registration runs explicitly on startup (`preload_model`) and
+/// lifecycle actions (`trigger_sleep` / `trigger_wake`).
 pub async fn status_overview() -> StatusOverview {
-    let _ = crate::system::ensure_server_registered().await;
     let status = crate::system::get_system_status();
     StatusOverview {
         is_model_loaded: status.is_model_loaded,
@@ -81,6 +80,7 @@ impl SleepToggle {
 /// this at launch so the last used model is ready when the user types.
 /// Does nothing when an engine is already up.
 pub async fn preload_model() -> Result<()> {
+    let _ = crate::system::ensure_server_registered().await;
     if crate::system::is_daemon_sleeping() {
         crate::system::trigger_wake().await?;
     }
@@ -430,6 +430,9 @@ pub async fn shutdown_runtime() -> Result<()> {
     Ok(())
 }
 
+static SHUTDOWN_COMPLETED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Unload a loaded model, verify it left memory, then stop all services.
 /// On error the app must stay open so the user is not left with a stray server.
 pub async fn shutdown_for_quit() -> Result<()> {
@@ -440,13 +443,19 @@ pub async fn shutdown_for_quit() -> Result<()> {
             bail!("the model is still loaded after the unload request");
         }
     }
-    shutdown_runtime().await
+    shutdown_runtime().await?;
+    SHUTDOWN_COMPLETED.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
 }
 
 /// Stop everything when the process is told to end from outside (Ctrl-C, a
-/// terminate signal). Nobody can be asked, so running requests are cancelled
-/// first, and the model server is stopped even if a request will not let go.
+/// terminate signal, or OS quit). Nobody can be asked, so running requests are
+/// cancelled first, and the model server is stopped even if a request will not
+/// let go. No-ops if a graceful `shutdown_for_quit` already completed.
 pub async fn shutdown_for_signal() -> Result<()> {
+    if SHUTDOWN_COMPLETED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return Ok(());
+    }
     let services = shutdown_runtime().await;
     let registry = pivon_core::process::ProcessRegistry::global();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

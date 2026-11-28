@@ -134,8 +134,11 @@ pub fn suggest_palette_items(
     }
 
     candidates.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then_with(|| a.1.title.to_ascii_lowercase().cmp(&b.1.title.to_ascii_lowercase()))
+        a.0.cmp(&b.0).then_with(|| {
+            a.1.title
+                .to_ascii_lowercase()
+                .cmp(&b.1.title.to_ascii_lowercase())
+        })
     });
     candidates
         .into_iter()
@@ -173,6 +176,7 @@ mod tests {
             scope: "project".into(),
             verified_count: 3,
             embedding: None,
+            embedding_model: None,
             created_at: 1,
             updated_at: 1,
         };

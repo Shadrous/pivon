@@ -1303,3 +1303,45 @@ async fn test_task_scheduler_vram_pressure_postpones_agent_prompt() {
         .contains("delayed: vram pressure"));
     assert!(updated.next_run_at >= now_ts + 850);
 }
+
+#[tokio::test]
+async fn scheduled_prompts_never_initialize_mcp_transports() {
+    let _lock = s03_test_lock().await;
+    let _lifecycle_guard = crate::test_fixtures::global_lifecycle_guard().await;
+    let registry = ProcessRegistry::global();
+    assert_eq!(registry.lifecycle_state(), LifecycleState::Unloaded);
+    registry.mark_ready_for_test().await;
+
+    let (root, path) = scheduled_test_db("no-mcp-init");
+    let (port, fixture) = agent_http_fixture(Vec::new()).await;
+    let store = MetadataStore::open(&path).unwrap();
+    let task = scheduled_agent_task("no-mcp-init");
+    store.add_scheduled_task(&task).unwrap();
+    let mut config = scheduled_config(true);
+    config.server_port = port;
+    config.data_dir = root.clone();
+    // Inject a failing MCP result only if discovery were attempted — with no
+    // test override, production scheduled prompts must skip discovery entirely
+    // even when internet_enabled = true.
+    let scheduler = Arc::new(
+        TaskScheduler::new_with_config(Some(store.clone()), None, None, None, &config)
+            .unwrap()
+            .with_http_fixture(),
+    );
+
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+    let run = store
+        .get_latest_scheduled_task_run(&task.id)
+        .unwrap()
+        .expect("scheduled run should be durable");
+    assert_eq!(
+        run.status, "success",
+        "scheduled prompt must not discover or fail on MCP transports"
+    );
+
+    fixture.await.unwrap();
+    drop(scheduler);
+    drop(store);
+    registry.unload_server().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

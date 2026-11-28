@@ -370,10 +370,7 @@ fn hybrid_recurrent_layers_keep_fixed_state_instead_of_kv() {
     // 4 KV heads × (256 + 256) elements per token on each attention layer.
     assert_eq!(info.kv_bytes(1000, 2.0), 2 * 4 * 512 * 1000 * 2);
     // Per server slot: six recurrent layers × 4 bytes × (128 × 4096 + 3 × 8192).
-    assert_eq!(
-        info.recurrent_state_bytes,
-        6 * 4 * (128 * 4096 + 3 * 8192)
-    );
+    assert_eq!(info.recurrent_state_bytes, 6 * 4 * (128 * 4096 + 3 * 8192));
 }
 
 #[test]

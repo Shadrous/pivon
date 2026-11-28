@@ -262,9 +262,10 @@ impl SettingsView {
                 )
             })),
             div().when(!fixes.is_empty(), |el| {
-                el.child(Button::new("reset-learned-fixes", "Reset all").on_click(
-                    cx.listener(|view, _, _, cx| view.reset_learned_fixes(cx)),
-                ))
+                el.child(
+                    Button::new("reset-learned-fixes", "Reset all")
+                        .on_click(cx.listener(|view, _, _, cx| view.reset_learned_fixes(cx))),
+                )
             }),
             cx,
         ));
@@ -274,10 +275,11 @@ impl SettingsView {
             fixes_card = fixes_card.child(divider(cx)).child(detail_row(
                 summary,
                 None,
-                Button::new(SharedString::from(format!("remove-fix-{id}")), "Remove")
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                Button::new(SharedString::from(format!("remove-fix-{id}")), "Remove").on_click(
+                    cx.listener(move |view, _, _, cx| {
                         view.remove_learned_fix(id.clone(), cx);
-                    })),
+                    }),
+                ),
                 cx,
             ));
         }

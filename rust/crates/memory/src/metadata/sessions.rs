@@ -403,7 +403,10 @@ impl MetadataStore {
     /// Look up a persisted tool output by full message id or `#r<prefix>` handle.
     /// Strictly restricted to `role = 'tool'` rows.
     pub fn get_tool_message_by_id(&self, handle: &str) -> Result<Option<(String, String)>> {
-        let normalized = handle.trim().trim_start_matches("#r").trim_start_matches('#');
+        let normalized = handle
+            .trim()
+            .trim_start_matches("#r")
+            .trim_start_matches('#');
         if normalized.is_empty() {
             return Ok(None);
         }

@@ -213,8 +213,7 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
     let latest = latest_msg
         .and_then(|message| message.content.as_deref())
         .unwrap_or("");
-    let has_attachments =
-        latest_msg.is_some_and(|message| !message.media.attachments.is_empty());
+    let has_attachments = latest_msg.is_some_and(|message| !message.media.attachments.is_empty());
 
     if !has_attachments && is_small_talk(latest) {
         return ToolRoute {

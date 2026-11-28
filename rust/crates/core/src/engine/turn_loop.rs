@@ -2,11 +2,11 @@ use super::client::{is_loopback_host, next_inference_stream_item, send_inference
 use super::helpers::{
     append_to_latest_tool_or_user, append_to_latest_user_message, apply_learned_fixes_to_calls,
     apply_llama_strict_tool_schemas, attach_failure_notes, attach_media_parts,
-    attach_tool_turn_reasoning, ensure_unique_tool_call_ids,
-    is_deterministic_retryable_tool_error, offers_tool, record_learned_recovery,
-    repair_tool_call_arguments, stream_failure_message, wrap_untrusted_tool_outputs,
-    ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE, CITED_WITHOUT_SEARCH,
-    FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
+    attach_tool_turn_reasoning, ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error,
+    offers_tool, record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
+    wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
+    CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
+    UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, FunctionCall,
@@ -937,9 +937,9 @@ impl InferenceEngine {
                     let do_selective_n2 = may_selective_n2
                         && !policy_or_repeat_block
                         && !results.is_empty()
-                        && results
-                            .iter()
-                            .all(|r| !r.success && is_deterministic_retryable_tool_error(&r.output));
+                        && results.iter().all(|r| {
+                            !r.success && is_deterministic_retryable_tool_error(&r.output)
+                        });
 
                     if !do_selective_n2 {
                         if let Some(ref envelope) = deferred_envelope {

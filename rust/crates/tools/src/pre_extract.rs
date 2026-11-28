@@ -53,7 +53,11 @@ pub fn clean_shell_output(raw: &str) -> String {
 
     let flush = |out: &mut Vec<String>, count: &mut usize| {
         if *count > 0 {
-            out.push(format!("... (repeated {} more time{})", *count, if *count == 1 { "" } else { "s" }));
+            out.push(format!(
+                "... (repeated {} more time{})",
+                *count,
+                if *count == 1 { "" } else { "s" }
+            ));
             *count = 0;
         }
     };
@@ -131,7 +135,10 @@ pub fn compact_ripgrep_matches(matches: &[String], max_per_file: usize) -> Strin
     let mut lines = Vec::new();
     for (path, hits) in grouped {
         let total = hits.len();
-        lines.push(format!("{path} ({total} match{}):", if total == 1 { "" } else { "es" }));
+        lines.push(format!(
+            "{path} ({total} match{}):",
+            if total == 1 { "" } else { "es" }
+        ));
         for hit in hits.iter().take(max_per_file) {
             lines.push(format!("  {hit}"));
         }

@@ -13,17 +13,16 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$Tag = 'b12387'
-$Build = '12387'
-$Assets = @(
-    @{ Name = 'llama-b12387-bin-win-cuda-13.5-x64.zip'; Sha256 = '451b353723c8ef9788ed0b6757010500f01d89ffac6f9d7dc910997847f0361d' },
-    @{ Name = 'cudart-llama-bin-win-cuda-13.5-x64.zip'; Sha256 = 'c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba' }
-)
-$RequiredFiles = @(
-    'llama-server.exe', 'llama-server-impl.dll', 'llama.dll', 'llama-common.dll', 'mtmd.dll',
-    'ggml.dll', 'ggml-base.dll', 'ggml-cuda.dll', 'ggml-rpc.dll', 'ggml-cpu-x64.dll',
-    'cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll', 'libomp.dll', 'LICENSE-LLVM-OpenMP'
-)
+$LockPath = Join-Path $PSScriptRoot 'llama_runtime.lock.json'
+if (-not (Test-Path $LockPath -PathType Leaf)) {
+    throw "Missing llama.cpp runtime lock file at $LockPath."
+}
+$Lock = Get-Content -Raw -Path $LockPath | ConvertFrom-Json
+$WinPlatform = $Lock.platforms.'windows-x64'
+$Tag = [string]$Lock.tag
+$Build = [string]$Lock.build
+$Assets = @($WinPlatform.assets | ForEach-Object { @{ Name = [string]$_.name; Sha256 = [string]$_.sha256 } })
+$RequiredFiles = @($WinPlatform.requiredFiles | ForEach-Object { [string]$_ })
 
 $binDirectory = Join-Path $ProjectRoot 'bin'
 $target = Join-Path $binDirectory 'llama'

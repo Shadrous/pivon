@@ -1,13 +1,13 @@
 # Pivon
 
-Pivon is a Windows desktop assistant with local model inference and local data storage. It is written entirely in Rust: the desktop app (`rust/crates/app`, built on GPUI) calls the application runtime directly, with no bridge layer. Web search, networked MCP servers, and online skill sources are optional and controlled by **Settings → General → Web search and online tools**.
+Pivon is a privacy-first local AI desktop assistant for macOS, Windows, and Linux with local model inference and local data storage. It is written entirely in Rust: both the desktop app (`rust/crates/app`, built on GPUI) and the CLI (`rust/crates/cli`) call the shared headless application API (`rust/crates/api`) directly, with no bridge layer. Web search, networked MCP servers, and online skill sources are optional and controlled by **Settings → General → Web search and online tools**.
 
-The checked-in product version is **0.5.0**. A full backup is a separate data format: current exports use **JSON format 0.6.0**. These numbers describe different things.
+The checked-in product version is **0.5.0**. A full backup is a separate data format: current exports use **JSON format 0.6.0** (including conversations, memories, trust data, scheduled tasks, saved workflows, and attachment sidecars). These numbers describe different things.
 
 ## What runs locally
 
 - Rust owns inference requests, context assembly, tool dispatch and approval, sessions and branches, explicit memory, scheduled tasks, model and daemon lifecycle, search policy, and durable application data.
-- The default inference backend is a configured `llama-server` on `127.0.0.1:8080`, using an OpenAI-compatible streaming API. The default model filename is `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf`; the actual model and runtime paths are configurable.
+- The default inference backend is a configured `llama-server` on `127.0.0.1:8080`, using an OpenAI-compatible streaming API (with `oMLX` on Apple Silicon and external OpenAI-compatible endpoints also supported). Source builds default to `Qwen3.5-4B-UD-Q4_K_XL.gguf` (`rust/config/default.toml`), while the Windows package template defaults to `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf` (`windows/packaging/default.toml`); all model and runtime paths are configurable.
 - SQLite stores sessions, messages, summaries, explicit memories, search trust data, task definitions and run history, and indexing metadata. TurboVec stores the binary vector index under the application data directory. Indexed source files remain at their original paths.
 - The CPU embedding model and backend are needed for semantic indexing and retrieval. They are optional for local chat. The portable Windows bundle includes a managed SearXNG search service; search and MCP programs remain optional for local chat.
 - Saved memories can have global, project, or session scope. Confirmed global memories and memories for the active session can be added to a request within the configured memory token cap. Project memories are stored and manageable, but are not automatically included until an active project is selected. Conversation-derived suggestions are opt-in, off by default, and require review before they become durable memories.

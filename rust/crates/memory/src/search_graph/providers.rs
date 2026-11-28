@@ -5,7 +5,7 @@ use serde_json::Value;
 use std::time::Duration;
 use tracing::debug;
 
-fn parse_duckduckgo_topics(topics: &[Value]) -> anyhow::Result<Vec<(String, String)>> {
+pub fn parse_duckduckgo_topics(topics: &[Value]) -> anyhow::Result<Vec<(String, String)>> {
     fn parse_grouped_or_flat(
         topic: &Value,
         output: &mut Vec<(String, String)>,
@@ -60,7 +60,10 @@ fn parse_duckduckgo_topics(topics: &[Value]) -> anyhow::Result<Vec<(String, Stri
     Ok(parsed)
 }
 
-fn duckduckgo_optional_string<'a>(data: &'a Value, field: &str) -> anyhow::Result<Option<&'a str>> {
+pub fn duckduckgo_optional_string<'a>(
+    data: &'a Value,
+    field: &str,
+) -> anyhow::Result<Option<&'a str>> {
     data.get(field)
         .map(|value| {
             value
@@ -282,19 +285,10 @@ impl SearchProvider for WikipediaProvider {
         for item in search_items {
             let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
             let snippet_raw = item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
-            let snippet = snippet_raw
-                .replace("<span class=\"searchmatch\">", "")
-                .replace("</span>", "")
-                .replace("&quot;", "\"")
-                .replace("&#039;", "'")
-                .replace("&amp;", "&");
+            let snippet = clean_wikipedia_snippet(snippet_raw);
 
             if !title.is_empty() && !snippet.is_empty() {
-                let page_url = format!(
-                    "https://{}.wikipedia.org/wiki/{}",
-                    language.as_str(),
-                    urlencoding::encode(title)
-                );
+                let page_url = wikipedia_article_url(language.as_str(), title);
                 results.push(RawSearchResult {
                     title: title.to_string(),
                     snippet,
@@ -309,7 +303,25 @@ impl SearchProvider for WikipediaProvider {
     }
 }
 
-fn localized_wikipedia_endpoint(
+/// Strip Wikipedia search highlight markup and decode common HTML entities.
+pub fn clean_wikipedia_snippet(raw: &str) -> String {
+    raw.replace("<span class=\"searchmatch\">", "")
+        .replace("</span>", "")
+        .replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Build the canonical Wikipedia article URL for `language` and `title`.
+pub fn wikipedia_article_url(language: &str, title: &str) -> String {
+    format!(
+        "https://{}.wikipedia.org/wiki/{}",
+        language,
+        urlencoding::encode(title)
+    )
+}
+
+pub fn localized_wikipedia_endpoint(
     endpoint: &str,
     language: &SearchLanguage,
 ) -> anyhow::Result<String> {

@@ -105,3 +105,14 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: cargo test --manifest-path rust/Cargo.toml -p pivon-cli --locked --no-fail-fast
+
+      - name: cargo test (pivon-xtask)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: cargo test --manifest-path rust/Cargo.toml -p pivon-xtask --locked --no-fail-fast
+
+      - name: Windows packaging fixture tests
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: ./scripts/tests/release_bundle.tests.ps1

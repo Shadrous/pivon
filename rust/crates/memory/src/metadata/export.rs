@@ -10,12 +10,18 @@ use std::collections::HashSet;
 impl MetadataStore {
     /// Export one consistent, versioned snapshot of the durable SQLite records.
     /// Vector indexes, model files, and external source files are not included.
-    pub fn export_full_backup_json(&self) -> Result<String> {
+    pub fn export_full_backup_payload(&self) -> Result<FullBackupPayload> {
         let mut conn = self
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
-        let backup = read_snapshot(&mut conn, || Ok(()))?;
+        read_snapshot(&mut conn, || Ok(()))
+    }
+
+    /// Export one consistent, versioned snapshot of the durable SQLite records as JSON.
+    /// Vector indexes, model files, and external source files are not included.
+    pub fn export_full_backup_json(&self) -> Result<String> {
+        let backup = self.export_full_backup_payload()?;
         serde_json::to_string_pretty(&backup).context("Failed to serialize full backup JSON")
     }
 }
@@ -51,6 +57,7 @@ fn read_snapshot(
         scheduled_task_runs,
         explicit_memories,
         explicit_memory_revisions,
+        workflows: Vec::new(),
     };
     tx.commit()?;
     Ok(backup)

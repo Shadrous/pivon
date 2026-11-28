@@ -193,6 +193,7 @@ fn fixture_payload() -> FullBackupPayload {
                 change: "forgotten".to_owned(),
             },
         ],
+        workflows: Vec::new(),
     }
 }
 
@@ -205,6 +206,35 @@ fn parser_rejects_duplicate_keys_oversize_and_unknown_versions() {
     let duplicate = br#"{"export_timestamp":1,"version":"0.6.0","version":"0.6.0"}"#;
     let duplicate_error = validate_full_backup_json(duplicate).unwrap_err();
     assert!(format!("{duplicate_error:#}").contains("duplicate JSON object key"));
+
+    // Duplicate workflow IDs and duplicate workflow names must be rejected during validation.
+    let wf_base = crate::workflows::WorkflowRecord {
+        id: "wf-dup".to_owned(),
+        name: "release-check".to_owned(),
+        title: "Release Check".to_owned(),
+        triggers: vec!["release".to_owned()],
+        steps: vec!["cargo test".to_owned()],
+        scope: "global".to_owned(),
+        verified_count: 2,
+        embedding: None,
+        embedding_model: None,
+        created_at: 100,
+        updated_at: 100,
+    };
+    let mut dup_id_payload = fixture_payload();
+    let mut second_id = wf_base.clone();
+    second_id.name = "release-check-2".to_owned();
+    dup_id_payload.workflows = vec![wf_base.clone(), second_id];
+    let err = validate_full_backup_json(&serde_json::to_vec(&dup_id_payload).unwrap()).unwrap_err();
+    assert!(format!("{err:#}").contains("duplicate workflow ID"));
+
+    let mut dup_name_payload = fixture_payload();
+    let mut second_name = wf_base.clone();
+    second_name.id = "wf-dup-2".to_owned();
+    dup_name_payload.workflows = vec![wf_base, second_name];
+    let err =
+        validate_full_backup_json(&serde_json::to_vec(&dup_name_payload).unwrap()).unwrap_err();
+    assert!(format!("{err:#}").contains("duplicate workflow name"));
 
     assert!(
         validate_full_backup_json(&vec![b' '; MAX_FULL_BACKUP_BYTES + 1])

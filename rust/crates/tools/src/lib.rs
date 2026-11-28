@@ -484,7 +484,8 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
 }
 
 /// Returns the full list of OpenAI-compatible function definition schemas for all default native tools.
-pub fn default_native_tools_schemas() -> serde_json::Value {
+#[cfg(test)]
+pub(crate) fn default_native_tools_schemas() -> serde_json::Value {
     let tools = default_native_tools();
     let definitions: Vec<serde_json::Value> = tools
         .iter()

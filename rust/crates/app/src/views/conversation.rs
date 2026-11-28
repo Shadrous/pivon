@@ -393,10 +393,8 @@ impl Root {
             .iter()
             .filter_map(|item| match item {
                 TranscriptItem::ToolRequest { calls, .. } => {
-                    let names: Vec<String> = calls
-                        .iter()
-                        .map(|c| friendly_tool_name(&c.name))
-                        .collect();
+                    let names: Vec<String> =
+                        calls.iter().map(|c| friendly_tool_name(&c.name)).collect();
                     let args = calls
                         .iter()
                         .map(|c| clip(&pretty_args(&c.arguments), 400))

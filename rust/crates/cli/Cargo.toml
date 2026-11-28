@@ -14,6 +14,7 @@ anyhow.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 nvml-wrapper.workspace = true
+pivon-api = { path = "../api" }
 pivon-core = { path = "../core" }
 pivon-memory = { path = "../memory" }
 pivon-tools = { path = "../tools" }

@@ -9,7 +9,7 @@
 //! 2. `daemon_init` -> `daemon`
 //! 3. `active_streams` -> `tool_approvals` (prefer releasing before acquiring another lock)
 
-use crate::chat::McpToolList;
+use crate::chat::CachedMcpTools;
 use crate::engine_setup::InstallOperation;
 use crate::export::BackupOperationRegistry;
 use crate::setup::download::ModelDownloadOperation;
@@ -42,7 +42,7 @@ pub struct ApiState {
     pub(crate) foreground_chat: Mutex<Option<u64>>,
     pub(crate) active_debug: Mutex<DebugRecorder>,
     pub(crate) stream_counter: AtomicU64,
-    pub(crate) mcp_tools: Mutex<Option<McpToolList>>,
+    pub(crate) mcp_tools: Mutex<Option<CachedMcpTools>>,
     pub(crate) mcp_policy_hook_registered: OnceLock<()>,
 
     // Background daemon & scheduler

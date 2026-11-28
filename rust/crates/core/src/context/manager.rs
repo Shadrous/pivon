@@ -280,11 +280,6 @@ impl ContextManager {
         self.active_leaf_id.lock().unwrap().clone()
     }
 
-    /// Set active leaf message ID.
-    pub fn set_active_leaf(&self, leaf_id: Option<String>) {
-        *self.active_leaf_id.lock().unwrap() = leaf_id;
-    }
-
     /// List all conversation sessions.
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
         self.metadata_store.list_sessions()

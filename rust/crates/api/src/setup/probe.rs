@@ -146,22 +146,64 @@ pub(super) async fn get_setup_status_for(config: &PivonConfig) -> Result<SetupSt
     let inference_runtime = runtime_status(runtime_file, inference_probe.clone());
     let inference_model = apply_model_probe(inference_model, &inference_probe);
 
-    let embedding_url = format!("http://127.0.0.1:{}", config.embedding_server_port);
-    let embedding_probe = probe_llama_server(&client, &embedding_url, &embedding_model_path).await;
-    let embedding_probe = explain_lazy_embedding_probe(
-        embedding_probe,
-        runtime_available,
-        cpu_embedding_model.ready == Some(true),
-    );
-    let embedding_runtime_file = file_status(
-        "cpu_embedding_backend",
-        "CPU embedding backend",
-        &runtime_path,
-        true,
-        None,
-    );
-    let cpu_embedding_backend = runtime_status(embedding_runtime_file, embedding_probe.clone());
-    let cpu_embedding_model = apply_model_probe(cpu_embedding_model, &embedding_probe);
+    let embedding_selection = pivon_core::runtime::resolve_embedding_backend(config);
+    let (cpu_embedding_backend, cpu_embedding_model, rag_dependencies_ready) =
+        match &embedding_selection {
+            pivon_core::runtime::EmbeddingBackendSelection::OnnxMiniLm { dir } => {
+                let path_str = Some(dir.to_string_lossy().into_owned());
+                let backend = owned_status(OwnedStatus {
+                    id: "cpu_embedding_backend",
+                    label: "In-process ONNX MiniLM embedder",
+                    state: DependencyState::Ready,
+                    configured: true,
+                    configured_path: path_str.clone(),
+                    installed: Some(true),
+                    running: Some(false),
+                    ready: Some(true),
+                    optional: true,
+                    detail: Some(
+                        "In-process ONNX MiniLM embeddings are installed and load on demand."
+                            .to_string(),
+                    ),
+                });
+                let model = owned_status(OwnedStatus {
+                    id: "cpu_embedding_model",
+                    label: "CPU embedding model",
+                    state: DependencyState::Ready,
+                    configured: true,
+                    configured_path: path_str,
+                    installed: Some(true),
+                    running: None,
+                    ready: Some(true),
+                    optional: true,
+                    detail: Some("Using in-process ONNX MiniLM weights.".to_string()),
+                });
+                (backend, model, true)
+            }
+            _ => {
+                let embedding_url = format!("http://127.0.0.1:{}", config.embedding_server_port);
+                let embedding_probe =
+                    probe_llama_server(&client, &embedding_url, &embedding_model_path).await;
+                let embedding_probe = explain_lazy_embedding_probe(
+                    embedding_probe,
+                    runtime_available,
+                    cpu_embedding_model.ready == Some(true),
+                );
+                let embedding_runtime_file = file_status(
+                    "cpu_embedding_backend",
+                    "CPU embedding backend",
+                    &runtime_path,
+                    true,
+                    None,
+                );
+                let backend = runtime_status(embedding_runtime_file, embedding_probe.clone());
+                let model = apply_model_probe(cpu_embedding_model, &embedding_probe);
+                let ready = model.ready == Some(true)
+                    && runtime_available
+                    && (embedding_probe.running != Some(true) || embedding_probe.ready);
+                (backend, model, ready)
+            }
+        };
 
     let offline_mode = !config.internet_enabled;
     let searxng_owner = crate::searxng::status().await;
@@ -171,11 +213,6 @@ pub(super) async fn get_setup_status_for(config: &PivonConfig) -> Result<SetupSt
     let inference_file_ready = inference_model.ready == Some(true);
     let endpoint_compatible = inference_probe.running != Some(true) || inference_probe.ready;
     let local_chat_ready = inference_file_ready && runtime_available && endpoint_compatible;
-    let onnx_minilm_ready = pivon_core::minilm::resolve_onnx_minilm_dir(config).is_some();
-    let rag_dependencies_ready = onnx_minilm_ready
-        || (cpu_embedding_model.ready == Some(true)
-            && runtime_available
-            && (embedding_probe.running != Some(true) || embedding_probe.ready));
 
     Ok(SetupStatusDto {
         engine_kind: config.engine.kind,
@@ -279,66 +316,119 @@ pub(super) async fn engine_setup_status_for(
         && chat_running.is_none_or(|running| !running || inference_runtime.ready == Some(true));
 
     // Embeddings
-    let embedding_issue = check_model(
-        ModelRole::Embedding,
-        embedding_engine,
-        engine,
-        &embedding_path,
-    )
-    .or_else(|| check_embedding_sharing(&config.engine, &chat_path, &embedding_path));
-    let cpu_embedding_model = model_selection_status(
-        "cpu_embedding_model",
-        "Embedding model",
-        &embedding_path,
-        true,
-        embedding_issue.as_ref().map(ToString::to_string),
-        embedding_engine,
-    );
-    let cpu_embedding_backend = if embedding_engine == EngineKind::LlamaCpp {
-        let runtime_path = config.resolve_server_path();
-        let mut backend = file_status(
-            "cpu_embedding_backend",
-            "CPU embedding backend",
-            &runtime_path,
-            true,
-            None,
-        );
-        backend.detail = Some(
-            "Embeddings run on a managed CPU llama-server that starts when indexing or searching."
-                .into(),
-        );
-        backend
-    } else {
-        owned_status(OwnedStatus {
-            id: "cpu_embedding_backend",
-            label: "Embedding backend",
-            state: if embedding_issue.is_some() {
-                DependencyState::Failed
-            } else {
-                DependencyState::Stopped
-            },
-            configured: true,
-            configured_path: base_url.clone(),
-            installed: None,
-            running: chat_running,
-            ready: Some(embedding_issue.is_none()),
-            optional: true,
-            detail: Some(match &embedding_issue {
-                Some(issue) => issue.to_string(),
-                None => format!(
-                    "Embeddings share the {} chat server and start with it.",
-                    embedding_engine.display_name()
-                ),
-            }),
-        })
-    };
-    let onnx_minilm_ready = pivon_core::minilm::resolve_onnx_minilm_dir(config).is_some();
-    let rag_dependencies_ready = onnx_minilm_ready
-        || (embedding_issue.is_none()
-            && cpu_embedding_model.ready == Some(true)
-            && cpu_embedding_backend.ready != Some(false)
-            && (embedding_engine != EngineKind::LlamaCpp
-                || cpu_embedding_backend.installed == Some(true)));
+    let embedding_selection = pivon_core::runtime::resolve_embedding_backend(config);
+    let (cpu_embedding_model, cpu_embedding_backend, rag_dependencies_ready) =
+        match &embedding_selection {
+            pivon_core::runtime::EmbeddingBackendSelection::OnnxMiniLm { dir } => {
+                let path_str = Some(dir.to_string_lossy().into_owned());
+                let model = owned_status(OwnedStatus {
+                    id: "cpu_embedding_model",
+                    label: "Embedding model",
+                    state: DependencyState::Ready,
+                    configured: true,
+                    configured_path: path_str.clone(),
+                    installed: Some(true),
+                    running: None,
+                    ready: Some(true),
+                    optional: true,
+                    detail: Some("Using in-process ONNX MiniLM weights.".to_string()),
+                });
+                let backend = owned_status(OwnedStatus {
+                    id: "cpu_embedding_backend",
+                    label: "In-process ONNX MiniLM embedder",
+                    state: DependencyState::Ready,
+                    configured: true,
+                    configured_path: path_str,
+                    installed: Some(true),
+                    running: Some(false),
+                    ready: Some(true),
+                    optional: true,
+                    detail: Some(
+                        "In-process ONNX MiniLM embeddings are installed and load on demand."
+                            .to_string(),
+                    ),
+                });
+                (model, backend, true)
+            }
+            _ => {
+                let embedding_issue = check_model(
+                    ModelRole::Embedding,
+                    embedding_engine,
+                    engine,
+                    &embedding_path,
+                )
+                .or_else(|| check_embedding_sharing(&config.engine, &chat_path, &embedding_path));
+                let cpu_embedding_model = model_selection_status(
+                    "cpu_embedding_model",
+                    "Embedding model",
+                    &embedding_path,
+                    true,
+                    embedding_issue.as_ref().map(ToString::to_string),
+                    embedding_engine,
+                );
+                let cpu_embedding_backend = if embedding_engine == EngineKind::LlamaCpp {
+                    let runtime_path = config.resolve_server_path();
+                    let mut backend = file_status(
+                        "cpu_embedding_backend",
+                        "CPU embedding backend",
+                        &runtime_path,
+                        true,
+                        None,
+                    );
+                    backend.detail = Some(
+                        "Embeddings run on a managed CPU llama-server that starts when indexing or searching."
+                            .into(),
+                    );
+                    backend
+                } else {
+                    owned_status(OwnedStatus {
+                        id: "cpu_embedding_backend",
+                        label: "Embedding backend",
+                        state: if embedding_issue.is_some() {
+                            DependencyState::Failed
+                        } else {
+                            DependencyState::Stopped
+                        },
+                        configured: true,
+                        configured_path: base_url.clone(),
+                        installed: None,
+                        running: chat_running,
+                        ready: Some(embedding_issue.is_none()),
+                        optional: true,
+                        detail: Some(match &embedding_issue {
+                            Some(issue) => issue.to_string(),
+                            None => format!(
+                                "Embeddings share the {} chat server and start with it.",
+                                embedding_engine.display_name()
+                            ),
+                        }),
+                    })
+                };
+                let ready = match &embedding_selection {
+                    pivon_core::runtime::EmbeddingBackendSelection::ManagedLlamaCpp {
+                        issue,
+                        ..
+                    } => {
+                        issue.is_none()
+                            && embedding_issue.is_none()
+                            && cpu_embedding_model.ready == Some(true)
+                            && cpu_embedding_backend.ready != Some(false)
+                            && cpu_embedding_backend.installed == Some(true)
+                    }
+                    pivon_core::runtime::EmbeddingBackendSelection::SharedChatServer {
+                        issue,
+                        ..
+                    } => {
+                        issue.is_none()
+                            && embedding_issue.is_none()
+                            && cpu_embedding_model.ready == Some(true)
+                            && cpu_embedding_backend.ready != Some(false)
+                    }
+                    pivon_core::runtime::EmbeddingBackendSelection::OnnxMiniLm { .. } => true,
+                };
+                (cpu_embedding_model, cpu_embedding_backend, ready)
+            }
+        };
 
     let offline_mode = !config.internet_enabled;
     let searxng = managed_searxng_dependency(crate::searxng::status().await, offline_mode);

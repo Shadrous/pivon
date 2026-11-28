@@ -961,18 +961,27 @@ impl Tool for CachedExternalProbe {
     }
 }
 
+static MCP_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn offline_policy_immediately_clears_cached_mcp_tools() {
+    let _guard = MCP_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let previous_policy = ToolExecutionPolicy::current().internet_enabled();
     let shutdowns = Arc::new(AtomicUsize::new(0));
     let probe = Arc::new(CachedExternalProbe {
         shutdowns: shutdowns.clone(),
     });
+    let config = crate::settings::get_config();
     crate::state::api_state()
         .mcp_tools
         .lock()
         .expect("MCP cache lock")
-        .replace(vec![probe]);
+        .replace(CachedMcpTools {
+            key: McpCacheKey::for_config(&config),
+            tools: vec![probe],
+        });
 
     ensure_mcp_policy_hook();
     ToolExecutionPolicy::set_current_internet_enabled(false);
@@ -983,6 +992,38 @@ fn offline_policy_immediately_clears_cached_mcp_tools() {
         .ok()
         .and_then(|cached| cached.clone())
         .is_none());
+    ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
+}
+
+#[test]
+fn mcp_cache_invalidates_and_shuts_down_transports_when_workspace_changes() {
+    let _guard = MCP_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let previous_policy = ToolExecutionPolicy::current().internet_enabled();
+    ToolExecutionPolicy::set_current_internet_enabled(true);
+
+    let shutdowns = Arc::new(AtomicUsize::new(0));
+    let probe = Arc::new(CachedExternalProbe {
+        shutdowns: shutdowns.clone(),
+    });
+    let cfg_a = PivonConfig {
+        project_folder: Some(std::path::PathBuf::from("/tmp/pivon-workspace-a")),
+        ..Default::default()
+    };
+    let cfg_b = PivonConfig {
+        project_folder: Some(std::path::PathBuf::from("/tmp/pivon-workspace-b")),
+        ..Default::default()
+    };
+
+    cache_mcp_tools_if_online(McpCacheKey::for_config(&cfg_a), vec![probe]);
+    assert!(cached_mcp_tools(&cfg_a).is_some());
+    assert_eq!(shutdowns.load(Ordering::SeqCst), 0);
+
+    // Changing workspace invalidates the cache and shuts down the old transport.
+    assert!(cached_mcp_tools(&cfg_b).is_none());
+    assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+
     ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
 }
 

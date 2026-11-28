@@ -330,10 +330,9 @@ impl AppState {
     /// Reload saved procedural workflows from SQLite off the UI thread.
     pub fn reload_workflows(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let workflows = runtime::blocking(|| {
-                pivon_api::workflows::list_workflows().unwrap_or_default()
-            })
-            .await;
+            let workflows =
+                runtime::blocking(|| pivon_api::workflows::list_workflows().unwrap_or_default())
+                    .await;
             let _ = this.update(cx, |state, cx| {
                 state.workflows = workflows;
                 cx.notify();
@@ -683,12 +682,10 @@ impl AppState {
         if prompt.is_empty() && attachments.is_empty() {
             return false;
         }
-        let mut unreadable: Vec<&str> = attachments
-            .iter()
-            .filter(|a| !self.input_modalities.accepts(a.kind))
-            .map(|a| a.kind.label())
-            .collect();
-        unreadable.dedup();
+        let unreadable = pivon_api::attachments::unreadable_kinds_for_modalities(
+            self.input_modalities,
+            &attachments,
+        );
         if !unreadable.is_empty() && !self.unreadable_warned {
             self.unreadable_warned = true;
             self.toast(
@@ -1091,7 +1088,25 @@ impl AppState {
 
     /// Store picked or dropped files and add them to the draft.
     pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let allowed_extensions = pivon_api::attachments::picker_extensions(self.input_modalities);
         for path in paths {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            if !allowed_extensions.is_empty()
+                && !ext
+                    .as_deref()
+                    .is_some_and(|e| allowed_extensions.contains(&e))
+            {
+                let accepted = self.input_modalities.describe();
+                self.toast(
+                    format!("This model can't read that file type; it reads {accepted}."),
+                    Tone::Caution,
+                    cx,
+                );
+                continue;
+            }
             let job = runtime::blocking(move || pivon_api::attachments::import_file(&path));
             self.add_attachment(job, cx);
         }
@@ -1112,6 +1127,10 @@ impl AppState {
             let result = job.await;
             let _ = this.update(cx, |state, cx| match result {
                 Ok(attachment) if !state.input_modalities.accepts(attachment.kind) => {
+                    let id = attachment.id.clone();
+                    runtime::handle().spawn_blocking(move || {
+                        pivon_api::attachments::release_draft(&id);
+                    });
                     let accepted = state.input_modalities.describe();
                     let message = if accepted.is_empty() {
                         "This model reads text only. Choose a model that reads images or audio to attach files.".to_string()
@@ -1128,6 +1147,11 @@ impl AppState {
                         state.draft_attachments.push(attachment);
                         state.unreadable_warned = false;
                         cx.notify();
+                    } else {
+                        let id = attachment.id.clone();
+                        runtime::handle().spawn_blocking(move || {
+                            pivon_api::attachments::release_draft(&id);
+                        });
                     }
                 }
                 Err(error) => state.error(format!("{error:#}"), cx),
@@ -1137,7 +1161,14 @@ impl AppState {
     }
 
     pub fn remove_attachment(&mut self, id: &str, cx: &mut Context<Self>) {
+        let before = self.draft_attachments.len();
         self.draft_attachments.retain(|a| a.id != id);
+        if self.draft_attachments.len() < before {
+            let id = id.to_owned();
+            runtime::handle().spawn_blocking(move || {
+                pivon_api::attachments::release_draft(&id);
+            });
+        }
         cx.notify();
     }
 

@@ -38,10 +38,7 @@ libc.workspace = true
 winreg = "0.52"
 
 [features]
-default = ["inference"]
-inference = []
-cuda = ["inference"]
-metal = ["inference"]
+default = []
 test-helpers = ["pivon-memory/test-helpers"]
 
 [dev-dependencies]

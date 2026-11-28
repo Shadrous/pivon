@@ -28,6 +28,34 @@ use tracing::info;
 static INITIALIZATION_HOOK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
 pub(crate) type McpToolList = Vec<Arc<dyn pivon_tools::Tool>>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct McpCacheKey {
+    pub(crate) workspace: std::path::PathBuf,
+    pub(crate) config_path: std::path::PathBuf,
+    pub(crate) config_sha256: Option<String>,
+}
+
+impl McpCacheKey {
+    pub(crate) fn for_config(config: &PivonConfig) -> Self {
+        use sha2::{Digest, Sha256};
+        let config_path = pivon_core::mcp::configured_mcp_path(config);
+        let config_sha256 = std::fs::read(&config_path)
+            .ok()
+            .map(|bytes| format!("{:x}", Sha256::digest(&bytes)));
+        Self {
+            workspace: config.resolve_project_folder(),
+            config_path,
+            config_sha256,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct CachedMcpTools {
+    pub(crate) key: McpCacheKey,
+    pub(crate) tools: McpToolList,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SessionDeleteResult {
     pub deleted_session_id: String,
@@ -55,8 +83,8 @@ fn clear_cached_mcp_tools() {
         .lock()
         .ok()
         .and_then(|mut cached| cached.take());
-    if let Some(tools) = cached {
-        for tool in tools {
+    if let Some(entry) = cached {
+        for tool in entry.tools {
             tool.shutdown();
         }
     }
@@ -72,7 +100,7 @@ fn ensure_mcp_policy_hook() {
     }
 }
 
-fn cache_mcp_tools_if_online(tools: McpToolList) -> McpToolList {
+fn cache_mcp_tools_if_online(key: McpCacheKey, tools: McpToolList) -> McpToolList {
     let Ok(mut cached) = crate::state::api_state().mcp_tools.lock() else {
         for tool in &tools {
             tool.shutdown();
@@ -87,23 +115,51 @@ fn cache_mcp_tools_if_online(tools: McpToolList) -> McpToolList {
         return Vec::new();
     }
 
-    *cached = Some(tools.clone());
+    if let Some(previous) = cached.replace(CachedMcpTools {
+        key,
+        tools: tools.clone(),
+    }) {
+        for tool in previous.tools {
+            tool.shutdown();
+        }
+    }
     tools
 }
 
 /// Return cached MCP tools only while the current request permits external
-/// execution. An offline request also revokes and disconnects any prior cache.
-fn cached_mcp_tools() -> Option<McpToolList> {
+/// execution AND the effective MCP config + workspace match the cached key.
+/// An offline request or key mismatch revokes and disconnects obsolete transports.
+fn cached_mcp_tools(config: &PivonConfig) -> Option<McpToolList> {
     if !ToolExecutionPolicy::current().internet_enabled() {
         clear_cached_mcp_tools();
         return None;
     }
 
-    crate::state::api_state()
-        .mcp_tools
-        .lock()
-        .ok()
-        .and_then(|cached| cached.clone())
+    let expected_key = McpCacheKey::for_config(config);
+    let mut guard = crate::state::api_state().mcp_tools.lock().ok()?;
+    match guard.as_ref() {
+        Some(entry) if entry.key == expected_key => Some(entry.tools.clone()),
+        Some(_) => {
+            if let Some(stale) = guard.take() {
+                drop(guard);
+                for tool in stale.tools {
+                    tool.shutdown();
+                }
+            }
+            None
+        }
+        None => None,
+    }
+}
+
+/// Access the process-shared `RuntimeCoordinator` owned by `pivon-api`.
+pub fn runtime_coordinator() -> Result<Arc<RuntimeCoordinator>> {
+    get_runtime_coordinator()
+}
+
+/// Access the process-shared `ContextManager` owned by `pivon-api`.
+pub fn context_manager() -> Result<&'static Mutex<ContextManager>> {
+    get_context_manager()
 }
 
 pub(crate) fn get_runtime_services() -> Result<RuntimeLease> {
@@ -375,7 +431,7 @@ pub fn get_all_tool_definitions() -> Result<Value> {
     dispatcher.register_all(pivon_tools::default_native_tools_with_trust_weight(
         config.trust_weight,
     ));
-    if let Some(mcp_tools) = cached_mcp_tools() {
+    if let Some(mcp_tools) = cached_mcp_tools(&crate::settings::get_config()) {
         dispatcher.register_external(mcp_tools);
     }
     let mut definitions = dispatcher
@@ -704,6 +760,77 @@ impl Drop for StreamTerminalGuard {
     }
 }
 
+/// Persist protocol records emitted by the engine against the active session.
+pub fn persist_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>) -> Result<bool> {
+    match event {
+        ToolEngineEvent::AssistantToolCalls { calls } => {
+            manager.record_assistant_message(None, Some(calls))?;
+            Ok(true)
+        }
+        ToolEngineEvent::ToolResult {
+            call_id,
+            name,
+            output,
+            sources,
+            ..
+        } => {
+            manager.record_tool_message_with_sources(output, call_id, name, sources)?;
+            Ok(true)
+        }
+        ToolEngineEvent::CallingTool { .. }
+        | ToolEngineEvent::GenerationStopped { .. }
+        | ToolEngineEvent::RepeatedToolFailure { .. }
+        | ToolEngineEvent::Decision { .. } => Ok(false),
+    }
+}
+
+/// Persist protocol records emitted by the engine against a bound session context.
+pub fn persist_tool_event_in(
+    manager: &ContextManager,
+    context: &mut pivon_core::SessionContext,
+    event: &ToolEngineEvent<'_>,
+) -> Result<bool> {
+    match event {
+        ToolEngineEvent::AssistantToolCalls { calls } => {
+            manager.record_assistant_message_in(context, None, Some(calls))?;
+            Ok(true)
+        }
+        ToolEngineEvent::ToolResult {
+            call_id,
+            name,
+            output,
+            sources,
+            ..
+        } => {
+            manager.record_tool_message_with_sources_in(context, output, call_id, name, sources)?;
+            Ok(true)
+        }
+        ToolEngineEvent::CallingTool { .. }
+        | ToolEngineEvent::GenerationStopped { .. }
+        | ToolEngineEvent::RepeatedToolFailure { .. }
+        | ToolEngineEvent::Decision { .. } => Ok(false),
+    }
+}
+
+/// Refresh outgoing request messages from the live `ContextManager` between tool-loop turns.
+pub fn refresh_request_context(
+    manager: &ContextManager,
+    tools_schema: Option<&Value>,
+    messages: &mut Vec<pivon_core::engine::ChatMessage>,
+) -> Result<Option<pivon_core::context::ContextAccounting>> {
+    let refreshed = manager.assemble_context(tools_schema)?;
+    if let Some(system_message) = refreshed.messages.first() {
+        if let Some(current_system) = messages
+            .first_mut()
+            .filter(|message| message.role == pivon_core::engine::MessageRole::System)
+        {
+            *current_system = system_message.clone();
+        }
+    }
+    pivon_core::context::replace_explicit_memory_message(messages, &refreshed.messages);
+    Ok(Some(refreshed.accounting))
+}
+
 /// Persist protocol records emitted by the engine against the stream-owned
 /// context. Keeping this at the API event boundary ensures tool results can
 /// never be saved without their preceding grouped assistant envelope.
@@ -720,37 +847,15 @@ fn persist_tool_engine_event(
         .lock()
         .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
 
-    match event {
-        ToolEngineEvent::AssistantToolCalls { calls } => guard
-            .record_assistant_message_in(&mut context, None, Some(calls))
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "failed to persist assistant tool-call envelope for stream {}: {error:#}",
-                    stream_id
-                )
-            })?,
-        ToolEngineEvent::ToolResult {
-            call_id,
-            name,
-            output,
-            sources,
-            ..
-        } => guard
-            .record_tool_message_with_sources_in(&mut context, output, call_id, name, sources)
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "failed to persist tool result for stream {}: {error:#}",
-                    stream_id
-                )
-            })?,
-        ToolEngineEvent::CallingTool { .. }
-        | ToolEngineEvent::GenerationStopped { .. }
-        | ToolEngineEvent::RepeatedToolFailure { .. }
-        | ToolEngineEvent::Decision { .. } => {
-            return Ok(());
-        }
-    };
-    guard.activate_context_if_foreground(&context);
+    let persisted = persist_tool_event_in(&guard, &mut context, event).map_err(|error| {
+        anyhow::anyhow!(
+            "failed to persist tool protocol event for stream {}: {error:#}",
+            stream_id
+        )
+    })?;
+    if persisted {
+        guard.activate_context_if_foreground(&context);
+    }
     Ok(())
 }
 
@@ -787,6 +892,21 @@ pub(crate) async fn send_message_stream_to_emitter(
         emitter: emitter.clone(),
         emitted: terminal_emitted.clone(),
         cancel_token: cancel_token.clone(),
+    };
+    struct DraftReleaseGuard {
+        ids: Vec<String>,
+        disarmed: bool,
+    }
+    impl Drop for DraftReleaseGuard {
+        fn drop(&mut self) {
+            if !self.disarmed && !self.ids.is_empty() {
+                crate::attachments::release_drafts(&self.ids);
+            }
+        }
+    }
+    let mut draft_guard = DraftReleaseGuard {
+        ids: attachments.iter().map(|a| a.id.clone()).collect(),
+        disarmed: false,
     };
 
     // Ensure cleanup of stream on exit
@@ -829,16 +949,19 @@ pub(crate) async fn send_message_stream_to_emitter(
     // registry is owned here so GUI and CLI execute the same tool surface.
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
     dispatcher.register_all(runtime.native_tools());
-    let mcp_tools = match cached_mcp_tools() {
+    let mcp_tools = match cached_mcp_tools(&config) {
         Some(tools) => tools,
         None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
-        None => match pivon_core::mcp::configured_mcp_tools(&config).await {
-            Ok(tools) => cache_mcp_tools_if_online(tools),
-            Err(error) => {
-                tracing::warn!("MCP tools unavailable: {}", error);
-                Vec::new()
+        None => {
+            let cache_key = McpCacheKey::for_config(&config);
+            match pivon_core::mcp::configured_mcp_tools(&config).await {
+                Ok(tools) => cache_mcp_tools_if_online(cache_key, tools),
+                Err(error) => {
+                    tracing::warn!("MCP tools unavailable: {}", error);
+                    Vec::new()
+                }
             }
-        },
+        }
     };
     dispatcher.register_external(mcp_tools.clone());
     let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
@@ -866,6 +989,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         (context.session_id().to_string(), user_message.id)
     };
     crate::attachments::mark_sent(&attachments);
+    draft_guard.disarmed = true;
 
     if config.debug_mode {
         // The user turn is already persisted by ContextManager above. Keep
@@ -886,30 +1010,15 @@ pub(crate) async fn send_message_stream_to_emitter(
     let mut chat_messages = assembled.messages;
     // Inject matched procedural workflow (`1.17`) as request-only advisory
     // guidance (never stored, never mutates static system prompt prefix).
-    if let Ok(workflows) = crate::workflows::list_workflows() {
-        let matched = if let Some((wf_name, _)) = pivon_core::workflows::parse_workflow_command(&message) {
-            if wf_name.is_empty() {
-                None
-            } else {
-                workflows
-                    .into_iter()
-                    .find(|wf| wf.name.eq_ignore_ascii_case(wf_name))
-            }
-        } else {
-            crate::workflows::match_top_workflow(&message, None)
-                .ok()
-                .flatten()
-        };
-        if let Some(wf) = matched {
-            if let Some(user_idx) = chat_messages
-                .iter()
-                .rposition(|m| m.role == pivon_core::MessageRole::User)
-            {
-                let block = wf.render_advisory_block();
-                let user = &mut chat_messages[user_idx];
-                let text = user.content.take().unwrap_or_default();
-                user.content = Some(format!("{block}\n\n{text}"));
-            }
+    if let Ok(Some(wf)) = crate::workflows::match_workflow_for_message(&config, &message) {
+        if let Some(user_idx) = chat_messages
+            .iter()
+            .rposition(|m| m.role == pivon_core::MessageRole::User)
+        {
+            let block = wf.render_advisory_block();
+            let user = &mut chat_messages[user_idx];
+            let text = user.content.take().unwrap_or_default();
+            user.content = Some(format!("{block}\n\n{text}"));
         }
     }
 

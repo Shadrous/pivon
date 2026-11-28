@@ -216,6 +216,30 @@ pub struct FullBackupPayload {
     pub explicit_memories: Vec<explicit_memory::MemoryRecord>,
     /// Content-free lineage for each exported explicit memory.
     pub explicit_memory_revisions: Vec<explicit_memory::MemoryRevision>,
+    /// Saved procedural workflows from `workflows.sqlite` (optional in older v0.6.0 backups).
+    #[serde(default)]
+    pub workflows: Vec<crate::workflows::WorkflowRecord>,
+}
+
+impl FullBackupPayload {
+    /// Content hashes of every attachment referenced by messages in this snapshot.
+    pub fn referenced_attachment_ids(&self) -> std::collections::HashSet<String> {
+        let mut ids = std::collections::HashSet::new();
+        for message in &self.messages {
+            let Some(json) = message.attachments_json.as_deref() else {
+                continue;
+            };
+            let Ok(serde_json::Value::Array(items)) = serde_json::from_str(json) else {
+                continue;
+            };
+            ids.extend(
+                items
+                    .iter()
+                    .filter_map(|item| item.get("id")?.as_str().map(str::to_string)),
+            );
+        }
+        ids
+    }
 }
 
 /// Portable run outcome plus the persisted cancellation request marker.

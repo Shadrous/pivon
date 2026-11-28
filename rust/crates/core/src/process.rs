@@ -95,13 +95,7 @@ impl EngineLaunch {
                     .is_some_and(|caps| caps.has("--slot-save-path"))
                     .then(|| config.resolve_data_dir().join("cache").join("slots"))
                     .filter(|dir| std::fs::create_dir_all(dir).is_ok());
-                let mut launch = Self::llama_cpp(
-                    config,
-                    program,
-                    model_path,
-                    &plan.args,
-                    api_key,
-                );
+                let mut launch = Self::llama_cpp(config, program, model_path, &plan.args, api_key);
                 if let Some(slot_dir) = slot_save_path {
                     launch.args.push("--slot-save-path".into());
                     launch.args.push(slot_dir.into_os_string());
@@ -129,7 +123,11 @@ impl EngineLaunch {
                     let _ = std::fs::create_dir_all(&cache_dir);
                 }
                 if let Some(model_id) = model_path.file_name().and_then(|n| n.to_str()) {
-                    sync_omlx_model_settings(&base_path, model_id, config.engine.omlx_speculative_mode)?;
+                    sync_omlx_model_settings(
+                        &base_path,
+                        model_id,
+                        config.engine.omlx_speculative_mode,
+                    )?;
                 }
                 Ok(Self::omlx(
                     config,
@@ -267,14 +265,12 @@ pub(crate) fn sync_omlx_model_settings(
     }
 
     let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(root))?;
-    std::fs::write(&path, serialized).with_context(|| {
-        format!("failed to write oMLX model settings at {}", path.display())
-    })?;
+    std::fs::write(&path, serialized)
+        .with_context(|| format!("failed to write oMLX model settings at {}", path.display()))?;
     Ok(())
 }
 
 impl EngineLaunch {
-
     fn redacted_args(&self) -> String {
         self.args
             .iter()
@@ -1147,6 +1143,29 @@ async fn is_healthy(client: &reqwest::Client, config: &PivonConfig) -> bool {
         .is_ok_and(|response| response.status().is_success())
 }
 
+async fn ensure_managed_port_available(config: &PivonConfig) -> Result<()> {
+    match tokio::net::TcpListener::bind((config.server_host.as_str(), config.server_port)).await {
+        Ok(listener) => {
+            drop(listener);
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            anyhow::bail!(
+                "{} cannot start because {}:{} is already in use by another process; stop the existing process or change the server port",
+                config.engine.kind,
+                config.server_host,
+                config.server_port
+            );
+        }
+        Err(error) => Err(error).with_context(|| {
+            format!(
+                "failed to verify availability of {}:{} before starting {}",
+                config.server_host, config.server_port, config.engine.kind
+            )
+        }),
+    }
+}
+
 /// Wait for health while watching the owned child. Returns `Ok(false)` on
 /// timeout and an error as soon as the child exits (for example, a model the
 /// engine cannot load), instead of waiting out the full timeout.
@@ -1475,6 +1494,11 @@ impl ProcessRegistry {
                 return Err(error.context("failed to replace the existing llama-server"));
             }
         }
+
+        // Refuse to spawn when a foreign listener already holds the port;
+        // otherwise `wait_for_owned_health` would accept the foreign `/health`
+        // response while our child is still loading and about to fail `bind()`.
+        ensure_managed_port_available(config).await?;
 
         let mut process = LlamaServerProcess::spawn(config).await?;
         if !wait_for_owned_health(&mut process, client, config, Duration::from_secs(45)).await? {
@@ -1974,20 +1998,26 @@ mod tests {
         )
         .unwrap();
 
-        sync_omlx_model_settings(&dir, "qwen3.5-4b", crate::engines::OmlxSpeculativeMode::Dflash)
-            .unwrap();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("model_settings.json")).unwrap())
-                .unwrap();
+        sync_omlx_model_settings(
+            &dir,
+            "qwen3.5-4b",
+            crate::engines::OmlxSpeculativeMode::Dflash,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("model_settings.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(parsed["other-model"]["temperature"], 0.5);
         assert_eq!(parsed["qwen3.5-4b"]["dflash_enabled"], true);
         assert_eq!(parsed["qwen3.5-4b"]["mtp_enabled"], false);
 
         sync_omlx_model_settings(&dir, "qwen3.5-4b", crate::engines::OmlxSpeculativeMode::Mtp)
             .unwrap();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(dir.join("model_settings.json")).unwrap())
-                .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("model_settings.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(parsed["qwen3.5-4b"]["mtp_enabled"], true);
         assert_eq!(parsed["qwen3.5-4b"]["dflash_enabled"], false);
 
@@ -2329,6 +2359,48 @@ mod tests {
 
         registry.record_activity();
         assert!(registry.last_activity_epoch_ms() > 0);
+    }
+
+    #[tokio::test]
+    async fn ensure_server_ready_rejects_foreign_listener_on_managed_port() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("ephemeral port should bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    )
+                    .await;
+            }
+        });
+
+        let config = PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            ..PivonConfig::default()
+        };
+        let registry = ProcessRegistry::new();
+        let client = reqwest::Client::new();
+
+        let error = registry
+            .ensure_server_ready(&config, &client)
+            .await
+            .expect_err("foreign listener must prevent spawning on an occupied port");
+        assert!(
+            error.to_string().contains("already in use"),
+            "unexpected error: {error:#}"
+        );
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Failed);
+        assert!(!registry.has_live_process().await);
+
+        server.abort();
     }
 
     #[cfg(windows)]

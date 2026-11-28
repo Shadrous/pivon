@@ -165,7 +165,8 @@ pub fn get_engine_setup() -> Result<EngineSetupDto> {
 }
 
 /// Check a proposed selection without saving it.
-pub fn check_engine_selection(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
+#[cfg(test)]
+pub(crate) fn check_engine_selection(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
     issues_for(selection)
 }
 

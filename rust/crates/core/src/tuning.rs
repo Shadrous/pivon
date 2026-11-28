@@ -673,8 +673,7 @@ pub fn plan(
     if has("-ub")
         && device_limit.is_some_and(|limit| {
             limit <= 8192 * MIB
-                && (!machine.unified_memory
-                    || limit.saturating_sub(footprint.device) < 512 * MIB)
+                && (!machine.unified_memory || limit.saturating_sub(footprint.device) < 512 * MIB)
         })
     {
         args.extend(["-ub".into(), "256".into()]);

@@ -8,9 +8,9 @@
 
 use crate::config::PivonConfig;
 use pivon_memory::{is_valid_onnx_embedder_dir, OnnxMiniLmEmbedder};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 const ONNX_FOLDER_CANDIDATES: &[&str] = &[
     "embeddings/paraphrase-multilingual-MiniLM-L12-v2",
@@ -19,7 +19,7 @@ const ONNX_FOLDER_CANDIDATES: &[&str] = &[
     "paraphrase-multilingual-MiniLM-L12-v2",
 ];
 
-type CacheSlot = Mutex<HashMap<PathBuf, Arc<OnnxMiniLmEmbedder>>>;
+type CacheSlot = Mutex<HashMap<PathBuf, Weak<OnnxMiniLmEmbedder>>>;
 
 fn cache() -> &'static CacheSlot {
     static CACHE: OnceLock<CacheSlot> = OnceLock::new();
@@ -103,17 +103,20 @@ pub fn router_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> 
     shared_embedder_at(&dir).ok()
 }
 
-/// Return (and cache) the shared in-process `OnnxMiniLmEmbedder` for an explicit folder.
+/// Return (and cache weakly) the shared in-process `OnnxMiniLmEmbedder` for an explicit folder.
 pub fn shared_embedder_at(dir: &Path) -> anyhow::Result<Arc<OnnxMiniLmEmbedder>> {
     let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     let mut guard = cache()
         .lock()
         .map_err(|_| anyhow::anyhow!("ONNX embedder cache mutex poisoned"))?;
-    if let Some(embedder) = guard.get(&canonical) {
-        return Ok(Arc::clone(embedder));
+    if let Some(weak) = guard.get(&canonical) {
+        if let Some(embedder) = weak.upgrade() {
+            return Ok(embedder);
+        }
     }
+    guard.retain(|_, weak| weak.strong_count() > 0);
     let embedder = Arc::new(OnnxMiniLmEmbedder::new(&canonical)?);
-    guard.insert(canonical, Arc::clone(&embedder));
+    guard.insert(canonical, Arc::downgrade(&embedder));
     Ok(embedder)
 }
 
@@ -143,8 +146,12 @@ pub fn ensure_active_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbe
 
 /// Return the active routing ONNX MiniLM embedder, lazily installing it from `config`.
 /// Shares the exact same `Arc` as `ensure_active_embedder` when unified or same-path.
+/// Clears any stale active router when resolution fails.
 pub fn ensure_active_router_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
-    let embedder = router_embedder(config)?;
+    let Some(embedder) = router_embedder(config) else {
+        set_active_router_embedder(None);
+        return None;
+    };
     set_active_router_embedder(Some(Arc::clone(&embedder)));
     if config.effective_router_model_path().is_none() && active_embedder().is_none() {
         set_active_embedder(Some(Arc::clone(&embedder)));
@@ -166,24 +173,39 @@ pub fn set_active_router_embedder(embedder: Option<Arc<OnnxMiniLmEmbedder>>) {
     }
 }
 
-/// Drop the loaded ONNX runtime session for any active or cached MiniLM embedder (e.g. on Sleep).
+/// Drop the loaded ONNX runtime session for every unique live MiniLM embedder
+/// at most once (e.g. on Sleep), and prune dead weak cache entries.
 pub fn unload_active_embedder() -> bool {
-    let mut unloaded = false;
+    let mut seen = HashSet::new();
+    let mut unique = Vec::new();
+    let mut collect = |embedder: Arc<OnnxMiniLmEmbedder>| {
+        let ptr = Arc::as_ptr(&embedder) as usize;
+        if seen.insert(ptr) {
+            unique.push(embedder);
+        }
+    };
+
     if let Some(active) = active_embedder() {
-        active.unload();
-        unloaded = true;
+        collect(active);
     }
     if let Ok(guard) = active_router_slot().lock() {
         if let Some(router) = guard.as_ref() {
-            router.unload();
-            unloaded = true;
+            collect(Arc::clone(router));
         }
     }
-    if let Ok(guard) = cache().lock() {
-        for cached in guard.values() {
-            cached.unload();
-            unloaded = true;
-        }
+    if let Ok(mut guard) = cache().lock() {
+        guard.retain(|_, weak| {
+            if let Some(embedder) = weak.upgrade() {
+                collect(embedder);
+                true
+            } else {
+                false
+            }
+        });
     }
-    unloaded
+
+    for embedder in &unique {
+        embedder.unload();
+    }
+    !unique.is_empty()
 }

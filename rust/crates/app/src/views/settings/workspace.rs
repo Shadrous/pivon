@@ -90,8 +90,8 @@ impl SettingsView {
             wf_card = wf_card.child(divider(cx)).child(detail_row(
                 title,
                 Some(SharedString::from(meta)),
-                Button::new(SharedString::from(format!("delete-wf-{wf_id}")), "Delete")
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                Button::new(SharedString::from(format!("delete-wf-{wf_id}")), "Delete").on_click(
+                    cx.listener(move |view, _, _, cx| {
                         let wf_id = wf_id.clone();
                         let app = view.app.clone();
                         cx.spawn(async move |this, cx| {
@@ -107,7 +107,8 @@ impl SettingsView {
                             let _ = this.update(cx, |_, cx| cx.notify());
                         })
                         .detach();
-                    })),
+                    }),
+                ),
                 cx,
             ));
         }

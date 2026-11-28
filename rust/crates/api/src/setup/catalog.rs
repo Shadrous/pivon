@@ -400,9 +400,7 @@ pub(super) fn preset_by_id(id: &str) -> Option<&'static ModelPreset> {
 /// If the preset is already installed locally, inspects it offline from disk.
 /// Otherwise, for GGUF presets when internet is enabled, fetches only the
 /// leading GGUF header via HTTP `Range` and runs the hardware planner.
-pub async fn probe_preset_fit(
-    preset_id: &str,
-) -> Result<pivon_core::model_info::ModelFitSummary> {
+pub async fn probe_preset_fit(preset_id: &str) -> Result<pivon_core::model_info::ModelFitSummary> {
     let preset = preset_by_id(preset_id)
         .ok_or_else(|| anyhow::anyhow!("unknown model preset '{preset_id}'"))?;
     let config = crate::settings::get_config();

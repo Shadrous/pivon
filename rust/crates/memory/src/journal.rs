@@ -7,8 +7,8 @@
 //!
 //! It lives in its own SQLite file (`data/db/usage-journal.db`), outside the
 //! backed-up database. Rows older than 90 days are folded into daily counts.
-//! The learned fixes planned in `docs/HARNESS_IMPROVEMENT_PLAN.md` (2.3)
-//! will read these counts; the journal itself changes nothing.
+//! Per-model learned fixes (`pivon-core::learned_fixes`) read these counts;
+//! the journal itself changes nothing.
 
 use anyhow::Result;
 use rusqlite::{params, Connection};

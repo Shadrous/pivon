@@ -37,6 +37,29 @@ fn main() {
         }
     });
     app.run(move |cx| {
+        cx.on_app_quit(|_cx| {
+            // GPUI 0.2.2 polls returned quit futures for only 100 ms before
+            // exiting, which can cut short child-process shutdown on OS-driven
+            // quits (Cmd+Q, Dock quit, session logout). Run the bounded
+            // shutdown synchronously inside the observer so every managed
+            // engine finishes stopping before GPUI exits; graceful `quit_now`
+            // already marks shutdown complete and returns immediately here.
+            runtime::handle().block_on(async {
+                let stop = async {
+                    if let Err(error) = pivon_api::desktop::shutdown_for_signal().await {
+                        eprintln!("Pivon: stopping services on quit failed: {error:#}");
+                    }
+                };
+                if tokio::time::timeout(std::time::Duration::from_secs(10), stop)
+                    .await
+                    .is_err()
+                {
+                    eprintln!("Pivon: services did not stop within 10 s");
+                }
+            });
+            async {}
+        })
+        .detach();
         cx.set_global(theme::Theme::for_appearance(cx.window_appearance()));
         let state = cx.new(state::AppState::new);
         cx.set_global(state::AppStateHandle(state.clone()));

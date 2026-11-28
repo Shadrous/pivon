@@ -200,11 +200,7 @@ async fn external_mcp_effect_reports_uncertain_cleanup_and_keeps_owner() {
         let cancellation = cancellation.clone();
         async move {
             dispatcher
-                .dispatch_with_cancellation(
-                    "mcp_external_effect",
-                    json!({}),
-                    Some(&cancellation),
-                )
+                .dispatch_with_cancellation("mcp_external_effect", json!({}), Some(&cancellation))
                 .await
         }
     });

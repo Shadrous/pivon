@@ -236,7 +236,8 @@ fn run_minilm_build(onnx_dir: &Path) -> Result<()> {
     let started = Instant::now();
     for row in &decisions.row {
         let want = class_index(&row.thinking)?;
-        let feats = auto::minilm_features(&embedder, &head.mean, &row.text, row.previous.as_deref())?;
+        let feats =
+            auto::minilm_features(&embedder, &head.mean, &row.text, row.previous.as_deref())?;
         let got = decision_index(head.decide(&feats));
         let entry = by_lang.entry(row.lang.clone()).or_default();
         entry.0 += usize::from(got == want);

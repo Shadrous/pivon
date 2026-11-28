@@ -26,9 +26,10 @@ pub use chat::{
 };
 pub use export::{
     clear_all_conversations, export_debug_log_to_desktop, export_full_backup_to_file,
-    get_full_backup_operation_status, get_storage_stats, reset_trust_scores, resolve_desktop_dir,
-    restore_full_backup_from_file, validate_full_backup_file, wipe_vector_cache,
-    BackupOperationKind, BackupOperationPhase, BackupOperationStatus,
+    export_full_backup_to_file_detailed, get_full_backup_operation_status, get_storage_stats,
+    reset_trust_scores, resolve_desktop_dir, restore_full_backup_from_file,
+    validate_full_backup_file, wipe_vector_cache, BackupExportSummary, BackupOperationKind,
+    BackupOperationPhase, BackupOperationStatus,
 };
 pub use memory::{forget_memory, list_memories, remember_memory, update_memory};
 pub use search::{

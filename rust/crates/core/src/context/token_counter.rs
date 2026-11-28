@@ -1,71 +1,14 @@
 use crate::engine::ChatMessage;
 use serde_json::Value;
-use std::time::Duration;
-use tracing::debug;
 
-/// Token estimation and exact tokenizer query engine.
-#[derive(Debug, Clone)]
-pub struct TokenCounter {
-    server_host: String,
-    server_port: u16,
-    client: reqwest::Client,
-}
+/// Fast, model-agnostic multilingual token estimator.
+#[derive(Debug, Clone, Default)]
+pub struct TokenCounter;
 
 impl TokenCounter {
-    /// Create a new TokenCounter connected to the specified llama-server endpoint.
-    pub fn new(server_host: impl Into<String>, server_port: u16) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_millis(500))
-            .build()
-            .unwrap_or_default();
-
-        Self {
-            server_host: server_host.into(),
-            server_port,
-            client,
-        }
-    }
-
-    /// Query the exact token count from the active GGUF model via llama-server /tokenize.
-    /// Falls back to `estimate_text` if the server is offline or fails to respond.
-    pub async fn count_text_exact(&self, text: &str) -> usize {
-        if text.is_empty() {
-            return 0;
-        }
-
-        let url = format!("http://{}:{}/tokenize", self.server_host, self.server_port);
-
-        let body = serde_json::json!({
-            "content": text,
-            "add_special": false,
-        });
-
-        let mut request = self.client.post(&url).json(&body);
-        if crate::engine::is_loopback_host(&self.server_host) {
-            // /tokenize is not public once llama-server has an API key.
-            request = request.bearer_auth(crate::process::managed_engine_api_key());
-        }
-        match request.send().await {
-            Ok(resp) if resp.status().is_success() => {
-                #[derive(serde::Deserialize)]
-                struct TokenizeResponse {
-                    tokens: Vec<u32>,
-                }
-
-                if let Ok(data) = resp.json::<TokenizeResponse>().await {
-                    return data.tokens.len();
-                }
-                self.estimate_text(text)
-            }
-            Err(e) => {
-                debug!(
-                    "llama-server /tokenize unavailable ({}), using fallback estimator",
-                    e
-                );
-                self.estimate_text(text)
-            }
-            _ => self.estimate_text(text),
-        }
+    /// Create a new `TokenCounter`. Endpoint parameters are retained for call-site compatibility.
+    pub fn new(_server_host: impl Into<String>, _server_port: u16) -> Self {
+        Self
     }
 
     /// Fast, universal, multilingual token estimator.

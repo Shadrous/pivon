@@ -209,10 +209,10 @@ $requiredLlamaFiles = @(
 )
 
 if (-not $SkipRust) {
-    Write-Host ' [Pivon Pipeline] Compiling Rust release workspace...' -ForegroundColor Cyan
+    Write-Host ' [Pivon Pipeline] Compiling Rust release binaries (pivon-app, pivon-cli)...' -ForegroundColor Cyan
     Push-Location (Join-Path $physicalProjectRoot 'rust')
     try {
-        cargo build --release --workspace
+        cargo build --release -p pivon-app -p pivon-cli
         if ($LASTEXITCODE -ne 0) { throw "Rust cargo release build failed with exit code $LASTEXITCODE" }
     } finally {
         Pop-Location

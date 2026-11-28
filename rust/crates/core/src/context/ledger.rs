@@ -137,10 +137,7 @@ pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
 /// referencing their `#r<id>` handles, while SQLite retains every raw turn for
 /// the UI's expandable disclosure.
 pub fn fold_read_only_bursts(messages: &mut Vec<ChatMessage>) {
-    let Some(last_user_idx) = messages
-        .iter()
-        .rposition(|m| m.role == MessageRole::User)
-    else {
+    let Some(last_user_idx) = messages.iter().rposition(|m| m.role == MessageRole::User) else {
         return;
     };
     if last_user_idx == 0 {
@@ -304,9 +301,14 @@ mod tests {
             ChatMessage::user("Follow-up question"),
         ];
         fold_read_only_bursts(&mut msgs);
-        assert!(msgs
-            .iter()
-            .any(|m| m.content.as_deref().unwrap_or("").contains("[Folded investigation: 3 read-only tool calls")));
-        assert_eq!(msgs.last().unwrap().content.as_deref(), Some("Follow-up question"));
+        assert!(msgs.iter().any(|m| m
+            .content
+            .as_deref()
+            .unwrap_or("")
+            .contains("[Folded investigation: 3 read-only tool calls")));
+        assert_eq!(
+            msgs.last().unwrap().content.as_deref(),
+            Some("Follow-up question")
+        );
     }
 }

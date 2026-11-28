@@ -150,17 +150,36 @@ pub fn get_system_status() -> SystemStatus {
     }
 }
 
-/// Query real-time GPU VRAM snapshot and compute load.
+/// Query real-time GPU VRAM snapshot and compute load, reusing a fresh sample
+/// within a 2-second window so overlapping status and Settings polls do not
+/// issue redundant hardware queries.
 pub fn get_vram_snapshot() -> Result<VramSnapshot> {
-    if let Some(daemon) = crate::state::api_state().daemon.get() {
+    const VRAM_SAMPLE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+    static LAST_SAMPLE: std::sync::OnceLock<Mutex<Option<(std::time::Instant, VramSnapshot)>>> =
+        std::sync::OnceLock::new();
+    let cache = LAST_SAMPLE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((captured_at, snapshot)) = guard.as_ref() {
+            if captured_at.elapsed() < VRAM_SAMPLE_TTL {
+                return Ok(snapshot.clone());
+            }
+        }
+    }
+
+    let snapshot = if let Some(daemon) = crate::state::api_state().daemon.get() {
         let daemon_lock = daemon
             .lock()
             .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-        return daemon_lock.resource_monitor().poll_gpu_vram();
-    }
+        daemon_lock.resource_monitor().poll_gpu_vram()?
+    } else {
+        let config = get_config();
+        pivon_daemon::ResourceMonitor::new(0, config.heavy_load_threshold_mb).poll_gpu_vram()?
+    };
 
-    let config = get_config();
-    pivon_daemon::ResourceMonitor::new(0, config.heavy_load_threshold_mb).poll_gpu_vram()
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((std::time::Instant::now(), snapshot.clone()));
+    }
+    Ok(snapshot)
 }
 
 /// Ensure a healthy configured llama-server is represented by the process

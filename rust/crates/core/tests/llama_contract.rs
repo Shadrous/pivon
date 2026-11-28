@@ -1,5 +1,4 @@
-//! Automated server API contract tests for the pinned `llama.cpp` binary
-//! (`HARNESS_IMPROVEMENT_PLAN.md` §4.4).
+//! Automated server API contract tests for the pinned `llama.cpp` binary.
 //!
 //! Opt-in via environment variables so `cargo test --workspace` stays fast and
 //! model-free in CI:
@@ -84,7 +83,10 @@ async fn pinned_llama_server_api_contracts() {
                 break;
             }
         }
-        assert!(Instant::now() < deadline, "llama-server failed to become healthy");
+        assert!(
+            Instant::now() < deadline,
+            "llama-server failed to become healthy"
+        );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 

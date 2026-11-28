@@ -430,15 +430,14 @@ impl MiniLmAutoThinking {
     pub fn from_embedder(
         embedder: std::sync::Arc<pivon_memory::OnnxMiniLmEmbedder>,
     ) -> Result<Self> {
-        let head: Head = match std::fs::read_to_string(
-            embedder.model_dir().join("auto_thinking_head.json"),
-        ) {
-            Ok(text) => serde_json::from_str(&text)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                serde_json::from_str(BUNDLED_MINILM_HEAD)?
-            }
-            Err(error) => return Err(error).context("cannot read MiniLM auto thinking head"),
-        };
+        let head: Head =
+            match std::fs::read_to_string(embedder.model_dir().join("auto_thinking_head.json")) {
+                Ok(text) => serde_json::from_str(&text)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    serde_json::from_str(BUNDLED_MINILM_HEAD)?
+                }
+                Err(error) => return Err(error).context("cannot read MiniLM auto thinking head"),
+            };
         if head.weights.len() != CLASSES.len()
             || head.weights.iter().any(|row| row.len() != MINILM_FEATURES)
         {

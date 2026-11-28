@@ -1,7 +1,10 @@
 use crate::{Tool, ToolCapability, ToolExecutionResult};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
-use pivon_memory::search_graph::providers::RawSearchResult;
+use pivon_memory::search_graph::providers::{
+    clean_wikipedia_snippet, duckduckgo_optional_string, parse_duckduckgo_topics,
+    wikipedia_article_url, RawSearchResult,
+};
 use pivon_memory::{
     candidate_relevance, parse_unresponsive_engines, rank_search_results,
     search_graph::SearchLanguage, TrustStore,
@@ -38,68 +41,6 @@ impl Default for SearchEndpoints {
             wikipedia: "https://en.wikipedia.org/w/api.php".to_string(),
         }
     }
-}
-
-fn parse_duckduckgo_topics(topics: &[Value]) -> Result<Vec<(String, String)>> {
-    fn parse_grouped_or_flat(topic: &Value, output: &mut Vec<(String, String)>) -> Result<()> {
-        let object = topic
-            .as_object()
-            .ok_or_else(|| anyhow::anyhow!("DuckDuckGo RelatedTopics entry is not an object"))?;
-        if let Some(group_topics) = object.get("Topics") {
-            if let Some(name) = object.get("Name") {
-                if !name.is_string() {
-                    bail!("DuckDuckGo RelatedTopics group Name is not a string");
-                }
-            }
-            let group_topics = group_topics.as_array().ok_or_else(|| {
-                anyhow::anyhow!("DuckDuckGo RelatedTopics group Topics is not an array")
-            })?;
-            if group_topics.is_empty() {
-                bail!("DuckDuckGo RelatedTopics group contains no topic entries");
-            }
-            for child in group_topics {
-                parse_grouped_or_flat(child, output)?;
-            }
-            return Ok(());
-        }
-
-        let text = object
-            .get("Text")
-            .and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "DuckDuckGo RelatedTopics Text is missing or not a non-empty string"
-                )
-            })?;
-        let url = object
-            .get("FirstURL")
-            .and_then(Value::as_str)
-            .filter(|url| !url.trim().is_empty())
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "DuckDuckGo RelatedTopics FirstURL is missing or not a non-empty string"
-                )
-            })?;
-        output.push((text.to_string(), url.to_string()));
-        Ok(())
-    }
-
-    let mut parsed = Vec::new();
-    for topic in topics {
-        parse_grouped_or_flat(topic, &mut parsed)?;
-    }
-    Ok(parsed)
-}
-
-fn duckduckgo_optional_string<'a>(data: &'a Value, field: &str) -> Result<Option<&'a str>> {
-    data.get(field)
-        .map(|value| {
-            value
-                .as_str()
-                .ok_or_else(|| anyhow::anyhow!("DuckDuckGo {field} is not a string"))
-        })
-        .transpose()
 }
 
 impl Default for WebSearchTool {
@@ -241,23 +182,12 @@ impl WebSearchTool {
         let mut results = Vec::new();
         for item in items {
             let title = item.get("title").and_then(Value::as_str).unwrap_or("");
-            let snippet = item
-                .get("snippet")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .replace("<span class=\"searchmatch\">", "")
-                .replace("</span>", "")
-                .replace("&quot;", "\"")
-                .replace("&#039;", "'")
-                .replace("&amp;", "&");
+            let snippet =
+                clean_wikipedia_snippet(item.get("snippet").and_then(Value::as_str).unwrap_or(""));
             if !title.is_empty() && !snippet.is_empty() {
                 valid += 1;
                 if let Some(relevance) = candidate_relevance(query, title, &snippet) {
-                    let url = format!(
-                        "https://{}.wikipedia.org/wiki/{}",
-                        language,
-                        urlencoding::encode(title)
-                    );
+                    let url = wikipedia_article_url(language, title);
                     results.push(RawSearchResult {
                         title: title.to_owned(),
                         snippet,

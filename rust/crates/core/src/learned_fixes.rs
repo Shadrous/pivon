@@ -124,7 +124,13 @@ impl LearnedFixStore {
         from_tool: &str,
         to_tool: &str,
     ) -> Result<LearnedFix> {
-        self.bump(model, LearnedFixKind::ToolAlias, to_tool, from_tool, to_tool)
+        self.bump(
+            model,
+            LearnedFixKind::ToolAlias,
+            to_tool,
+            from_tool,
+            to_tool,
+        )
     }
 
     /// Record a deterministic argument-key recovery for `tool` (`from_key` -> `to_key`).
@@ -185,21 +191,14 @@ impl LearnedFixStore {
         self.list_active(Some(model))
             .into_iter()
             .find(|f| {
-                f.kind == LearnedFixKind::ToolAlias
-                    && f.from == name
-                    && known_tools.contains(&f.to)
+                f.kind == LearnedFixKind::ToolAlias && f.from == name && known_tools.contains(&f.to)
             })
             .map(|f| f.to)
     }
 
     /// Apply active argument-key aliases for `(model, tool)` onto `args`,
     /// returning human-readable repair notes. Never overwrites an existing key.
-    pub fn apply_arg_aliases(
-        &self,
-        model: &str,
-        tool: &str,
-        args: &mut Value,
-    ) -> Vec<String> {
+    pub fn apply_arg_aliases(&self, model: &str, tool: &str, args: &mut Value) -> Vec<String> {
         let Some(obj) = args.as_object_mut() else {
             return Vec::new();
         };
@@ -304,7 +303,9 @@ mod tests {
 
         // Never overwrites an existing canonical key.
         let mut both = serde_json::json!({"file_path": "old.md", "path": "real.md"});
-        assert!(store.apply_arg_aliases(model, "read_file", &mut both).is_empty());
+        assert!(store
+            .apply_arg_aliases(model, "read_file", &mut both)
+            .is_empty());
         assert_eq!(both["path"], "real.md");
 
         // Reset clears model fixes.
@@ -328,7 +329,9 @@ mod tests {
             .into_iter()
             .collect();
         assert_eq!(
-            store.apply_tool_alias(model, "web_search", &known).as_deref(),
+            store
+                .apply_tool_alias(model, "web_search", &known)
+                .as_deref(),
             Some("search")
         );
         // Never aliases a known tool name.

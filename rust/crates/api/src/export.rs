@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use chrono::Local;
 use pivon_core::debug::DebugSnapshot;
 use pivon_memory::metadata::restore::{
-    stage_full_backup_json, validate_full_backup_json, BackupStagePublicationError,
-    BackupValidation, RestoreImportReport, MAX_FULL_BACKUP_BYTES,
+    parse_backup_workflows, stage_full_backup_json, validate_full_backup_json,
+    BackupStagePublicationError, BackupValidation, RestoreImportReport, MAX_FULL_BACKUP_BYTES,
 };
 use pivon_memory::{MetadataStore, StorageStats};
 use serde::Serialize;
@@ -449,10 +449,36 @@ pub(crate) fn export_debug_log_to_path(
     Ok(target_path.to_string_lossy().to_string())
 }
 
-/// Export full SQLite backup to a specified file or default timestamped file in Desktop/data.
-pub fn export_full_backup_to_file(dest_path: Option<&Path>) -> Result<PathBuf> {
-    let store = get_metadata_store()?;
-    let json_str = store.export_full_backup_json()?;
+/// Detailed summary of a full backup export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupExportSummary {
+    pub path: PathBuf,
+    pub copied_attachments: usize,
+    pub missing_attachments: Vec<String>,
+    pub workflow_count: usize,
+}
+
+/// Export full SQLite backup (including saved workflows and `.attachments` sidecar)
+/// to a specified file or default timestamped file in Desktop/data.
+///
+/// All three sources (conversations DB, workflows DB, attachment store) are bound
+/// to the same active runtime lease so a pending data-root change never mixes profiles.
+pub fn export_full_backup_to_file_detailed(
+    dest_path: Option<&Path>,
+) -> Result<BackupExportSummary> {
+    let runtime = crate::chat::get_runtime_services()?;
+    let active_root = runtime.config().resolve_data_dir();
+    let store = runtime.metadata_store();
+    let mut payload = store.export_full_backup_payload()?;
+    let workflows_path = active_root.join("db").join("workflows.sqlite");
+    if workflows_path.is_file() {
+        payload.workflows =
+            pivon_memory::workflows::WorkflowStore::open(&workflows_path)?.list_workflows()?;
+    }
+    let workflow_count = payload.workflows.len();
+    let attachment_ids = payload.referenced_attachment_ids();
+    let json_str =
+        serde_json::to_string_pretty(&payload).context("Failed to serialize full backup JSON")?;
 
     let target_file = match dest_path {
         Some(p) => p.to_path_buf(),
@@ -464,21 +490,62 @@ pub fn export_full_backup_to_file(dest_path: Option<&Path>) -> Result<PathBuf> {
     };
 
     if let Some(parent) = target_file.parent() {
-        let _ = fs::create_dir_all(parent);
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("Failed to create backup directory {}", parent.display())
+            })?;
+        }
     }
 
-    fs::write(&target_file, json_str)
+    // Write the JSON to a sibling temp file and stage the sidecar attachments
+    // first, then publish both together so a failure preserves any previous
+    // backup JSON and sidecar intact.
+    let mut temp_name = target_file.file_name().unwrap_or_default().to_os_string();
+    temp_name.push(format!(".tmp-{}", std::process::id()));
+    let temp_file = target_file.with_file_name(temp_name);
+    fs::write(&temp_file, &json_str)
         .with_context(|| format!("Failed to write backup JSON to {}", target_file.display()))?;
-    let copied = crate::attachments::copy_into_backup(&store, &target_file)?;
-    if copied > 0 {
+
+    let staged_attachments = match crate::attachments::stage_ids_for_backup(
+        &attachment_ids,
+        &active_root.join("attachments"),
+        &target_file,
+    ) {
+        Ok(staged) => staged,
+        Err(err) => {
+            let _ = fs::remove_file(&temp_file);
+            return Err(err);
+        }
+    };
+
+    let attachment_report = staged_attachments.publish_with_json(&temp_file, &target_file)?;
+
+    if attachment_report.copied > 0 {
         info!(
-            "Copied {copied} attachment files to {}",
+            "Copied {} attachment files to {}",
+            attachment_report.copied,
             crate::attachments::backup_folder(&target_file).display()
+        );
+    }
+    if !attachment_report.missing_ids.is_empty() {
+        tracing::warn!(
+            "Backup exported with {} missing referenced attachment file(s)",
+            attachment_report.missing_ids.len()
         );
     }
 
     info!("Full database backup written to: {}", target_file.display());
-    Ok(target_file)
+    Ok(BackupExportSummary {
+        path: target_file,
+        copied_attachments: attachment_report.copied,
+        missing_attachments: attachment_report.missing_ids,
+        workflow_count,
+    })
+}
+
+/// Export full SQLite backup to a specified file or default timestamped file in Desktop/data.
+pub fn export_full_backup_to_file(dest_path: Option<&Path>) -> Result<PathBuf> {
+    export_full_backup_to_file_detailed(dest_path).map(|summary| summary.path)
 }
 
 /// Validate a selected portable backup without changing the active profile.
@@ -544,12 +611,13 @@ pub(crate) fn run_full_backup_restore(
         let status = coordinator.status();
         let active_root = PathBuf::from(&status.active_data_dir);
         let database_directory = active_root.join("db");
+        let stage_seq = crate::state::api_state()
+            .next_restore_stage
+            .fetch_add(1, Ordering::Relaxed);
         let stage_path = database_directory.join(format!(
             ".pivon-restore-{}-{}.sqlite",
             std::process::id(),
-            crate::state::api_state()
-                .next_restore_stage
-                .fetch_add(1, Ordering::Relaxed)
+            stage_seq
         ));
         let stage = RestoreStage(stage_path);
         operation.set_phase(BackupOperationPhase::Staging)?;
@@ -558,6 +626,7 @@ pub(crate) fn run_full_backup_restore(
         if report.source_version != validation.source_version {
             anyhow::bail!("restore validation version changed while staging");
         }
+        let backup_workflows = parse_backup_workflows(&bytes)?;
 
         operation.set_phase(BackupOperationPhase::WaitingForMaintenance)?;
         let mut maintenance = coordinator
@@ -565,19 +634,50 @@ pub(crate) fn run_full_backup_restore(
             .context("restore could not acquire an idle matching runtime owner")?;
         let store = maintenance.metadata_store();
         operation.set_phase(BackupOperationPhase::Publishing)?;
+        // Open, lock, and prepare the live `workflows.sqlite` replacement
+        // BEFORE committing `pivon.db`. If `workflows.sqlite` is unavailable,
+        // unwritable, or fails any constraint, restore aborts here with zero
+        // live mutations. If `pivon.db` publication fails, `prepared_workflows`
+        // drops and rolls back automatically.
+        let prepared_workflows = if let Some(workflows) = backup_workflows.as_deref() {
+            crate::workflows::clear_cached_store();
+            let workflows_path = active_root.join("db").join("workflows.sqlite");
+            Some(
+                pivon_memory::workflows::WorkflowStore::prepare_replace_all_at(
+                    &workflows_path,
+                    workflows,
+                )
+                .context("live workflow database could not be prepared for restore")?,
+            )
+        } else {
+            None
+        };
         if let Err(error) = store.publish_full_backup_stage(&stage.0) {
+            drop(prepared_workflows);
             let (publication_committed, error) =
                 record_restore_publication_failure(&mut operation, error);
             committed = publication_committed;
             return Err(error);
         }
         committed = true;
+        if let Some(prepared) = prepared_workflows {
+            if let Err(error) = prepared.commit() {
+                let error = anyhow::anyhow!(
+                    "restore committed conversation data, but committing workflows failed: {error:#}"
+                );
+                operation.finish_error(&format!("{error:#}"), true);
+                return Err(error);
+            }
+        }
         // Attachment files saved beside the backup; the messages reference
         // them by content hash. Missing files show as placeholders.
-        match crate::attachments::restore_from_backup(&path) {
+        match crate::attachments::restore_from_backup_into(&path, &active_root) {
             Ok(0) => {}
             Ok(count) => info!("Restored {count} attachment files"),
             Err(error) => tracing::warn!("Attachment files were not restored: {error:#}"),
+        }
+        if let Err(error) = crate::attachments::remove_unreferenced_in(&store, &active_root) {
+            tracing::warn!("Post-restore attachment cleanup failed: {error:#}");
         }
 
         // The database now carries a durable dirty marker; even if cache-file

@@ -1,18 +1,15 @@
-mod backup;
 mod setup;
 
 #[cfg(test)]
 mod tests;
 
 use anyhow::{Context, Result};
-use backup::*;
 use pivon_core::config::PivonConfig;
-use pivon_core::context::{
-    replace_explicit_memory_message, ContextManager, InjectedChunk, EXPLICIT_MEMORY_MESSAGE_NAME,
-};
+use pivon_core::context::{InjectedChunk, EXPLICIT_MEMORY_MESSAGE_NAME};
 use pivon_core::engine::{ChatMessage, InferenceEngine, MessageRole, ToolEngineEvent};
 use pivon_core::tool_dispatch::ToolDispatcher;
-use pivon_memory::{MemoryFilter, MetadataStore};
+use pivon_memory::metadata::restore::{BackupValidation, RestoreImportReport};
+use pivon_memory::MemoryFilter;
 use pivon_tools::Tool;
 use serde_json::Value;
 use setup::*;
@@ -20,6 +17,60 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::info;
+
+fn parse_cli_restore_path(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    let unquoted = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        &trimmed[1..trimmed.len() - 1]
+    } else {
+        trimmed
+    };
+    if unquoted.is_empty() {
+        anyhow::bail!("a backup file path is required");
+    }
+    Ok(PathBuf::from(unquoted))
+}
+
+fn is_exact_cli_delete_confirmation(input: &str) -> bool {
+    matches!(input, "DELETE" | "DELETE\n" | "DELETE\r\n")
+}
+
+fn print_cli_backup_validation(validation: &BackupValidation) {
+    println!(
+        "✅ Backup {} is valid: {} sessions, {} messages, {} summaries, {} trust domains, {} scheduled tasks ({} runs), {} explicit memories ({} revision records), and {} workflows.",
+        validation.source_version,
+        validation.session_count,
+        validation.message_count,
+        validation.summary_count,
+        validation.trust_domain_count,
+        validation.scheduled_task_count,
+        validation.scheduled_task_run_count,
+        validation.explicit_memory_count,
+        validation.explicit_memory_revision_count,
+        validation.workflow_count,
+    );
+    println!(
+        "Imported tasks remain disabled. Document indexes and vector cache are not included.\n"
+    );
+}
+
+fn print_cli_restore_report(report: &RestoreImportReport) {
+    println!(
+        "✅ Restored backup {}: {} sessions, {} messages, {} summaries, {} trust domains, {} explicit memories, {} workflows. {} scheduled tasks remain disabled.",
+        report.source_version,
+        report.session_count,
+        report.message_count,
+        report.summary_count,
+        report.trust_domain_count,
+        report.explicit_memory_count,
+        report.workflow_count,
+        report.disabled_task_count,
+    );
+    println!("Document indexes and vector cache were cleared; source and model files were not imported.\n");
+}
 
 async fn execute_cli_index(pipeline: Arc<pivon_memory::RagPipeline>, path: &str) -> Result<String> {
     pivon_tools::IndexFolderTool::new(pipeline)
@@ -42,28 +93,6 @@ fn cli_memory_action_args(action: &str, mut args: Value) -> Result<Value> {
     }
     object.insert("action".into(), Value::String(action.into()));
     Ok(args)
-}
-
-fn persist_cli_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>) -> Result<()> {
-    match event {
-        ToolEngineEvent::AssistantToolCalls { calls } => {
-            manager.record_assistant_message(None, Some(calls))?;
-        }
-        ToolEngineEvent::ToolResult {
-            call_id,
-            name,
-            output,
-            sources,
-            ..
-        } => {
-            manager.record_tool_message_with_sources(output, call_id, name, sources)?;
-        }
-        ToolEngineEvent::CallingTool { .. }
-        | ToolEngineEvent::GenerationStopped { .. }
-        | ToolEngineEvent::RepeatedToolFailure { .. }
-        | ToolEngineEvent::Decision { .. } => {}
-    }
-    Ok(())
 }
 
 fn is_ephemeral_explicit_memory(message: &ChatMessage) -> bool {
@@ -157,28 +186,16 @@ async fn run_cli() -> Result<()> {
         eprintln!("Setup: {warning}");
     }
 
-    // 1. Initialize SQLite MetadataStore & ContextManager
-    let data_dir = config.resolve_data_dir();
-    let db_dir = data_dir.join("db");
-    let db_path = db_dir.join("pivon.db");
-    let metadata_store = MetadataStore::open(&db_path)?;
+    // 1. Seed shared pivon-api state and obtain the shared runtime, metadata store, and context manager
+    pivon_api::settings::seed_config(config.clone());
+    let runtime_coordinator = pivon_api::chat::runtime_coordinator()?;
+    let metadata_store = runtime_coordinator.services().metadata_store();
+    let context_manager = pivon_api::chat::context_manager()?;
+    let active_session = context_manager
+        .lock()
+        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+        .ensure_active_session()?;
 
-    let runtime_services = pivon_core::RuntimeServices::new(
-        &config,
-        metadata_store.clone(),
-        pivon_core::RuntimePolicy {
-            trust_weight: config.trust_weight,
-        },
-    )?;
-    let runtime_coordinator = Arc::new(pivon_core::RuntimeCoordinator::new(
-        config.clone(),
-        runtime_services,
-    ));
-    let context_manager =
-        ContextManager::new_with_runtime(metadata_store.clone(), runtime_coordinator.clone());
-    let active_session = context_manager.ensure_active_session()?;
-
-    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
     pivon_tools::page_reader::set_enabled(config.search_page_reading);
 
     // 2. Initialize ToolDispatcher with Native Tools
@@ -315,14 +332,19 @@ async fn run_cli() -> Result<()> {
 
     // If single prompt mode is requested
     if let Some(prompt) = single_prompt {
-        context_manager.record_user_message(&prompt)?;
         let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
-        let mut assembled = context_manager.assemble_context(tools_schema.as_ref())?;
+        let (mut assembled, accounting_session_id) = {
+            let mgr = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+            mgr.record_user_message(&prompt)?;
+            let assembled = mgr.assemble_context(tools_schema.as_ref())?;
+            let session_id = mgr
+                .active_session_id()
+                .ok_or_else(|| anyhow::anyhow!("no active session for request accounting"))?;
+            (assembled, session_id)
+        };
         let initial_accounting = assembled.accounting.clone();
-        let accounting_session_id = context_manager
-            .active_session_id()
-            .ok_or_else(|| anyhow::anyhow!("no active session for request accounting"))?;
-        let accounting_manager = &context_manager;
 
         print!("\x1b[32m🤖\x1b[0m ");
         io::stdout().flush()?;
@@ -339,30 +361,28 @@ async fn run_cli() -> Result<()> {
                     }
                 },
                 |event| {
-                    persist_cli_tool_event(&context_manager, &event)?;
+                    let mgr = context_manager
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                    let _ = pivon_api::chat::persist_tool_event(&mgr, &event)?;
+                    drop(mgr);
                     event_handler(event)
                 },
                 |_| {},
                 {
                     let session_id = accounting_session_id.clone();
                     move |accounting| {
-                        let _ =
-                            accounting_manager.record_request_accounting(&session_id, accounting);
+                        if let Ok(mgr) = context_manager.lock() {
+                            let _ = mgr.record_request_accounting(&session_id, accounting);
+                        }
                     }
                 },
                 Some(initial_accounting),
                 |_, messages| {
-                    let refreshed = context_manager.assemble_context(tools_schema.as_ref())?;
-                    if let Some(system_message) = refreshed.messages.first() {
-                        if let Some(current_system) = messages
-                            .first_mut()
-                            .filter(|message| message.role == MessageRole::System)
-                        {
-                            *current_system = system_message.clone();
-                        }
-                    }
-                    replace_explicit_memory_message(messages, &refreshed.messages);
-                    Ok(Some(refreshed.accounting))
+                    let mgr = context_manager
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                    pivon_api::chat::refresh_request_context(&mgr, tools_schema.as_ref(), messages)
                 },
                 None,
             )
@@ -370,12 +390,14 @@ async fn run_cli() -> Result<()> {
         {
             Ok(response) => {
                 println!("\n\x1b[32m🤖\x1b[0m {}\n", response);
-                for msg in new_durable_messages(&assembled.messages, initial_history_count) {
-                    if msg.role == MessageRole::Assistant && msg.tool_calls.is_none() {
-                        let _ = context_manager.record_assistant_message(
-                            msg.content.as_deref(),
-                            msg.tool_calls.as_deref(),
-                        );
+                if let Ok(mgr) = context_manager.lock() {
+                    for msg in new_durable_messages(&assembled.messages, initial_history_count) {
+                        if msg.role == MessageRole::Assistant && msg.tool_calls.is_none() {
+                            let _ = mgr.record_assistant_message(
+                                msg.content.as_deref(),
+                                msg.tool_calls.as_deref(),
+                            );
+                        }
                     }
                 }
             }
@@ -411,8 +433,15 @@ async fn run_cli() -> Result<()> {
         // Slash Commands & Session Management
         // ==========================================
         if input == "/session" || input == "/sessions" || input == "/session list" {
-            let sessions = context_manager.list_sessions()?;
-            let active_id = context_manager.active_session_id().unwrap_or_default();
+            let (sessions, active_id) = {
+                let mgr = context_manager
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                (
+                    mgr.list_sessions()?,
+                    mgr.active_session_id().unwrap_or_default(),
+                )
+            };
             println!("\n📁 Stored Conversation Sessions ({}):", sessions.len());
             for s in sessions {
                 let marker = if s.id == active_id {
@@ -441,7 +470,10 @@ async fn run_cli() -> Result<()> {
             } else {
                 title_arg
             };
-            let new_s = context_manager.create_session(Some(title), None)?;
+            let new_s = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                .create_session(Some(title), None)?;
             println!(
                 "✨ Created and switched to new session '{}' (ID: {})\n",
                 new_s.title, new_s.id
@@ -455,7 +487,11 @@ async fn run_cli() -> Result<()> {
                 println!("Usage: /session switch <session_id>\n");
                 continue;
             }
-            match context_manager.switch_session(id_arg) {
+            match context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                .switch_session(id_arg)
+            {
                 Ok(s) => println!("🔀 Switched to session '{}' (ID: {})\n", s.title, s.id),
                 Err(e) => println!("❌ Failed to switch session: {}\n", e),
             }
@@ -464,7 +500,10 @@ async fn run_cli() -> Result<()> {
 
         if input.starts_with("/session branch") {
             let arg = input.strip_prefix("/session branch").unwrap_or("").trim();
-            let leaf = context_manager.get_active_leaf();
+            let mgr = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+            let leaf = mgr.get_active_leaf();
             let target_msg = if !arg.is_empty() {
                 arg
             } else {
@@ -476,7 +515,7 @@ async fn run_cli() -> Result<()> {
                 continue;
             }
 
-            match context_manager.branch_from_message(target_msg, Some("Forked Branch")) {
+            match mgr.branch_from_message(target_msg, Some("Forked Branch")) {
                 Ok(s) => println!(
                     "🌿 Forked conversation branch into new session '{}' (ID: {})\n",
                     s.title, s.id
@@ -487,9 +526,12 @@ async fn run_cli() -> Result<()> {
         }
 
         if input == "/session tree" {
-            let active_id = context_manager.active_session_id().unwrap_or_default();
+            let mgr = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+            let active_id = mgr.active_session_id().unwrap_or_default();
             println!("\n🌳 Conversation Tree for Session '{}':", active_id);
-            match context_manager.get_session_tree(&active_id) {
+            match mgr.get_session_tree(&active_id) {
                 Ok(nodes) if !nodes.is_empty() => {
                     print_session_tree(&nodes, "  ");
                 }
@@ -501,8 +543,11 @@ async fn run_cli() -> Result<()> {
         }
 
         if input == "/session summary" {
-            let active_id = context_manager.active_session_id().unwrap_or_default();
-            let summaries = context_manager.get_session_summaries(&active_id)?;
+            let mgr = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+            let active_id = mgr.active_session_id().unwrap_or_default();
+            let summaries = mgr.get_session_summaries(&active_id)?;
             println!(
                 "\n📜 Hierarchical Summaries for Session '{}' ({}):",
                 active_id,
@@ -528,7 +573,11 @@ async fn run_cli() -> Result<()> {
         }
 
         if input == "/session info" || input == "/status" {
-            match context_manager.get_context_stats() {
+            match context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                .get_context_stats()
+            {
                 Ok(stats) => {
                     println!("\n📊 Context Manager Status:");
                     println!(
@@ -569,17 +618,22 @@ async fn run_cli() -> Result<()> {
         }
 
         if input == "/clear" {
-            let _ = context_manager.create_session(Some("Fresh Conversation"), None);
+            let _ = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                .create_session(Some("Fresh Conversation"), None);
             println!("🧹 Conversation cleared and fresh session started.\n");
             continue;
         }
 
         if input == "/clear all" || input == "/wipe conversations" {
             if confirm_destructive_action("permanently delete every stored conversation") {
-                match metadata_store.clear_session_history() {
-                    Ok(()) => {
-                        let fresh =
-                            context_manager.create_session(Some("Fresh Conversation"), None)?;
+                match pivon_api::export::clear_all_conversations() {
+                    Ok(_) => {
+                        let fresh = context_manager
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                            .create_session(Some("Fresh Conversation"), None)?;
                         println!(
                             "🧹 Deleted all persisted conversations; active session is now '{}'.\n",
                             fresh.id
@@ -883,13 +937,16 @@ async fn run_cli() -> Result<()> {
                 Ok(out) => {
                     println!("\x1b[36m{}\x1b[0m\n", out);
                     // Inject into ephemeral InjectedMemory for active grounding
-                    context_manager.inject_knowledge(InjectedChunk {
-                        id: format!("rag_{}", fastrand_val()),
-                        source_path: format!("RAG Query: {}", query_arg),
-                        content: out,
-                        score: 0.95,
-                        pinned: false,
-                    });
+                    context_manager
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                        .inject_knowledge(InjectedChunk {
+                            id: format!("rag_{}", fastrand_val()),
+                            source_path: format!("RAG Query: {}", query_arg),
+                            content: out,
+                            score: 0.95,
+                            pinned: false,
+                        });
                     println!("💡 Injected RAG search results into ephemeral working memory for your next prompt.\n");
                 }
                 Err(e) => println!("\x1b[31m❌ RAG search failed: {}\x1b[0m\n", e),
@@ -1066,50 +1123,63 @@ async fn run_cli() -> Result<()> {
 
         if input.starts_with("/export") {
             let args = input.strip_prefix("/export").unwrap_or("").trim();
-            let active_id = context_manager.active_session_id().unwrap_or_default();
+            let active_id = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                .active_session_id()
+                .unwrap_or_default();
+            let desktop = pivon_api::export::resolve_desktop_dir();
             if args == "json" {
-                match metadata_store.export_session_json(&active_id) {
-                    Ok(json_str) => {
-                        let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                        let out_path = desktop.join(format!("pivon_session_{}.json", active_id));
-                        let _ = std::fs::write(&out_path, &json_str);
-                        println!(
-                            "📁 Exported session JSON to: \x1b[32m{}\x1b[0m\n",
-                            out_path.display()
-                        );
-                    }
-                    Err(e) => println!("\x1b[31m❌ Export failed: {}\x1b[0m\n", e),
+                let out_path = desktop.join(format!("pivon_session_{}.json", active_id));
+                match metadata_store
+                    .export_session_json(&active_id)
+                    .and_then(|json_str| {
+                        std::fs::write(&out_path, &json_str).with_context(|| {
+                            format!("failed to write session JSON to {}", out_path.display())
+                        })
+                    }) {
+                    Ok(()) => println!(
+                        "📁 Exported session JSON to: \x1b[32m{}\x1b[0m\n",
+                        out_path.display()
+                    ),
+                    Err(e) => println!("\x1b[31m❌ Export failed: {e:#}\x1b[0m\n"),
                 }
             } else {
-                match metadata_store.export_session_markdown(&active_id) {
-                    Ok(md_str) => {
-                        let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                        let out_path = desktop.join(format!("pivon_session_{}.md", active_id));
-                        let _ = std::fs::write(&out_path, &md_str);
-                        println!(
-                            "📄 Exported session Markdown to: \x1b[32m{}\x1b[0m\n",
-                            out_path.display()
-                        );
-                    }
-                    Err(e) => println!("\x1b[31m❌ Export failed: {}\x1b[0m\n", e),
+                let out_path = desktop.join(format!("pivon_session_{}.md", active_id));
+                match metadata_store
+                    .export_session_markdown(&active_id)
+                    .and_then(|md_str| {
+                        std::fs::write(&out_path, &md_str).with_context(|| {
+                            format!("failed to write session Markdown to {}", out_path.display())
+                        })
+                    }) {
+                    Ok(()) => println!(
+                        "📄 Exported session Markdown to: \x1b[32m{}\x1b[0m\n",
+                        out_path.display()
+                    ),
+                    Err(e) => println!("\x1b[31m❌ Export failed: {e:#}\x1b[0m\n"),
                 }
             }
             continue;
         }
 
         if input.starts_with("/backup") {
-            match metadata_store.export_full_backup_json() {
-                Ok(backup_json) => {
-                    let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                    let out_path = desktop.join(format!("pivon_full_backup_{}.json", ts));
-                    let _ = std::fs::write(&out_path, &backup_json);
+            match pivon_api::export::export_full_backup_to_file_detailed(None) {
+                Ok(summary) => {
                     println!(
-                        "💾 Full database backup exported to: \x1b[32m{}\x1b[0m\n",
-                        out_path.display()
+                        "💾 Full database backup exported to: \x1b[32m{}\x1b[0m ({} attachments, {} workflows)\n",
+                        summary.path.display(),
+                        summary.copied_attachments,
+                        summary.workflow_count
                     );
+                    if !summary.missing_attachments.is_empty() {
+                        println!(
+                            "⚠️  {} referenced attachment file(s) were missing on disk and omitted from the backup.\n",
+                            summary.missing_attachments.len()
+                        );
+                    }
                 }
-                Err(e) => println!("\x1b[31m❌ Backup failed: {}\x1b[0m\n", e),
+                Err(e) => println!("\x1b[31m❌ Backup failed: {e:#}\x1b[0m\n"),
             }
             continue;
         }
@@ -1122,9 +1192,9 @@ async fn run_cli() -> Result<()> {
         if let Some(arguments) = input.strip_prefix("/restore ") {
             if let Some(path_argument) = arguments.strip_prefix("validate ") {
                 match parse_cli_restore_path(path_argument)
-                    .and_then(|path| load_and_validate_cli_backup(&path))
+                    .and_then(|path| pivon_api::export::validate_full_backup_file(&path))
                 {
-                    Ok((_, validation)) => print_cli_backup_validation(&validation),
+                    Ok(validation) => print_cli_backup_validation(&validation),
                     Err(error) => println!("❌ Backup validation failed: {error:#}\n"),
                 }
                 continue;
@@ -1138,15 +1208,15 @@ async fn run_cli() -> Result<()> {
                 }
             };
             println!("Validating the selected backup...");
-            let (backup_bytes, validation) = match load_and_validate_cli_backup(&path) {
-                Ok(loaded) => loaded,
+            let validation = match pivon_api::export::validate_full_backup_file(&path) {
+                Ok(validation) => validation,
                 Err(error) => {
                     println!("❌ Backup validation failed: {error:#}\n");
                     continue;
                 }
             };
             print_cli_backup_validation(&validation);
-            print!("This replaces the backed-up conversations, memories, trust data, and scheduled tasks. Type DELETE exactly to continue: ");
+            print!("This replaces the backed-up conversations, memories, trust data, workflows, and scheduled tasks. Type DELETE exactly to continue: ");
             io::stdout().flush()?;
             let mut confirmation = String::new();
             if io::stdin().read_line(&mut confirmation).is_err()
@@ -1156,46 +1226,43 @@ async fn run_cli() -> Result<()> {
                 continue;
             }
 
-            match restore_cli_backup(
-                    &backup_bytes,
-                    &validation,
-                    &confirmation,
-                    &runtime_coordinator,
-                    &context_manager,
-                    &data_dir,
-                ) {
-                    Ok(report) => print_cli_restore_report(&report),
-                    Err(CliRestoreFailure::BeforeCommit(error)) => println!(
-                        "❌ Restore did not commit; app data was not replaced: {error:#}\n"
-                    ),
-                    Err(CliRestoreFailure::CommittedNeedsRefresh(error)) => println!(
-                        "⚠️  Restore committed, but runtime refresh did not finish: {error:#}. Do not repeat the import; close and reopen the app before using memory or vector search.\n"
-                    ),
+            match pivon_api::export::restore_full_backup_from_file(
+                &path,
+                confirmation.trim_end_matches(['\r', '\n']),
+            ) {
+                Ok(report) => print_cli_restore_report(&report),
+                Err(error) => {
+                    let msg = format!("{error:#}");
+                    if msg.contains("restore committed") || msg.contains("database committed") {
+                        println!(
+                            "⚠️  Restore committed, but runtime refresh did not finish: {msg}. Do not repeat the import; close and reopen the app before using memory or vector search.\n"
+                        );
+                    } else {
+                        println!("❌ Restore did not commit; app data was not replaced: {msg}\n");
+                    }
                 }
+            }
             continue;
         }
 
         if input == "/debuglog" {
-            let active_id = context_manager.active_session_id().unwrap_or_default();
-            match metadata_store.export_session_markdown(&active_id) {
-                Ok(md_content) => {
-                    let desktop = dirs::desktop_dir().unwrap_or_else(|| PathBuf::from("."));
-                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-                    let out_path =
-                        desktop.join(format!("pivon_debug_session_{}_{}.md", active_id, ts));
-                    let _ = std::fs::write(&out_path, &md_content);
-                    println!(
-                        "🪵 Exported complete debug log to Desktop: \x1b[32m{}\x1b[0m\n",
-                        out_path.display()
-                    );
-                }
-                Err(e) => println!("\x1b[31m❌ Debug log export failed: {}\x1b[0m\n", e),
+            let active_id = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
+                .active_session_id()
+                .unwrap_or_default();
+            match pivon_api::export::export_debug_log_to_desktop(Some(&active_id), None) {
+                Ok(out_path) => println!(
+                    "🪵 Exported complete debug log to Desktop: \x1b[32m{}\x1b[0m\n",
+                    out_path
+                ),
+                Err(e) => println!("\x1b[31m❌ Debug log export failed: {e:#}\x1b[0m\n"),
             }
             continue;
         }
 
         if input == "/storage" {
-            match metadata_store.get_storage_stats() {
+            match pivon_api::export::get_storage_stats() {
                 Ok(stats) => {
                     println!("\n💾 \x1b[1mPivon Database & Storage Statistics:\x1b[0m");
                     println!("  - Sessions:          {}", stats.session_count);
@@ -1217,30 +1284,20 @@ async fn run_cli() -> Result<()> {
         }
 
         if input == "/wipe vectors" || input == "/vectors wipe" {
-            let vectors_dir = config.resolve_data_dir().join("vectors");
             if !confirm_destructive_action("delete all persisted RAG vector indexes") {
                 println!("🛡️  Vector-cache wipe cancelled.\n");
                 continue;
             }
-            let mut deleted = 0usize;
-            if vectors_dir.is_dir() {
-                for entry in std::fs::read_dir(&vectors_dir)? {
-                    let path = entry?.path();
-                    if path.is_file()
-                        && path.extension().and_then(|ext| ext.to_str()) == Some("bin")
-                    {
-                        std::fs::remove_file(path)?;
-                        deleted += 1;
-                    }
-                }
+            match pivon_api::export::wipe_vector_cache() {
+                Ok(deleted) => println!("🧹 Deleted {} vector index file(s).\n", deleted),
+                Err(e) => println!("\x1b[31m❌ Vector wipe failed: {e:#}\x1b[0m\n"),
             }
-            println!("🧹 Deleted {} vector index file(s).\n", deleted);
             continue;
         }
 
         if input == "/reset trust" {
             if confirm_destructive_action("reset all trust ratings to the curated defaults") {
-                match metadata_store.reset_trust_scores_to_curated() {
+                match pivon_api::export::reset_trust_scores() {
                     Ok(count) => println!("✅ Restored {} curated trust domains.\n", count),
                     Err(e) => println!("❌ Trust reset failed: {}\n", e),
                 }
@@ -1253,15 +1310,19 @@ async fn run_cli() -> Result<()> {
         // ==========================================
         // Normal Conversation Turn with Context Manager
         // ==========================================
-        context_manager.record_user_message(input)?;
-
         let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
-        let mut assembled = context_manager.assemble_context(tools_schema.as_ref())?;
+        let (mut assembled, accounting_session_id) = {
+            let mgr = context_manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+            mgr.record_user_message(input)?;
+            let assembled = mgr.assemble_context(tools_schema.as_ref())?;
+            let session_id = mgr
+                .active_session_id()
+                .ok_or_else(|| anyhow::anyhow!("no active session for request accounting"))?;
+            (assembled, session_id)
+        };
         let initial_accounting = assembled.accounting.clone();
-        let accounting_session_id = context_manager
-            .active_session_id()
-            .ok_or_else(|| anyhow::anyhow!("no active session for request accounting"))?;
-        let accounting_manager = &context_manager;
 
         print!("\x1b[32m🤖 Thinking...\x1b[0m ");
         io::stdout().flush()?;
@@ -1279,30 +1340,28 @@ async fn run_cli() -> Result<()> {
                     }
                 },
                 |event| {
-                    persist_cli_tool_event(&context_manager, &event)?;
+                    let mgr = context_manager
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                    let _ = pivon_api::chat::persist_tool_event(&mgr, &event)?;
+                    drop(mgr);
                     event_handler(event)
                 },
                 |_| {},
                 {
                     let session_id = accounting_session_id.clone();
                     move |accounting| {
-                        let _ =
-                            accounting_manager.record_request_accounting(&session_id, accounting);
+                        if let Ok(mgr) = context_manager.lock() {
+                            let _ = mgr.record_request_accounting(&session_id, accounting);
+                        }
                     }
                 },
                 Some(initial_accounting),
                 |_, messages| {
-                    let refreshed = context_manager.assemble_context(tools_schema.as_ref())?;
-                    if let Some(system_message) = refreshed.messages.first() {
-                        if let Some(current_system) = messages
-                            .first_mut()
-                            .filter(|message| message.role == MessageRole::System)
-                        {
-                            *current_system = system_message.clone();
-                        }
-                    }
-                    replace_explicit_memory_message(messages, &refreshed.messages);
-                    Ok(Some(refreshed.accounting))
+                    let mgr = context_manager
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                    pivon_api::chat::refresh_request_context(&mgr, tools_schema.as_ref(), messages)
                 },
                 None,
             )
@@ -1312,17 +1371,18 @@ async fn run_cli() -> Result<()> {
                 println!("\n\x1b[32m🤖\x1b[0m {}\n", full_response);
 
                 // Tool envelopes/results were persisted at their event boundary.
-                for msg in new_durable_messages(&assembled.messages, initial_history_count) {
-                    if msg.role == MessageRole::Assistant && msg.tool_calls.is_none() {
-                        let _ = context_manager.record_assistant_message(
-                            msg.content.as_deref(),
-                            msg.tool_calls.as_deref(),
-                        );
+                if let Ok(mgr) = context_manager.lock() {
+                    for msg in new_durable_messages(&assembled.messages, initial_history_count) {
+                        if msg.role == MessageRole::Assistant && msg.tool_calls.is_none() {
+                            let _ = mgr.record_assistant_message(
+                                msg.content.as_deref(),
+                                msg.tool_calls.as_deref(),
+                            );
+                        }
                     }
+                    // Evaporate ephemeral RAG memory after turn completes
+                    mgr.clear_ephemeral_knowledge();
                 }
-
-                // Evaporate ephemeral RAG memory after turn completes
-                context_manager.clear_ephemeral_knowledge();
             }
             Err(e) => {
                 println!("\n\x1b[31m❌ Error: {}\x1b[0m\n", e);

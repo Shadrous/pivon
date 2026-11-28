@@ -14,8 +14,8 @@ pub use net::{is_loopback_host, is_loopback_url};
 pub use embedder::DeterministicTestEmbedder;
 pub use embedder::{
     find_onnx_model_file, is_valid_onnx_embedder_dir, CpuEmbedder, EmbedderConfig,
-    EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity, EmbeddingProfile,
-    EmbeddingProvider, ManagedEmbeddingServerConfig, OnnxMiniLmEmbedder, SharedEngineAccess,
+    EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity, EmbeddingProfile, EmbeddingProvider,
+    ManagedEmbeddingServerConfig, OnnxMiniLmEmbedder, SharedEngineAccess,
     DEFAULT_EMBEDDING_DIMENSION, ONNX_MINILM_DIMENSION, ONNX_MINILM_MODEL_NAME,
 };
 pub use metadata::explicit_memory::{

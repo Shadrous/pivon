@@ -27,6 +27,7 @@ pub struct BackupValidation {
     pub scheduled_task_run_count: usize,
     pub explicit_memory_count: usize,
     pub explicit_memory_revision_count: usize,
+    pub workflow_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -41,6 +42,7 @@ pub struct RestoreImportReport {
     pub scheduled_task_run_count: usize,
     pub explicit_memory_count: usize,
     pub explicit_memory_revision_count: usize,
+    pub workflow_count: usize,
     pub disabled_task_count: usize,
     pub vector_cache_included: bool,
 }
@@ -246,7 +248,26 @@ pub fn validate_full_backup_json(bytes: &[u8]) -> Result<BackupValidation> {
         scheduled_task_run_count: payload.scheduled_task_runs.len(),
         explicit_memory_count: payload.explicit_memories.len(),
         explicit_memory_revision_count: payload.explicit_memory_revisions.len(),
+        workflow_count: payload.workflows.len(),
     })
+}
+
+/// Extract the optional `workflows` section from a validated full-backup JSON
+/// payload. Returns `Ok(None)` when an older backup does not include the
+/// `workflows` field so existing workflows are preserved on legacy restore.
+pub fn parse_backup_workflows(
+    bytes: &[u8],
+) -> Result<Option<Vec<crate::workflows::WorkflowRecord>>> {
+    let value = parse_unique_json(bytes)?;
+    let has_workflows = value
+        .as_object()
+        .is_some_and(|object| object.contains_key("workflows"));
+    let parsed = parse_full_backup(bytes)?;
+    if has_workflows {
+        Ok(Some(parsed.payload.workflows))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Build a private SQLite database from a validated full-backup JSON snapshot.
@@ -327,7 +348,7 @@ fn parse_full_backup(bytes: &[u8]) -> Result<ParsedBackup> {
                     "explicit_memories",
                     "explicit_memory_revisions",
                 ],
-                &["domain_preferences"],
+                &["domain_preferences", "workflows"],
                 "backup",
             )?;
             check_v06_shape(&value)?;
@@ -396,6 +417,19 @@ fn check_v06_shape(value: &Value) -> Result<()> {
             .context("backup field 'domain_preferences' must be an array")?;
         check_record_array(records, DOMAIN_PREFERENCE_KEYS, "domain_preferences")?;
     }
+    if let Some(workflows) = value.get("workflows") {
+        let records = workflows
+            .as_array()
+            .context("backup field 'workflows' must be an array")?;
+        for (index, record) in records.iter().enumerate() {
+            check_object_keys_with_optional(
+                record,
+                WORKFLOW_KEYS,
+                &["embedding", "embedding_model"],
+                &format!("workflows[{index}]"),
+            )?;
+        }
+    }
     for record in value["explicit_memories"].as_array().unwrap() {
         match record.get("scope").and_then(Value::as_object) {
             Some(scope) => match scope.get("kind").and_then(Value::as_str) {
@@ -457,6 +491,17 @@ const MESSAGE_KEYS: &[&str] = &[
     "created_at",
 ];
 const DOMAIN_PREFERENCE_KEYS: &[&str] = &["domain", "preference"];
+const WORKFLOW_KEYS: &[&str] = &[
+    "id",
+    "name",
+    "title",
+    "triggers",
+    "steps",
+    "scope",
+    "verified_count",
+    "created_at",
+    "updated_at",
+];
 const SUMMARY_V05_KEYS: &[&str] = &[
     "id",
     "session_id",
@@ -715,6 +760,7 @@ fn migrate_v05(legacy: LegacyBackupV05) -> Result<FullBackupPayload> {
         scheduled_task_runs: Vec::new(),
         explicit_memories: Vec::<MemoryRecord>::new(),
         explicit_memory_revisions: Vec::<MemoryRevision>::new(),
+        workflows: Vec::new(),
     })
 }
 
@@ -883,6 +929,38 @@ fn validate_payload(payload: &FullBackupPayload) -> Result<()> {
     validate_domain_preferences(payload)?;
     validate_tasks(payload)?;
     validate_memories(payload, &sessions, &messages)?;
+    validate_workflows(payload)?;
+    Ok(())
+}
+
+fn validate_workflows(payload: &FullBackupPayload) -> Result<()> {
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for wf in &payload.workflows {
+        validate_id(&wf.id, "workflow ID")?;
+        if wf.name.trim().is_empty() {
+            bail!("workflow '{}' has an empty name", wf.id);
+        }
+        if wf.title.trim().is_empty() {
+            bail!("workflow '{}' has an empty title", wf.id);
+        }
+        ensure_sqlite_integer(wf.created_at, "workflow creation time")?;
+        ensure_sqlite_integer(wf.updated_at, "workflow update time")?;
+        if wf.created_at > wf.updated_at {
+            bail!("workflow '{}' has an update time before creation", wf.id);
+        }
+        if !ids.insert(wf.id.as_str()) {
+            bail!("backup contains duplicate workflow ID '{}'", wf.id);
+        }
+        if !names.insert(wf.name.as_str()) {
+            bail!("backup contains duplicate workflow name '{}'", wf.name);
+        }
+        if let Some(embedding) = &wf.embedding {
+            if embedding.iter().any(|v| !v.is_finite()) {
+                bail!("workflow '{}' contains a non-finite embedding value", wf.id);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1844,6 +1922,7 @@ fn report_for(payload: &FullBackupPayload, source_version: &str) -> RestoreImpor
         scheduled_task_run_count: payload.scheduled_task_runs.len(),
         explicit_memory_count: payload.explicit_memories.len(),
         explicit_memory_revision_count: payload.explicit_memory_revisions.len(),
+        workflow_count: payload.workflows.len(),
         disabled_task_count: payload.scheduled_tasks.len(),
         vector_cache_included: false,
     }

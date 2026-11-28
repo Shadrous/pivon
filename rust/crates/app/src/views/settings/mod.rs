@@ -488,8 +488,24 @@ impl SettingsView {
         state::run_or_toast(
             cx,
             "Backup failed",
-            || pivon_api::export::export_full_backup_to_file(None),
-            |path, cx| state::notify(cx, format!("Full backup exported to {}", path.display())),
+            || pivon_api::export::export_full_backup_to_file_detailed(None),
+            |summary, cx| {
+                if summary.missing_attachments.is_empty() {
+                    state::notify(
+                        cx,
+                        format!("Full backup exported to {}", summary.path.display()),
+                    );
+                } else {
+                    state::notify(
+                        cx,
+                        format!(
+                            "Backup exported to {} ({} missing attachment file(s) omitted)",
+                            summary.path.display(),
+                            summary.missing_attachments.len()
+                        ),
+                    );
+                }
+            },
         );
     }
 
