@@ -136,6 +136,10 @@ impl InferenceEngine {
         // the engine's cached prompt already holds it); it is never stored,
         // so the next message starts without it.
         let mut tool_turn_reasoning: HashMap<String, String> = HashMap::new();
+        // Once the user denies a mutating tool call in this request, never ask
+        // again or allow an equivalent mutation in the same request; force a
+        // direct honest answer on the next turn. A later user turn starts fresh.
+        let mut user_denied_mutation = false;
         let offers_search = offers_tool(tools_schema.as_ref(), "search");
         // Earlier search results or cited answers in this conversation. Only
         // then are `[n]` markers without a new search a sign of reused
@@ -159,6 +163,7 @@ impl InferenceEngine {
             // cached prefix is reused) but the model may not call them.
             let answer_now = turn > 0
                 && (rescue_turn
+                    || user_denied_mutation
                     || loop_guard.should_answer_now()
                     || turn + 1 >= self.config.max_tool_turns);
             if answer_now {
@@ -653,6 +658,15 @@ impl InferenceEngine {
                             on_event(ToolEngineEvent::Decision {
                                 code: "safe_mode_skip",
                             })?;
+                        } else if is_mutating && user_denied_mutation {
+                            info!(
+                                "Skipping repeat approval for '{}' after prior user denial in this request",
+                                tool_name
+                            );
+                            on_event(ToolEngineEvent::Decision {
+                                code: "user_rejected_repeat_blocked",
+                            })?;
+                            rejected = true;
                         } else if is_mutating {
                             let approved = if let Some(ref token) = cancel_token {
                                 tokio::select! {
@@ -680,6 +694,7 @@ impl InferenceEngine {
                                 on_event(ToolEngineEvent::Decision {
                                     code: "user_rejected",
                                 })?;
+                                user_denied_mutation = true;
                                 rejected = true;
                             }
                         }

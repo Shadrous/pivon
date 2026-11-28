@@ -32,7 +32,7 @@ struct ToolGroup {
 
 const GROUPS: &[ToolGroup] = &[
     ToolGroup {
-        tools: &["read_file", "write_file", "ripgrep_search"],
+        tools: &["read_file", "write_file", "list_dir", "ripgrep_search", "file_batch"],
         cues: &[
             "file",
             "folder",
@@ -49,6 +49,11 @@ const GROUPS: &[ToolGroup] = &[
             "write to",
             "open ",
             "read ",
+            "copy ",
+            "move ",
+            "rename ",
+            "organize",
+            "archive",
             "contents",
             "dosya",
             "klasör",

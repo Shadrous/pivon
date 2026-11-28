@@ -800,6 +800,27 @@ pub fn clear_all_conversations() -> Result<()> {
     Ok(())
 }
 
+/// List recent step-journaled file batch operations newest-first.
+pub fn list_file_batches(limit: usize) -> Result<Vec<pivon_memory::FileBatchRunRecord>> {
+    let store = get_metadata_store()?;
+    store.list_file_batches(limit)
+}
+
+/// Inspect a persisted file batch run and its per-step journal.
+pub fn get_file_batch(
+    batch_id: &str,
+) -> Result<Option<(pivon_memory::FileBatchRunRecord, Vec<pivon_memory::FileBatchStepRecord>)>> {
+    let store = get_metadata_store()?;
+    store.get_file_batch(batch_id)
+}
+
+/// Safely undo untouched applied steps of a file batch while preserving any
+/// files externally edited after the batch ran.
+pub fn undo_file_batch(batch_id: &str) -> Result<pivon_tools::file_batch::BatchUndoReport> {
+    let store = get_metadata_store()?;
+    pivon_tools::file_batch::undo_batch(&store, batch_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -193,6 +193,13 @@ fn describe_ledger_call(tool_name: &str, args: &Value) -> Option<(LedgerKind, St
             .get("path")
             .and_then(Value::as_str)
             .map(|p| (LedgerKind::Written, p.to_string())),
+        "file_batch" => {
+            let count = args
+                .get("operations")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            Some((LedgerKind::Written, format!("file_batch({count} ops)")))
+        }
         "shell_exec" => args.get("command").and_then(Value::as_str).map(|cmd| {
             let short: String = cmd.chars().take(48).collect();
             (LedgerKind::Ran, short)

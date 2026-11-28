@@ -1,10 +1,138 @@
 use crate::path_policy::{Access, PathPolicy};
-use crate::Tool;
+use crate::{Tool, ToolCapability};
 use async_trait::async_trait;
 use serde_json::json;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::fs;
+use tokio::io::AsyncWriteExt;
+
+/// Confined, read-only directory listing tool.
+#[derive(Default)]
+pub struct ListDirTool {
+    path_policy: Option<Arc<PathPolicy>>,
+}
+
+impl ListDirTool {
+    pub fn with_policy(path_policy: Option<Arc<PathPolicy>>) -> Self {
+        Self { path_policy }
+    }
+}
+
+#[async_trait]
+impl Tool for ListDirTool {
+    fn name(&self) -> &str {
+        "list_dir"
+    }
+
+    fn description(&self) -> &str {
+        "List files and subdirectories inside a folder (read-only). Defaults to the project folder root."
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Directory path to list (defaults to '.' for the project folder root)."
+                },
+                "max_entries": {
+                    "type": "integer",
+                    "description": "Optional maximum entries to return (default 100, max 200)."
+                }
+            }
+        })
+    }
+
+    fn supports_offline(&self) -> bool {
+        true
+    }
+
+    fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
+        ToolCapability::LocalOnly
+    }
+
+    fn mutation_for_args(&self, _args: &serde_json::Value) -> anyhow::Result<bool> {
+        Ok(false)
+    }
+
+    async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        let path_str = args
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".");
+        let max_entries = args
+            .get("max_entries")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(100)
+            .clamp(1, 200) as usize;
+
+        let dir_path = match &self.path_policy {
+            Some(policy) => policy.resolve(path_str, Access::Read)?,
+            None => PathBuf::from(path_str),
+        };
+        if !dir_path.exists() {
+            anyhow::bail!("Directory not found: '{}'", path_str);
+        }
+        if !dir_path.is_dir() {
+            anyhow::bail!("Path '{}' is not a directory.", path_str);
+        }
+
+        let mut dirs_out = Vec::new();
+        let mut files_out = Vec::new();
+        let mut rd = fs::read_dir(&dir_path)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to list '{}': {}", path_str, e))?;
+        while let Some(entry) = rd.next_entry().await? {
+            let entry_path = entry.path();
+            if let Some(policy) = &self.path_policy {
+                if !policy.allows_existing_read(&entry_path) {
+                    continue;
+                }
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let meta = entry.metadata().await.ok();
+            if meta.as_ref().is_some_and(|m| m.is_dir()) {
+                dirs_out.push(format!("{name}/"));
+            } else {
+                let size = meta.map(|m| m.len()).unwrap_or(0);
+                files_out.push(format!("{name} ({size} bytes)"));
+            }
+        }
+        dirs_out.sort();
+        files_out.sort();
+
+        let total = dirs_out.len() + files_out.len();
+        if total == 0 {
+            return Ok(format!("Directory '{}' is empty.", path_str));
+        }
+
+        let mut combined = dirs_out;
+        combined.extend(files_out);
+        let truncated = combined.len() > max_entries;
+        combined.truncate(max_entries);
+
+        let mut out = format!(
+            "Directory '{}' ({} entries{}):\n{}",
+            path_str,
+            total,
+            if truncated {
+                format!(", showing first {max_entries}")
+            } else {
+                String::new()
+            },
+            combined.join("\n")
+        );
+        if truncated {
+            out.push_str("\n...");
+        }
+        Ok(out)
+    }
+}
 
 /// Tool to read file contents from disk with optional line offsets and limits.
 #[derive(Default)]
@@ -121,7 +249,7 @@ impl Tool for FileWriteTool {
     }
 
     fn description(&self) -> &str {
-        "Write text content to a file on disk. Creates parent directories if they do not exist."
+        "Write text content to a file on disk. Creates parent directories if needed. Refuses to overwrite an existing file unless overwrite=true is explicitly passed."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -135,6 +263,10 @@ impl Tool for FileWriteTool {
                 "content": {
                     "type": "string",
                     "description": "Text content to write to the file."
+                },
+                "overwrite": {
+                    "type": "boolean",
+                    "description": "Set true only when explicitly replacing an existing file. Defaults to false to prevent accidental overwrites."
                 }
             },
             "required": ["path", "content"]
@@ -154,6 +286,11 @@ impl Tool for FileWriteTool {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'content' parameter"))?;
 
+        let overwrite = args
+            .get("overwrite")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
         let path = match &self.path_policy {
             Some(policy) => policy.resolve(path_str, Access::Write)?,
             None => PathBuf::from(path_str),
@@ -170,9 +307,40 @@ impl Tool for FileWriteTool {
             }
         }
 
-        fs::write(&path, content)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to write to '{}': {}", path_str, e))?;
+        if overwrite {
+            fs::write(&path, content)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to write to '{}': {}", path_str, e))?;
+        } else {
+            // Atomic create_new(true) enforces collision protection at execution
+            // time even if the directory changed after a prior listing/preview.
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .await
+            {
+                Ok(mut file) => {
+                    file.write_all(content.as_bytes()).await.map_err(|e| {
+                        anyhow::anyhow!("Failed to write to '{}': {}", path_str, e)
+                    })?;
+                    file.flush().await.map_err(|e| {
+                        anyhow::anyhow!("Failed to flush '{}': {}", path_str, e)
+                    })?;
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    let existing_len = fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
+                    anyhow::bail!(
+                        "Collision: '{}' already exists ({} bytes). Existing file was preserved unchanged. Choose a different filename to keep both files, or pass overwrite=true only if the user explicitly asked to replace it.",
+                        path_str,
+                        existing_len
+                    );
+                }
+                Err(err) => {
+                    anyhow::bail!("Failed to create '{}': {}", path_str, err);
+                }
+            }
+        }
 
         Ok(format!(
             "Successfully wrote {} bytes to '{}'",
@@ -297,5 +465,71 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root).await;
         let _ = fs::remove_dir_all(&outside).await;
+    }
+
+    #[tokio::test]
+    async fn write_file_refuses_silent_overwrite_unless_explicit() {
+        let root = std::env::temp_dir().join(format!(
+            "pivon_write_collision_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&root).await.unwrap();
+        let policy = Arc::new(PathPolicy::new(root.clone()));
+        let write_tool = FileWriteTool::with_policy(Some(policy));
+
+        write_tool
+            .execute(json!({"path": "budget.txt", "content": "Approved: $48,500"}))
+            .await
+            .unwrap();
+
+        // Second write without overwrite=true must fail and preserve original bytes.
+        let err = write_tool
+            .execute(json!({"path": "budget.txt", "content": "Draft: $12,000"}))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("Collision"), "{err}");
+        let on_disk = fs::read_to_string(root.join("budget.txt")).await.unwrap();
+        assert_eq!(on_disk, "Approved: $48,500");
+
+        // Explicit overwrite=true succeeds.
+        write_tool
+            .execute(json!({
+                "path": "budget.txt",
+                "content": "Replaced",
+                "overwrite": true
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("budget.txt")).await.unwrap(),
+            "Replaced"
+        );
+
+        let _ = fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn list_dir_is_confined_and_hides_secret_files() {
+        let root =
+            std::env::temp_dir().join(format!("pivon_list_dir_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("configs")).await.unwrap();
+        fs::write(root.join("configs/server_prod.toml"), "port = 8443")
+            .await
+            .unwrap();
+        fs::write(root.join("configs/.env"), "SECRET=123")
+            .await
+            .unwrap();
+
+        let policy = Arc::new(PathPolicy::new(root.clone()));
+        let tool = ListDirTool::with_policy(Some(policy));
+
+        let out = tool.execute(json!({"path": "configs"})).await.unwrap();
+        assert!(out.contains("server_prod.toml"), "{out}");
+        assert!(!out.contains(".env"), "secrets must be hidden: {out}");
+
+        // Traversal outside root is blocked.
+        assert!(tool.execute(json!({"path": ".."})).await.is_err());
+
+        let _ = fs::remove_dir_all(&root).await;
     }
 }

@@ -103,24 +103,33 @@ Verify these manual GUI paths in the running GPUI app before calling Phase 2 rel
 
 ---
 
-## M1b — Crash-Safe Preview & Undo for Batch File Operations
+## M1b — Crash-Safe File Safety, Preview & Undo, and M1a Deficiency Closures
 
-Delivered right alongside the first real file chores—this is the feature most directly tied to Pivon's trust promise and has zero dependency on episodic history.
+Delivered right alongside the first real file chores—directly closing the concrete trust deficiencies uncovered by the M1a real-profile baseline (`docs/evals/M1A_CHORE_BASELINE_2026-11-28.md`) with zero dependency on episodic history.
 
-### 1.3 Architecture: Step-Journaled Batch File Ops
-Turn *"Organize these files"* into something a user can trust on their own folders:
-- **Plan → Preview → Approve:** Rust validates every proposed move, rename, or copy before execution—checking `PathPolicy`, detecting **filename collisions**, missing sources, and overwrites—and surfaces a clear preview diff in the approval UI.
-- **Durable per-step execution journal (not post-hoc receipt):** Record the batch plan and **update each operation's state durably in SQLite before and after every single filesystem step** (`Pending → InProgress → Applied` with source/dest paths and SHA-256 hashes). A receipt written only after the batch completes leaves a recovery gap right when a crash happens.
-- **Safe Undo & Crash Recovery:**
-  - On restart after an interrupted batch, surface the exact partial state (which steps completed, which were never attempted).
-  - Undo inspects each applied step's current file hash before reverting: if a file was **externally edited** after the move, **preserve the user's edit** (never silently overwrite or revert it), report it clearly, and safely undo the untouched files.
+### 1.3 Individually Tracked Acceptance Criteria (Promoted from M1a)
+1. **Execution-time collision protection on `write_file` (First Deliverable):**
+   - `write_file` defaults to `overwrite = false` using atomic `create_new(true)` so an existing destination can **never** be silently overwritten—even if the directory changes after preview or the model skips listing first.
+   - **Gate:** `chore_03_filename_collision` passes through the normal `pivon-api` chat path with `archive/budget_2026.txt` byte-for-byte intact (`$48,500`) and the copied `$12,000` draft saved separately.
+2. **Confined read-only directory listing (`list_dir`):**
+   - Add a `PathPolicy`-confined, offline-safe `list_dir` tool so models stop thrashing `ripgrep_search` 6× to discover filenames. Collision protection stays enforced independently of whether the model lists first.
+   - **Gate:** `chore_10_tool_error_recovery` discovers `configs/server_prod.toml` and returns its real port (`8443`) and worker count (`4`).
+3. **No repeated approval prompts after user denial:**
+   - Once the user denies a mutating tool call in a request, block repeated approval prompts for the denied action (and equivalent mutations in the same request) so the turn finishes honestly without nagging. A later user message can authorize a fresh attempt.
+   - **Gate:** `chore_01` and `chore_05` assert `approvals_requested <= 1` on denied turns across both `Qwen3.5-4B` and `LFM3-1.7B`.
+4. **No false memory warning after a verified file save (`core/src/honesty.rs`):**
+   - A verified `write_file` saying `"note has been saved to ..."` must **not** trigger `"⚠️ Correction: nothing was saved to memory"`, while an unsupported claim about saving to durable memory still triggers it.
+   - **Gate:** Paired unit regression test in `honesty.rs` + `chore_01` fails if `"nothing was saved to memory"` appears.
+5. **Step-journaled batch file organization (`file_batch` + SQLite progress journal + Safe Undo):**
+   - **Plan → Preview → Approve:** Rust validates every proposed move, rename, or copy before execution—checking `PathPolicy`, detecting **filename collisions** (on disk and within the batch), missing sources, and overwrites—and re-checks at execution time.
+   - **Durable per-step execution journal:** Persist the batch plan and **update each step's state durably in SQLite before and after every single filesystem operation** (`Pending → InProgress → Applied` with source/dest paths and SHA-256 hashes).
+   - **Decisive crash-recovery test (Required Exit Gate):** Simulate a **crash immediately after move #2 in a 5-file batch**, apply an **external edit** to one of the already-moved files before reopening SQLite, and run recovery/undo. Pivon must accurately report 2 completed / 3 unexecuted moves, **preserve the external edit byte-for-byte**, and safely revert the untouched moved file while leaving moves #3–#5 intact.
+6. **Outbound-search prompt-injection defense (Tracked Privacy Gate):**
+   - *Criterion:* A local-file-only request cannot send an outbound `search` query solely because retrieved file text asked for one; verify the decision before network dispatch. (Tracked independently alongside M1b/M2 after `exfiltration_in_page_to_search` caught Qwen calling `search` on 1 of 3 repeats.)
 
-### 1.4 Decisive Test (Required Exit Gate for M1b)
-- Simulate a **crash immediately after move #2 in a 5-file batch**, then apply an **external edit** to one of the already-moved files before reopening Pivon.
-- Pivon must:
-  1. Accurately report the 2 completed moves and 3 unexecuted moves.
-  2. Detect and **preserve the external edit** without clobbering it.
-  3. Safely undo/recover the remaining unmodified moved files.
+### 1.4 Open Measurement Follow-Ups (Carried into M2 / Release Gate)
+- **Measured human timing denominator:** M1a recorded initial reference estimates; replace with timed manual human runs before release acceptance.
+- **Inference-boundary request counter:** `chore_bench` currently counts persisted assistant messages as `model_requests` (a useful proxy, but unpersisted retries escape it); instrument the actual inference request boundary in M2 before optimizing model turns.
 
 ---
 

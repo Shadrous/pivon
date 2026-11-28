@@ -14,12 +14,14 @@ pub mod restore;
 
 mod admission;
 mod documents;
+mod file_batches;
 mod maintenance;
 mod scheduler;
 mod schema;
 mod sessions;
 
 pub use admission::ProfileMaintenanceGuard;
+pub use file_batches::{FileBatchRunRecord, FileBatchStepRecord};
 #[allow(unused_imports)]
 use admission::{profile_admission_paths, scheduled_task_run_from_row, ProfileAdmissionLock};
 use maintenance::{escape_like_pattern, reject_pending_conversation_candidates};

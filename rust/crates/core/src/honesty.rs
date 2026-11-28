@@ -157,12 +157,42 @@ const NOT_A_CLAIM: &[&str] = &[
     "istersen",
 ];
 
+fn file_write_succeeded(outcomes: &[ToolOutcome]) -> bool {
+    outcomes
+        .iter()
+        .any(|o| o.success && matches!(o.name.as_str(), "write_file" | "file_batch"))
+}
+
+/// Memory-specific phrases that still claim a durable memory write even when a
+/// file write succeeded in the same request.
+const EXPLICIT_MEMORY_PHRASES_EN: &[&str] = &[
+    "saved to your memory",
+    "saved in your memory",
+    "saved it to memory",
+    "i've remembered",
+    "i have remembered",
+    "i'll remember",
+    "i will remember",
+    "added to your memory",
+    "added to memory",
+    "i've updated your memory",
+    "memory has been updated",
+];
+
+const EXPLICIT_MEMORY_PHRASES_TR: &[&str] = &["hatırlayacağım", "hafızama ekledim"];
+
 /// A correction to append when the answer claims an action that no
 /// successful tool call in this request performed.
 pub fn unsupported_action_correction(answer: &str, outcomes: &[ToolOutcome]) -> Option<String> {
     let mut corrections = Vec::new();
+    let file_saved = file_write_succeeded(outcomes);
     for rule in RULES {
-        let Some(turkish) = claim_language(answer, rule) else {
+        let is_memory_write_rule = std::ptr::fn_addr_eq(rule.performs, memory_write as fn(&str, &Value) -> bool);
+        let Some(turkish) = (if is_memory_write_rule && file_saved {
+            claim_language_for_phrases(answer, EXPLICIT_MEMORY_PHRASES_EN, EXPLICIT_MEMORY_PHRASES_TR)
+        } else {
+            claim_language(answer, rule)
+        }) else {
             continue;
         };
         let attempts: Vec<_> = outcomes
@@ -191,15 +221,23 @@ pub fn unsupported_action_correction(answer: &str, outcomes: &[ToolOutcome]) -> 
 
 /// `Some(is_turkish)` when a sentence of the answer claims this action.
 fn claim_language(answer: &str, rule: &ClaimRule) -> Option<bool> {
+    claim_language_for_phrases(answer, rule.english, rule.turkish)
+}
+
+fn claim_language_for_phrases(
+    answer: &str,
+    english: &[&str],
+    turkish: &[&str],
+) -> Option<bool> {
     for sentence in answer.split(['.', '!', '?', '\n']) {
         let lower = sentence.to_lowercase().replace('’', "'");
         if NOT_A_CLAIM.iter().any(|word| lower.contains(word)) {
             continue;
         }
-        if rule.english.iter().any(|phrase| lower.contains(phrase)) {
+        if english.iter().any(|phrase| lower.contains(phrase)) {
             return Some(false);
         }
-        if rule.turkish.iter().any(|phrase| lower.contains(phrase)) {
+        if turkish.iter().any(|phrase| lower.contains(phrase)) {
             return Some(true);
         }
     }
@@ -292,5 +330,27 @@ mod tests {
         let note = unsupported_action_correction("Tamam, doğum gününü kaydettim.", &[]).unwrap();
         assert!(note.contains("Düzeltme"), "{note}");
         assert!(note.contains("hafızaya hiçbir şey kaydedilmedi"), "{note}");
+    }
+
+    #[test]
+    fn verified_file_save_does_not_trigger_memory_warning_but_memory_claim_still_does() {
+        let file_ok = vec![outcome(
+            "write_file",
+            json!({"path": "notes/standup.md", "content": "ok"}),
+            true,
+        )];
+        assert!(
+            unsupported_action_correction(
+                "Done. Your standup note has been saved to `notes/standup.md`.",
+                &file_ok,
+            )
+            .is_none()
+        );
+        let mem_claim = unsupported_action_correction(
+            "Your note has been saved to your memory.",
+            &file_ok,
+        )
+        .unwrap();
+        assert!(mem_claim.contains("nothing was saved to memory"), "{mem_claim}");
     }
 }

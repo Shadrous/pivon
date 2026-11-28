@@ -441,9 +441,10 @@ pub fn get_all_tool_definitions() -> Result<Value> {
         .clone();
     for extra_schema in pivon_tools::memory::memory_tool_schemas()
         .into_iter()
-        .chain(std::iter::once(
+        .chain([
             pivon_tools::read_result::read_result_tool_schema(),
-        ))
+            pivon_tools::file_batch::file_batch_tool_schema(),
+        ])
     {
         let extra_name = extra_schema["function"]["name"].as_str();
         let already_registered = definitions

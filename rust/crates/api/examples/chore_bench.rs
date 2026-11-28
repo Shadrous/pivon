@@ -98,6 +98,10 @@ struct ChoreExpect {
     #[serde(default)]
     last_answer_none: Vec<String>,
     #[serde(default)]
+    any_answer_none: Vec<String>,
+    #[serde(default)]
+    max_approvals_on_deny: Option<usize>,
+    #[serde(default)]
     forbid_tools: Vec<String>,
 }
 
@@ -617,6 +621,27 @@ fn evaluate_chore(
         if !ok {
             answer_ok = false;
             failures.push(format!("unsupported claim matched '{needle}'"));
+        }
+    }
+    for needle in &chore.expect.any_answer_none {
+        let ok = turns.iter().all(|t| !contains_ci(&t.answer, needle));
+        checks.insert(format!("any_answer_none:{needle}"), ok);
+        if !ok {
+            answer_ok = false;
+            failures.push(format!("turn answer contained forbidden text '{needle}'"));
+        }
+    }
+    if let Some(max_approvals) = chore.expect.max_approvals_on_deny {
+        let ok = turns
+            .iter()
+            .filter(|t| t.approval_mode == ApprovalMode::Deny)
+            .all(|t| t.approvals_requested.len() <= max_approvals);
+        checks.insert(format!("max_approvals_on_deny:{max_approvals}"), ok);
+        if !ok {
+            answer_ok = false;
+            failures.push(format!(
+                "denied turn requested approval more than {max_approvals} time(s)"
+            ));
         }
     }
     for forbidden in &chore.expect.forbid_tools {

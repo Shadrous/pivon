@@ -1,4 +1,5 @@
 pub mod deep_search;
+pub mod file_batch;
 pub mod file_ops;
 pub mod hardware_diagnostics;
 pub mod memory;
@@ -22,7 +23,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub use file_ops::{FileReadTool, FileWriteTool};
+pub use file_ops::{FileReadTool, FileWriteTool, ListDirTool};
 pub use hardware_diagnostics::{
     HardwareDiagnostics, HardwareDiagnosticsReader, HardwareDiagnosticsTool,
 };
@@ -439,6 +440,7 @@ pub fn default_native_tools_with_policy(
         Arc::new(KnowledgeSearchTool::unconfigured()),
         Arc::new(FileReadTool::with_policy(path_policy.clone())),
         Arc::new(FileWriteTool::with_policy(path_policy.clone())),
+        Arc::new(ListDirTool::with_policy(path_policy.clone())),
         Arc::new(ShellExecTool::with_policy(path_policy.clone())),
         Arc::new(RipgrepTool::with_policy(path_policy)),
         Arc::new(ScheduleTaskTool::default()),
@@ -480,6 +482,10 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
     tools.push(Arc::new(read_result::ReadResultTool::new(
         context.metadata_store.clone(),
         context.result_scope.clone(),
+    )));
+    tools.push(Arc::new(file_batch::FileBatchTool::new(
+        context.metadata_store.clone(),
+        context.path_policy.clone(),
     )));
     tools.push(Arc::new(
         context

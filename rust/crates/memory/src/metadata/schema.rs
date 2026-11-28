@@ -147,6 +147,29 @@ impl MetadataStore {
                 dirty INTEGER NOT NULL DEFAULT 0
             );
             INSERT OR IGNORE INTO vector_index_state (id, generation) VALUES (1, 0);
+
+            CREATE TABLE IF NOT EXISTS file_batch_runs (
+                batch_id TEXT PRIMARY KEY,
+                session_id TEXT,
+                status TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS file_batch_steps (
+                batch_id TEXT NOT NULL,
+                step_index INTEGER NOT NULL,
+                op_kind TEXT NOT NULL,
+                src_path TEXT NOT NULL,
+                dst_path TEXT NOT NULL,
+                status TEXT NOT NULL,
+                src_sha256 TEXT,
+                dst_sha256_after TEXT,
+                error TEXT,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (batch_id, step_index),
+                FOREIGN KEY(batch_id) REFERENCES file_batch_runs(batch_id) ON DELETE CASCADE
+            );
             ",
         )?;
 
