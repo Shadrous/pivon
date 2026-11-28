@@ -1,15 +1,16 @@
-//! Deterministic State Ledger, Pointerized Tool Outputs (`1.19`), and
-//! Harness-Automatic Read-Only Context Folding (`1.20`).
+//! Outcome-Verified Compact State Ledger, Pointerized Tool Outputs (`1.19`),
+//! and Harness-Automatic Read-Only Context Folding (`1.20`).
 //!
-//! Keeps exact session facts lossless across compactions with zero LLM calls,
-//! turns older oversized tool results into retrievable `#r<prefix>` pointers,
-//! and folds multi-step read-only investigation bursts in older turns so small
-//! models keep a clean working set.
+//! Keeps verified session facts accurate across compactions with zero LLM
+//! calls (while underlying SQLite records remain lossless), turns older
+//! oversized tool results into lineage-scoped `#r<prefix>` pointers, and folds
+//! multi-step read-only investigation bursts in older turns so small models
+//! keep a clean working set.
 
 use crate::engine::{ChatMessage, MessageRole, ToolCall};
-use pivon_memory::metadata::MessageRecord;
+use pivon_memory::metadata::{MessageRecord, ToolOutcomeStatus};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 const READ_ONLY_FOLD_TOOLS: &[&str] = &[
     "search",
@@ -44,13 +45,35 @@ pub fn pointerize_tool_output(message_id: &str, tool_name: &str, text: &str) -> 
     )
 }
 
-/// Build a lossless Rust-maintained `[Session ledger]` directly from tool-call
-/// history (0 LLM calls). Returns `None` if no tool actions occurred.
+/// Build a compact, outcome-verified `[Session ledger]` directly from persisted
+/// tool-call and tool-result history (0 LLM calls).
+///
+/// Only calls with a persisted [`ToolOutcomeStatus::VerifiedSuccess`] result
+/// enter `Inspected`, `Written`, `Ran`, or `Saved/Scheduled`. Pending-review
+/// submissions, denials, failures, cancellations, and legacy unverified records
+/// are preserved under distinct non-completed labels so compacted context and
+/// handoff briefs never report an unexecuted or failed action as done.
 pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
+    let mut outcomes_by_call_id: HashMap<&str, ToolOutcomeStatus> = HashMap::new();
+    for rec in messages {
+        if rec.role == "tool" {
+            if let Some(call_id) = rec.tool_call_id.as_deref() {
+                outcomes_by_call_id.insert(
+                    call_id,
+                    rec.tool_outcome.unwrap_or(ToolOutcomeStatus::Unverified),
+                );
+            }
+        }
+    }
+
     let mut inspected: BTreeSet<String> = BTreeSet::new();
     let mut written: BTreeSet<String> = BTreeSet::new();
     let mut ran: Vec<String> = Vec::new();
     let mut saved: BTreeSet<String> = BTreeSet::new();
+    let mut pending_review: BTreeSet<String> = BTreeSet::new();
+    let mut denied: BTreeSet<String> = BTreeSet::new();
+    let mut failed: BTreeSet<String> = BTreeSet::new();
+    let mut unverified: BTreeSet<String> = BTreeSet::new();
 
     for rec in messages {
         if rec.role != "assistant" {
@@ -63,48 +86,45 @@ pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
             continue;
         };
         for call in calls {
+            let outcome = outcomes_by_call_id
+                .get(call.id.as_str())
+                .copied()
+                .unwrap_or(ToolOutcomeStatus::Unverified);
             let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
-            match call.function.name.as_str() {
-                "read_file" => {
-                    if let Some(p) = args.get("path").and_then(Value::as_str) {
-                        inspected.insert(p.to_string());
+            let Some((kind, label)) = describe_ledger_call(&call.function.name, &args) else {
+                continue;
+            };
+            match outcome {
+                ToolOutcomeStatus::VerifiedSuccess => match kind {
+                    LedgerKind::Inspected => {
+                        inspected.insert(label);
                     }
-                }
-                "ripgrep_search" => {
-                    if let Some(q) = args.get("pattern").and_then(Value::as_str) {
-                        inspected.insert(format!("grep:{q}"));
+                    LedgerKind::Written => {
+                        written.insert(label);
                     }
-                }
-                "search" | "knowledge_search" => {
-                    if let Some(q) = args.get("query").and_then(Value::as_str) {
-                        let short: String = q.chars().take(40).collect();
-                        inspected.insert(format!("{}:{short}", call.function.name));
-                    }
-                }
-                "write_file" => {
-                    if let Some(p) = args.get("path").and_then(Value::as_str) {
-                        written.insert(p.to_string());
-                    }
-                }
-                "shell_exec" => {
-                    if let Some(cmd) = args.get("command").and_then(Value::as_str) {
-                        let short: String = cmd.chars().take(48).collect();
-                        if !ran.contains(&short) && ran.len() < 8 {
-                            ran.push(short);
+                    LedgerKind::Ran => {
+                        if !ran.contains(&label) && ran.len() < 8 {
+                            ran.push(label);
                         }
                     }
+                    LedgerKind::Saved => {
+                        saved.insert(label);
+                    }
+                },
+                ToolOutcomeStatus::PendingReview => {
+                    pending_review.insert(label);
                 }
-                "memory" => {
-                    if let Some(action) = args.get("action").and_then(Value::as_str) {
-                        if matches!(action, "remember" | "update" | "forget") {
-                            saved.insert(format!("memory:{action}"));
-                        }
+                ToolOutcomeStatus::Denied => {
+                    denied.insert(format!("{}:{label}", call.function.name));
+                }
+                ToolOutcomeStatus::Failed | ToolOutcomeStatus::Cancelled => {
+                    failed.insert(format!("{}:{label}", call.function.name));
+                }
+                ToolOutcomeStatus::Unverified => {
+                    if !matches!(kind, LedgerKind::Inspected) {
+                        unverified.insert(format!("{}:{label}", call.function.name));
                     }
                 }
-                "schedule_task" | "cancel_scheduled_task" => {
-                    saved.insert(call.function.name);
-                }
-                _ => {}
             }
         }
     }
@@ -125,10 +145,68 @@ pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
         let items: Vec<String> = saved.into_iter().take(8).collect();
         lines.push(format!("Saved/Scheduled: {}", items.join(", ")));
     }
+    if !pending_review.is_empty() {
+        let items: Vec<String> = pending_review.into_iter().take(8).collect();
+        lines.push(format!("Pending review: {}", items.join(", ")));
+    }
+    if !denied.is_empty() {
+        let items: Vec<String> = denied.into_iter().take(8).collect();
+        lines.push(format!("Denied: {}", items.join(", ")));
+    }
+    if !failed.is_empty() {
+        let items: Vec<String> = failed.into_iter().take(8).collect();
+        lines.push(format!("Failed/Cancelled: {}", items.join(", ")));
+    }
+    if !unverified.is_empty() {
+        let items: Vec<String> = unverified.into_iter().take(8).collect();
+        lines.push(format!("Unverified (legacy): {}", items.join(", ")));
+    }
     if lines.is_empty() {
         return None;
     }
     Some(format!("[Session ledger]\n{}", lines.join("\n")))
+}
+
+#[derive(Clone, Copy)]
+enum LedgerKind {
+    Inspected,
+    Written,
+    Ran,
+    Saved,
+}
+
+fn describe_ledger_call(tool_name: &str, args: &Value) -> Option<(LedgerKind, String)> {
+    match tool_name {
+        "read_file" => args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| (LedgerKind::Inspected, p.to_string())),
+        "ripgrep_search" => args
+            .get("pattern")
+            .and_then(Value::as_str)
+            .map(|q| (LedgerKind::Inspected, format!("grep:{q}"))),
+        "search" | "knowledge_search" => args.get("query").and_then(Value::as_str).map(|q| {
+            let short: String = q.chars().take(40).collect();
+            (LedgerKind::Inspected, format!("{tool_name}:{short}"))
+        }),
+        "write_file" => args
+            .get("path")
+            .and_then(Value::as_str)
+            .map(|p| (LedgerKind::Written, p.to_string())),
+        "shell_exec" => args.get("command").and_then(Value::as_str).map(|cmd| {
+            let short: String = cmd.chars().take(48).collect();
+            (LedgerKind::Ran, short)
+        }),
+        "memory" => args
+            .get("action")
+            .and_then(Value::as_str)
+            .filter(|a| matches!(*a, "remember" | "update" | "forget"))
+            .map(|action| (LedgerKind::Saved, format!("memory:{action}"))),
+        "schedule_task" | "cancel_scheduled_task" => {
+            Some((LedgerKind::Saved, tool_name.to_string()))
+        }
+        _ => None,
+    }
 }
 
 /// Harness-automatic context folding (`1.20`): for any *earlier* user exchange
@@ -232,11 +310,30 @@ mod tests {
             token_count: 10,
             created_at: 1,
             attachments_json: None,
+            tool_outcome: None,
+        }
+    }
+
+    fn mk_tool_result(call_id: &str, name: &str, outcome: Option<ToolOutcomeStatus>) -> MessageRecord {
+        MessageRecord {
+            id: format!("res_{call_id}"),
+            session_id: "s1".to_string(),
+            parent_message_id: None,
+            role: "tool".to_string(),
+            content: Some("ok".to_string()),
+            name: Some(name.to_string()),
+            tool_call_id: Some(call_id.to_string()),
+            tool_calls_json: None,
+            sources_json: None,
+            token_count: 10,
+            created_at: 2,
+            attachments_json: None,
+            tool_outcome: outcome,
         }
     }
 
     #[test]
-    fn session_ledger_tracks_inspected_written_and_ran() {
+    fn session_ledger_tracks_only_verified_success_as_completed() {
         let calls = serde_json::to_string(&vec![
             ToolCall {
                 id: "c1".into(),
@@ -264,11 +361,93 @@ mod tests {
             },
         ])
         .unwrap();
-        let ledger = build_session_ledger(&[mk_rec("assistant", Some(&calls))]).unwrap();
+        let ledger = build_session_ledger(&[
+            mk_rec("assistant", Some(&calls)),
+            mk_tool_result("c1", "read_file", Some(ToolOutcomeStatus::VerifiedSuccess)),
+            mk_tool_result("c2", "write_file", Some(ToolOutcomeStatus::VerifiedSuccess)),
+            mk_tool_result("c3", "shell_exec", Some(ToolOutcomeStatus::VerifiedSuccess)),
+        ])
+        .unwrap();
         assert!(ledger.contains("[Session ledger]"));
         assert!(ledger.contains("Inspected: src/auth.rs"));
         assert!(ledger.contains("Written: calculator.py"));
         assert!(ledger.contains("Ran: cargo test"));
+    }
+
+    #[test]
+    fn session_ledger_never_marks_denied_failed_pending_or_legacy_as_completed() {
+        let calls = serde_json::to_string(&vec![
+            ToolCall {
+                id: "denied_write".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "write_file".into(),
+                    arguments: r#"{"path":"secret.txt","content":"nope"}"#.into(),
+                },
+            },
+            ToolCall {
+                id: "failed_cmd".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "shell_exec".into(),
+                    arguments: r#"{"command":"rm -rf build"}"#.into(),
+                },
+            },
+            ToolCall {
+                id: "cancelled_cmd".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "shell_exec".into(),
+                    arguments: r#"{"command":"cargo build"}"#.into(),
+                },
+            },
+            ToolCall {
+                id: "pending_mem".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "memory".into(),
+                    arguments: r#"{"action":"remember","text":"prefers tea"}"#.into(),
+                },
+            },
+            ToolCall {
+                id: "legacy_write".into(),
+                call_type: "function".into(),
+                function: FunctionCall {
+                    name: "write_file".into(),
+                    arguments: r#"{"path":"old.txt","content":"legacy"}"#.into(),
+                },
+            },
+        ])
+        .unwrap();
+
+        let ledger = build_session_ledger(&[
+            mk_rec("assistant", Some(&calls)),
+            mk_tool_result("denied_write", "write_file", Some(ToolOutcomeStatus::Denied)),
+            mk_tool_result("failed_cmd", "shell_exec", Some(ToolOutcomeStatus::Failed)),
+            mk_tool_result(
+                "cancelled_cmd",
+                "shell_exec",
+                Some(ToolOutcomeStatus::Cancelled),
+            ),
+            mk_tool_result(
+                "pending_mem",
+                "memory",
+                Some(ToolOutcomeStatus::PendingReview),
+            ),
+            // Legacy record with no persisted outcome column (`None`).
+            mk_tool_result("legacy_write", "write_file", None),
+        ])
+        .unwrap();
+
+        assert!(!ledger.contains("Written:"));
+        assert!(!ledger.contains("Ran:"));
+        assert!(!ledger.contains("Saved/Scheduled:"));
+        assert!(ledger.contains("Pending review: memory:remember"));
+        assert!(ledger.contains("Denied: write_file:secret.txt"));
+        assert!(ledger.contains("Failed/Cancelled: "));
+        assert!(ledger.contains("shell_exec:rm -rf build"));
+        assert!(ledger.contains("shell_exec:cargo build"));
+        assert!(ledger.contains("Unverified (legacy): write_file:old.txt"));
     }
 
     #[test]

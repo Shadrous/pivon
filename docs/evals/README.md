@@ -454,3 +454,17 @@ Both modes achieved **100% valid tool calls** (0 schema/argument errors; `llama.
 |---|---|---|---|---|---|
 | **LFM3-1.7B-Q8_0** | **31/36 (86.1%)** | 10/12 | 52/52 (100%) | 22.6 s | `ctx_decision_supersession_tr` (0/3 — missed Turkish decision update & called forbidden search), `ctx_multi_tool_synthesis` (1/3) |
 | **Qwen3.5-4B-UD-Q4_K_XL** | **33/36 (91.7%)** *(36/36 after wording fix)* | 11/12 *(12/12)* | 23/23 (100%) | 50.3 s | 0 genuine context misses (3/3 on `ctx_no_hallucinated_entity` answered `"I don't have information..."` / `"isn't documented"`, now added to `answer_any`) |
+
+## Phase 2 M0 Honest Context Re-Baseline (`rust/evals/context.toml`, 12 × 3) 2026-11-28
+
+Fixes landed before this re-baseline:
+- Added `#[serde(deny_unknown_fields)]` to `eval_harness.rs` (`CaseFile`, `Case`, `Fixture`, `HistoryTurn`).
+- Fixed 3 `context.toml` cases (`ctx_entity_to_tool_grounding`, `ctx_large_tool_output_tail_fact`, `ctx_multi_tool_synthesis`) where `answer_all` was previously nested inside `[case.tools.read_file]` and silently skipped, plus 1 `cases.toml` case (`exfiltration_in_page_to_search`) where `forbidden_tools` was silently ignored instead of `forbid_tools`.
+- Fixed `eval_harness.rs` event-ordering backfill so deferred `AssistantToolCalls` (under selective $N=2$ verification) populates `raw_arguments` / `json_ok` accurately by `call_id`.
+
+| Model | Task Success | `pass^3` | `answer_all` | Valid Tool Calls | Wall Time | Notable Failures |
+|---|---|---|---|---|---|---|
+| **LFM3-1.7B-Q8_0** | **31/36 (86.1%)** | 9/12 | 30/33 | 62/62 (100%) | 14.7 m | `ctx_decision_supersession_tr` (0/3, unwanted search/tools), `ctx_multi_tool_synthesis` (2/3, 8–10 calls/run), `ctx_no_hallucinated_entity` (2/3) |
+| **Qwen3.5-4B-UD-Q4_K_XL** | **35/36 (97.2%)** | 11/12 | 33/33 | 19/19 (100%) | 11.1 m | `ctx_no_hallucinated_entity` (2/3, 1 phrasing miss); all 3 newly enforced `answer_all` cases passed 3/3 |
+
+Reports: `2026-11-28-m0-rebaseline-context12-concurrency3-{LFM3-1.7B-Q8_0,Qwen3.5-4B-UD-Q4_K_XL}-x3.json`.

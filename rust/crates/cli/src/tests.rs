@@ -26,6 +26,7 @@ fn cli_persists_tool_protocol_before_a_turn_can_fail() {
             name: "write_file",
             output: "Rejected",
             success: false,
+            outcome: pivon_memory::ToolOutcomeStatus::Denied,
             sources: &[],
         },
     )
@@ -386,6 +387,7 @@ fn unified_api_backup_restore_and_vector_wipe_cover_attachments_and_workflows() 
             tool_calls_json: None,
             sources_json: None,
             attachments_json: Some(attachments_json),
+            tool_outcome: None,
             token_count: 10,
             created_at: 100,
         })

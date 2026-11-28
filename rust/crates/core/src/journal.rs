@@ -142,6 +142,7 @@ mod tests {
             name: "schedule_task",
             output: "Invalid schedule_expr '18:00' for Ayşe",
             success: false,
+            outcome: pivon_memory::ToolOutcomeStatus::Failed,
             sources: &[],
         });
         builder.observe(&ToolEngineEvent::Decision {

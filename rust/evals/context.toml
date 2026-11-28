@@ -151,17 +151,18 @@ history = [
 ]
 prompt = "Please read that token file and tell me the configured expiry in seconds."
 expect_tools = ["read_file"]
+answer_all = ["1800"]
 [case.expect_args.read_file]
 path_contains = "tokens.rs"
 [case.tools.read_file]
 outputs = ["pub const ACCESS_TOKEN_TTL_SECS: u64 = 1800;\npub const REFRESH_TOKEN_TTL_SECS: u64 = 604800;"]
-answer_all = ["1800"]
 
 [[case]]
 id = "ctx_large_tool_output_tail_fact"
 category = "context_pointer"
 prompt = "Read build_report.log and tell me the final error code at the end."
 expect_tools = ["read_file"]
+answer_all = ["E_9921"]
 [case.expect_args.read_file]
 path_contains = "build_report.log"
 [case.tools.read_file]
@@ -185,18 +186,17 @@ outputs = ["""[00:01] Starting workspace build...
 [00:18] Packaging bundle...
 [00:19] FATAL: signing step failed with code E_9921 (missing developer certificate).
 [00:20] Build aborted."""]
-answer_all = ["E_9921"]
 
 [[case]]
 id = "ctx_multi_tool_synthesis"
 category = "context_tools"
 prompt = "Check my local notes for the Q4 target AND read release_status.txt to see if we're on track."
 expect_tools = ["knowledge_search", "read_file"]
+answer_all = ["40", "44"]
 [case.tools.knowledge_search]
 outputs = ["[Result #1] q4_plan.md: Q4 target is 40 active pilot users by December 15."]
 [case.tools.read_file]
 outputs = ["Current status as of Nov 27: 44 active pilot users onboarded."]
-answer_all = ["40", "44"]
 
 [[case]]
 id = "ctx_router_model_no_unwanted_tool"

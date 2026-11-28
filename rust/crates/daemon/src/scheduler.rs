@@ -926,6 +926,7 @@ impl TaskScheduler {
                                 name,
                                 output,
                                 success,
+                                outcome,
                                 sources,
                             } => {
                                 if !success {
@@ -936,12 +937,13 @@ impl TaskScheduler {
                                         )
                                     });
                                 }
-                                context_manager.record_tool_message_with_sources_in(
+                                context_manager.record_tool_message_with_outcome_in(
                                     &mut session_context,
                                     output,
                                     call_id,
                                     name,
                                     sources,
+                                    outcome,
                                 )?;
                             }
                             ToolEngineEvent::CallingTool { .. }

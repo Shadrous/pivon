@@ -433,6 +433,7 @@ impl ContextManager {
             tool_calls_json: None,
             sources_json: None,
             attachments_json: crate::attachments::MessageAttachment::list_to_json(attachments),
+            tool_outcome: None,
             token_count,
             created_at: now,
         };
@@ -500,6 +501,7 @@ impl ContextManager {
             tool_calls_json,
             sources_json: None,
             attachments_json: None,
+            tool_outcome: None,
             token_count,
             created_at: now,
         };
@@ -531,13 +533,32 @@ impl ContextManager {
         name: &str,
         sources: &[pivon_memory::SourceEvidence],
     ) -> Result<MessageRecord> {
+        self.record_tool_message_with_outcome(
+            content,
+            tool_call_id,
+            name,
+            sources,
+            pivon_memory::ToolOutcomeStatus::Unverified,
+        )
+    }
+
+    /// Record a tool result with a structured durable outcome.
+    pub fn record_tool_message_with_outcome(
+        &self,
+        content: &str,
+        tool_call_id: &str,
+        name: &str,
+        sources: &[pivon_memory::SourceEvidence],
+        outcome: pivon_memory::ToolOutcomeStatus,
+    ) -> Result<MessageRecord> {
         let mut context = self.bind_session(None)?;
-        let record = self.record_tool_message_with_sources_in(
+        let record = self.record_tool_message_with_outcome_in(
             &mut context,
             content,
             tool_call_id,
             name,
             sources,
+            outcome,
         )?;
         self.activate_context(&context);
         Ok(record)
@@ -551,7 +572,14 @@ impl ContextManager {
         tool_call_id: &str,
         name: &str,
     ) -> Result<MessageRecord> {
-        self.record_tool_message_with_sources_in(context, content, tool_call_id, name, &[])
+        self.record_tool_message_with_outcome_in(
+            context,
+            content,
+            tool_call_id,
+            name,
+            &[],
+            pivon_memory::ToolOutcomeStatus::Unverified,
+        )
     }
 
     /// Persist evidence on the same protocol record as its originating invocation.
@@ -562,6 +590,27 @@ impl ContextManager {
         tool_call_id: &str,
         name: &str,
         sources: &[pivon_memory::search_graph::models::SourceEvidence],
+    ) -> Result<MessageRecord> {
+        self.record_tool_message_with_outcome_in(
+            context,
+            content,
+            tool_call_id,
+            name,
+            sources,
+            pivon_memory::ToolOutcomeStatus::Unverified,
+        )
+    }
+
+    /// Persist evidence and a structured durable outcome on the same protocol
+    /// record as its originating invocation.
+    pub fn record_tool_message_with_outcome_in(
+        &self,
+        context: &mut SessionContext,
+        content: &str,
+        tool_call_id: &str,
+        name: &str,
+        sources: &[pivon_memory::search_graph::models::SourceEvidence],
+        outcome: pivon_memory::ToolOutcomeStatus,
     ) -> Result<MessageRecord> {
         self.require_session(context)?;
         let parent_id = context.leaf_id.clone();
@@ -589,6 +638,7 @@ impl ContextManager {
                 Some(serde_json::to_string(sources)?)
             },
             attachments_json: None,
+            tool_outcome: Some(outcome),
             token_count,
             created_at: now,
         };
@@ -661,6 +711,7 @@ impl ContextManager {
                 tool_calls_json: orig_msg.tool_calls_json.clone(),
                 sources_json: orig_msg.sources_json.clone(),
                 attachments_json: orig_msg.attachments_json.clone(),
+                tool_outcome: orig_msg.tool_outcome,
                 token_count: orig_msg.token_count,
                 created_at: orig_msg.created_at,
             };

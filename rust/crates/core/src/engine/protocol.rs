@@ -320,6 +320,7 @@ pub enum ToolEngineEvent<'a> {
         name: &'a str,
         output: &'a str,
         success: bool,
+        outcome: pivon_memory::ToolOutcomeStatus,
         sources: &'a [SourceEvidence],
     },
     /// A generation ended early: it looped, or hit the token limit.
@@ -341,6 +342,7 @@ pub(super) struct ToolExecutionRecord {
     pub(super) tool_name: String,
     pub(super) output: String,
     pub(super) success: bool,
+    pub(super) outcome: pivon_memory::ToolOutcomeStatus,
     pub(super) sources: Vec<SourceEvidence>,
     pub(super) cleanup: Option<CleanupStatus>,
 }

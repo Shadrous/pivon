@@ -44,11 +44,13 @@ use std::time::Instant;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CaseFile {
     case: Vec<Case>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Case {
     id: String,
     category: String,
@@ -91,12 +93,14 @@ struct Case {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct HistoryTurn {
     role: String,
     content: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 struct Fixture {
     outputs: Vec<String>,
 }
@@ -322,6 +326,7 @@ fn fixture_sources(output: &str) -> Vec<SourceEvidence> {
 
 #[derive(Debug, Clone)]
 struct Call {
+    call_id: String,
     tool: String,
     raw_arguments: String,
     arguments: Value,
@@ -786,8 +791,20 @@ async fn run_case(
                 match event {
                     ToolEngineEvent::AssistantToolCalls { calls: envelope } => {
                         let mut raw = raw_arguments.lock().unwrap();
+                        let mut recorded = calls.lock().unwrap();
                         for call in envelope {
                             raw.insert(call.id.clone(), call.function.arguments.clone());
+                            // Selective N=2 verification may emit CallingTool
+                            // before committing AssistantToolCalls; backfill
+                            // raw_arguments/json_ok on matching recorded calls.
+                            for entry in recorded.iter_mut() {
+                                if entry.call_id == call.id && entry.raw_arguments.is_empty() {
+                                    entry.raw_arguments = call.function.arguments.clone();
+                                    entry.json_ok =
+                                        serde_json::from_str::<Value>(&entry.raw_arguments)
+                                            .is_ok_and(|value| value.is_object());
+                                }
+                            }
                         }
                     }
                     ToolEngineEvent::CallingTool {
@@ -811,6 +828,7 @@ async fn run_case(
                         }
                         let tool_accepts = dispatcher.mutation_for_args(name, arguments).is_ok();
                         calls.lock().unwrap().push(Call {
+                            call_id: call_id.to_string(),
                             tool: name.to_string(),
                             raw_arguments: raw,
                             arguments: arguments.clone(),

@@ -311,8 +311,8 @@ impl MetadataStore {
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
 
         conn.execute(
-            "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 &message.id,
                 &message.session_id,
@@ -326,6 +326,7 @@ impl MetadataStore {
                 message.token_count as i64,
                 message.created_at as i64,
                 &message.attachments_json,
+                message.tool_outcome.map(super::ToolOutcomeStatus::as_db_str),
             ],
         )?;
 
@@ -372,11 +373,12 @@ impl MetadataStore {
             .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json
+            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome
              FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
 
         let rows = stmt.query_map(params![session_id], |row| {
+            let outcome_raw: Option<String> = row.get(12)?;
             Ok(MessageRecord {
                 id: row.get(0)?,
                 session_id: row.get(1)?,
@@ -390,6 +392,7 @@ impl MetadataStore {
                 token_count: row.get::<_, i64>(9)? as usize,
                 created_at: row.get::<_, i64>(10)? as u64,
                 attachments_json: row.get(11)?,
+                tool_outcome: super::ToolOutcomeStatus::from_db_str(outcome_raw.as_deref()),
             })
         })?;
 
@@ -400,9 +403,22 @@ impl MetadataStore {
         Ok(messages)
     }
 
-    /// Look up a persisted tool output by full message id or `#r<prefix>` handle.
-    /// Strictly restricted to `role = 'tool'` rows.
-    pub fn get_tool_message_by_id(&self, handle: &str) -> Result<Option<(String, String)>> {
+    /// Minimum handle prefix length required when looking up a stored tool
+    /// output by `#r<prefix>`. Prevents short accidental collisions.
+    pub const MIN_RESULT_HANDLE_PREFIX_LEN: usize = 6;
+
+    /// Look up a persisted tool output strictly within the active session and
+    /// branch lineage (`session_id`, `leaf_message_id`).
+    ///
+    /// Rejects prefixes shorter than [`Self::MIN_RESULT_HANDLE_PREFIX_LEN`]
+    /// and fails closed if more than one tool message in the active lineage
+    /// matches the prefix.
+    pub fn get_tool_message_in_branch(
+        &self,
+        session_id: &str,
+        leaf_message_id: Option<&str>,
+        handle: &str,
+    ) -> Result<Option<(String, String)>> {
         let normalized = handle
             .trim()
             .trim_start_matches("#r")
@@ -410,25 +426,33 @@ impl MetadataStore {
         if normalized.is_empty() {
             return Ok(None);
         }
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        if normalized.chars().count() < Self::MIN_RESULT_HANDLE_PREFIX_LEN {
+            anyhow::bail!(
+                "Stored-result handle '{handle}' is too short; provide at least {} characters of the #r<id> handle.",
+                Self::MIN_RESULT_HANDLE_PREFIX_LEN
+            );
+        }
 
-        let mut stmt = conn.prepare(
-            "SELECT COALESCE(name, 'tool'), COALESCE(content, '')
-             FROM messages
-             WHERE role = 'tool' AND (id = ?1 OR id LIKE ?2)
-             ORDER BY created_at DESC, rowid DESC
-             LIMIT 1",
-        )?;
-        let prefix = format!("{normalized}%");
-        let found = stmt
-            .query_row(params![normalized, prefix], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        let branch = self.get_branch_messages(session_id, leaf_message_id)?;
+        let matches: Vec<&MessageRecord> = branch
+            .iter()
+            .filter(|msg| {
+                msg.role == "tool"
+                    && (msg.id == normalized || msg.id.starts_with(normalized))
             })
-            .optional()?;
-        Ok(found)
+            .collect();
+
+        match matches.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some((
+                only.name.clone().unwrap_or_else(|| "tool".to_string()),
+                only.content.clone().unwrap_or_default(),
+            ))),
+            many => anyhow::bail!(
+                "Ambiguous stored-result handle '{handle}' matches {} tool outputs in this conversation; provide a longer prefix.",
+                many.len()
+            ),
+        }
     }
 
     /// Reconstruct the linear active branch from root to the specified leaf message (or latest message).

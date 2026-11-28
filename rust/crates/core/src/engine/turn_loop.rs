@@ -716,6 +716,7 @@ impl InferenceEngine {
                                     tool_name,
                                     output: "[Safe Mode Active] Mutating tool execution was skipped. Please inform the user.".to_string(),
                                     success: false,
+                                    outcome: pivon_memory::ToolOutcomeStatus::Denied,
                                     sources: Vec::new(),
                                     cleanup: Some(CleanupStatus::Observed),
                                 }
@@ -726,6 +727,7 @@ impl InferenceEngine {
                                     tool_name,
                                     output: "Tool execution was rejected by the user. Please inform the user.".to_string(),
                                     success: false,
+                                    outcome: pivon_memory::ToolOutcomeStatus::Denied,
                                     sources: Vec::new(),
                                     cleanup: Some(CleanupStatus::Observed),
                                 }
@@ -740,32 +742,50 @@ impl InferenceEngine {
                                 {
                                     Ok(outcome) => {
                                         let success = outcome.exit_code.is_none_or(|code| code == 0);
+                                        let tool_outcome = if !success {
+                                            pivon_memory::ToolOutcomeStatus::Failed
+                                        } else if is_pending_review_tool_output(
+                                            &tool_name,
+                                            &outcome.output,
+                                        ) {
+                                            pivon_memory::ToolOutcomeStatus::PendingReview
+                                        } else {
+                                            pivon_memory::ToolOutcomeStatus::VerifiedSuccess
+                                        };
                                         let clean_out = if outcome.output.trim().is_empty() {
                                             format!("No results returned by tool '{}'. Consider adjusting your query or parameters.", tool_name)
                                         } else {
                                             outcome.output
                                         };
-                                    ToolExecutionRecord {
-                                        index: idx,
-                                        call_id,
-                                        tool_name,
-                                        output: clean_out,
-                                        success,
-                                        sources: outcome.sources,
-                                        cleanup: None,
+                                        ToolExecutionRecord {
+                                            index: idx,
+                                            call_id,
+                                            tool_name,
+                                            output: clean_out,
+                                            success,
+                                            outcome: tool_outcome,
+                                            sources: outcome.sources,
+                                            cleanup: None,
+                                        }
                                     }
-                                }
-                                Err(err) => {
+                                    Err(err) => {
                                         let status = crate::tool_dispatch::cleanup_status(&err);
+                                        let tool_outcome =
+                                            if status == Some(CleanupStatus::Uncertain) {
+                                                pivon_memory::ToolOutcomeStatus::Unverified
+                                            } else {
+                                                pivon_memory::ToolOutcomeStatus::Failed
+                                            };
                                         ToolExecutionRecord {
                                             index: idx,
                                             call_id,
                                             tool_name: tool_name.clone(),
                                             output: format!(
                                                 "Error executing tool '{}': {}. The call failed and changed nothing. Fix the arguments and call the tool again, or tell the user it failed; never say it succeeded.",
-                                                tool_name, err
+                                                tool_name, err,
                                             ),
                                             success: false,
+                                            outcome: tool_outcome,
                                             sources: Vec::new(),
                                             cleanup: status,
                                         }
@@ -805,6 +825,7 @@ impl InferenceEngine {
                                                         tool_name: "unknown".to_string(),
                                                         output: format!("Tool cleanup could not be observed: {}", join_err),
                                                         success: false,
+                                                        outcome: pivon_memory::ToolOutcomeStatus::Unverified,
                                                         sources: Vec::new(),
                                                         cleanup: Some(CleanupStatus::Uncertain),
                                                     });
@@ -852,6 +873,7 @@ impl InferenceEngine {
                                     tool_name: "unknown".to_string(),
                                     output: format!("Tool panic/join error: {}", join_err),
                                     success: false,
+                                    outcome: pivon_memory::ToolOutcomeStatus::Failed,
                                     sources: Vec::new(),
                                     cleanup: Some(CleanupStatus::Uncertain),
                                 });
@@ -866,6 +888,7 @@ impl InferenceEngine {
                             tool_name,
                             output: note,
                             success: false,
+                            outcome: pivon_memory::ToolOutcomeStatus::Failed,
                             sources: Vec::new(),
                             cleanup: Some(CleanupStatus::Observed),
                         },
@@ -880,6 +903,7 @@ impl InferenceEngine {
                                     tool_name,
                                     output: "Tool execution cancelled before completion; no effect was started.".to_string(),
                                     success: false,
+                                    outcome: pivon_memory::ToolOutcomeStatus::Cancelled,
                                     sources: Vec::new(),
                                     cleanup: Some(CleanupStatus::Observed),
                                 }
@@ -896,6 +920,7 @@ impl InferenceEngine {
                                     tool_name,
                                     output: "Tool cleanup incomplete/uncertain; external effect outcome is unknown.".to_string(),
                                     success: false,
+                                    outcome: pivon_memory::ToolOutcomeStatus::Unverified,
                                     sources: Vec::new(),
                                     cleanup: Some(CleanupStatus::Uncertain),
                                 }
@@ -954,6 +979,7 @@ impl InferenceEngine {
                             tool_name,
                             output,
                             success,
+                            outcome,
                             sources,
                             ..
                         } = result;
@@ -963,6 +989,7 @@ impl InferenceEngine {
                                 name: &tool_name,
                                 output: &output,
                                 success,
+                                outcome,
                                 sources: &sources,
                             })?;
                         } else if first_retry_summary.is_none() {
@@ -1299,4 +1326,16 @@ fn has_earlier_citations(messages: &[ChatMessage]) -> bool {
             .is_some_and(|text| !crate::citations::citation_markers(text).is_empty()),
         _ => false,
     })
+}
+
+/// Distinguish durable mutations from actions queued for human review (e.g.
+/// memory candidates awaiting confirmation).
+fn is_pending_review_tool_output(tool_name: &str, output: &str) -> bool {
+    if tool_name != "memory" {
+        return false;
+    }
+    serde_json::from_str::<Value>(output)
+        .ok()
+        .and_then(|v| v.get("state").and_then(Value::as_str).map(str::to_string))
+        .is_some_and(|state| state.eq_ignore_ascii_case("candidate"))
 }

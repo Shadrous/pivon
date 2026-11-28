@@ -707,6 +707,7 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
             output,
             success,
             sources,
+            ..
         } => Some(StreamEvent::ToolFinished {
             tool_call_id: (*call_id).to_string(),
             tool_name: (*name).to_string(),
@@ -771,10 +772,11 @@ pub fn persist_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>)
             call_id,
             name,
             output,
+            outcome,
             sources,
             ..
         } => {
-            manager.record_tool_message_with_sources(output, call_id, name, sources)?;
+            manager.record_tool_message_with_outcome(output, call_id, name, sources, *outcome)?;
             Ok(true)
         }
         ToolEngineEvent::CallingTool { .. }
@@ -799,10 +801,13 @@ pub fn persist_tool_event_in(
             call_id,
             name,
             output,
+            outcome,
             sources,
             ..
         } => {
-            manager.record_tool_message_with_sources_in(context, output, call_id, name, sources)?;
+            manager.record_tool_message_with_outcome_in(
+                context, output, call_id, name, sources, *outcome,
+            )?;
             Ok(true)
         }
         ToolEngineEvent::CallingTool { .. }
@@ -947,8 +952,15 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     // 1. Setup Dispatcher with native and configured MCP tools. The MCP
     // registry is owned here so GUI and CLI execute the same tool surface.
+    let result_scope = {
+        let context = stream_context.lock().unwrap();
+        pivon_tools::read_result::ResultScopeHandle::new(
+            context.session_id().to_string(),
+            context.leaf_id().map(str::to_string),
+        )
+    };
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime.native_tools());
+    dispatcher.register_all(runtime.native_tools_for_scope(Some(result_scope.clone())));
     let mcp_tools = match cached_mcp_tools(&config) {
         Some(tools) => tools,
         None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
@@ -988,6 +1000,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         guard.activate_context_if_foreground(&context);
         (context.session_id().to_string(), user_message.id)
     };
+    result_scope.update_leaf(Some(source_message_id.clone()));
     crate::attachments::mark_sent(&attachments);
     draft_guard.disarmed = true;
 
@@ -1105,6 +1118,13 @@ pub(crate) async fn send_message_stream_to_emitter(
                     }
                 }
                 persist_tool_engine_event(mgr, &stream_context, stream_id, &evt)?;
+                result_scope.update_leaf(
+                    stream_context
+                        .lock()
+                        .unwrap()
+                        .leaf_id()
+                        .map(str::to_string),
+                );
                 if let Some(stream_event) = stream_event_for_tool_engine_event(&evt) {
                     emit_event(&emitter, stream_event);
                 }

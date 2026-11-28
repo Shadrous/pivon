@@ -80,6 +80,54 @@ pub struct SessionDeleteCounts {
     pub deleted_memory_count: usize,
 }
 
+/// Structured durable outcome for a persisted `role = "tool"` message.
+///
+/// Legacy records created before structured outcomes were persisted have
+/// `None` in SQLite and are treated as [`ToolOutcomeStatus::Unverified`]:
+/// they are never promoted to verified facts in the session ledger or
+/// handoff brief.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolOutcomeStatus {
+    /// Tool executed and produced its intended effect.
+    VerifiedSuccess,
+    /// Action was queued for human review and is not yet durable state.
+    PendingReview,
+    /// Execution was blocked by user denial, safe mode, or policy.
+    Denied,
+    /// Tool returned an error, invalid arguments, or non-zero exit code.
+    Failed,
+    /// User cancelled execution before completion.
+    Cancelled,
+    /// Legacy record or uncertain cleanup without verified outcome evidence.
+    Unverified,
+}
+
+impl ToolOutcomeStatus {
+    pub fn as_db_str(self) -> &'static str {
+        match self {
+            Self::VerifiedSuccess => "verified_success",
+            Self::PendingReview => "pending_review",
+            Self::Denied => "denied",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Unverified => "unverified",
+        }
+    }
+
+    pub fn from_db_str(raw: Option<&str>) -> Option<Self> {
+        match raw? {
+            "verified_success" => Some(Self::VerifiedSuccess),
+            "pending_review" => Some(Self::PendingReview),
+            "denied" => Some(Self::Denied),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            "unverified" => Some(Self::Unverified),
+            _ => Some(Self::Unverified),
+        }
+    }
+}
+
 /// A conversation message node stored in SQLite with parent pointer for branching.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MessageRecord {
@@ -97,6 +145,9 @@ pub struct MessageRecord {
     /// hash, name, media type). The files live in the attachment store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments_json: Option<String>,
+    /// Structured durable outcome for `role = "tool"` messages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_outcome: Option<ToolOutcomeStatus>,
     pub token_count: usize,
     pub created_at: u64,
 }

@@ -53,6 +53,7 @@ fn fixture_payload() -> FullBackupPayload {
             tool_calls_json: None,
             sources_json: None,
             attachments_json: None,
+            tool_outcome: None,
             token_count: 8,
             created_at: 150,
         }],
@@ -335,6 +336,7 @@ fn source_evidence_and_domain_preferences_survive_backup_stage_publish_and_reope
         tool_calls_json: None,
         sources_json: Some(serde_json::to_string(&vec![source.clone()]).unwrap()),
         attachments_json: None,
+            tool_outcome: None,
         token_count: 4,
         created_at: 151,
     });
@@ -608,6 +610,7 @@ fn wiped_pending_candidate_is_scrubbed_and_roundtrips_as_rejected_tombstone() {
             tool_calls_json: None,
             sources_json: None,
             attachments_json: None,
+            tool_outcome: None,
             token_count: 3,
             created_at: 100,
         })

@@ -449,6 +449,11 @@ fn api_engine_event_boundary_persists_complete_tool_groups() {
                 name,
                 output,
                 success: name == "first_tool",
+                outcome: if name == "first_tool" {
+                    pivon_memory::ToolOutcomeStatus::VerifiedSuccess
+                } else {
+                    pivon_memory::ToolOutcomeStatus::Failed
+                },
                 sources: &[],
             },
         )
@@ -599,6 +604,7 @@ fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
             name: "mcp_external_effect",
             output: "Tool cleanup incomplete/uncertain; external effect outcome is unknown.",
             success: false,
+            outcome: pivon_memory::ToolOutcomeStatus::Unverified,
             sources: &[],
         },
     )
@@ -688,6 +694,7 @@ fn source_event_and_durable_record_share_the_same_invocation_evidence() {
         name: "search",
         output: "source finding",
         success: true,
+        outcome: pivon_memory::ToolOutcomeStatus::VerifiedSuccess,
         sources: &sources,
     };
     let stream = stream_event_for_tool_engine_event(&event).unwrap();
@@ -734,6 +741,7 @@ fn production_tool_event_mapping_preserves_ids_on_reverse_completion() {
             name: "read_file",
             output: "b output",
             success: true,
+            outcome: pivon_memory::ToolOutcomeStatus::VerifiedSuccess,
             sources: &[],
         }),
         stream_event_for_tool_engine_event(&ToolEngineEvent::ToolResult {
@@ -741,6 +749,7 @@ fn production_tool_event_mapping_preserves_ids_on_reverse_completion() {
             name: "read_file",
             output: "a output",
             success: false,
+            outcome: pivon_memory::ToolOutcomeStatus::Failed,
             sources: &[],
         }),
     ];

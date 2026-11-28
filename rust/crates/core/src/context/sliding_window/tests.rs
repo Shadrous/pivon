@@ -19,6 +19,7 @@ fn record(
         tool_calls_json,
         sources_json: None,
         attachments_json: None,
+            tool_outcome: None,
         token_count: 0,
         created_at: 0,
     }
@@ -187,6 +188,7 @@ fn grounding_is_reserved_before_filling_history() {
             tool_calls_json: None,
             sources_json: None,
             attachments_json: None,
+            tool_outcome: None,
             tool_call_id: None,
             name: None,
             token_count: 0,
@@ -239,6 +241,7 @@ fn test_sliding_window_assembly_and_budget_respect() {
             tool_calls_json: None,
             sources_json: None,
             attachments_json: None,
+            tool_outcome: None,
             token_count: 20,
             created_at: i as u64 * 100,
         });

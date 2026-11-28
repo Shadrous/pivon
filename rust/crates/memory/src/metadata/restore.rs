@@ -407,7 +407,7 @@ fn check_v06_shape(value: &Value) -> Result<()> {
         check_object_keys_with_optional(
             record,
             MESSAGE_KEYS,
-            &["sources_json", "attachments_json"],
+            &["sources_json", "attachments_json", "tool_outcome"],
             &format!("messages[{index}]"),
         )?;
     }
@@ -705,6 +705,7 @@ fn migrate_v05(legacy: LegacyBackupV05) -> Result<FullBackupPayload> {
                 tool_calls_json: message.tool_calls_json,
                 sources_json: None,
                 attachments_json: None,
+                tool_outcome: None,
                 token_count: message.token_count,
                 created_at: message.created_at,
             })
@@ -1492,9 +1493,11 @@ fn publish_staged_database_with_failure(
 
                  INSERT INTO messages
                     (id, session_id, parent_message_id, role, content, name, tool_call_id,
-                     tool_calls_json, sources_json, token_count, created_at, attachments_json)
+                     tool_calls_json, sources_json, token_count, created_at, attachments_json,
+                     tool_outcome)
                  SELECT id, session_id, parent_message_id, role, content, name, tool_call_id,
-                        tool_calls_json, sources_json, token_count, created_at, attachments_json
+                        tool_calls_json, sources_json, token_count, created_at, attachments_json,
+                        tool_outcome
                  FROM restore_source.messages;
 
                  INSERT INTO summaries
@@ -1697,8 +1700,9 @@ fn insert_payload(conn: &mut Connection, payload: &FullBackupPayload) -> Result<
         transaction.execute(
             "INSERT INTO messages
                 (id, session_id, parent_message_id, role, content, name, tool_call_id,
-                 tool_calls_json, sources_json, token_count, created_at, attachments_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 tool_calls_json, sources_json, token_count, created_at, attachments_json,
+                 tool_outcome)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 message.id,
                 message.session_id,
@@ -1712,6 +1716,7 @@ fn insert_payload(conn: &mut Connection, payload: &FullBackupPayload) -> Result<
                 message.token_count as i64,
                 message.created_at as i64,
                 message.attachments_json,
+                message.tool_outcome.map(super::ToolOutcomeStatus::as_db_str),
             ],
         )?;
     }

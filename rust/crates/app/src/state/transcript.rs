@@ -177,6 +177,7 @@ mod tests {
             tool_calls_json: None,
             sources_json: None,
             attachments_json: None,
+            tool_outcome: None,
             token_count: 0,
             created_at: 0,
         }

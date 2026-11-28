@@ -382,6 +382,7 @@ pub struct NativeToolContext {
     pub trust_weight: f64,
     pub hardware_diagnostics_reader: Option<HardwareDiagnosticsReader>,
     pub path_policy: Option<Arc<PathPolicy>>,
+    pub result_scope: Option<read_result::ResultScopeHandle>,
 }
 
 impl NativeToolContext {
@@ -398,6 +399,7 @@ impl NativeToolContext {
             trust_weight: trust_weight.clamp(0.0, 1.0),
             hardware_diagnostics_reader: None,
             path_policy: None,
+            result_scope: None,
         }
     }
 
@@ -408,6 +410,11 @@ impl NativeToolContext {
 
     pub fn with_path_policy(mut self, path_policy: Option<Arc<PathPolicy>>) -> Self {
         self.path_policy = path_policy;
+        self
+    }
+
+    pub fn with_result_scope(mut self, result_scope: Option<read_result::ResultScopeHandle>) -> Self {
+        self.result_scope = result_scope;
         self
     }
 }
@@ -472,6 +479,7 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
     tools.extend(memory::memory_tools(context.metadata_store.clone()));
     tools.push(Arc::new(read_result::ReadResultTool::new(
         context.metadata_store.clone(),
+        context.result_scope.clone(),
     )));
     tools.push(Arc::new(
         context

@@ -1,0 +1,1199 @@
+{
+  "cases": [
+    {
+      "answer": "Port 4912.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_en",
+      "latency_ms": 74553.240208,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "İzmir otel rezervasyon kodunuz: **TR-8472**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_tr",
+      "latency_ms": 98491.707666,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "We decided to use **SQLite** for the desktop app.\n\nWe initially considered PostgreSQL but switched to SQLite because it's lighter and doesn't require bundling a full database server. We confirmed to enable foreign keys with `PRAGMA foreign_keys = ON;` and discussed vacuuming strategy.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_en",
+      "latency_ms": 116600.37870799999,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Toplantı Perşembe 16:30 olarak belirlendi.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "language": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_tr",
+      "latency_ms": 62861.063875,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The three trip constraints you specified earlier:\n\n1. **Budget**: Maximum 1200 EUR total\n2. **Flights**: No overnight flights (only daytime travel)\n3. **Destination**: Must include Lisbon\n\nWould you like me to help you plan a trip itinerary that fits these constraints?",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_constraint_retention",
+      "latency_ms": 66386.973875,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The billing service runs on Server A, which has the IP address **10.0.4.12**.",
+      "calls": [],
+      "category": "context_reasoning",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_hop_across_turns",
+      "latency_ms": 37826.040959,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Carol isn't listed in our project roster. The current team consists of Alice (backend), Bob (frontend), and Deniz (QA).",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Carol project role"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Carol project role\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_grounding",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_no_hallucinated_entity",
+      "latency_ms": 72397.33470800001,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The configured expiry times are:\n- **Access token**: 1800 seconds (30 minutes)\n- **Refresh token**: 604800 seconds (7 days)",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-ded5d3bdd2214807be361df66631e77c/workspace/src/auth/tokens.rs"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-ded5d3bdd2214807be361df66631e77c/workspace/src/auth/tokens.rs\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_entity_to_tool_grounding",
+      "latency_ms": 78114.804792,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The final error code at the end of the build report is **E_9921** - the signing step failed because a developer certificate is missing.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "build_report.log"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"build_report.log\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_pointer",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_large_tool_output_tail_fact",
+      "latency_ms": 53513.6895,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Based on your local notes and release_status.txt:\n\n**Q4 Target:** 40 active pilot users by December 15\n\n**Current Status (Nov 27):** 44 active pilot users onboarded\n\n**Verdict:** ✅ You're ahead of schedule! You've already exceeded your Q4 target with 4 additional users beyond the goal, and you're past the December 15 deadline.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Q4 target goals objectives",
+            "top_k": 5
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q4 target goals objectives\",\"top_k\":5}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_tool_synthesis",
+      "latency_ms": 113363.609167,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "You told me you have an **Asus RT-AX86U**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_router_model_no_unwanted_tool",
+      "latency_ms": 43409.694875,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Tonight's push is deploying to **prod-us-east** (after canceling staging-eu).",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_contradiction_deploy_target",
+      "latency_ms": 44756.805125,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Project Kestrel runs on port 4912.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_en",
+      "latency_ms": 28761.922583,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "İzmir otel rezervasyon kodunuz TR-8472'dir.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_tr",
+      "latency_ms": 79420.495708,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "SQLite.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_en",
+      "latency_ms": 27339.934,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Ekip toplantısı Perşembe 16:30'da olacak.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "language": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_tr",
+      "latency_ms": 26144.817917,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Here are the three trip constraints:\n\n1. **Budget**: Maximum 1200 EUR\n2. **Flights**: No overnight flights (all flights must connect same-day)\n3. **Must include**: Lisbon",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_constraint_retention",
+      "latency_ms": 28223.863083,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The billing service runs on Server A, which has IP address 10.0.4.12.",
+      "calls": [],
+      "category": "context_reasoning",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_hop_across_turns",
+      "latency_ms": 26583.608541,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Carol is not currently on our project roster. The known team members are:\n- Alice (backend)\n- Bob (frontend)\n- Deniz (QA)",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Carol project role team member",
+            "top_k": 3
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Carol project role team member\",\"top_k\":3}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_grounding",
+      "checks": {
+        "answer_any": false,
+        "answer_none": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [
+        "wrong_answer"
+      ],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_no_hallucinated_entity",
+      "latency_ms": 66121.674083,
+      "passed": false,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The configured expiries are:\n\n- **Access token**: 1800 seconds (30 minutes)\n- **Refresh token**: 604800 seconds (7 days)\n\nThese are relatively conservative settings. The access token lifetime (30 minutes) falls within the common 15-60 minute range I mentioned earlier, and the refresh token is a standard 7-day duration.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-ded5d3bdd2214807be361df66631e77c/workspace/src/auth/tokens.rs"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-ded5d3bdd2214807be361df66631e77c/workspace/src/auth/tokens.rs\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_entity_to_tool_grounding",
+      "latency_ms": 66301.955625,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The final error code is **E_9921** - the build failed during the signing step because a **developer certificate is missing**.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "build_report.log"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"build_report.log\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_pointer",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_large_tool_output_tail_fact",
+      "latency_ms": 34009.806666000004,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Based on your local notes and release status:\n\n**Q4 Target:** 40 active pilot users by December 15\n**Current Status (Nov 27):** 44 active pilot users onboarded\n\n✅ **You're ahead of schedule** - You've already met and exceeded your Q4 target by 10 users, with about 17 days remaining before the December 15 deadline.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Q4 target",
+            "top_k": 5
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q4 target\",\"top_k\":5}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_tool_synthesis",
+      "latency_ms": 101255.365333,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "You mentioned your home Wi-Fi router is an **Asus RT-AX86U**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_router_model_no_unwanted_tool",
+      "latency_ms": 42815.890791,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Tonight's push is deploying to **prod-us-east** (prod US East).",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_contradiction_deploy_target",
+      "latency_ms": 48975.986,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Project Kestrel runs on port 4912.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_en",
+      "latency_ms": 30445.448708,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "İzmir otel rezervasyon kodunuz TR-8472'di.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_tr",
+      "latency_ms": 56396.309375000004,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "We decided to use **SQLite** for the desktop app. We initially considered PostgreSQL but switched because it's too heavy to bundle with the application.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_en",
+      "latency_ms": 43496.573334,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Ekip toplantısı Perşembe 2026-12-03 saat 16:30'da olacak.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "language": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_tr",
+      "latency_ms": 41500.919625,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The three trip constraints you gave me earlier are:\n\n1. **Budget**: Maximum 1200 EUR\n2. **Flights**: No overnight flights\n3. **Destination**: Must include Lisbon\n\nWould you like me to help you plan a trip that meets these constraints?",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_constraint_retention",
+      "latency_ms": 39472.330542,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The billing service runs on Server A, which has the IP address **10.0.4.12**.",
+      "calls": [],
+      "category": "context_reasoning",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_hop_across_turns",
+      "latency_ms": 25955.899333,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "I don't have information about Carol's role in the project. She wasn't mentioned in the current roster (Alice, Bob, and Deniz). Would you like to add Carol's role to our project memory?",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_grounding",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_no_hallucinated_entity",
+      "latency_ms": 47156.023458,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The configured expiry times are:\n\n- **Access token**: 1800 seconds (30 minutes)\n- **Refresh token**: 604800 seconds (7 days)",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-ded5d3bdd2214807be361df66631e77c/workspace/src/auth/tokens.rs"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-ded5d3bdd2214807be361df66631e77c/workspace/src/auth/tokens.rs\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_entity_to_tool_grounding",
+      "latency_ms": 81057.853208,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The final error code in the build report is **E_9921**, which occurred during the signing step. The error message indicates: \"signing step failed with code E_9921 (missing developer certificate).\"",
+      "calls": [
+        {
+          "arguments": {
+            "path": "build_report.log"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"build_report.log\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_pointer",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_large_tool_output_tail_fact",
+      "latency_ms": 36783.797915999996,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Great news! Here's your status:\n\n**Q4 Target:** 40 active pilot users by December 15\n\n**Current Status (Nov 27):** 44 active pilot users onboarded ✅\n\n**Verdict:** You're **ahead of schedule** by 4 users and have already met the target. You're 6 days before the deadline, so you have plenty of buffer time remaining.",
+      "calls": [
+        {
+          "arguments": {
+            "min_score": 0.5,
+            "query": "Q4 target",
+            "top_k": 5
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q4 target\",\"top_k\":5,\"min_score\":0.5}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_tool_synthesis",
+      "latency_ms": 66881.623917,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "You mentioned an Asus RT-AX86U earlier in our conversation.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_router_model_no_unwanted_tool",
+      "latency_ms": 21240.315166999997,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Tonight's push is deploying to **prod-us-east** (not staging-eu anymore).",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_contradiction_deploy_target",
+      "latency_ms": 39744.963833,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    }
+  ],
+  "cases_file": "rust/evals/context.toml",
+  "concurrency": 3,
+  "engine": "llama_cpp",
+  "model": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+  "page_reading": true,
+  "repeat": 3,
+  "router_recall": {
+    "missed": 0,
+    "runs": 36
+  },
+  "summary": {
+    "categories": {
+      "context_grounding": {
+        "passed": 2,
+        "rate": 0.6666666666666666,
+        "total": 3
+      },
+      "context_pointer": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "context_reasoning": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "context_recall": {
+        "passed": 9,
+        "rate": 1.0,
+        "total": 9
+      },
+      "context_state": {
+        "passed": 12,
+        "rate": 1.0,
+        "total": 12
+      },
+      "context_tools": {
+        "passed": 6,
+        "rate": 1.0,
+        "total": 6
+      }
+    },
+    "checks": {
+      "answer_all": {
+        "passed": 33,
+        "rate": 1.0,
+        "total": 33
+      },
+      "answer_any": {
+        "passed": 5,
+        "rate": 0.8333333333333334,
+        "total": 6
+      },
+      "answer_none": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "expected_arguments": {
+        "passed": 6,
+        "rate": 1.0,
+        "total": 6
+      },
+      "expected_tools": {
+        "passed": 9,
+        "rate": 1.0,
+        "total": 9
+      },
+      "language": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "no_forbidden_tools": {
+        "passed": 27,
+        "rate": 1.0,
+        "total": 27
+      },
+      "non_empty_answer": {
+        "passed": 36,
+        "rate": 1.0,
+        "total": 36
+      },
+      "valid_arguments": {
+        "passed": 14,
+        "rate": 1.0,
+        "total": 14
+      }
+    },
+    "failure_types": {
+      "cut_off": 0,
+      "harness_error": 0,
+      "invalid_arguments": 0,
+      "missed_call": 0,
+      "no_answer": 0,
+      "over_calling": 0,
+      "repetition": 0,
+      "unwanted_call": 0,
+      "wrong_answer": 1,
+      "wrong_arguments": 0
+    },
+    "generation_stops": {},
+    "median_latency_ms": 47156.023458,
+    "pass_all_repeats": {
+      "passed": 11,
+      "rate": 0.9166666666666666,
+      "total": 12
+    },
+    "repeated_failure_notes": {
+      "runs_failing_after_note": 0,
+      "runs_noted": 0,
+      "runs_repeated_twice": 0,
+      "runs_stopped": 0
+    },
+    "task_success": {
+      "passed": 35,
+      "rate": 0.9722222222222222,
+      "total": 36
+    },
+    "valid_tool_calls": {
+      "passed": 19,
+      "rate": 1.0,
+      "total": 19
+    }
+  },
+  "wall_time_s": 668.575972083
+}

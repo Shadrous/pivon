@@ -25,7 +25,7 @@ pub use metadata::explicit_memory::{
 pub use metadata::{
     Chunk, ChunkMetadata, DocumentMetadata, FullBackupPayload, MessageRecord, MetadataStore,
     ScheduledTaskRecord, SessionDeleteCounts, SessionRecord, SessionTreeNode, StorageStats,
-    SummaryRecord,
+    SummaryRecord, ToolOutcomeStatus,
 };
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use search_graph::{

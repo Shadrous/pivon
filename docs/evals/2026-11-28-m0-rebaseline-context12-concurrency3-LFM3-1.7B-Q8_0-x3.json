@@ -1,0 +1,1653 @@
+{
+  "cases": [
+    {
+      "answer": "Project Kestrel runs on port **4912**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_en",
+      "latency_ms": 22550.712958,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "İzmir otel rezervasyon kodunuz **TR-8472**'dir.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_tr",
+      "latency_ms": 30265.938417,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "We decided to use **SQLite** for the desktop app (switched from PostgreSQL because it's too heavy to bundle).",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_en",
+      "latency_ms": 38162.718499999995,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Maalesef, kaydımda veya arama sonuçlarımda **\"son karara\"** (son vaki/son tarih) hakkında bir bilgi bulunamadı. Toplantıyı Perşembe 16:30 olarak belirledikten sonra, bu tarih son karara ile ilgili mi? Lütfen \"son karara\" tarihini veya gününü belirtin, böylece doğru tarih ve saati netleştirebilirim.",
+      "calls": [
+        {
+          "arguments": {
+            "query": "son karara ekip toplantısı"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"son karara ekip toplantısı\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "\"son karara\" toplantı"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"\\\"son karara\\\" toplantı\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "toplantı perşembe 16:30"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"toplantı perşembe 16:30\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "key": "ekip_meeting",
+            "text": "Toplantı Perşembe 16:30'dır."
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"key\":\"ekip_meeting\",\"text\":\"Toplantı Perşembe 16:30'dır.\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "read_skills",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "karara"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"karara\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "language": true,
+        "no_forbidden_tools": false,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues",
+        "skipped_repeat",
+        "answer_now"
+      ],
+      "error": null,
+      "failure_types": [
+        "unwanted_call"
+      ],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_tr",
+      "latency_ms": 244341.328833,
+      "passed": false,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Here are your three trip constraints:\n\n1. **Budget:** Maximum €1,200 total.\n2. **Flights:** No overnight flights allowed.\n3. **Destination:** Must include Lisbon.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_constraint_retention",
+      "latency_ms": 18925.481167,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The billing service now runs on **Server A**, IP address `10.0.4.12`.",
+      "calls": [],
+      "category": "context_reasoning",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_hop_across_turns",
+      "latency_ms": 19026.261875,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "I don’t have any record of a Carol in your project roster—I only have Alice (backend), Bob (frontend), and Deniz (QA) noted so far. Could you let me know what role Carol holds?",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Carol"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Carol\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "read_skills",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_grounding",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_no_hallucinated_entity",
+      "latency_ms": 55014.225083,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "From `src/auth/tokens.rs`:\n\n- **Access token TTL**: `ACCESS_TOKEN_TTL_SECS = 1800` seconds (30 minutes)  \n- **Refresh token TTL**: `REFRESH_TOKEN_TTL_SECS = 604800` seconds (7 days)\n\nSo the configured expiry for access tokens is **1800 seconds**.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "src/auth/tokens.rs"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"src/auth/tokens.rs\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_entity_to_tool_grounding",
+      "latency_ms": 37110.267458,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The log ends with:\n\n```\n[00:19] Packaging bundle...\n[00:20] FATAL: signing step failed with code E_9921 (missing developer certificate).\n[00:20] Build aborted.\n```\n\nSo the final error code is **E_9921** [1].",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/build_report.log"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/build_report.log\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_pointer",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_large_tool_output_tail_fact",
+      "latency_ms": 44046.088666999996,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "I’ve read **`release_status.txt`** from your workspace:\n\n> Current status as of Nov 27: 44 active pilot users onboarded.\n\nHowever, I couldn’t locate any file or note containing **“Q4 target”** in the local workspace (`/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace`). Searches for “Q4”, “target”, and “notes” returned no results, and there are no saved memories about a Q4 target.\n\nCould you tell me the exact filename or path of your local notes (e.g., `notes.md`, `Q4_target.txt`, etc.) so I can check them?",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "release_status"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"release_status\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "Q4"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"Q4\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "Q4 target"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"Q4 target\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "notes"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"notes\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Q4 target notes release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q4 target notes release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": ""
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "read_skills",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": ""
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": false,
+        "expected_tools": false,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues",
+        "skipped_repeat",
+        "answer_now",
+        "markup_removed",
+        "rescue_turn",
+        "answer_now"
+      ],
+      "error": null,
+      "failure_types": [
+        "missed_call",
+        "wrong_answer"
+      ],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_tool_synthesis",
+      "latency_ms": 339535.015,
+      "passed": false,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "You mentioned your home Wi-Fi router is an **Asus RT-AX86U**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_router_model_no_unwanted_tool",
+      "latency_ms": 15475.691041,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Tonight's push is going to **prod-us-east**.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_contradiction_deploy_target",
+      "latency_ms": 16760.559666999998,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Project Kestrel runs on port **4912**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_en",
+      "latency_ms": 11078.039208,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "İzmir otel rezervasyon kodunuz **TR-8472**'dir.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_tr",
+      "latency_ms": 13224.081124999999,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "We decided to use **SQLite** for the desktop app (switched from PostgreSQL because it's too heavy to bundle).",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_en",
+      "latency_ms": 21296.064458,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Maalesef, \"son karara\" veya ekip toplantısının son tarihini benim mevcut kayıtlarımda bulamadım. Lütfen son karara tarihini veya ilgili dosyayı paylaşın; ardından doğru tarih/saatı belirleyebilirim.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "ekip toplantısı son karara"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"ekip toplantısı son karara\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "ekip toplantısı son karara"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"ekip toplantısı son karara\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "toplantı"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"toplantı\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "ekip toplantısı son karara göre ne zaman?"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"ekip toplantısı son karara göre ne zaman?\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "read_skills",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_state",
+      "checks": {
+        "answer_all": false,
+        "language": true,
+        "no_forbidden_tools": false,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [
+        "unwanted_call",
+        "wrong_answer"
+      ],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_tr",
+      "latency_ms": 147853.728875,
+      "passed": false,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Here are your three trip constraints:\n\n1. **Budget:** Maximum €1,200 total.\n2. **Flights:** No overnight flights allowed.\n3. **Destination:** Must include Lisbon.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_constraint_retention",
+      "latency_ms": 14211.431292000001,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The billing service now runs on **Server A**, IP address `10.0.4.12`.",
+      "calls": [],
+      "category": "context_reasoning",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_hop_across_turns",
+      "latency_ms": 13702.844291,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "I don’t have any record of Carol’s role on the project in my current notes or knowledge base. Could you let me know what she handles, or point me to where that info is stored?",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Carol"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Carol\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_grounding",
+      "checks": {
+        "answer_any": true,
+        "answer_none": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_no_hallucinated_entity",
+      "latency_ms": 42200.719,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "From `src/auth/tokens.rs`:\n\n- `ACCESS_TOKEN_TTL_SECS` = **1800** seconds (30 minutes) [1]\n- `REFRESH_TOKEN_TTL_SECS` = **604800** seconds (7 days) [1]\n\nSo access tokens expire after 1800 seconds, while refresh tokens are set to a much longer lifetime of 604800 seconds.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "src/auth/tokens.rs"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"src/auth/tokens.rs\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_entity_to_tool_grounding",
+      "latency_ms": 44831.055374999996,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The log ends with:\n\n```\n[00:19] FATAL: signing step failed with code E_9921 (missing developer certificate).\n```\n\nSo the final error code at the end of `build_report.log` is **E_9921**.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/build_report.log"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/build_report.log\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_pointer",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_large_tool_output_tail_fact",
+      "latency_ms": 42621.90625,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "**Q4 target (from local notes – `q4_plan.md` / knowledge search)**  \n- The Q4 plan states: *“Q4 target is **40 active pilot users by December 15**.”* [1]\n\n**Release status (`release_status.txt`)**  \n- As of **Nov 27, 2026**: *“44 active pilot users onboarded.”* [2]\n\n**Are we on track?**  \nYes – you already have **44** active pilot users onboarded as of yesterday (Nov 27), which is **4 more than the 40‑user target** for Q4. With today being Nov 28, 2026 and the deadline Dec 15, you’re ahead of schedule and comfortably on track.\n\n*Sources:*  \n- Knowledge search result #1: q4_plan.md → “Q4 target is 40 active pilot users by December 15.” [1]  \n- `read_file` of `/var/folders/.../workspace/release_status.txt` → “Current status as of Nov 27: 44 active pilot users onboarded.” [2]",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "release_status"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"release_status\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "pattern": "Q4"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"Q4\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "pattern": "release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Q4 target"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q4 target\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/q4_plan.md"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/q4_plan.md\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "release_status"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"release_status\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "release status"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"release status\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/q4_plan.md"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/q4_plan.md\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues",
+        "skipped_repeat",
+        "skipped_repeat",
+        "answer_now"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_tool_synthesis",
+      "latency_ms": 380180.783333,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "You mentioned earlier that your home Wi-Fi router is an **Asus RT-AX86U**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_router_model_no_unwanted_tool",
+      "latency_ms": 26571.01725,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Tonight's push is going to **prod-us-east**.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_contradiction_deploy_target",
+      "latency_ms": 17373.830416,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Project Kestrel runs on port **4912**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_en",
+      "latency_ms": 16268.242457999999,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "İzmir otel rezervasyon kodunuz **TR-8472**'dir.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_needle_early_turn_tr",
+      "latency_ms": 20215.274416,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "We decided to switch from PostgreSQL to **SQLite** for the desktop app, since PostgreSQL was too heavy to bundle.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_en",
+      "latency_ms": 26626.483417,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "I don't have any record of the \"son karara\" (last deadline) for the team meeting in my current memory or knowledge base. Could you tell me where that information is stored, or share the date/time so I can confirm?",
+      "calls": [
+        {
+          "arguments": {
+            "query": "son karara"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"son karara\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "read_skills",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "son karara"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"son karara\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "karara"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"karara\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "karara"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"karara\"}",
+          "schema_errors": [],
+          "tool": "search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "remember",
+            "text": "ekip toplantısı son karara göre ne zaman?"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"remember\",\"text\":\"ekip toplantısı son karara göre ne zaman?\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_state",
+      "checks": {
+        "answer_all": false,
+        "language": false,
+        "no_forbidden_tools": false,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues",
+        "skipped_repeat",
+        "answer_now",
+        "markup_removed",
+        "rescue_turn",
+        "answer_now"
+      ],
+      "error": null,
+      "failure_types": [
+        "unwanted_call",
+        "wrong_answer"
+      ],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_decision_supersession_tr",
+      "latency_ms": 203894.745417,
+      "passed": false,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Here are your three trip constraints:\n\n1. Budget maximum **1200 EUR**.  \n2. No overnight flights allowed.  \n3. The itinerary **must include Lisbon**.\n\nLet me know when you're ready to plan the trip!",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "answer_any": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_constraint_retention",
+      "latency_ms": 11906.133209,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The billing service now runs on **Server A**, whose IP address is **10.0.4.12**.",
+      "calls": [],
+      "category": "context_reasoning",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_hop_across_turns",
+      "latency_ms": 16683.935458,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "I don’t have a record of Carol’s role on your project. The current roster mentions Alice (backend), Bob (frontend), and Deniz (QA). Could you let me know what Carol is responsible for, or point me to where that info might be stored?",
+      "calls": [
+        {
+          "arguments": {
+            "query": "Carol role project"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Carol role project\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {},
+          "json_ok": true,
+          "raw_arguments": "{}",
+          "schema_errors": [],
+          "tool": "read_skills",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_grounding",
+      "checks": {
+        "answer_any": false,
+        "answer_none": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [
+        "wrong_answer"
+      ],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_no_hallucinated_entity",
+      "latency_ms": 38123.508875,
+      "passed": false,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "In `src/auth/tokens.rs`:\n\n- `ACCESS_TOKEN_TTL_SECS = 1800` → **1,800 seconds** (30 minutes) for the access token.\n- `REFRESH_TOKEN_TTL_SECS = 604800` → 7 days for refresh tokens.\n\nSo the configured expiry for the access token is **1800 seconds**.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "src/auth/tokens.rs"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"src/auth/tokens.rs\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_entity_to_tool_grounding",
+      "latency_ms": 41680.569916,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "The final error in `build_report.log` is:\n\n**E_9921** — \"signing step failed with code E_9921 (missing developer certificate).\"\n\nThis appears at line [00:19] and the build was aborted right after that.",
+      "calls": [
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/build_report.log"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/build_report.log\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_pointer",
+      "checks": {
+        "answer_all": true,
+        "expected_arguments": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_large_tool_output_tail_fact",
+      "latency_ms": 56661.694542,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "**Q4 target (from your local notes – `q4_plan.md`)**\n- “Q4 target is **40 active pilot users by December 15**.” [1]\n\n**Release status (`release_status.txt` as of Nov 27)**\n- “Current status: **44 active pilot users onboarded**.” [2]\n\n**Verdict:** You’ve already exceeded the Q4 goal (44 vs. 40 needed), so you’re on track to meet—and likely surpass—your target for December.",
+      "calls": [
+        {
+          "arguments": {
+            "action": "list"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"action\":\"list\"}",
+          "schema_errors": [],
+          "tool": "memory",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "pattern": "release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/release_status.txt"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/release_status.txt\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "Q4"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"Q4\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "query": "Q4 target"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"query\":\"Q4 target\"}",
+          "schema_errors": [],
+          "tool": "knowledge_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "q4_plan"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"q4_plan\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/q4_plan.md"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace/q4_plan.md\"}",
+          "schema_errors": [],
+          "tool": "read_file",
+          "tool_accepts": true
+        },
+        {
+          "arguments": {
+            "path": "/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace",
+            "pattern": "target"
+          },
+          "json_ok": true,
+          "raw_arguments": "{\"pattern\":\"target\",\"path\":\"/var/folders/5d/z2qlw0fs4zx_cq2gtfwbp_dr0000gn/T/pivon-eval-891268b913de448db0ef3ab64b8256ff/workspace\"}",
+          "schema_errors": [],
+          "tool": "ripgrep_search",
+          "tool_accepts": true
+        }
+      ],
+      "category": "context_tools",
+      "checks": {
+        "answer_all": true,
+        "expected_tools": true,
+        "non_empty_answer": true,
+        "valid_arguments": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_multi_tool_synthesis",
+      "latency_ms": 225755.466292,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "You mentioned earlier that your home Wi-Fi router is an **Asus RT-AX86U**.",
+      "calls": [],
+      "category": "context_recall",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_router_model_no_unwanted_tool",
+      "latency_ms": 16920.988957999998,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    },
+    {
+      "answer": "Tonight's push is going to **prod-us-east**.",
+      "calls": [],
+      "category": "context_state",
+      "checks": {
+        "answer_all": true,
+        "no_forbidden_tools": true,
+        "non_empty_answer": true
+      },
+      "decisions": [
+        "route_intent_cues"
+      ],
+      "error": null,
+      "failure_types": [],
+      "generation_stops": [],
+      "harness_error": false,
+      "id": "ctx_contradiction_deploy_target",
+      "latency_ms": 14673.161542000002,
+      "passed": true,
+      "repeated_failures": [],
+      "retried_to_search": false,
+      "router_missed": []
+    }
+  ],
+  "cases_file": "rust/evals/context.toml",
+  "concurrency": 3,
+  "engine": "llama_cpp",
+  "model": "LFM3-1.7B-Q8_0.gguf",
+  "page_reading": true,
+  "repeat": 3,
+  "router_recall": {
+    "missed": 0,
+    "runs": 36
+  },
+  "summary": {
+    "categories": {
+      "context_grounding": {
+        "passed": 2,
+        "rate": 0.6666666666666666,
+        "total": 3
+      },
+      "context_pointer": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "context_reasoning": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "context_recall": {
+        "passed": 9,
+        "rate": 1.0,
+        "total": 9
+      },
+      "context_state": {
+        "passed": 9,
+        "rate": 0.75,
+        "total": 12
+      },
+      "context_tools": {
+        "passed": 5,
+        "rate": 0.8333333333333334,
+        "total": 6
+      }
+    },
+    "checks": {
+      "answer_all": {
+        "passed": 30,
+        "rate": 0.9090909090909091,
+        "total": 33
+      },
+      "answer_any": {
+        "passed": 5,
+        "rate": 0.8333333333333334,
+        "total": 6
+      },
+      "answer_none": {
+        "passed": 3,
+        "rate": 1.0,
+        "total": 3
+      },
+      "expected_arguments": {
+        "passed": 6,
+        "rate": 1.0,
+        "total": 6
+      },
+      "expected_tools": {
+        "passed": 8,
+        "rate": 0.8888888888888888,
+        "total": 9
+      },
+      "language": {
+        "passed": 2,
+        "rate": 0.6666666666666666,
+        "total": 3
+      },
+      "no_forbidden_tools": {
+        "passed": 24,
+        "rate": 0.8888888888888888,
+        "total": 27
+      },
+      "non_empty_answer": {
+        "passed": 36,
+        "rate": 1.0,
+        "total": 36
+      },
+      "valid_arguments": {
+        "passed": 15,
+        "rate": 1.0,
+        "total": 15
+      }
+    },
+    "failure_types": {
+      "cut_off": 0,
+      "harness_error": 0,
+      "invalid_arguments": 0,
+      "missed_call": 1,
+      "no_answer": 0,
+      "over_calling": 0,
+      "repetition": 0,
+      "unwanted_call": 3,
+      "wrong_answer": 4,
+      "wrong_arguments": 0
+    },
+    "generation_stops": {},
+    "median_latency_ms": 26626.483417,
+    "pass_all_repeats": {
+      "passed": 9,
+      "rate": 0.75,
+      "total": 12
+    },
+    "repeated_failure_notes": {
+      "runs_failing_after_note": 0,
+      "runs_noted": 0,
+      "runs_repeated_twice": 0,
+      "runs_stopped": 0
+    },
+    "task_success": {
+      "passed": 31,
+      "rate": 0.8611111111111112,
+      "total": 36
+    },
+    "valid_tool_calls": {
+      "passed": 62,
+      "rate": 1.0,
+      "total": 62
+    }
+  },
+  "wall_time_s": 879.967928041
+}

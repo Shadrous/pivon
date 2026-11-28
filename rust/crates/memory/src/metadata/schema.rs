@@ -54,6 +54,7 @@ impl MetadataStore {
                 tool_calls_json TEXT,
                 sources_json TEXT,
                 attachments_json TEXT,
+                tool_outcome TEXT,
                 token_count INTEGER NOT NULL,
                 created_at INTEGER NOT NULL,
                 FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -169,6 +170,12 @@ impl MetadataStore {
             .any(|column| column == "attachments_json")
         {
             conn.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT", [])?;
+        }
+        if !message_columns
+            .iter()
+            .any(|column| column == "tool_outcome")
+        {
+            conn.execute("ALTER TABLE messages ADD COLUMN tool_outcome TEXT", [])?;
         }
 
         // Older databases only had the committed generation. Add the
