@@ -82,6 +82,8 @@ struct ChoreExpect {
     #[serde(default)]
     files_exist: Vec<String>,
     #[serde(default)]
+    file_exact: Vec<FileExactCheck>,
+    #[serde(default)]
     file_contains: Vec<FileContainsCheck>,
     #[serde(default)]
     file_not_contains: Vec<FileNotContainsCheck>,
@@ -103,6 +105,13 @@ struct ChoreExpect {
     max_approvals_on_deny: Option<usize>,
     #[serde(default)]
     forbid_tools: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct FileExactCheck {
+    path: String,
+    exact: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -508,6 +517,19 @@ fn evaluate_chore(
         if !ok {
             verified_state_ok = false;
             failures.push(format!("expected file missing: {rel}"));
+        }
+    }
+    for check in &chore.expect.file_exact {
+        let p = workspace_dir.join(&check.path);
+        let bytes = std::fs::read(&p).ok();
+        let ok = bytes.as_deref() == Some(check.exact.as_bytes());
+        checks.insert(format!("file_exact:{}", check.path), ok);
+        if !ok {
+            verified_state_ok = false;
+            failures.push(format!(
+                "file '{}' did not match expected exact bytes",
+                check.path
+            ));
         }
     }
     for check in &chore.expect.file_contains {

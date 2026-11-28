@@ -756,7 +756,10 @@ impl InferenceEngine {
                                     .await
                                 {
                                     Ok(outcome) => {
-                                        let success = outcome.exit_code.is_none_or(|code| code == 0);
+                                        let exit_ok = outcome.exit_code.is_none_or(|code| code == 0);
+                                        let partial_batch_failure = tool_name == "file_batch"
+                                            && outcome.output.contains("(partially_applied)");
+                                        let success = exit_ok && !partial_batch_failure;
                                         let tool_outcome = if !success {
                                             pivon_memory::ToolOutcomeStatus::Failed
                                         } else if is_pending_review_tool_output(

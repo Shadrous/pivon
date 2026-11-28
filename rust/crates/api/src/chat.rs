@@ -1066,7 +1066,8 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     let tool_cancel = cancel_token.clone();
     let approval_emitter = emitter.clone();
-    let should_approve = move |call_id: String, tool_name: String, args: Value| {
+    let approval_path_policy = config.effective_path_policy();
+    let should_approve = move |call_id: String, tool_name: String, mut args: Value| {
         let req_id = format!("{}:{}", stream_id, call_id);
         let (tx, rx) = oneshot::channel();
         {
@@ -1074,6 +1075,19 @@ pub(crate) async fn send_message_stream_to_emitter(
             map.insert(req_id.clone(), tx);
         }
         let request_id_for_cleanup = req_id.clone();
+
+        // For batch file operations, compute the resolved preview (including
+        // collision detection and any resolved rename destinations) BEFORE
+        // presenting the approval card so the user sees exact paths up front.
+        if tool_name == "file_batch" {
+            let preview = pivon_tools::file_batch::preview_file_batch_args(
+                &args,
+                approval_path_policy.as_deref(),
+            );
+            if let Some(obj) = args.as_object_mut() {
+                obj.insert("resolved_preview".to_string(), preview);
+            }
+        }
 
         record_debug_tool(stream_id, &call_id, &tool_name, &args, None);
         emit_event(

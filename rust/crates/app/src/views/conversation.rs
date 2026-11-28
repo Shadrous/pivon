@@ -370,14 +370,42 @@ impl Root {
     }
 
     fn tool_result(&self, key: &str, name: &str, output: &str, cx: &mut Context<Self>) -> Div {
+        let batch_id = (name == "file_batch").then(|| extract_batch_id(output)).flatten();
+        let undo_status = batch_id.as_ref().and_then(|id| {
+            self.state
+                .read(cx)
+                .batch_undo_status
+                .get(id)
+                .cloned()
+        });
         let output = clip(output, MAX_TOOL_OUTPUT);
-        self.disclosure(
+        let disclosure = self.disclosure(
             key.to_string(),
             Icon::Check,
             format!("{} result", friendly_tool_name(name)),
             move || any(mono(output)),
             cx,
-        )
+        );
+        if let Some(batch_id) = batch_id {
+            let state = self.state.clone();
+            let undo_id = batch_id.clone();
+            let busy = undo_status.as_deref() == Some("Undoing…");
+            let mut row = div().flex().items_center().gap(SPACE_2).child(
+                Button::new(SharedString::from(format!("undo-{batch_id}")), "Undo batch")
+                    .subtle()
+                    .small()
+                    .disabled(busy)
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| s.undo_file_batch(undo_id.clone(), cx))
+                    }),
+            );
+            if let Some(status) = undo_status {
+                row = row.child(caption(status, cx));
+            }
+            div().flex().flex_col().gap(SPACE_1).child(disclosure).child(row)
+        } else {
+            disclosure
+        }
     }
 
     /// Expandable disclosure for a folded read-only investigation burst (`1.20`).
@@ -496,7 +524,12 @@ impl Root {
     fn approval_card(&self, stream: &SessionStream, cx: &mut Context<Self>) -> Option<Div> {
         let approval = stream.approval.as_ref()?;
         let theme = *cx.theme();
-        let args = serde_json::to_string_pretty(&approval.arguments).unwrap_or_default();
+        let preview_text = if approval.tool_name == "file_batch" {
+            format_file_batch_preview(&approval.arguments)
+                .unwrap_or_else(|| serde_json::to_string_pretty(&approval.arguments).unwrap_or_default())
+        } else {
+            serde_json::to_string_pretty(&approval.arguments).unwrap_or_default()
+        };
         let busy = stream.resolving_approval || stream.approval_decision.is_some();
         let deny = self.state.clone();
         let approve = self.state.clone();
@@ -522,7 +555,7 @@ impl Root {
                         .p(SPACE_2)
                         .rounded(RADIUS_SM)
                         .bg(theme.surface_sunken)
-                        .child(mono(clip(&args, MAX_TOOL_OUTPUT))),
+                        .child(mono(clip(&preview_text, MAX_TOOL_OUTPUT))),
                 )
                 .when_some(stream.approval_error.clone(), |el, error| {
                     el.child(
@@ -809,4 +842,74 @@ fn user_bubble(content: &str, cx: &mut Context<Root>) -> Div {
             .line_height(px(20.))
             .child(content.to_string()),
     )
+}
+
+fn extract_batch_id(output: &str) -> Option<String> {
+    let first = output.lines().next()?;
+    let rest = first.strip_prefix("Batch ")?;
+    let id = rest.split_whitespace().next()?;
+    id.starts_with("batch_").then(|| id.to_string())
+}
+
+fn format_file_batch_preview(arguments: &serde_json::Value) -> Option<String> {
+    let preview = arguments.get("resolved_preview")?;
+    if !preview.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let err = preview
+            .get("error")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Preview validation failed");
+        return Some(format!("Preview blocked: {err}"));
+    }
+    let steps = preview.get("steps")?.as_array()?;
+    let mut lines = vec![format!("Resolved file plan ({} step(s)):", steps.len())];
+    for step in steps {
+        let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("op");
+        let src = step.get("src").and_then(|v| v.as_str()).unwrap_or("?");
+        let dst = step.get("dst").and_then(|v| v.as_str()).unwrap_or("?");
+        let renamed = step
+            .get("renamed_from_collision")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let skipped = step
+            .get("skipped_collision")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let note = if skipped {
+            " [skip collision]"
+        } else if renamed {
+            " [renamed to avoid collision]"
+        } else {
+            ""
+        };
+        lines.push(format!("- {op} {src} -> {dst}{note}"));
+    }
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod batch_ui_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn formats_resolved_file_batch_preview_with_collision_rename() {
+        let args = json!({
+            "resolved_preview": {
+                "ok": true,
+                "steps": [{
+                    "op": "copy",
+                    "src": "/ws/inbox/budget_2026.txt",
+                    "dst": "/ws/archive/budget_2026_1.txt",
+                    "renamed_from_collision": true,
+                    "skipped_collision": false
+                }]
+            }
+        });
+        let text = format_file_batch_preview(&args).unwrap();
+        assert!(text.contains("budget_2026_1.txt [renamed to avoid collision]"));
+        assert_eq!(
+            extract_batch_id("Batch batch_abc123 (completed): 1 applied, 0 skipped, 0 failed."),
+            Some("batch_abc123".to_string())
+        );
+    }
 }

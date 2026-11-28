@@ -54,13 +54,16 @@ pub fn pointerize_tool_output(message_id: &str, tool_name: &str, text: &str) -> 
 /// are preserved under distinct non-completed labels so compacted context and
 /// handoff briefs never report an unexecuted or failed action as done.
 pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
-    let mut outcomes_by_call_id: HashMap<&str, ToolOutcomeStatus> = HashMap::new();
+    let mut outcomes_by_call_id: HashMap<&str, (ToolOutcomeStatus, &str)> = HashMap::new();
     for rec in messages {
         if rec.role == "tool" {
             if let Some(call_id) = rec.tool_call_id.as_deref() {
                 outcomes_by_call_id.insert(
                     call_id,
-                    rec.tool_outcome.unwrap_or(ToolOutcomeStatus::Unverified),
+                    (
+                        rec.tool_outcome.unwrap_or(ToolOutcomeStatus::Unverified),
+                        rec.content.as_deref().unwrap_or(""),
+                    ),
                 );
             }
         }
@@ -86,11 +89,27 @@ pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
             continue;
         };
         for call in calls {
-            let outcome = outcomes_by_call_id
+            let (outcome, result_text) = outcomes_by_call_id
                 .get(call.id.as_str())
                 .copied()
-                .unwrap_or(ToolOutcomeStatus::Unverified);
+                .unwrap_or((ToolOutcomeStatus::Unverified, ""));
             let args: Value = serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null);
+
+            // Preserve per-step outcomes for `file_batch` rather than using
+            // the requested operation count: a mixed batch records applied
+            // steps under `Written:` and failed steps under `Failed/Cancelled:`.
+            if call.function.name == "file_batch" {
+                if let Some((applied, failed_cnt)) = parse_file_batch_counts(result_text) {
+                    if applied > 0 {
+                        written.insert(format!("file_batch({applied} applied)"));
+                    }
+                    if failed_cnt > 0 {
+                        failed.insert(format!("file_batch({failed_cnt} failed)"));
+                    }
+                    continue;
+                }
+            }
+
             let Some((kind, label)) = describe_ledger_call(&call.function.name, &args) else {
                 continue;
             };
@@ -173,6 +192,27 @@ enum LedgerKind {
     Written,
     Ran,
     Saved,
+}
+
+fn parse_file_batch_counts(result_text: &str) -> Option<(usize, usize)> {
+    let first_line = result_text.lines().next()?;
+    if !first_line.starts_with("Batch ") {
+        return None;
+    }
+    let after_colon = first_line.split_once(": ")?.1;
+    let mut applied = None;
+    let mut failed = None;
+    for part in after_colon.split(',') {
+        let trimmed = part.trim().trim_end_matches('.');
+        let mut words = trimmed.split_whitespace();
+        let num = words.next()?.parse::<usize>().ok()?;
+        match words.next()? {
+            "applied" => applied = Some(num),
+            "failed" => failed = Some(num),
+            _ => {}
+        }
+    }
+    Some((applied?, failed?))
 }
 
 fn describe_ledger_call(tool_name: &str, args: &Value) -> Option<(LedgerKind, String)> {
@@ -455,6 +495,31 @@ mod tests {
         assert!(ledger.contains("shell_exec:rm -rf build"));
         assert!(ledger.contains("shell_exec:cargo build"));
         assert!(ledger.contains("Unverified (legacy): write_file:old.txt"));
+    }
+
+    #[test]
+    fn session_ledger_preserves_mixed_and_failed_file_batch_step_outcomes() {
+        let calls = serde_json::to_string(&vec![ToolCall {
+            id: "batch_mixed".into(),
+            call_type: "function".into(),
+            function: FunctionCall {
+                name: "file_batch".into(),
+                arguments: r#"{"operations":[{"op":"move","src":"a","dst":"b"},{"op":"move","src":"c","dst":"d"},{"op":"move","src":"e","dst":"f"}]}"#.into(),
+            },
+        }])
+        .unwrap();
+        let mut res = mk_tool_result("batch_mixed", "file_batch", Some(ToolOutcomeStatus::Failed));
+        res.content = Some(
+            "Batch batch_123 (partially_applied): 2 applied, 0 skipped, 1 failed.\n- [applied] move a -> b"
+                .to_string(),
+        );
+        let ledger = build_session_ledger(&[mk_rec("assistant", Some(&calls)), res]).unwrap();
+        assert!(ledger.contains("Written: file_batch(2 applied)"), "{ledger}");
+        assert!(
+            ledger.contains("Failed/Cancelled: file_batch(1 failed)"),
+            "{ledger}"
+        );
+        assert!(!ledger.contains("3 ops"), "must not report requested count: {ledger}");
     }
 
     #[test]

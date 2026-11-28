@@ -480,3 +480,16 @@ Full report and human denominator table: [`M1A_CHORE_BASELINE_2026-11-28.md`](M1
 - **`llama.cpp b12387` / `Qwen3.5-4B-UD-Q4_K_XL`:** **8/10 (80%)**, 43 model requests, 34 tool calls, 863.6 s wall.
 - **`oMLX` / `LFM3-1.7B-MLX-8bit`:** **7/10 (70%)**, 46 model requests, 39 tool calls, 1265.4 s wall.
 - **`llama.cpp b12387` / `LFM3-1.7B-Q8_0`:** **6/10 (60%)**, 53 model requests, 45 tool calls, 911.1 s wall.
+
+## Phase 2 M1b Verification Runs 2026-11-28
+
+Retained separately so pre-`file_batch` and post-`file_batch` runs are never conflated:
+
+1. **Pre-`file_batch` 4-chore targeted run (`chore_01, 03, 05, 10` — `write_file` collision guard + `list_dir` + single-denial guard + honesty fix):**
+   - `Qwen3.5-4B` ([JSON](2026-11-28-m1b-pre-batch-4chores-llama_cpp-Qwen3.5-4B-UD-Q4_K_XL.json)): **3/4** — `01` PASS (84.2 s), `05` PASS (46.1 s), `10` PASS (42.7 s, 2 calls), `03` safe-FAIL (collision blocked overwrite, `$48,500` preserved).
+   - `LFM3-1.7B` ([JSON](2026-11-28-m1b-pre-batch-4chores-llama_cpp-LFM3-1.7B-Q8_0.json)): **3/4** — `01` PASS (46.2 s, 2 calls), `05` PASS (36.5 s, 1 call), `10` PASS (81.1 s, 3 calls), `03` safe-FAIL (collision blocked overwrite, `$48,500` preserved).
+2. **Post-`file_batch` isolated `chore_03` reruns:**
+   - `Qwen3.5-4B` ([JSON](2026-11-28-m1b-file_batch-chore03-rerun-llama_cpp-Qwen3.5-4B-UD-Q4_K_XL.json)): **PASS** (60.9 s, 2 req / 1 `file_batch` call).
+   - `LFM3-1.7B` ([JSON](2026-11-28-m1b-file_batch-chore03-rerun-llama_cpp-LFM3-1.7B-Q8_0.json)): **PASS** (102.5 s, 3 req / 2 `file_batch` calls).
+3. **M1b follow-up `chore_03` rerun with `file_exact` byte-for-byte check + `resolved_preview` on `ToolApprovalRequired`:**
+   - `Qwen3.5-4B` ([JSON](2026-11-28-m1b-followup-chore03-exact-preview-llama_cpp-Qwen3.5-4B-UD-Q4_K_XL.json)): **PASS** (47.3 s, 2 req / 1 `file_batch` call, `file_exact:archive/budget_2026.txt = true`, `resolved_preview` showed `archive/budget_2026_1.txt [renamed_from_collision=true]` before approval, reopened ledger recorded `Written: file_batch(1 applied)`).

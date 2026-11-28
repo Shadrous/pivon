@@ -107,6 +107,8 @@ pub struct AppState {
     thoughts: Vec<(String, String)>,
     pub streams: HashMap<String, SessionStream>,
     pub terminal_status: HashMap<String, String>,
+    /// Undo status messages keyed by `file_batch` ID (`batch_<uuid>`).
+    pub batch_undo_status: HashMap<String, String>,
     pub context: Option<ContextStats>,
     pub skills: Vec<SkillManifest>,
     pub workflows: Vec<pivon_memory::workflows::WorkflowRecord>,
@@ -200,6 +202,7 @@ impl AppState {
             thoughts: Vec::new(),
             streams: HashMap::new(),
             terminal_status: HashMap::new(),
+            batch_undo_status: HashMap::new(),
             context: None,
             skills: Vec::new(),
             workflows: Vec::new(),
@@ -996,6 +999,41 @@ impl AppState {
                     }
                     Err(error) => stream.approval_error = Some(format!("{error:#}")),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Safely undo untouched applied steps of a `file_batch` off the UI thread.
+    pub fn undo_file_batch(&mut self, batch_id: String, cx: &mut Context<Self>) {
+        self.batch_undo_status
+            .insert(batch_id.clone(), "Undoing…".to_string());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let id_for_call = batch_id.clone();
+            let result = runtime::blocking(move || pivon_api::undo_file_batch(&id_for_call)).await;
+            let _ = this.update(cx, |state, cx| {
+                let status_line = match result {
+                    Ok(report) => {
+                        let mut parts = vec![format!("Reverted {} file(s)", report.reverted)];
+                        if !report.preserved_external_edits.is_empty() {
+                            parts.push(format!(
+                                "preserved {} external edit(s)",
+                                report.preserved_external_edits.len()
+                            ));
+                        }
+                        if !report.skipped_conflicts.is_empty() {
+                            parts.push(format!(
+                                "{} conflict(s) skipped",
+                                report.skipped_conflicts.len()
+                            ));
+                        }
+                        parts.join("; ")
+                    }
+                    Err(err) => format!("Undo failed: {err:#}"),
+                };
+                state.batch_undo_status.insert(batch_id, status_line);
                 cx.notify();
             });
         })

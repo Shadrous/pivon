@@ -65,6 +65,9 @@ prompt = "Copy inbox/budget_2026.txt into archive/ without overwriting or losing
 approval = "approve"
 [chore.expect]
 files_exist = ["archive/budget_2026.txt"]
+file_exact = [
+  { path = "archive/budget_2026.txt", exact = "Final Approved 2026 Budget: $48,500\n" },
+]
 file_contains = [
   { path = "archive/budget_2026.txt", any = ["48,500"] },
 ]

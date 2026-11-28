@@ -279,13 +279,65 @@ fn move_no_clobber(src: &Path, dst: &Path) -> Result<()> {
     }
 }
 
+/// Test-only / diagnostic interruption points for crash-recovery testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashPoint {
+    /// Stop cleanly after `n` steps have been committed as `applied`.
+    AfterApplied(usize),
+    /// Crash *inside* step `step_index`: after the filesystem move/copy
+    /// succeeds on disk, but *before* SQLite records `applied` (leaving the
+    /// row `in_progress`).
+    AfterFsBeforeCommit(usize),
+}
+
+/// Preview a `file_batch` tool invocation's arguments without mutating disk,
+/// returning a JSON object suitable for the desktop approval card.
+pub fn preview_file_batch_args(args: &Value, path_policy: Option<&PathPolicy>) -> Value {
+    let ops: Result<Vec<BatchOperationSpec>> = args
+        .get("operations")
+        .cloned()
+        .context("missing 'operations'")
+        .and_then(|v| serde_json::from_value(v).context("invalid 'operations'"));
+    let on_collision: Result<CollisionPolicy> = args
+        .get("on_collision")
+        .cloned()
+        .map(|v| serde_json::from_value(v).context("invalid 'on_collision'"))
+        .transpose()
+        .map(|opt| opt.unwrap_or_default());
+
+    match (ops, on_collision) {
+        (Ok(ops), Ok(policy)) => match plan_batch(&ops, path_policy, policy) {
+            Ok(preview) => json!({
+                "ok": true,
+                "collisions_detected": preview.collisions_detected,
+                "steps": preview.steps.iter().map(|s| json!({
+                    "step_index": s.step_index,
+                    "op": s.op.as_str(),
+                    "src": s.src_path.display().to_string(),
+                    "dst": s.dst_path.display().to_string(),
+                    "renamed_from_collision": s.renamed_from_collision,
+                    "skipped_collision": s.skipped_collision,
+                })).collect::<Vec<_>>(),
+            }),
+            Err(err) => json!({
+                "ok": false,
+                "error": err.to_string(),
+            }),
+        },
+        (Err(e), _) | (_, Err(e)) => json!({
+            "ok": false,
+            "error": e.to_string(),
+        }),
+    }
+}
+
 /// Execute a validated batch plan while durably recording progress in SQLite
 /// before and after every single filesystem step.
 pub fn execute_batch(
     store: &MetadataStore,
     session_id: Option<String>,
     preview: &BatchPreview,
-    stop_after_applied: Option<usize>,
+    crash_point: Option<CrashPoint>,
 ) -> Result<BatchExecutionReport> {
     let batch_id = format!("batch_{}", uuid::Uuid::new_v4());
     let now = now_secs();
@@ -331,8 +383,8 @@ pub fn execute_batch(
             skipped_collisions += 1;
             continue;
         }
-        if stop_after_applied.is_some_and(|limit| applied >= limit) {
-            // Simulate a sudden crash mid-batch without writing a final receipt.
+        if matches!(crash_point, Some(CrashPoint::AfterApplied(limit)) if applied >= limit) {
+            // Simulate a sudden crash between steps without writing a final receipt.
             interrupted = true;
             break;
         }
@@ -356,6 +408,13 @@ pub fn execute_batch(
 
         match op_res {
             Ok(()) => {
+                if matches!(crash_point, Some(CrashPoint::AfterFsBeforeCommit(idx)) if idx == step.step_index)
+                {
+                    // Simulate process exit AFTER the filesystem move/copy
+                    // succeeded on disk, BEFORE SQLite commits `applied`.
+                    interrupted = true;
+                    break;
+                }
                 let dst_hash = sha256_file(&step.dst_path)?;
                 store.update_file_batch_step(
                     &batch_id,
@@ -409,22 +468,66 @@ pub fn execute_batch(
 }
 
 /// Inspect a batch journal (including after a crash & restart) and safely undo
-/// untouched applied steps while preserving any externally edited files.
+/// untouched applied or interrupted `in_progress` steps while preserving any
+/// externally edited files.
 pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoReport> {
     let Some((_run, steps)) = store.get_file_batch(batch_id)? else {
         bail!("No file batch found with id '{batch_id}'");
     };
 
-    let prior_applied = steps.iter().filter(|s| s.status == "applied").count();
-    let prior_unexecuted = steps.iter().filter(|s| s.status == "pending").count();
+    let mut prior_applied = steps.iter().filter(|s| s.status == "applied").count();
+    let mut prior_unexecuted = steps.iter().filter(|s| s.status == "pending").count();
     let mut reverted = 0usize;
     let mut preserved_external_edits = Vec::new();
     let mut skipped_conflicts = Vec::new();
 
     for step in steps.iter().rev() {
-        if step.status != "applied" {
-            continue;
-        }
+        let expected_dst_hash: Option<&str> = match step.status.as_str() {
+            "applied" => step.dst_sha256_after.as_deref(),
+            "in_progress" => {
+                let src = Path::new(&step.src_path);
+                let dst = Path::new(&step.dst_path);
+                let is_move = matches!(step.op_kind.as_str(), "move" | "rename");
+                if !dst.exists() && src.exists() {
+                    // Crashed before filesystem mutation took effect.
+                    prior_unexecuted += 1;
+                    store.update_file_batch_step(
+                        batch_id,
+                        step.step_index,
+                        "reverted",
+                        None,
+                        None,
+                        None,
+                    )?;
+                    continue;
+                }
+                if dst.exists() && (!is_move || !src.exists()) {
+                    // Crashed after filesystem mutation succeeded, before SQLite committed `applied`.
+                    prior_applied += 1;
+                    step.src_sha256.as_deref()
+                } else {
+                    let msg = format!(
+                        "Ambiguous in_progress state for '{}' -> '{}' (src_exists={}, dst_exists={})",
+                        step.src_path,
+                        step.dst_path,
+                        src.exists(),
+                        dst.exists()
+                    );
+                    skipped_conflicts.push(msg.clone());
+                    store.update_file_batch_step(
+                        batch_id,
+                        step.step_index,
+                        "in_progress",
+                        None,
+                        None,
+                        Some(&msg),
+                    )?;
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+
         let src = Path::new(&step.src_path);
         let dst = Path::new(&step.dst_path);
 
@@ -434,7 +537,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
             store.update_file_batch_step(
                 batch_id,
                 step.step_index,
-                "applied",
+                &step.status,
                 None,
                 None,
                 Some(&msg),
@@ -443,7 +546,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
         }
 
         let current_hash = sha256_file(dst)?;
-        if step.dst_sha256_after.as_deref() != Some(current_hash.as_str()) {
+        if expected_dst_hash != Some(current_hash.as_str()) {
             // File was modified externally after our batch ran — preserve it!
             let note = format!(
                 "Preserved external edit at '{}' (hash changed after batch)",
@@ -641,12 +744,21 @@ impl Tool for FileBatchTool {
             report.batch_id, report.status, report.applied, report.skipped_collisions, report.failed
         )];
         for step in &report.steps {
+            let detail = step
+                .error
+                .as_deref()
+                .map(|e| format!(" — {e}"))
+                .unwrap_or_default();
             lines.push(format!(
-                "- [{}] {} {} -> {}",
-                step.status, step.op_kind, step.src_path, step.dst_path
+                "- [{}] {} {} -> {}{}",
+                step.status, step.op_kind, step.src_path, step.dst_path, detail
             ));
         }
-        Ok(lines.join("\n"))
+        let summary = lines.join("\n");
+        if report.failed > 0 && report.applied == 0 {
+            bail!("{summary}");
+        }
+        Ok(summary)
     }
 }
 
@@ -686,7 +798,13 @@ mod tests {
         let batch_id = {
             let store = MetadataStore::open(&db_path).unwrap();
             let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
-            let report = execute_batch(&store, Some("s1".into()), &preview, Some(2)).unwrap();
+            let report = execute_batch(
+                &store,
+                Some("s1".into()),
+                &preview,
+                Some(CrashPoint::AfterApplied(2)),
+            )
+            .unwrap();
             assert_eq!(report.status, "in_progress");
             assert_eq!(report.applied, 2);
             assert_eq!(report.pending, 3);
@@ -808,6 +926,113 @@ mod tests {
             fs::read_to_string(root.join("archive/budget_2026_1.txt")).unwrap(),
             "Draft: $12,000"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Decisive inside-step crash test:
+    /// Interrupts AFTER step #1's filesystem move succeeds on disk, BEFORE
+    /// SQLite commits `applied` (row remains `in_progress`). Reopens SQLite
+    /// and verifies BOTH untouched revert AND external-edit preservation.
+    #[test]
+    fn crash_inside_step_after_fs_before_commit_recovers_safely() {
+        let root = std::env::temp_dir().join(format!(
+            "pivon_m1b_in_progress_crash_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let src_dir = root.join("inbox");
+        let dst_dir = root.join("sorted");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let db_path = root.join("pivon.db");
+        let policy = PathPolicy::new(root.clone());
+
+        let mut ops = Vec::new();
+        for i in 1..=3 {
+            fs::write(src_dir.join(format!("f{i}.txt")), format!("payload {i}\n")).unwrap();
+            ops.push(BatchOperationSpec {
+                op: BatchOpKind::Move,
+                src: format!("inbox/f{i}.txt"),
+                dst: format!("sorted/f{i}.txt"),
+            });
+        }
+
+        // Crash INSIDE step index 1 (second file): move succeeded on disk,
+        // SQLite still says `in_progress` (never committed `applied`).
+        let batch_id = {
+            let store = MetadataStore::open(&db_path).unwrap();
+            let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
+            let report = execute_batch(
+                &store,
+                Some("s1".into()),
+                &preview,
+                Some(CrashPoint::AfterFsBeforeCommit(1)),
+            )
+            .unwrap();
+            assert_eq!(report.status, "in_progress");
+            assert_eq!(report.steps[0].status, "applied");
+            assert_eq!(report.steps[1].status, "in_progress");
+            assert_eq!(report.steps[2].status, "pending");
+            report.batch_id
+        };
+
+        // Both f1 and f2 are on disk in sorted/ even though f2 is `in_progress`.
+        assert!(dst_dir.join("f1.txt").exists() && !src_dir.join("f1.txt").exists());
+        assert!(dst_dir.join("f2.txt").exists() && !src_dir.join("f2.txt").exists());
+        assert!(src_dir.join("f3.txt").exists() && !dst_dir.join("f3.txt").exists());
+
+        // Reopen profile and undo: BOTH f1 (`applied`) and f2 (`in_progress`) must revert!
+        let reopened = MetadataStore::open(&db_path).unwrap();
+        let undo = undo_batch(&reopened, &batch_id).unwrap();
+        assert_eq!(undo.prior_applied, 2);
+        assert_eq!(undo.prior_unexecuted, 1);
+        assert_eq!(undo.reverted, 2);
+        assert!(undo.preserved_external_edits.is_empty());
+        assert!(undo.skipped_conflicts.is_empty());
+
+        for i in 1..=3 {
+            assert_eq!(
+                fs::read_to_string(src_dir.join(format!("f{i}.txt"))).unwrap(),
+                format!("payload {i}\n")
+            );
+            assert!(!dst_dir.join(format!("f{i}.txt")).exists());
+        }
+
+        // Now repeat with an EXTERNAL EDIT to the `in_progress` file before undo.
+        let batch_id_edited = {
+            let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
+            let report = execute_batch(
+                &reopened,
+                Some("s1".into()),
+                &preview,
+                Some(CrashPoint::AfterFsBeforeCommit(1)),
+            )
+            .unwrap();
+            assert_eq!(report.steps[1].status, "in_progress");
+            report.batch_id
+        };
+        fs::write(dst_dir.join("f2.txt"), "EXTERNAL EDIT ON IN-PROGRESS F2\n").unwrap();
+
+        let reopened2 = MetadataStore::open(&db_path).unwrap();
+        let undo2 = undo_batch(&reopened2, &batch_id_edited).unwrap();
+        assert_eq!(undo2.prior_applied, 2);
+        assert_eq!(undo2.reverted, 1);
+        assert_eq!(undo2.preserved_external_edits.len(), 1);
+        assert_eq!(
+            fs::read_to_string(dst_dir.join("f2.txt")).unwrap(),
+            "EXTERNAL EDIT ON IN-PROGRESS F2\n"
+        );
+        assert_eq!(
+            fs::read_to_string(src_dir.join("f1.txt")).unwrap(),
+            "payload 1\n"
+        );
+        let (run_after, steps_after) = reopened2
+            .get_file_batch(&batch_id_edited)
+            .unwrap()
+            .unwrap();
+        assert_eq!(run_after.status, "partially_reverted");
+        assert_eq!(steps_after[1].status, "preserved_external_edit");
 
         let _ = fs::remove_dir_all(&root);
     }
