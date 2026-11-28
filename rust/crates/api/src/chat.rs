@@ -960,8 +960,12 @@ pub(crate) async fn send_message_stream_to_emitter(
             context.leaf_id().map(str::to_string),
         )
     };
+    let approved_batch_plans = pivon_tools::file_batch::ApprovedBatchPlanHandle::default();
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime.native_tools_for_scope(Some(result_scope.clone())));
+    dispatcher.register_all(runtime.native_tools_for_scope(
+        Some(result_scope.clone()),
+        Some(approved_batch_plans.clone()),
+    ));
     let mcp_tools = match cached_mcp_tools(&config) {
         Some(tools) => tools,
         None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
@@ -1067,6 +1071,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     let tool_cancel = cancel_token.clone();
     let approval_emitter = emitter.clone();
     let approval_path_policy = config.effective_path_policy();
+    let approval_plans = approved_batch_plans.clone();
     let should_approve = move |call_id: String, tool_name: String, mut args: Value| {
         let req_id = format!("{}:{}", stream_id, call_id);
         let (tx, rx) = oneshot::channel();
@@ -1076,16 +1081,21 @@ pub(crate) async fn send_message_stream_to_emitter(
         }
         let request_id_for_cleanup = req_id.clone();
 
-        // For batch file operations, compute the resolved preview (including
-        // collision detection and any resolved rename destinations) BEFORE
-        // presenting the approval card so the user sees exact paths up front.
+        // For batch file operations, compute and freeze the exact resolved
+        // preview (including collision detection and any resolved rename
+        // destinations) BEFORE presenting the approval card so approval means
+        // strictly what the user saw—never silently switching destinations.
         if tool_name == "file_batch" {
-            let preview = pivon_tools::file_batch::preview_file_batch_args(
+            let plan_key = pivon_tools::file_batch::approval_plan_key(&args);
+            let (preview_json, staged) = pivon_tools::file_batch::preview_file_batch_args(
                 &args,
                 approval_path_policy.as_deref(),
             );
+            if let Some(plan) = staged {
+                approval_plans.stage(plan_key, plan);
+            }
             if let Some(obj) = args.as_object_mut() {
-                obj.insert("resolved_preview".to_string(), preview);
+                obj.insert("resolved_preview".to_string(), preview_json);
             }
         }
 

@@ -349,12 +349,13 @@ impl RuntimeServices {
     }
 
     pub fn native_tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.native_tools_for_scope(None)
+        self.native_tools_for_scope(None, None)
     }
 
     pub fn native_tools_for_scope(
         &self,
         result_scope: Option<pivon_tools::read_result::ResultScopeHandle>,
+        approved_batch_plans: Option<pivon_tools::file_batch::ApprovedBatchPlanHandle>,
     ) -> Vec<Arc<dyn Tool>> {
         let hardware_reader: HardwareDiagnosticsReader = Arc::new(|| {
             let inference_pid = crate::process::ProcessRegistry::global()
@@ -386,7 +387,8 @@ impl RuntimeServices {
             )
             .with_hardware_diagnostics_reader(hardware_reader)
             .with_path_policy(self.path_policy.clone())
-            .with_result_scope(result_scope),
+            .with_result_scope(result_scope)
+            .with_approved_batch_plans(approved_batch_plans),
         )
     }
 

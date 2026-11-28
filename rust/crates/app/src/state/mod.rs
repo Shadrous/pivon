@@ -1023,6 +1023,12 @@ impl AppState {
                                 report.preserved_external_edits.len()
                             ));
                         }
+                        if !report.uncertain_ownership.is_empty() {
+                            parts.push(format!(
+                                "left {} file(s) with uncertain ownership",
+                                report.uncertain_ownership.len()
+                            ));
+                        }
                         if !report.skipped_conflicts.is_empty() {
                             parts.push(format!(
                                 "{} conflict(s) skipped",

@@ -384,6 +384,7 @@ pub struct NativeToolContext {
     pub hardware_diagnostics_reader: Option<HardwareDiagnosticsReader>,
     pub path_policy: Option<Arc<PathPolicy>>,
     pub result_scope: Option<read_result::ResultScopeHandle>,
+    pub approved_batch_plans: Option<file_batch::ApprovedBatchPlanHandle>,
 }
 
 impl NativeToolContext {
@@ -401,6 +402,7 @@ impl NativeToolContext {
             hardware_diagnostics_reader: None,
             path_policy: None,
             result_scope: None,
+            approved_batch_plans: None,
         }
     }
 
@@ -416,6 +418,14 @@ impl NativeToolContext {
 
     pub fn with_result_scope(mut self, result_scope: Option<read_result::ResultScopeHandle>) -> Self {
         self.result_scope = result_scope;
+        self
+    }
+
+    pub fn with_approved_batch_plans(
+        mut self,
+        approved_batch_plans: Option<file_batch::ApprovedBatchPlanHandle>,
+    ) -> Self {
+        self.approved_batch_plans = approved_batch_plans;
         self
     }
 }
@@ -486,6 +496,7 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
     tools.push(Arc::new(file_batch::FileBatchTool::new(
         context.metadata_store.clone(),
         context.path_policy.clone(),
+        context.approved_batch_plans.clone(),
     )));
     tools.push(Arc::new(
         context

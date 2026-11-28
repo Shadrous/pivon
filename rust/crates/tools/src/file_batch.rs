@@ -16,12 +16,31 @@ use pivon_memory::{FileBatchRunRecord, FileBatchStepRecord, MetadataStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Shared per-request handle holding the exact `BatchPreview` shown to the user
+/// in the approval prompt, so execution uses ONLY the approved destinations and
+/// never silently switches to a different filename if a collision appears while
+/// the user is deciding.
+#[derive(Clone, Default)]
+pub struct ApprovedBatchPlanHandle(Arc<Mutex<HashMap<String, BatchPreview>>>);
+
+impl ApprovedBatchPlanHandle {
+    pub fn stage(&self, key: String, preview: BatchPreview) {
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(key, preview);
+        }
+    }
+
+    pub fn take(&self, key: &str) -> Option<BatchPreview> {
+        self.0.lock().ok().and_then(|mut map| map.remove(key))
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +113,7 @@ pub struct BatchUndoReport {
     pub prior_unexecuted: usize,
     pub reverted: usize,
     pub preserved_external_edits: Vec<String>,
+    pub uncertain_ownership: Vec<String>,
     pub skipped_conflicts: Vec<String>,
 }
 
@@ -291,8 +311,12 @@ pub enum CrashPoint {
 }
 
 /// Preview a `file_batch` tool invocation's arguments without mutating disk,
-/// returning a JSON object suitable for the desktop approval card.
-pub fn preview_file_batch_args(args: &Value, path_policy: Option<&PathPolicy>) -> Value {
+/// returning a JSON object suitable for the desktop approval card and, on
+/// success, the exact `BatchPreview` to freeze for execution after approval.
+pub fn preview_file_batch_args(
+    args: &Value,
+    path_policy: Option<&PathPolicy>,
+) -> (Value, Option<BatchPreview>) {
     let ops: Result<Vec<BatchOperationSpec>> = args
         .get("operations")
         .cloned()
@@ -307,28 +331,46 @@ pub fn preview_file_batch_args(args: &Value, path_policy: Option<&PathPolicy>) -
 
     match (ops, on_collision) {
         (Ok(ops), Ok(policy)) => match plan_batch(&ops, path_policy, policy) {
-            Ok(preview) => json!({
-                "ok": true,
-                "collisions_detected": preview.collisions_detected,
-                "steps": preview.steps.iter().map(|s| json!({
-                    "step_index": s.step_index,
-                    "op": s.op.as_str(),
-                    "src": s.src_path.display().to_string(),
-                    "dst": s.dst_path.display().to_string(),
-                    "renamed_from_collision": s.renamed_from_collision,
-                    "skipped_collision": s.skipped_collision,
-                })).collect::<Vec<_>>(),
-            }),
-            Err(err) => json!({
-                "ok": false,
-                "error": err.to_string(),
-            }),
+            Ok(preview) => {
+                let json_preview = json!({
+                    "ok": true,
+                    "collisions_detected": preview.collisions_detected,
+                    "steps": preview.steps.iter().map(|s| json!({
+                        "step_index": s.step_index,
+                        "op": s.op.as_str(),
+                        "src": s.src_path.display().to_string(),
+                        "dst": s.dst_path.display().to_string(),
+                        "renamed_from_collision": s.renamed_from_collision,
+                        "skipped_collision": s.skipped_collision,
+                    })).collect::<Vec<_>>(),
+                });
+                (json_preview, Some(preview))
+            }
+            Err(err) => (
+                json!({
+                    "ok": false,
+                    "error": err.to_string(),
+                }),
+                None,
+            ),
         },
-        (Err(e), _) | (_, Err(e)) => json!({
-            "ok": false,
-            "error": e.to_string(),
-        }),
+        (Err(e), _) | (_, Err(e)) => (
+            json!({
+                "ok": false,
+                "error": e.to_string(),
+            }),
+            None,
+        ),
     }
+}
+
+/// Stable canonical key matching a staged approval preview to its execution.
+pub fn approval_plan_key(args: &Value) -> String {
+    let mut normalized = args.clone();
+    if let Some(obj) = normalized.as_object_mut() {
+        obj.remove("resolved_preview");
+    }
+    serde_json::to_string(&normalized).unwrap_or_default()
 }
 
 /// Execute a validated batch plan while durably recording progress in SQLite
@@ -479,10 +521,20 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
     let mut prior_unexecuted = steps.iter().filter(|s| s.status == "pending").count();
     let mut reverted = 0usize;
     let mut preserved_external_edits = Vec::new();
+    let mut uncertain_ownership = Vec::new();
     let mut skipped_conflicts = Vec::new();
 
     for step in steps.iter().rev() {
         let expected_dst_hash: Option<&str> = match step.status.as_str() {
+            // Re-surface previously preserved/uncertain items accurately on repeated Undo clicks.
+            "preserved_external_edit" => {
+                preserved_external_edits.push(step.dst_path.clone());
+                continue;
+            }
+            "uncertain_ownership" => {
+                uncertain_ownership.push(step.dst_path.clone());
+                continue;
+            }
             "applied" => step.dst_sha256_after.as_deref(),
             "in_progress" => {
                 let src = Path::new(&step.src_path);
@@ -501,26 +553,45 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
                     )?;
                     continue;
                 }
-                if dst.exists() && (!is_move || !src.exists()) {
-                    // Crashed after filesystem mutation succeeded, before SQLite committed `applied`.
-                    prior_applied += 1;
-                    step.src_sha256.as_deref()
-                } else {
-                    let msg = format!(
-                        "Ambiguous in_progress state for '{}' -> '{}' (src_exists={}, dst_exists={})",
-                        step.src_path,
-                        step.dst_path,
-                        src.exists(),
-                        dst.exists()
+                if !is_move && dst.exists() {
+                    // An interrupted `copy` never committed `applied`: another
+                    // app may have created `dst`, so leave it untouched and
+                    // explain why it remains.
+                    let note = format!(
+                        "Left '{}' untouched: copy was interrupted before confirmation, so ownership is uncertain.",
+                        step.dst_path
                     );
-                    skipped_conflicts.push(msg.clone());
+                    uncertain_ownership.push(step.dst_path.clone());
                     store.update_file_batch_step(
                         batch_id,
                         step.step_index,
-                        "in_progress",
+                        "uncertain_ownership",
                         None,
                         None,
-                        Some(&msg),
+                        Some(&note),
+                    )?;
+                    continue;
+                }
+                if is_move && dst.exists() && !src.exists() {
+                    // Crashed after filesystem move succeeded, before SQLite committed `applied`.
+                    prior_applied += 1;
+                    step.src_sha256.as_deref()
+                } else {
+                    let note = format!(
+                        "Left '{}' untouched: interrupted {} has uncertain ownership (src_exists={}, dst_exists={}).",
+                        step.dst_path,
+                        step.op_kind,
+                        src.exists(),
+                        dst.exists()
+                    );
+                    uncertain_ownership.push(step.dst_path.clone());
+                    store.update_file_batch_step(
+                        batch_id,
+                        step.step_index,
+                        "uncertain_ownership",
+                        None,
+                        None,
+                        Some(&note),
                     )?;
                     continue;
                 }
@@ -611,7 +682,10 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
         }
     }
 
-    let final_status = if preserved_external_edits.is_empty() && skipped_conflicts.is_empty() {
+    let final_status = if preserved_external_edits.is_empty()
+        && uncertain_ownership.is_empty()
+        && skipped_conflicts.is_empty()
+    {
         "reverted"
     } else {
         "partially_reverted"
@@ -624,6 +698,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
         prior_unexecuted,
         reverted,
         preserved_external_edits,
+        uncertain_ownership,
         skipped_conflicts,
     })
 }
@@ -674,11 +749,20 @@ fn file_batch_parameters_schema() -> Value {
 pub struct FileBatchTool {
     store: MetadataStore,
     path_policy: Option<Arc<PathPolicy>>,
+    approved_plans: Option<ApprovedBatchPlanHandle>,
 }
 
 impl FileBatchTool {
-    pub fn new(store: MetadataStore, path_policy: Option<Arc<PathPolicy>>) -> Self {
-        Self { store, path_policy }
+    pub fn new(
+        store: MetadataStore,
+        path_policy: Option<Arc<PathPolicy>>,
+        approved_plans: Option<ApprovedBatchPlanHandle>,
+    ) -> Self {
+        Self {
+            store,
+            path_policy,
+            approved_plans,
+        }
     }
 }
 
@@ -722,21 +806,32 @@ impl Tool for FileBatchTool {
     }
 
     async fn execute(&self, args: Value) -> Result<String> {
-        let ops: Vec<BatchOperationSpec> = serde_json::from_value(
-            args.get("operations")
+        let plan_key = approval_plan_key(&args);
+        let preview = if let Some(staged) = self
+            .approved_plans
+            .as_ref()
+            .and_then(|h| h.take(&plan_key))
+        {
+            // Execute strictly the exact resolved destinations the user approved;
+            // never silently re-rename to a different filename if a collision
+            // appeared while the user was deciding.
+            staged
+        } else {
+            let ops: Vec<BatchOperationSpec> = serde_json::from_value(
+                args.get("operations")
+                    .cloned()
+                    .context("file_batch requires an 'operations' array")?,
+            )
+            .context("invalid 'operations' entries for file_batch")?;
+            let on_collision: CollisionPolicy = args
+                .get("on_collision")
                 .cloned()
-                .context("file_batch requires an 'operations' array")?,
-        )
-        .context("invalid 'operations' entries for file_batch")?;
-        let on_collision: CollisionPolicy = args
-            .get("on_collision")
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .context("invalid 'on_collision' value (expected fail, rename, or skip)")?
-            .unwrap_or_default();
-
-        let preview = plan_batch(&ops, self.path_policy.as_deref(), on_collision)?;
+                .map(serde_json::from_value)
+                .transpose()
+                .context("invalid 'on_collision' value (expected fail, rename, or skip)")?
+                .unwrap_or_default();
+            plan_batch(&ops, self.path_policy.as_deref(), on_collision)?
+        };
         let report = execute_batch(&self.store, None, &preview, None)?;
 
         let mut lines = vec![format!(
@@ -1033,6 +1128,105 @@ mod tests {
             .unwrap();
         assert_eq!(run_after.status, "partially_reverted");
         assert_eq!(steps_after[1].status, "preserved_external_edit");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn approved_preview_never_silently_switches_destination_on_race() {
+        let root = std::env::temp_dir().join(format!(
+            "pivon_m1b_approved_exact_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(root.join("inbox")).unwrap();
+        fs::create_dir_all(root.join("archive")).unwrap();
+        fs::write(root.join("inbox/budget.txt"), "Draft: $12,000").unwrap();
+        fs::write(root.join("archive/budget.txt"), "Approved: $48,500").unwrap();
+
+        let store = MetadataStore::open_in_memory().unwrap();
+        let policy = Arc::new(PathPolicy::new(root.clone()));
+        let plans = ApprovedBatchPlanHandle::default();
+        let args = json!({
+            "on_collision": "rename",
+            "operations": [{"op": "copy", "src": "inbox/budget.txt", "dst": "archive/budget.txt"}]
+        });
+
+        // 1. Preview shown to user resolves to archive/budget_1.txt.
+        let (preview_json, preview) = preview_file_batch_args(&args, Some(&policy));
+        let preview = preview.unwrap();
+        assert_eq!(preview_json["ok"], true);
+        assert!(preview.steps[0].dst_path.ends_with("budget_1.txt"));
+        plans.stage(approval_plan_key(&args), preview);
+
+        // 2. While user is deciding, another app creates archive/budget_1.txt.
+        fs::write(root.join("archive/budget_1.txt"), "Created by another app").unwrap();
+
+        // 3. User approves -> execution MUST fail rather than silently switching to budget_2.txt.
+        let tool = FileBatchTool::new(store, Some(policy), Some(plans));
+        let err = tool.execute(args).await.unwrap_err();
+        assert!(err.to_string().contains("Execution-time collision"), "{err}");
+        assert!(!root.join("archive/budget_2.txt").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("archive/budget_1.txt")).unwrap(),
+            "Created by another app"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn in_progress_copy_crash_leaves_file_alone_and_repeat_undo_keeps_explanation() {
+        let root = std::env::temp_dir().join(format!(
+            "pivon_m1b_uncertain_copy_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(root.join("inbox")).unwrap();
+        fs::create_dir_all(root.join("archive")).unwrap();
+        fs::write(root.join("inbox/doc.txt"), "same content\n").unwrap();
+
+        let db_path = root.join("pivon.db");
+        let policy = PathPolicy::new(root.clone());
+        let ops = vec![BatchOperationSpec {
+            op: BatchOpKind::Copy,
+            src: "inbox/doc.txt".into(),
+            dst: "archive/doc.txt".into(),
+        }];
+
+        // Crash inside copy BEFORE SQLite commits `applied`.
+        let batch_id = {
+            let store = MetadataStore::open(&db_path).unwrap();
+            let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
+            let report = execute_batch(
+                &store,
+                None,
+                &preview,
+                Some(CrashPoint::AfterFsBeforeCommit(0)),
+            )
+            .unwrap();
+            assert_eq!(report.steps[0].status, "in_progress");
+            report.batch_id
+        };
+
+        // First Undo: must NOT delete archive/doc.txt because ownership is uncertain.
+        let reopened = MetadataStore::open(&db_path).unwrap();
+        let first = undo_batch(&reopened, &batch_id).unwrap();
+        assert_eq!(first.reverted, 0);
+        assert_eq!(first.uncertain_ownership.len(), 1);
+        assert!(root.join("archive/doc.txt").exists());
+        assert_eq!(
+            reopened.get_file_batch(&batch_id).unwrap().unwrap().0.status,
+            "partially_reverted"
+        );
+
+        // Second Undo click: keeps the exact same explanation and stays partially_reverted.
+        let second = undo_batch(&reopened, &batch_id).unwrap();
+        assert_eq!(second.reverted, 0);
+        assert_eq!(second.uncertain_ownership, first.uncertain_ownership);
+        assert!(root.join("archive/doc.txt").exists());
+        assert_eq!(
+            reopened.get_file_batch(&batch_id).unwrap().unwrap().0.status,
+            "partially_reverted"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
