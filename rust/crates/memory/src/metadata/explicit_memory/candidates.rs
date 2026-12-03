@@ -302,6 +302,25 @@ impl MetadataStore {
         tx.commit()?;
         Ok(rejected)
     }
+
+    /// Dismiss a single redundant/duplicate pending candidate without
+    /// invalidating unrelated sibling candidates from the same source message.
+    pub fn dismiss_duplicate_candidate(&self, id: &str) -> Result<bool> {
+        let now = unix_time()?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(candidate) = load_memory(&tx, id)? else {
+            return Ok(false);
+        };
+        if candidate.state != MemoryState::Candidate
+            || candidate.provenance != MemoryProvenance::Conversation
+        {
+            return Ok(false);
+        }
+        reject_candidate_row(&tx, &candidate, now)?;
+        tx.commit()?;
+        Ok(true)
+    }
 }
 
 fn revision_epoch(conn: &rusqlite::Connection) -> Result<MemoryRevisionEpoch> {

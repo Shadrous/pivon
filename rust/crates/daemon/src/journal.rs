@@ -12,18 +12,45 @@ use tracing::{info, warn};
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum JournalEventType {
     SleepInitiated,
-    SleepCompleted { duration_ms: u64 },
+    SleepCompleted {
+        duration_ms: u64,
+    },
     WakeInitiated,
-    WakeCompleted { duration_ms: u64 },
-    VramPressureDetected { external_mb: u64, limit_mb: u64 },
-    GamingDetected { gpu_util_pct: Option<u32> },
-    InactivityTimeoutTriggered { inactive_secs: u64 },
-    ScheduledTaskExecuted { task_id: String },
-    ScheduledTaskFailed { task_id: String },
-    ScheduledTaskDelayed { task_id: String, reason: String },
+    WakeCompleted {
+        duration_ms: u64,
+    },
+    VramPressureDetected {
+        external_mb: u64,
+        limit_mb: u64,
+    },
+    GamingDetected {
+        gpu_util_pct: Option<u32>,
+    },
+    InactivityTimeoutTriggered {
+        inactive_secs: u64,
+    },
+    ScheduledTaskExecuted {
+        task_id: String,
+    },
+    ScheduledTaskFailed {
+        task_id: String,
+    },
+    ScheduledTaskDelayed {
+        task_id: String,
+        reason: String,
+    },
+    DreamCycleCompleted {
+        embedded: usize,
+        tool_outcomes_indexed: usize,
+        deduped: usize,
+        reconciled: usize,
+        duration_ms: u64,
+    },
     DaemonStarted,
     DaemonStopped,
-    Error { message: String },
+    Error {
+        message: String,
+    },
 }
 
 /// A single recorded journal entry.

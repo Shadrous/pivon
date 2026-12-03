@@ -1,3 +1,4 @@
+pub mod dreamer;
 pub mod journal;
 pub mod resource;
 pub mod scheduler;
@@ -7,6 +8,7 @@ pub mod windows;
 #[cfg(test)]
 mod test_fixtures;
 
+pub use dreamer::{DreamReport, Dreamer};
 pub use journal::{AppJournal, JournalEntry, JournalEventType};
 pub use resource::{ResourceMonitor, VramSnapshot};
 pub use scheduler::TaskScheduler;
@@ -26,6 +28,7 @@ pub struct PivonDaemon {
     resource_monitor: Arc<ResourceMonitor>,
     sleep_wake_controller: Arc<SleepWakeController>,
     task_scheduler: Arc<TaskScheduler>,
+    metadata_store: MetadataStore,
     journal: Arc<AppJournal>,
     shutdown_token: CancellationToken,
     watchdog_handle: Option<tokio::task::JoinHandle<()>>,
@@ -98,6 +101,7 @@ impl PivonDaemon {
                 })?,
             },
         };
+        let metadata_store = scheduler_store.clone();
         let mut task_scheduler = TaskScheduler::new_with_config(
             Some(scheduler_store),
             Some(sleep_wake_controller.clone()),
@@ -115,6 +119,7 @@ impl PivonDaemon {
             resource_monitor,
             sleep_wake_controller,
             task_scheduler,
+            metadata_store,
             journal,
             shutdown_token,
             watchdog_handle: None,
@@ -158,11 +163,20 @@ impl PivonDaemon {
             .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
         self.task_scheduler.set_config(config);
 
-        let handle = self.sleep_wake_controller.clone().start_watchdog(
-            self.resource_monitor.clone(),
+        let dreamer = Arc::new(Dreamer::new(
+            self.metadata_store.clone(),
+            self.journal.clone(),
             config.clone(),
-            self.shutdown_token.clone(),
-        );
+        ));
+        let handle = self
+            .sleep_wake_controller
+            .clone()
+            .start_watchdog_with_dreamer(
+                self.resource_monitor.clone(),
+                config.clone(),
+                self.shutdown_token.clone(),
+                Some(dreamer),
+            );
         self.watchdog_handle = handle;
 
         let sched_handle = self.task_scheduler.clone().start();

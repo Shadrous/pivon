@@ -5,7 +5,7 @@
 //! with MiniLM dense embeddings via Reciprocal Rank Fusion (RRF), strictly
 //! filtered to the active conversation branch lineage.
 
-use super::{MessageRecord, MetadataStore};
+use super::{MessageRecord, MetadataStore, ToolOutcomeStatus};
 use anyhow::{Context, Result};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -896,7 +896,11 @@ impl MetadataStore {
             if exclude_message_id.is_some_and(|excluded| excluded == msg.id) {
                 continue;
             }
-            if matches!(msg.role.as_str(), "user" | "assistant")
+            let is_conversational = matches!(msg.role.as_str(), "user" | "assistant");
+            let is_verified_action_tool = msg.role == "tool"
+                && msg.tool_outcome == Some(ToolOutcomeStatus::VerifiedSuccess)
+                && is_indexable_action_tool(msg.name.as_deref());
+            if (is_conversational || is_verified_action_tool)
                 && msg.content.as_deref().is_some_and(|c| !c.trim().is_empty())
             {
                 lineage_index.insert(msg.id.clone(), idx + 1);
@@ -1126,6 +1130,203 @@ impl MetadataStore {
         hits.truncate(limit);
         Ok(hits)
     }
+
+    /// Read a persistent dreamer watermark/metadata key from `dream_state`.
+    pub fn get_dream_state(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "SELECT value FROM dream_state WHERE key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .context("failed to read dream_state")
+    }
+
+    /// Persist a dreamer watermark/metadata key into `dream_state`.
+    pub fn set_dream_state(&self, key: &str, value: &str) -> Result<()> {
+        let now = Self::now_secs() as i64;
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO dream_state (key, value, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            params![key, value, now],
+        )
+        .context("failed to write dream_state")?;
+        Ok(())
+    }
+
+    /// Dream Pass 1a: compute and persist MiniLM embeddings for up to `limit`
+    /// `episodic_turns` rows currently missing vectors. Computes embeddings
+    /// outside the SQLite lock and re-verifies `scrubbed = 0` inside the write
+    /// transaction so a turn forgotten mid-pass is never resurrected.
+    pub fn backfill_episodic_embeddings<F>(&self, limit: usize, embed_fn: F) -> Result<usize>
+    where
+        F: Fn(&str) -> Option<(Vec<f32>, String)>,
+    {
+        if limit == 0 {
+            return Ok(0);
+        }
+        let pending: Vec<(String, String)> = {
+            let conn = self.conn()?;
+            let mut stmt = conn.prepare(
+                "SELECT et.message_id, et.content
+                 FROM episodic_turns et
+                 JOIN messages m ON m.id = et.message_id
+                 WHERE et.embedding IS NULL
+                   AND COALESCE(m.scrubbed, 0) = 0
+                 ORDER BY et.created_at DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![limit as i64], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        if pending.is_empty() {
+            return Ok(0);
+        }
+
+        let mut prepared = Vec::with_capacity(pending.len());
+        for (mid, content) in pending {
+            if let Some((vec, model)) = embed_fn(&content) {
+                prepared.push((mid, vec, model));
+            }
+        }
+        if prepared.is_empty() {
+            return Ok(0);
+        }
+
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut updated = 0usize;
+        for (mid, vec, model) in prepared {
+            let is_live: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM messages
+                     WHERE id = ?1 AND COALESCE(scrubbed, 0) = 0 AND content IS NOT NULL",
+                    params![mid],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if is_live == 0 {
+                continue;
+            }
+            let blob = encode_f32_le(&vec);
+            let n = tx.execute(
+                "UPDATE episodic_turns
+                 SET embedding = ?1, embedding_model = ?2
+                 WHERE message_id = ?3 AND embedding IS NULL",
+                params![blob, model, mid],
+            )?;
+            updated += n;
+        }
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    /// Dream Pass 1b: index up to `limit` verified action-tool outcomes
+    /// (`write_file`, `file_batch`, `shell_exec`, `schedule_task`) into
+    /// `episodic_turns` + `episodic_turns_fts` so `recall_history` can answer
+    /// questions about what Pivon actually executed.
+    pub fn index_verified_tool_outcomes<F>(&self, limit: usize, embed_fn: F) -> Result<usize>
+    where
+        F: Fn(&str) -> Option<(Vec<f32>, String)>,
+    {
+        if limit == 0 {
+            return Ok(0);
+        }
+        type ToolRow = (String, String, Option<String>, Option<String>, String, i64);
+        let pending: Vec<ToolRow> = {
+            let conn = self.conn()?;
+            let mut stmt = conn.prepare(
+                "SELECT m.id, m.session_id, m.parent_message_id, m.name, m.content, m.created_at
+                 FROM messages m
+                 LEFT JOIN episodic_turns et ON et.message_id = m.id
+                 WHERE m.role = 'tool'
+                   AND m.tool_outcome = 'verified_success'
+                   AND COALESCE(m.scrubbed, 0) = 0
+                   AND m.content IS NOT NULL
+                   AND TRIM(m.content) != ''
+                   AND et.message_id IS NULL
+                 ORDER BY m.created_at DESC
+                 LIMIT ?1",
+            )?;
+            let rows = stmt
+                .query_map(params![limit as i64], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+
+        let mut prepared = Vec::new();
+        for (id, sid, parent_id, name, content, created_at) in pending {
+            if !is_indexable_action_tool(name.as_deref()) {
+                continue;
+            }
+            let tool_label = name.as_deref().unwrap_or("tool");
+            let summary = format!(
+                "[Verified tool: {tool_label}] {}",
+                make_excerpt(&content, 320)
+            );
+            let emb = embed_fn(&summary);
+            prepared.push((id, sid, parent_id, summary, created_at, emb));
+        }
+        if prepared.is_empty() {
+            return Ok(0);
+        }
+
+        let mut conn = self.conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut indexed = 0usize;
+        for (id, sid, parent_id, summary, created_at, emb) in prepared {
+            let is_live: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM messages
+                     WHERE id = ?1 AND COALESCE(scrubbed, 0) = 0 AND content IS NOT NULL",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if is_live == 0 {
+                continue;
+            }
+            let emb_ref = emb.as_ref().map(|(v, m)| (v.as_slice(), m.as_str()));
+            upsert_episodic_turn_tx(
+                &tx,
+                EpisodicTurnRow {
+                    message_id: &id,
+                    session_id: &sid,
+                    parent_message_id: parent_id.as_deref(),
+                    role: "tool",
+                    content: &summary,
+                    created_at,
+                    embedding: emb_ref,
+                },
+            )?;
+            indexed += 1;
+        }
+        tx.commit()?;
+        Ok(indexed)
+    }
+}
+
+fn is_indexable_action_tool(name: Option<&str>) -> bool {
+    matches!(
+        name,
+        Some("write_file" | "file_batch" | "shell_exec" | "schedule_task")
+    )
 }
 
 #[cfg(test)]

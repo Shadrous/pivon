@@ -384,6 +384,15 @@ impl MetadataStore {
             conn.execute("ALTER TABLE sessions ADD COLUMN summarizing_owner TEXT", [])?;
         }
 
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS dream_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+            [],
+        )?;
+
         Ok(())
     }
 

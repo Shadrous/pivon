@@ -136,6 +136,15 @@ impl SettingsView {
                 cx,
             ))
             .child(divider(cx))
+            .child(self.switch_row(
+                "dream-enabled",
+                "Optimize memory while idle",
+                "Runs lightweight local memory indexing and duplicate cleanup while Pivon is awake and idle. Never wakes a sleeping model and never auto-saves unreviewed memories.",
+                d.dream_enabled,
+                |c, v| c.dream_enabled = v,
+                cx,
+            ))
+            .child(divider(cx))
             .child(setting_row(
                 "Approval for changes",
                 None,

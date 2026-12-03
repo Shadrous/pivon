@@ -1,3 +1,4 @@
+use crate::dreamer::Dreamer;
 use crate::journal::{AppJournal, JournalEventType};
 use crate::resource::ResourceMonitor;
 use anyhow::Result;
@@ -136,12 +137,23 @@ impl SleepWakeController {
         Ok(total_ms)
     }
 
-    /// Start the background watchdog task monitoring inactivity and gaming load.
+    /// Start the background watchdog task monitoring inactivity, idle dreaming, and gaming load.
     pub fn start_watchdog(
+        self: Arc<Self>,
+        monitor: Arc<ResourceMonitor>,
+        config: PivonConfig,
+        shutdown_token: CancellationToken,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        self.start_watchdog_with_dreamer(monitor, config, shutdown_token, None)
+    }
+
+    /// Start the background watchdog task with an optional idle memory `Dreamer`.
+    pub fn start_watchdog_with_dreamer(
         self: Arc<Self>,
         monitor: Arc<ResourceMonitor>,
         _config: PivonConfig,
         shutdown_token: CancellationToken,
+        dreamer: Option<Arc<Dreamer>>,
     ) -> Option<tokio::task::JoinHandle<()>> {
         if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
             let task = rt_handle.spawn(async move {
@@ -205,6 +217,16 @@ impl SleepWakeController {
                                         format!("Inactivity threshold of {:?} exceeded. Auto-sleeping.", inactivity_timeout),
                                     );
                                     let _ = self.sleep().await;
+                                    continue;
+                                }
+                            }
+
+                            // 4. Awake-and-idle background memory optimization ("dreaming").
+                            // Never wakes a sleeping model and never resets inactivity so
+                            // normal auto-sleep still fires on schedule.
+                            if let Some(ref dreamer) = dreamer {
+                                if dreamer.can_dream(&self, &monitor) {
+                                    let _ = dreamer.run_cycle(&shutdown_token).await;
                                 }
                             }
                         }

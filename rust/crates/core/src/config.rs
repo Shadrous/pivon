@@ -472,6 +472,19 @@ pub struct PivonConfig {
     #[serde(default = "default_true")]
     pub heavy_load_sleep_enabled: bool,
 
+    /// Whether Pivon should run preemptible background memory optimization
+    /// ("dreaming") while awake and idle.
+    #[serde(default = "default_true")]
+    pub dream_enabled: bool,
+
+    /// Seconds of user inactivity before an idle dream cycle may start.
+    #[serde(default = "default_dream_idle_secs")]
+    pub dream_idle_secs: u64,
+
+    /// Minimum seconds between completed dream cycles.
+    #[serde(default = "default_dream_cooldown_secs")]
+    pub dream_cooldown_secs: u64,
+
     /// Graphics memory other programs may use before it counts as heavy
     /// load, in MiB. `None` is automatic: half of the card's memory, read
     /// with every sample. The old fixed `heavy_load_vram_threshold_mb` is
@@ -533,6 +546,14 @@ fn default_hotkey_dock() -> String {
 
 fn default_sleep_inactivity_minutes() -> u64 {
     5
+}
+
+fn default_dream_idle_secs() -> u64 {
+    60
+}
+
+fn default_dream_cooldown_secs() -> u64 {
+    300
 }
 
 /// llama.cpp release pinned by `scripts/update_llama.ps1`. macOS dev builds
@@ -656,6 +677,9 @@ impl Default for PivonConfig {
             auto_sleep_enabled: true,
             sleep_inactivity_minutes: default_sleep_inactivity_minutes(),
             heavy_load_sleep_enabled: true,
+            dream_enabled: true,
+            dream_idle_secs: default_dream_idle_secs(),
+            dream_cooldown_secs: default_dream_cooldown_secs(),
             heavy_load_threshold_mb: None,
             start_with_windows: false,
             start_minimized: false,

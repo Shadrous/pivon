@@ -589,28 +589,37 @@ impl SlidingWindow {
             .sum()
     }
 
-    /// Format summary records into a concise prompt injection block.
+    /// Format summary records into a concise, token-bounded prompt injection block.
     fn format_summary_block(summaries: &[SummaryRecord]) -> Option<String> {
+        const MAX_LIVE_SUMMARY_CHARS: usize = 2400; // ~600 tokens hard cap so bloated summaries never trigger Context capacity exceeded
         if summaries.is_empty() {
             return None;
         }
 
         // Prefer Level 2 executive summary if available
-        if let Some(l2) = summaries.iter().find(|s| s.level == 2) {
-            return Some(l2.summary_text.clone());
-        }
-
-        // Otherwise concatenate Level 1 block summaries
-        let mut block = String::new();
-        for sum in summaries.iter().filter(|s| s.level == 1) {
-            block.push_str(&sum.summary_text);
-            block.push('\n');
-        }
-
-        if block.trim().is_empty() {
-            None
+        let raw = if let Some(l2) = summaries.iter().find(|s| s.level == 2) {
+            l2.summary_text.clone()
         } else {
-            Some(block.trim().to_string())
+            // Otherwise concatenate Level 1 block summaries
+            let mut block = String::new();
+            for sum in summaries.iter().filter(|s| s.level == 1) {
+                block.push_str(&sum.summary_text);
+                block.push('\n');
+            }
+            block
+        };
+
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.chars().count() <= MAX_LIVE_SUMMARY_CHARS {
+            Some(trimmed.to_string())
+        } else {
+            let mut bounded: String = trimmed.chars().take(MAX_LIVE_SUMMARY_CHARS).collect();
+            bounded
+                .push_str("\n[Earlier summary truncated; use recall_history for older details.]");
+            Some(bounded)
         }
     }
 
