@@ -1,57 +1,37 @@
-use crate::deep_search::DeepSearchTool as DeepSearchExecutor;
 use crate::rag::RagSearchTool;
-use crate::web_search::WebSearchTool;
+use crate::web_search::{validate_search_language, WebSearchTool};
 use crate::{Tool, ToolCapability, ToolExecutionResult};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use pivon_memory::{SearchGraphPipeline, SearchLanguage, TrustStore};
+use pivon_memory::TrustStore;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-/// One model-facing search concept. Search effort is a small choice; all
-/// provider/ranking controls remain owned by the Rust search pipeline.
+/// One model-facing search tool backed by SearXNG and local page reading.
+#[derive(Default)]
 pub struct SearchTool {
-    quick: WebSearchTool,
-    deep: DeepSearchExecutor,
-    trust_weight: f64,
-}
-
-impl Default for SearchTool {
-    fn default() -> Self {
-        Self {
-            quick: WebSearchTool::default(),
-            deep: DeepSearchExecutor::with_default_trust_weight(0.35),
-            trust_weight: 0.35,
-        }
-    }
+    inner: WebSearchTool,
 }
 
 impl SearchTool {
     pub fn with_default_trust_weight(weight: f64) -> Self {
         Self {
-            quick: WebSearchTool::default(),
-            deep: DeepSearchExecutor::with_default_trust_weight(weight),
-            trust_weight: weight.clamp(0.0, 1.0),
+            inner: WebSearchTool::with_default_trust_weight(weight),
         }
     }
 
     pub fn with_trust_store_and_weight(trust_store: TrustStore, trust_weight: f64) -> Self {
         Self {
-            quick: WebSearchTool::with_trust_store_and_weight(trust_store.clone(), trust_weight),
-            deep: DeepSearchExecutor::new_with_weight(
-                SearchGraphPipeline::new(trust_store),
-                trust_weight,
-            ),
-            trust_weight: trust_weight.clamp(0.0, 1.0),
+            inner: WebSearchTool::with_trust_store_and_weight(trust_store, trust_weight),
         }
     }
 
-    fn parse(args: &Value) -> Result<(String, bool, SearchLanguage)> {
+    fn parse(args: &Value) -> Result<(String, Option<String>)> {
         let object = args
             .as_object()
             .context("search arguments must be a JSON object")?;
         for field in object.keys() {
-            if !matches!(field.as_str(), "query" | "effort" | "language") {
+            if !matches!(field.as_str(), "query" | "language") {
                 anyhow::bail!("unknown search parameter '{field}'");
             }
         }
@@ -61,18 +41,12 @@ impl SearchTool {
             .filter(|query| !query.trim().is_empty())
             .context("search query must be a non-empty string")?
             .to_owned();
-        let deep = match object.get("effort") {
-            None => false,
-            Some(Value::String(value)) if value == "quick" => false,
-            Some(Value::String(value)) if value == "deep" => true,
-            Some(_) => anyhow::bail!("search effort must be 'quick' or 'deep'"),
-        };
         let language_value = object
             .get("language")
             .map(|value| value.as_str().context("search language must be a string"))
             .transpose()?;
-        let language = SearchLanguage::parse(language_value)?;
-        Ok((query, deep, language))
+        let language = validate_search_language(language_value)?;
+        Ok((query, language))
     }
 }
 
@@ -82,15 +56,14 @@ impl Tool for SearchTool {
         "search"
     }
     fn description(&self) -> &str {
-        "Search the web quickly or conduct deeper multi-source research. Use the default quick effort for simple lookups; choose deep for broad or multi-part questions. Optionally set language to a supported Wikipedia edition such as 'tr' or locale such as 'tr-TR'. When omitted, SearXNG chooses automatically and Wikipedia uses English."
+        "Search the web via SearXNG. If results are thin, call again with a refined query. Optionally set language to an ISO 639 code or locale such as 'tr' or 'tr-TR'; when omitted, SearXNG chooses automatically."
     }
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Question or search terms."},
-                "effort": {"type": "string", "enum": ["quick", "deep"], "description": "Optional research depth; defaults to quick."},
-                "language": {"type": "string", "description": "Optional supported language edition (for example 'tr', 'en', or 'tr-TR'). When omitted, SearXNG chooses automatically and Wikipedia uses English. The query text is always sent unchanged."}
+                "language": {"type": "string", "description": "Optional language code or locale (for example 'tr', 'en', or 'tr-TR'). When omitted, SearXNG chooses automatically. The query text is always sent unchanged."}
             },
             "required": ["query"],
             "additionalProperties": false
@@ -103,31 +76,20 @@ impl Tool for SearchTool {
         Ok(self.execute_result(args).await?.output)
     }
     async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
-        let (query, deep, language) = Self::parse(&args)?;
-        let mut result = if deep {
-            self.deep
-                .execute_result_with_language(
-                    json!({"query": query, "trust_weight": self.trust_weight}),
-                    &language,
-                )
-                .await?
-        } else {
-            self.quick
-                .execute_result_with_language(json!({"query": query}), &language)
-                .await?
-        };
+        let (query, language) = Self::parse(&args)?;
+        let mut result = self
+            .inner
+            .execute_result_with_language(json!({"query": query}), language.as_deref())
+            .await?;
         if crate::page_reader::enabled() && !result.sources.is_empty() {
             let urls: Vec<String> = result
                 .sources
                 .iter()
                 .map(|source| source.url.clone())
                 .collect();
-            let limit = if deep {
-                crate::page_reader::DEEP_PAGES
-            } else {
-                crate::page_reader::QUICK_PAGES
-            };
-            let excerpts = crate::page_reader::read_pages(&urls, &query, limit).await;
+            let excerpts =
+                crate::page_reader::read_pages(&urls, &query, crate::page_reader::QUICK_PAGES)
+                    .await;
             if !excerpts.is_empty() {
                 result.output = crate::page_reader::insert_page_excerpts(&result.output, &excerpts);
             }
@@ -194,25 +156,20 @@ mod tests {
     #[test]
     fn search_parser_preserves_query_and_normalizes_optional_language() {
         let query = "Atatürk'ün boyu kaçtı";
-        let (parsed_query, deep, language) = SearchTool::parse(&json!({
+        let (parsed_query, language) = SearchTool::parse(&json!({
             "query": query,
-            "effort": "deep",
             "language": "tr-TR"
         }))
         .unwrap();
 
         assert_eq!(parsed_query, query);
-        assert!(deep);
-        assert_eq!(language.as_str(), "tr");
-        assert!(language.is_explicit());
+        assert_eq!(language.as_deref(), Some("tr"));
     }
 
     #[test]
-    fn search_parser_keeps_english_default_and_rejects_unsupported_language() {
-        let (_, deep, language) = SearchTool::parse(&json!({"query": "query"})).unwrap();
-        assert!(!deep);
-        assert_eq!(language.as_str(), "en");
-        assert!(!language.is_explicit());
+    fn search_parser_keeps_auto_default_and_rejects_invalid_language() {
+        let (_, language) = SearchTool::parse(&json!({"query": "query"})).unwrap();
+        assert_eq!(language, None);
 
         assert!(SearchTool::parse(&json!({
             "query": "query",
@@ -221,7 +178,12 @@ mod tests {
         .is_err());
         assert!(SearchTool::parse(&json!({
             "query": "query",
-            "language": "xx"
+            "language": "tr_TR"
+        }))
+        .is_err());
+        assert!(SearchTool::parse(&json!({
+            "query": "query",
+            "effort": "deep"
         }))
         .is_err());
     }

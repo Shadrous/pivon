@@ -408,10 +408,14 @@ pub enum StreamEvent {
         output: String,
         success: bool,
         #[serde(default)]
-        sources: Vec<pivon_memory::search_graph::models::SourceEvidence>,
+        sources: Vec<pivon_memory::SourceEvidence>,
     },
     ContextUpdate {
         stats: ContextStats,
+    },
+    /// One HTTP completion request finished at the inference boundary.
+    ModelRequest {
+        metrics: pivon_core::engine::ModelRequestMetrics,
     },
     Completed {
         full_content: String,
@@ -443,6 +447,7 @@ pub fn get_all_tool_definitions() -> Result<Value> {
         .into_iter()
         .chain([
             pivon_tools::read_result::read_result_tool_schema(),
+            pivon_tools::recall_history::recall_history_tool_schema(),
             pivon_tools::file_batch::file_batch_tool_schema(),
         ])
     {
@@ -716,6 +721,9 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
             success: *success,
             sources: sources.to_vec(),
         }),
+        ToolEngineEvent::ModelRequest { metrics } => Some(StreamEvent::ModelRequest {
+            metrics: (*metrics).clone(),
+        }),
         ToolEngineEvent::AssistantToolCalls { .. }
         | ToolEngineEvent::GenerationStopped { .. }
         | ToolEngineEvent::RepeatedToolFailure { .. }
@@ -762,33 +770,8 @@ impl Drop for StreamTerminalGuard {
     }
 }
 
-/// Persist protocol records emitted by the engine against the active session.
-pub fn persist_tool_event(manager: &ContextManager, event: &ToolEngineEvent<'_>) -> Result<bool> {
-    match event {
-        ToolEngineEvent::AssistantToolCalls { calls } => {
-            manager.record_assistant_message(None, Some(calls))?;
-            Ok(true)
-        }
-        ToolEngineEvent::ToolResult {
-            call_id,
-            name,
-            output,
-            outcome,
-            sources,
-            ..
-        } => {
-            manager.record_tool_message_with_outcome(output, call_id, name, sources, *outcome)?;
-            Ok(true)
-        }
-        ToolEngineEvent::CallingTool { .. }
-        | ToolEngineEvent::GenerationStopped { .. }
-        | ToolEngineEvent::RepeatedToolFailure { .. }
-        | ToolEngineEvent::Decision { .. } => Ok(false),
-    }
-}
-
 /// Persist protocol records emitted by the engine against a bound session context.
-pub fn persist_tool_event_in(
+fn persist_tool_event_in(
     manager: &ContextManager,
     context: &mut pivon_core::SessionContext,
     event: &ToolEngineEvent<'_>,
@@ -814,27 +797,9 @@ pub fn persist_tool_event_in(
         ToolEngineEvent::CallingTool { .. }
         | ToolEngineEvent::GenerationStopped { .. }
         | ToolEngineEvent::RepeatedToolFailure { .. }
-        | ToolEngineEvent::Decision { .. } => Ok(false),
+        | ToolEngineEvent::Decision { .. }
+        | ToolEngineEvent::ModelRequest { .. } => Ok(false),
     }
-}
-
-/// Refresh outgoing request messages from the live `ContextManager` between tool-loop turns.
-pub fn refresh_request_context(
-    manager: &ContextManager,
-    tools_schema: Option<&Value>,
-    messages: &mut Vec<pivon_core::engine::ChatMessage>,
-) -> Result<Option<pivon_core::context::ContextAccounting>> {
-    let refreshed = manager.assemble_context(tools_schema)?;
-    if let Some(system_message) = refreshed.messages.first() {
-        if let Some(current_system) = messages
-            .first_mut()
-            .filter(|message| message.role == pivon_core::engine::MessageRole::System)
-        {
-            *current_system = system_message.clone();
-        }
-    }
-    pivon_core::context::replace_explicit_memory_message(messages, &refreshed.messages);
-    Ok(Some(refreshed.accounting))
 }
 
 /// Persist protocol records emitted by the engine against the stream-owned
@@ -1006,6 +971,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         (context.session_id().to_string(), user_message.id)
     };
     result_scope.update_leaf(Some(source_message_id.clone()));
+    result_scope.set_current_user_message(Some(source_message_id.clone()));
     crate::attachments::mark_sent(&attachments);
     draft_guard.disarmed = true;
 
@@ -1085,6 +1051,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         // preview (including collision detection and any resolved rename
         // destinations) BEFORE presenting the approval card so approval means
         // strictly what the user saw—never silently switching destinations.
+        let mut staged_plan_key: Option<String> = None;
         if tool_name == "file_batch" {
             let plan_key = pivon_tools::file_batch::approval_plan_key(&args);
             let (preview_json, staged) = pivon_tools::file_batch::preview_file_batch_args(
@@ -1092,7 +1059,10 @@ pub(crate) async fn send_message_stream_to_emitter(
                 approval_path_policy.as_deref(),
             );
             if let Some(plan) = staged {
-                approval_plans.stage(plan_key, plan);
+                approval_plans.stage(plan_key.clone(), plan);
+                staged_plan_key = Some(plan_key);
+            } else {
+                approval_plans.remove(&plan_key);
             }
             if let Some(obj) = args.as_object_mut() {
                 obj.insert("resolved_preview".to_string(), preview_json);
@@ -1110,8 +1080,9 @@ pub(crate) async fn send_message_stream_to_emitter(
         );
 
         let cancel = tool_cancel.clone();
+        let plans_for_cleanup = approval_plans.clone();
         async move {
-            tokio::select! {
+            let approved = tokio::select! {
                 res = rx => res.unwrap_or(false),
                 _ = cancel.cancelled() => {
                     if let Ok(mut approvals) = get_tool_approvals().lock() {
@@ -1119,7 +1090,13 @@ pub(crate) async fn send_message_stream_to_emitter(
                     }
                     false
                 },
+            };
+            if !approved {
+                if let Some(key) = staged_plan_key {
+                    plans_for_cleanup.remove(&key);
+                }
             }
+            approved
         }
     };
 
@@ -1132,104 +1109,102 @@ pub(crate) async fn send_message_stream_to_emitter(
         ))
     });
     let engine_result = engine
-        .chat_with_tools_async_approval_streaming_with_request_preparation(
-            &mut chat_messages,
-            &dispatcher,
-            should_approve,
-            |evt| -> anyhow::Result<()> {
-                if let Some(journal) = &journal {
-                    if let Ok(mut journal) = journal.lock() {
-                        journal.observe(&evt);
-                    }
-                }
-                persist_tool_engine_event(mgr, &stream_context, stream_id, &evt)?;
-                result_scope.update_leaf(
-                    stream_context
-                        .lock()
-                        .unwrap()
-                        .leaf_id()
-                        .map(str::to_string),
-                );
-                if let Some(stream_event) = stream_event_for_tool_engine_event(&evt) {
-                    emit_event(&emitter, stream_event);
-                }
-                match evt {
-                    ToolEngineEvent::AssistantToolCalls { calls } => {
-                        let _ = calls;
-                    }
-                    ToolEngineEvent::CallingTool {
-                        call_id,
-                        name,
-                        arguments,
-                    } => {
-                        record_debug_tool(stream_id, call_id, name, arguments, None);
-                    }
-                    ToolEngineEvent::ToolResult {
-                        call_id,
-                        name,
-                        output,
-                        ..
-                    } => {
-                        record_debug_tool(stream_id, call_id, name, &Value::Null, Some(output));
-                    }
-                    // The visible notice arrives as content; the stop itself
-                    // is for evaluation and the future usage journal.
-                    ToolEngineEvent::GenerationStopped { .. }
-                    | ToolEngineEvent::RepeatedToolFailure { .. }
-                    | ToolEngineEvent::Decision { .. } => {}
-                }
-                Ok(())
+        .execute_turn(
+            pivon_core::engine::TurnRequest {
+                messages: &mut chat_messages,
+                dispatcher: &dispatcher,
+                initial_accounting: Some(initial_accounting),
+                cancel_token: Some(cancel_token.clone()),
             },
-            |chunk| match chunk {
-                pivon_core::StreamChunkEvent::Thought(delta) => {
-                    record_debug_thought(stream_id, &delta);
-                    emit_event(&emitter, StreamEvent::ThoughtDelta { delta });
-                }
-                pivon_core::StreamChunkEvent::Content(delta) => {
-                    streamed_content.push_str(&delta);
-                    record_debug_content(stream_id, &delta);
-                    emit_event(&emitter, StreamEvent::Token { delta });
-                }
-                pivon_core::StreamChunkEvent::Retract(text) => {
-                    if streamed_content.ends_with(&text) {
-                        streamed_content.truncate(streamed_content.len() - text.len());
-                    }
-                    emit_event(&emitter, StreamEvent::Retract { text });
-                }
-            },
-            {
-                let stream_context = stream_context.clone();
-                move |accounting| {
-                    if let (Ok(context), Ok(guard)) = (stream_context.lock(), mgr.lock()) {
-                        if let Err(error) =
-                            guard.record_request_accounting(context.session_id(), accounting)
-                        {
-                            tracing::warn!(
-                                "Failed to publish request accounting for stream {}: {}",
-                                stream_id,
-                                error
-                            );
+            pivon_core::engine::TurnHooks {
+                should_approve,
+                on_event: |evt: pivon_core::ToolEngineEvent<'_>| -> anyhow::Result<()> {
+                    if let Some(journal) = &journal {
+                        if let Ok(mut journal) = journal.lock() {
+                            journal.observe(&evt);
                         }
                     }
-                }
+                    persist_tool_engine_event(mgr, &stream_context, stream_id, &evt)?;
+                    result_scope
+                        .update_leaf(stream_context.lock().unwrap().leaf_id().map(str::to_string));
+                    if let Some(stream_event) = stream_event_for_tool_engine_event(&evt) {
+                        emit_event(&emitter, stream_event);
+                    }
+                    match evt {
+                        ToolEngineEvent::CallingTool {
+                            call_id,
+                            name,
+                            arguments,
+                        } => {
+                            record_debug_tool(stream_id, call_id, name, arguments, None);
+                        }
+                        ToolEngineEvent::ToolResult {
+                            call_id,
+                            name,
+                            output,
+                            ..
+                        } => {
+                            record_debug_tool(stream_id, call_id, name, &Value::Null, Some(output));
+                        }
+                        ToolEngineEvent::AssistantToolCalls { .. }
+                        | ToolEngineEvent::GenerationStopped { .. }
+                        | ToolEngineEvent::RepeatedToolFailure { .. }
+                        | ToolEngineEvent::Decision { .. }
+                        | ToolEngineEvent::ModelRequest { .. } => {}
+                    }
+                    Ok(())
+                },
+                on_chunk: |chunk| match chunk {
+                    pivon_core::StreamChunkEvent::Thought(delta) => {
+                        record_debug_thought(stream_id, &delta);
+                        emit_event(&emitter, StreamEvent::ThoughtDelta { delta });
+                    }
+                    pivon_core::StreamChunkEvent::Content(delta) => {
+                        streamed_content.push_str(&delta);
+                        record_debug_content(stream_id, &delta);
+                        emit_event(&emitter, StreamEvent::Token { delta });
+                    }
+                    pivon_core::StreamChunkEvent::Retract(text) => {
+                        if streamed_content.ends_with(&text) {
+                            streamed_content.truncate(streamed_content.len() - text.len());
+                        }
+                        emit_event(&emitter, StreamEvent::Retract { text });
+                    }
+                },
+                on_request: {
+                    let stream_context = stream_context.clone();
+                    move |accounting| {
+                        if let (Ok(context), Ok(guard)) = (stream_context.lock(), mgr.lock()) {
+                            if let Err(error) =
+                                guard.record_request_accounting(context.session_id(), accounting)
+                            {
+                                tracing::warn!(
+                                    "Failed to publish request accounting for stream {}: {}",
+                                    stream_id,
+                                    error
+                                );
+                            }
+                        }
+                    }
+                },
+                prepare_request: {
+                    let stream_context = stream_context.clone();
+                    move |_: usize,
+                          messages: &mut Vec<pivon_core::engine::ChatMessage>|
+                          -> Result<Option<pivon_core::context::ContextAccounting>> {
+                        let context = stream_context
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("stream context lock poisoned"))?
+                            .clone();
+                        let guard = mgr
+                            .lock()
+                            .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                        let assembled = guard.assemble_context_in(&context, tools_schema.as_ref())?;
+                        *messages = assembled.messages;
+                        Ok(Some(assembled.accounting))
+                    }
+                },
             },
-            Some(initial_accounting),
-            {
-                let stream_context = stream_context.clone();
-                move |_, messages| -> Result<Option<pivon_core::context::ContextAccounting>> {
-                    let context = stream_context
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("stream context lock poisoned"))?
-                        .clone();
-                    let guard = mgr
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
-                    let assembled = guard.assemble_context_in(&context, tools_schema.as_ref())?;
-                    *messages = assembled.messages;
-                    Ok(Some(assembled.accounting))
-                }
-            },
-            Some(cancel_token.clone()),
         )
         .await;
     if let Some(journal) = journal.and_then(|journal| journal.into_inner().ok()) {

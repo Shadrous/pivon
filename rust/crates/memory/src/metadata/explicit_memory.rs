@@ -136,6 +136,7 @@ impl MemoryState {
 /// Durable memory currently visible to a management consumer.
 /// Forgotten rows retain identity and scope for idempotency, but never text/key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryRecord {
     pub id: String,
     pub key: Option<String>,
@@ -184,6 +185,7 @@ pub struct MemoryUpdate {
 
 /// Content-free audit marker for one revision in a record's lineage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryRevision {
     pub memory_id: String,
     pub revision: u64,
@@ -240,10 +242,7 @@ impl MetadataStore {
         let now = unix_time()?;
         let id = new_memory_id(now);
         let (scope_kind, project_root, scope_session_id) = scope.db_parts();
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         validate_scope_and_source(
             &tx,
@@ -282,10 +281,7 @@ impl MetadataStore {
     /// List explicit memories, hiding forgotten tombstones by default.
     pub fn list_memories(&self, filter: MemoryFilter) -> Result<Vec<MemoryRecord>> {
         let scope = filter.scope.map(MemoryScope::normalize).transpose()?;
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, memory_key, content, scope_kind, project_root, scope_session_id,
                     source_session_id, source_message_id, provenance, state, revision, created_at, updated_at
@@ -319,10 +315,7 @@ impl MetadataStore {
         let expected_scope = update.scope.normalize()?;
         let now = unix_time()?;
         let (scope_kind, project_root, session_id) = expected_scope.db_parts();
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing = load_memory(&tx, id)?.context("memory ID does not exist")?;
         if existing.scope != expected_scope {
@@ -370,10 +363,7 @@ impl MetadataStore {
         let expected_scope = scope.normalize()?;
         let (scope_kind, project_root, session_id) = expected_scope.db_parts();
         let now = unix_time()?;
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let Some(existing) = load_memory(&tx, id)? else {
             tx.commit()?;
@@ -406,10 +396,15 @@ impl MetadataStore {
                  VALUES (?1, ?2, ?3, 'forgotten')",
                 params![id, revision as i64, now as i64],
             )?;
-            if existing.provenance == MemoryProvenance::Conversation {
-                if let Some(source_message_id) = existing.source_message_id.as_deref() {
+            if let Some(source_message_id) = existing.source_message_id.as_deref() {
+                if existing.provenance == MemoryProvenance::Conversation {
                     candidates::invalidate_pending_candidates(&tx, source_message_id, id, now)?;
                 }
+                // M3.1 Locked Privacy Contract (`Forget = Deletion`):
+                // Permanently scrub the originating source turn from SQLite,
+                // FTS5, episodic vectors, and derived summaries so it can never
+                // resurface before or after a full index rebuild.
+                super::episodic::scrub_message_in_tx(&tx, source_message_id, now as i64)?;
             }
         }
         tx.commit()?;
@@ -419,10 +414,7 @@ impl MetadataStore {
 
     /// Return content-free revision markers for a memory's update lineage.
     pub fn list_memory_revisions(&self, id: &str) -> Result<Vec<MemoryRevision>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT memory_id, revision, changed_at, change_kind
              FROM explicit_memory_revisions WHERE memory_id = ?1 ORDER BY revision ASC",

@@ -9,10 +9,7 @@ use rusqlite::{params, OptionalExtension};
 impl MetadataStore {
     /// Insert or update a scheduled background task.
     pub fn add_scheduled_task(&self, task: &ScheduledTaskRecord) -> Result<String> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
 
         let transaction = conn.transaction()?;
         transaction.execute(
@@ -67,10 +64,7 @@ impl MetadataStore {
 
     /// Retrieve a single scheduled task by ID.
     pub fn get_scheduled_task(&self, id: &str) -> Result<Option<ScheduledTaskRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
             "SELECT id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs, permission_policy
@@ -79,24 +73,7 @@ impl MetadataStore {
 
         let mut rows = stmt.query(params![id])?;
         if let Some(row) = rows.next()? {
-            let last_run: Option<i64> = row.get(9)?;
-            let max_runs: Option<i64> = row.get(12)?;
-            Ok(Some(ScheduledTaskRecord {
-                id: row.get(0)?,
-                task_type: row.get(1)?,
-                schedule_type: row.get(2)?,
-                schedule_expr: row.get(3)?,
-                next_run_at: row.get::<_, i64>(4)? as u64,
-                payload: row.get(5)?,
-                description: row.get(6)?,
-                enabled: row.get::<_, i64>(7)? == 1,
-                created_at: row.get::<_, i64>(8)? as u64,
-                last_run_at: last_run.map(|r| r as u64),
-                last_status: row.get(10)?,
-                run_count: row.get::<_, i64>(11)? as usize,
-                max_runs: max_runs.map(|m| m as usize),
-                permission_policy: row.get(13)?,
-            }))
+            Ok(Some(super::scheduled_task_from_row(row)?))
         } else {
             Ok(None)
         }
@@ -104,10 +81,7 @@ impl MetadataStore {
 
     /// List all scheduled tasks (optionally filtering for enabled only).
     pub fn list_scheduled_tasks(&self, enabled_only: bool) -> Result<Vec<ScheduledTaskRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let query = if enabled_only {
             "SELECT id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs, permission_policy
@@ -118,26 +92,7 @@ impl MetadataStore {
         };
 
         let mut stmt = conn.prepare(query)?;
-        let rows = stmt.query_map([], |row| {
-            let last_run: Option<i64> = row.get(9)?;
-            let max_runs: Option<i64> = row.get(12)?;
-            Ok(ScheduledTaskRecord {
-                id: row.get(0)?,
-                task_type: row.get(1)?,
-                schedule_type: row.get(2)?,
-                schedule_expr: row.get(3)?,
-                next_run_at: row.get::<_, i64>(4)? as u64,
-                payload: row.get(5)?,
-                description: row.get(6)?,
-                enabled: row.get::<_, i64>(7)? == 1,
-                created_at: row.get::<_, i64>(8)? as u64,
-                last_run_at: last_run.map(|r| r as u64),
-                last_status: row.get(10)?,
-                run_count: row.get::<_, i64>(11)? as usize,
-                max_runs: max_runs.map(|m| m as usize),
-                permission_policy: row.get(13)?,
-            })
-        })?;
+        let rows = stmt.query_map([], super::scheduled_task_from_row)?;
 
         let mut tasks = Vec::new();
         for task_res in rows {
@@ -148,10 +103,7 @@ impl MetadataStore {
 
     /// Query tasks that are enabled and ready to run (next_run_at <= current_timestamp).
     pub fn get_due_tasks(&self, current_timestamp: u64) -> Result<Vec<ScheduledTaskRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
             "SELECT id, task_type, schedule_type, schedule_expr, next_run_at, payload, description, enabled, created_at, last_run_at, last_status, run_count, max_runs, permission_policy
@@ -160,26 +112,10 @@ impl MetadataStore {
              ORDER BY next_run_at ASC",
         )?;
 
-        let rows = stmt.query_map(params![current_timestamp as i64], |row| {
-            let last_run: Option<i64> = row.get(9)?;
-            let max_runs: Option<i64> = row.get(12)?;
-            Ok(ScheduledTaskRecord {
-                id: row.get(0)?,
-                task_type: row.get(1)?,
-                schedule_type: row.get(2)?,
-                schedule_expr: row.get(3)?,
-                next_run_at: row.get::<_, i64>(4)? as u64,
-                payload: row.get(5)?,
-                description: row.get(6)?,
-                enabled: row.get::<_, i64>(7)? == 1,
-                created_at: row.get::<_, i64>(8)? as u64,
-                last_run_at: last_run.map(|r| r as u64),
-                last_status: row.get(10)?,
-                run_count: row.get::<_, i64>(11)? as usize,
-                max_runs: max_runs.map(|m| m as usize),
-                permission_policy: row.get(13)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![current_timestamp as i64],
+            super::scheduled_task_from_row,
+        )?;
 
         let mut tasks = Vec::new();
         for task_res in rows {
@@ -197,10 +133,7 @@ impl MetadataStore {
         occurrence_at: u64,
     ) -> Result<Option<ScheduledTaskRunRecord>> {
         let owner_id = current_process_owner_id()?;
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         for retry in 0..=20 {
             let result = (|| -> rusqlite::Result<Option<ScheduledTaskRunRecord>> {
                 let transaction = conn.transaction()?;
@@ -287,10 +220,7 @@ impl MetadataStore {
 
     /// Mark a claimed run as started and increment the task's started-attempt count once.
     pub fn mark_scheduled_task_run_started(&self, run_id: &str) -> Result<bool> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
         let now = Self::now_secs();
         let task_id: Option<String> = transaction
@@ -343,10 +273,7 @@ impl MetadataStore {
             }
             None => None,
         };
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
         let now = Self::now_secs();
         let run_identity: Option<(String, u64, u64)> = transaction
@@ -456,10 +383,7 @@ impl MetadataStore {
 
     /// List durable runs in occurrence order for task history/reopen flows.
     pub fn list_scheduled_task_runs(&self, task_id: &str) -> Result<Vec<ScheduledTaskRunRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let mut statement = conn.prepare(
             "SELECT run_id, task_id, occurrence_at, task_revision, owner_id, attempt, claimed_at,
                     started_at, finished_at, status, result, transcript_ref, error,
@@ -488,10 +412,7 @@ impl MetadataStore {
         &self,
         task_id: &str,
     ) -> Result<Option<ScheduledTaskRunRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         conn.query_row(
             "SELECT run_id, task_id, occurrence_at, task_revision, owner_id, attempt, claimed_at,
                     started_at, finished_at, status, result, transcript_ref, error,
@@ -507,10 +428,7 @@ impl MetadataStore {
 
     /// Convert only runs whose process instance is positively dead to needs-review.
     pub fn recover_interrupted_scheduled_task_runs(&self) -> Result<usize> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let mut statement = conn.prepare(
             "SELECT run_id, task_id, owner_id FROM scheduled_task_runs
              WHERE status IN ('claimed', 'running')",
@@ -569,10 +487,7 @@ impl MetadataStore {
 
     /// Record a task execution run, updating status, count, and scheduling the next occurrence.
     pub fn update_task_run(&self, id: &str, next_run_at: Option<u64>, status: &str) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let now = Self::now_secs();
         if let Some(next) = next_run_at {
@@ -597,10 +512,7 @@ impl MetadataStore {
 
     /// Postpone a task instance to a new next_run_at timestamp without incrementing run_count.
     pub fn postpone_task(&self, id: &str, next_run_at: u64, reason: &str) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         conn.execute(
             "UPDATE scheduled_tasks
@@ -622,10 +534,7 @@ impl MetadataStore {
 
     /// Enable or disable a scheduled task.
     pub fn set_task_enabled(&self, id: &str, enabled: bool) -> Result<bool> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
 
         let transaction = conn.transaction()?;
         let now = Self::now_secs();
@@ -669,10 +578,7 @@ impl MetadataStore {
     /// that has not entered its effect is cancelled; running work remains
     /// finishable so its outcome is not silently discarded.
     pub fn cancel_scheduled_task(&self, id: &str) -> Result<bool> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
         let now = Self::now_secs();
         let changed = transaction.execute(
@@ -697,10 +603,7 @@ impl MetadataStore {
     /// Request cancellation while preserving an active run until its owner
     /// confirms process cleanup and persists the terminal outcome.
     pub fn request_cancel_scheduled_task(&self, id: &str) -> Result<bool> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
         let now = Self::now_secs();
         let changed = transaction.execute(
@@ -752,10 +655,7 @@ impl MetadataStore {
         owner_id: &str,
         task_revision: u64,
     ) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let requested = conn.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM scheduled_task_runs
@@ -770,10 +670,7 @@ impl MetadataStore {
 
     /// Delete a scheduled task by ID. Returns true if a task was deleted.
     pub fn delete_scheduled_task(&self, id: &str) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let rows = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])?;
 

@@ -1247,7 +1247,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_calls_json: None,
         sources_json: None,
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 5,
         created_at: 100,
     };
@@ -1265,7 +1265,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_calls_json: None,
         sources_json: None,
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 8,
         created_at: 200,
     };
@@ -1283,7 +1283,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_calls_json: None,
         sources_json: None,
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 10,
         created_at: 300,
     };
@@ -1301,7 +1301,7 @@ fn test_message_tree_branching_and_reconstruction() {
         tool_calls_json: None,
         sources_json: None,
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 12,
         created_at: 400,
     };
@@ -1476,7 +1476,7 @@ fn test_storage_stats_and_data_export_flow() {
         tool_calls_json: None,
         sources_json: None,
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 6,
         created_at: 100,
     };
@@ -1496,7 +1496,7 @@ fn test_storage_stats_and_data_export_flow() {
         ),
         sources_json: None,
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 14,
         created_at: 200,
     };

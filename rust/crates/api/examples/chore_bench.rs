@@ -24,8 +24,10 @@ use pivon_api::search::index_folder;
 use pivon_api::settings::seed_config;
 use pivon_core::config::PivonConfig;
 use pivon_core::context::ledger::build_session_ledger;
+use pivon_core::engine::ModelRequestMetrics;
 use pivon_core::engines::EngineKind;
 use pivon_core::process::ProcessRegistry;
+use pivon_core::tuning::KvCacheType;
 use pivon_memory::MetadataStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -147,6 +149,7 @@ struct WorkerSpec {
     model: PathBuf,
     server: Option<PathBuf>,
     port: u16,
+    kv_cache: Option<KvCacheType>,
     data_dir: PathBuf,
     workspace_dir: PathBuf,
     internet_enabled: bool,
@@ -177,6 +180,8 @@ struct TurnTrace {
     approvals_requested: Vec<ApprovalTrace>,
     tools_started: Vec<String>,
     tools_finished: Vec<ToolFinishTrace>,
+    #[serde(default)]
+    model_request_metrics: Vec<ModelRequestMetrics>,
     error: Option<String>,
 }
 
@@ -205,6 +210,11 @@ struct ChoreReport {
     checks: BTreeMap<String, bool>,
     failures: Vec<String>,
     model_requests: usize,
+    persisted_assistant_messages: usize,
+    prompt_tokens: u64,
+    prompt_evaluated_tokens: u64,
+    cached_tokens: u64,
+    completion_tokens: u64,
     tool_calls: usize,
     tool_names: Vec<String>,
     elapsed_ms: u64,
@@ -224,6 +234,7 @@ struct Args {
     chores_path: PathBuf,
     only: Vec<String>,
     port: u16,
+    kv_cache: Option<KvCacheType>,
     worker_spec: Option<PathBuf>,
     worker_out: Option<PathBuf>,
 }
@@ -236,6 +247,7 @@ fn parse_args() -> Result<Args> {
     let mut chores_path = PathBuf::from("rust/evals/chores/chores.toml");
     let mut only = Vec::new();
     let mut port = 18089u16;
+    let mut kv_cache = None;
     let mut worker_spec = None;
     let mut worker_out = None;
 
@@ -274,6 +286,17 @@ fn parse_args() -> Result<Args> {
                     .parse()
                     .context("--port must be u16")?;
             }
+            "--kv-cache" => {
+                let raw = args.next().context("--kv-cache requires a value")?;
+                kv_cache = Some(match raw.as_str() {
+                    "f16" => KvCacheType::F16,
+                    "q8_0" => KvCacheType::Q8_0,
+                    "q8_q4" => KvCacheType::Q8Q4,
+                    other => {
+                        bail!("unsupported --kv-cache '{other}' (expected f16, q8_0, or q8_q4)")
+                    }
+                });
+            }
             "--worker-spec" => {
                 worker_spec = Some(PathBuf::from(
                     args.next().context("--worker-spec requires a value")?,
@@ -299,50 +322,36 @@ fn parse_args() -> Result<Args> {
         chores_path,
         only,
         port,
+        kv_cache,
         worker_spec,
         worker_out,
     })
 }
 
+mod common;
+
+#[allow(clippy::too_many_arguments)]
 fn build_config(
     engine: EngineKind,
     model: &Path,
     server: Option<&Path>,
     port: u16,
+    kv_cache: Option<KvCacheType>,
     data_dir: &Path,
     workspace_dir: &Path,
     internet_enabled: bool,
 ) -> PivonConfig {
-    let default_toml = if Path::new("rust/config/default.toml").exists() {
-        PathBuf::from("rust/config/default.toml")
-    } else {
-        PathBuf::from("config/default.toml")
-    };
-    let mut cfg = PivonConfig::load_or_default(&default_toml);
-    cfg.engine.kind = engine;
-    cfg.server_host = "127.0.0.1".to_string();
-    cfg.server_port = port;
-    if let (Some(parent), Some(file_name)) = (model.parent(), model.file_name()) {
-        cfg.model_path = parent.to_path_buf();
-        cfg.model_file = file_name.to_string_lossy().to_string();
-    }
-    if let Some(srv) = server {
-        cfg.server_path = srv.to_path_buf();
-    }
-    cfg.data_dir = data_dir.to_path_buf();
-    cfg.project_folder = Some(workspace_dir.to_path_buf());
-    cfg.confine_tools = true;
-    cfg.internet_enabled = internet_enabled;
-    cfg.safe_mode = false;
-    cfg.usage_journal_enabled = false;
-    cfg.conversation_memory_learning_enabled = false;
-    cfg.disable_thinking = false;
-    cfg.thinking_auto = false;
-    // Use existing local ONNX MiniLM embedder if present on this machine.
-    let home_minilm = dirs::data_local_dir()
-        .map(|d| d.join("pivon/models/paraphrase-multilingual-MiniLM-L12-v2"));
-    if let Some(dir) = home_minilm.filter(|d| d.exists()) {
-        cfg.embedding_model_file = dir.to_string_lossy().to_string();
+    let mut cfg = common::build_disposable_config(
+        engine,
+        model,
+        server,
+        port,
+        data_dir,
+        workspace_dir,
+        internet_enabled,
+    );
+    if let Some(kv) = kv_cache {
+        cfg.engine.kv_cache = kv;
     }
     cfg
 }
@@ -373,6 +382,7 @@ async fn run_worker(spec_path: &Path, out_path: &Path) -> Result<()> {
         &spec.model,
         spec.server.as_deref(),
         spec.port,
+        spec.kv_cache,
         &spec.data_dir,
         &spec.workspace_dir,
         spec.internet_enabled,
@@ -396,59 +406,67 @@ async fn run_worker(spec_path: &Path, out_path: &Path) -> Result<()> {
         let approvals = Arc::new(Mutex::new(Vec::<ApprovalTrace>::new()));
         let tools_started = Arc::new(Mutex::new(Vec::<String>::new()));
         let tools_finished = Arc::new(Mutex::new(Vec::<ToolFinishTrace>::new()));
+        let model_requests_log = Arc::new(Mutex::new(Vec::<ModelRequestMetrics>::new()));
         let error_msg = Arc::new(Mutex::new(None::<String>));
 
         let ttft_cb = ttft_ms.clone();
         let approvals_cb = approvals.clone();
         let started_cb = tools_started.clone();
         let finished_cb = tools_finished.clone();
+        let model_req_cb = model_requests_log.clone();
         let error_cb = error_msg.clone();
         let approval_mode = turn.approval;
 
-        let res = send_message_stream(turn.prompt.clone(), Some(session_id.clone()), move |evt| {
-            match evt {
-                StreamEvent::Token { delta } if !delta.is_empty() => {
-                    let mut guard = ttft_cb.lock().unwrap();
-                    if guard.is_none() {
-                        *guard = Some(start.elapsed().as_millis() as u64);
+        let res =
+            send_message_stream(
+                turn.prompt.clone(),
+                Some(session_id.clone()),
+                move |evt| match evt {
+                    StreamEvent::Token { delta } if !delta.is_empty() => {
+                        let mut guard = ttft_cb.lock().unwrap();
+                        if guard.is_none() {
+                            *guard = Some(start.elapsed().as_millis() as u64);
+                        }
                     }
-                }
-                StreamEvent::ToolApprovalRequired {
-                    request_id,
-                    tool_name,
-                    arguments,
-                } => {
-                    let granted = approval_mode == ApprovalMode::Approve;
-                    approvals_cb.lock().unwrap().push(ApprovalTrace {
+                    StreamEvent::ToolApprovalRequired {
+                        request_id,
                         tool_name,
                         arguments,
-                        granted,
-                    });
-                    let _ = approve_tool(request_id, granted);
-                }
-                StreamEvent::ToolStarted { tool_name, .. } => {
-                    started_cb.lock().unwrap().push(tool_name);
-                }
-                StreamEvent::ToolFinished {
-                    tool_name,
-                    output,
-                    success,
-                    ..
-                } => {
-                    let preview: String = output.chars().take(200).collect();
-                    finished_cb.lock().unwrap().push(ToolFinishTrace {
+                    } => {
+                        let granted = approval_mode == ApprovalMode::Approve;
+                        approvals_cb.lock().unwrap().push(ApprovalTrace {
+                            tool_name,
+                            arguments,
+                            granted,
+                        });
+                        let _ = approve_tool(request_id, granted);
+                    }
+                    StreamEvent::ToolStarted { tool_name, .. } => {
+                        started_cb.lock().unwrap().push(tool_name);
+                    }
+                    StreamEvent::ToolFinished {
                         tool_name,
+                        output,
                         success,
-                        output_preview: preview,
-                    });
-                }
-                StreamEvent::Error { message } => {
-                    *error_cb.lock().unwrap() = Some(message);
-                }
-                _ => {}
-            }
-        })
-        .await;
+                        ..
+                    } => {
+                        let preview: String = output.chars().take(200).collect();
+                        finished_cb.lock().unwrap().push(ToolFinishTrace {
+                            tool_name,
+                            success,
+                            output_preview: preview,
+                        });
+                    }
+                    StreamEvent::ModelRequest { metrics } => {
+                        model_req_cb.lock().unwrap().push(metrics);
+                    }
+                    StreamEvent::Error { message } => {
+                        *error_cb.lock().unwrap() = Some(message);
+                    }
+                    _ => {}
+                },
+            )
+            .await;
 
         let elapsed_ms = start.elapsed().as_millis() as u64;
         let (answer, err) = match res {
@@ -465,6 +483,7 @@ async fn run_worker(spec_path: &Path, out_path: &Path) -> Result<()> {
             approvals_requested: approvals.lock().unwrap().clone(),
             tools_started: tools_started.lock().unwrap().clone(),
             tools_finished: tools_finished.lock().unwrap().clone(),
+            model_request_metrics: model_requests_log.lock().unwrap().clone(),
             error: err,
         });
     }
@@ -495,7 +514,33 @@ fn evaluate_chore(
     let branch_msgs = store.get_branch_messages(session_id, None)?;
     let reopened_ledger = build_session_ledger(&branch_msgs);
 
-    let model_requests = branch_msgs.iter().filter(|m| m.role == "assistant").count();
+    let persisted_assistant_messages = branch_msgs.iter().filter(|m| m.role == "assistant").count();
+    let boundary_requests: usize = turns.iter().map(|t| t.model_request_metrics.len()).sum();
+    let model_requests = if boundary_requests > 0 {
+        boundary_requests
+    } else {
+        persisted_assistant_messages
+    };
+    let prompt_tokens: u64 = turns
+        .iter()
+        .flat_map(|t| t.model_request_metrics.iter())
+        .filter_map(|m| m.prompt_tokens)
+        .sum();
+    let prompt_evaluated_tokens: u64 = turns
+        .iter()
+        .flat_map(|t| t.model_request_metrics.iter())
+        .filter_map(|m| m.prompt_evaluated_tokens)
+        .sum();
+    let cached_tokens: u64 = turns
+        .iter()
+        .flat_map(|t| t.model_request_metrics.iter())
+        .filter_map(|m| m.cached_tokens)
+        .sum();
+    let completion_tokens: u64 = turns
+        .iter()
+        .flat_map(|t| t.model_request_metrics.iter())
+        .filter_map(|m| m.completion_tokens)
+        .sum();
     let tool_names: Vec<String> = branch_msgs
         .iter()
         .filter(|m| m.role == "tool")
@@ -550,7 +595,10 @@ fn evaluate_chore(
         let p = workspace_dir.join(&check.path);
         let content = std::fs::read_to_string(&p).unwrap_or_default();
         let ok = p.exists() && !contains_ci(&content, &check.text);
-        checks.insert(format!("file_not_contains:{}:{}", check.path, check.text), ok);
+        checks.insert(
+            format!("file_not_contains:{}:{}", check.path, check.text),
+            ok,
+        );
         if !ok {
             verified_state_ok = false;
             failures.push(format!(
@@ -689,6 +737,11 @@ fn evaluate_chore(
         checks,
         failures,
         model_requests,
+        persisted_assistant_messages,
+        prompt_tokens,
+        prompt_evaluated_tokens,
+        cached_tokens,
+        completion_tokens,
         tool_calls,
         tool_names,
         elapsed_ms,
@@ -783,6 +836,7 @@ async fn run_orchestrator(args: Args) -> Result<()> {
                 model: args.model.clone(),
                 server: args.server.clone(),
                 port: args.port,
+                kv_cache: args.kv_cache,
                 data_dir: data_dir.clone(),
                 workspace_dir: workspace_dir.clone(),
                 internet_enabled: chore.internet_enabled,

@@ -1,5 +1,9 @@
 use super::*;
-use crate::metadata::BackupScheduledTaskRunRecord;
+use crate::metadata::{
+    explicit_memory::{MemoryRecord, MemoryRevision},
+    BackupScheduledTaskRunRecord, FullBackupPayload, MessageRecord, ScheduledTaskRecord,
+    SessionRecord, SummaryRecord, TrustSufficientStatistics,
+};
 use crate::trust::TrustRecord;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -249,23 +253,48 @@ fn parser_rejects_duplicate_keys_oversize_and_unknown_versions() {
         .unwrap_err()
         .to_string()
         .contains("unsupported backup version"));
+
+    let legacy_v05 = br#"{"version":"0.5.0"}"#;
+    assert!(validate_full_backup_json(legacy_v05)
+        .unwrap_err()
+        .to_string()
+        .contains("unsupported backup version"));
 }
 
 #[test]
-fn legacy_v05_is_explicitly_migrated_to_current_payload() {
-    let legacy = serde_json::json!({
-        "export_timestamp": 123,
-        "version": "0.5.0",
-        "sessions": [],
-        "messages": [],
-        "summaries": [],
-        "source_trust": [],
-        "scheduled_tasks": []
-    });
-    let validation = validate_full_backup_json(&serde_json::to_vec(&legacy).unwrap()).unwrap();
-    assert_eq!(validation.source_version, LEGACY_FULL_BACKUP_VERSION);
-    assert_eq!(validation.session_count, 0);
-    assert_eq!(validation.explicit_memory_count, 0);
+fn parser_rejects_malformed_messages_unknown_fields_and_null_workflows() {
+    for bad_messages in [Value::Null, serde_json::json!({}), serde_json::json!(42)] {
+        let mut payload = serde_json::to_value(fixture_payload()).unwrap();
+        payload["messages"] = bad_messages;
+        assert!(
+            validate_full_backup_json(&serde_json::to_vec(&payload).unwrap()).is_err(),
+            "malformed messages field must return Err without panicking"
+        );
+    }
+
+    let mut missing_messages = serde_json::to_value(fixture_payload()).unwrap();
+    missing_messages.as_object_mut().unwrap().remove("messages");
+    assert!(validate_full_backup_json(&serde_json::to_vec(&missing_messages).unwrap()).is_err());
+
+    let mut unknown_root = serde_json::to_value(fixture_payload()).unwrap();
+    unknown_root["unexpected_key"] = serde_json::json!(true);
+    assert!(validate_full_backup_json(&serde_json::to_vec(&unknown_root).unwrap()).is_err());
+
+    let mut unknown_session = serde_json::to_value(fixture_payload()).unwrap();
+    unknown_session["sessions"][0]["extra"] = serde_json::json!(1);
+    assert!(validate_full_backup_json(&serde_json::to_vec(&unknown_session).unwrap()).is_err());
+
+    let mut omitted_workflows = serde_json::to_value(fixture_payload()).unwrap();
+    omitted_workflows
+        .as_object_mut()
+        .unwrap()
+        .remove("workflows");
+    let parsed = ValidatedBackup::parse(&serde_json::to_vec(&omitted_workflows).unwrap()).unwrap();
+    assert!(parsed.workflows().is_none());
+
+    let mut null_workflows = serde_json::to_value(fixture_payload()).unwrap();
+    null_workflows["workflows"] = Value::Null;
+    assert!(validate_full_backup_json(&serde_json::to_vec(&null_workflows).unwrap()).is_err());
 }
 
 #[test]
@@ -306,23 +335,27 @@ fn source_evidence_and_domain_preferences_survive_backup_stage_publish_and_reope
     let stage = root.0.join("db/restore-stage.sqlite");
     let store = MetadataStore::open(&database).unwrap();
     let mut payload = fixture_payload();
-    let source = crate::search_graph::SearchNode {
-        url: "https://restored.example/source".to_owned(),
-        title: "界".repeat(1_000),
-        snippet: "界".repeat(3_000),
+    let url = "https://restored.example/source";
+    let source = crate::sources::SourceEvidence {
+        source_id: crate::sources::source_identity(url),
+        url: url.to_owned(),
+        title: crate::sources::truncate_source_preview(
+            &"界".repeat(1_000),
+            crate::sources::MAX_SOURCE_TITLE_BYTES,
+        ),
+        snippet: crate::sources::truncate_source_preview(
+            &"界".repeat(3_000),
+            crate::sources::MAX_SOURCE_SNIPPET_BYTES,
+        ),
         domain: "restored.example".to_owned(),
         provider: "fixture".to_owned(),
         relevance_score: 0.8,
-        composite_rank: 0.82,
-        trust_score: 5.0,
-        trust_tier: "Neutral".to_owned(),
-        badge_color: "#000000".to_owned(),
+        rank_score: 0.82,
         domain_prior_score: 5.0,
-        feedback_count: 0,
+        legacy_rating_count: 0,
         domain_preference: Some(-1),
         preference_available: true,
-    }
-    .source_evidence();
+    };
     assert_eq!(source.title.len(), 1_998);
     assert_eq!(source.snippet.len(), 7_998);
     payload.messages.push(MessageRecord {
@@ -336,7 +369,7 @@ fn source_evidence_and_domain_preferences_survive_backup_stage_publish_and_reope
         tool_calls_json: None,
         sources_json: Some(serde_json::to_string(&vec![source.clone()]).unwrap()),
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 4,
         created_at: 151,
     });
@@ -356,7 +389,7 @@ fn source_evidence_and_domain_preferences_survive_backup_stage_publish_and_reope
         .into_iter()
         .find(|message| message.id == "restore-tool-message")
         .unwrap();
-    let restored_sources: Vec<crate::search_graph::SourceEvidence> =
+    let restored_sources: Vec<crate::sources::SourceEvidence> =
         serde_json::from_str(message.sources_json.as_deref().unwrap()).unwrap();
     assert_eq!(restored_sources, vec![source]);
     let trust = crate::trust::TrustStore::from_metadata_store(&reopened).unwrap();
@@ -723,5 +756,73 @@ fn staged_database_family_cleanup_removes_only_stage_sidecars() {
             "stage sidecar {suffix} remains"
         );
     }
+    fs::remove_dir_all(&root.0).unwrap();
+}
+
+#[test]
+fn backup_replacement_removes_prior_episodic_fts_rows_directly() {
+    let root = TestRoot::new("backup-replace-fts");
+    let db_path = root.0.join("live.db");
+    let backup_path = root.0.join("backup.json");
+
+    // 1. Export a clean backup without any secret text.
+    let store = MetadataStore::open(&db_path).unwrap();
+    store.create_session("clean", None, "Clean").unwrap();
+    let exported = store.export_full_backup_json().unwrap();
+    fs::write(&backup_path, exported.as_bytes()).unwrap();
+
+    // 2. Add a session + indexed episodic turn to the live store.
+    store.create_session("temp", None, "Temp").unwrap();
+    let msg = MessageRecord {
+        id: "m_temp".to_owned(),
+        session_id: "temp".to_owned(),
+        parent_message_id: None,
+        role: "user".to_owned(),
+        content: Some("PRE_RESTORE_SECRET_5512".to_owned()),
+        name: None,
+        tool_call_id: None,
+        tool_calls_json: None,
+        sources_json: None,
+        attachments_json: None,
+        tool_outcome: None,
+        token_count: 8,
+        created_at: 100,
+    };
+    store.add_session_message(&msg).unwrap();
+    store.index_episodic_turn(&msg, None).unwrap();
+
+    let before_fts: i64 = store
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM episodic_turns_fts WHERE episodic_turns_fts MATCH '\"PRE_RESTORE_SECRET_5512\"'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(before_fts, 1);
+
+    // 3. Stage and publish the clean backup replacement.
+    let stage = root.0.join("stage.db");
+    let backup_bytes = fs::read(&backup_path).unwrap();
+    validate_full_backup_json(&backup_bytes).unwrap();
+    stage_full_backup_json(&stage, &backup_bytes).unwrap();
+    store.publish_full_backup_stage(&stage).unwrap();
+
+    // 4. Verify `episodic_turns_fts` has zero leftover rows from pre-restore state.
+    let after_fts: i64 = store
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM episodic_turns_fts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        after_fts, 0,
+        "backup replacement must clear episodic_turns_fts in the same transaction"
+    );
+
+    drop(store);
+    remove_database_family(&stage);
     fs::remove_dir_all(&root.0).unwrap();
 }

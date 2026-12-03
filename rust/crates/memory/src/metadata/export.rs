@@ -11,10 +11,7 @@ impl MetadataStore {
     /// Export one consistent, versioned snapshot of the durable SQLite records.
     /// Vector indexes, model files, and external source files are not included.
     pub fn export_full_backup_payload(&self) -> Result<FullBackupPayload> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         read_snapshot(&mut conn, || Ok(()))
     }
 
@@ -68,16 +65,7 @@ fn query_sessions(conn: &Connection) -> Result<Vec<SessionRecord>> {
         "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
          FROM sessions ORDER BY updated_at DESC, id ASC",
     )?;
-    let rows = statement.query_map([], |row| {
-        Ok(SessionRecord {
-            id: row.get(0)?,
-            parent_session_id: row.get(1)?,
-            title: row.get(2)?,
-            is_summarizing: row.get::<_, i64>(3)? != 0,
-            created_at: row.get::<_, i64>(4)? as u64,
-            updated_at: row.get::<_, i64>(5)? as u64,
-        })
-    })?;
+    let rows = statement.query_map([], super::session_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("failed to read backup sessions")
 }
@@ -89,24 +77,7 @@ fn query_messages(conn: &Connection) -> Result<Vec<MessageRecord>> {
                 tool_outcome
          FROM messages ORDER BY session_id ASC, created_at ASC, rowid ASC",
     )?;
-    let rows = statement.query_map([], |row| {
-        let outcome_raw: Option<String> = row.get(12)?;
-        Ok(MessageRecord {
-            id: row.get(0)?,
-            session_id: row.get(1)?,
-            parent_message_id: row.get(2)?,
-            role: row.get(3)?,
-            content: row.get(4)?,
-            name: row.get(5)?,
-            tool_call_id: row.get(6)?,
-            tool_calls_json: row.get(7)?,
-            sources_json: row.get(8)?,
-            token_count: row.get::<_, i64>(9)? as usize,
-            created_at: row.get::<_, i64>(10)? as u64,
-            attachments_json: row.get(11)?,
-            tool_outcome: super::ToolOutcomeStatus::from_db_str(outcome_raw.as_deref()),
-        })
-    })?;
+    let rows = statement.query_map([], super::message_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("failed to read backup messages")
 }
@@ -130,21 +101,7 @@ fn query_summaries(conn: &Connection) -> Result<Vec<SummaryRecord>> {
                 token_count, created_at, method, degraded, failure_reason
          FROM summaries ORDER BY session_id ASC, level ASC, created_at ASC, id ASC",
     )?;
-    let rows = statement.query_map([], |row| {
-        Ok(SummaryRecord {
-            id: row.get(0)?,
-            session_id: row.get(1)?,
-            level: row.get::<_, i64>(2)? as usize,
-            start_message_id: row.get(3)?,
-            end_message_id: row.get(4)?,
-            summary_text: row.get(5)?,
-            token_count: row.get::<_, i64>(6)? as usize,
-            created_at: row.get::<_, i64>(7)? as u64,
-            method: row.get(8)?,
-            degraded: row.get::<_, i64>(9)? != 0,
-            failure_reason: row.get(10)?,
-        })
-    })?;
+    let rows = statement.query_map([], super::summary_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("failed to read backup summaries")
 }
@@ -156,24 +113,7 @@ fn query_scheduled_tasks(conn: &Connection) -> Result<Vec<ScheduledTaskRecord>> 
                 max_runs, permission_policy
          FROM scheduled_tasks ORDER BY created_at ASC, id ASC",
     )?;
-    let rows = statement.query_map([], |row| {
-        Ok(ScheduledTaskRecord {
-            id: row.get(0)?,
-            task_type: row.get(1)?,
-            schedule_type: row.get(2)?,
-            schedule_expr: row.get(3)?,
-            next_run_at: row.get::<_, i64>(4)? as u64,
-            payload: row.get(5)?,
-            description: row.get(6)?,
-            enabled: row.get::<_, i64>(7)? != 0,
-            created_at: row.get::<_, i64>(8)? as u64,
-            last_run_at: row.get::<_, Option<i64>>(9)?.map(|value| value as u64),
-            last_status: row.get(10)?,
-            run_count: row.get::<_, i64>(11)? as usize,
-            max_runs: row.get::<_, Option<i64>>(12)?.map(|value| value as usize),
-            permission_policy: row.get(13)?,
-        })
-    })?;
+    let rows = statement.query_map([], super::scheduled_task_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("failed to read backup scheduled tasks")
 }

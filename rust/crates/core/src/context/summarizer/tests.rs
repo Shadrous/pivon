@@ -21,7 +21,7 @@ fn message(role: &str, content: &str) -> MessageRecord {
         tool_calls_json: None,
         sources_json: None,
         attachments_json: None,
-            tool_outcome: None,
+        tool_outcome: None,
         token_count: 8,
         created_at: 1,
     }

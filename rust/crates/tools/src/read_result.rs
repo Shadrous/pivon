@@ -11,11 +11,14 @@ use pivon_memory::MetadataStore;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
-/// Authorized conversation lineage for `read_result` lookups.
+/// Authorized conversation lineage for `read_result` and `recall_history` lookups.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResultLookupScope {
     pub session_id: String,
     pub leaf_message_id: Option<String>,
+    /// In-flight user question message ID for the active turn, excluded from
+    /// episodic recall so `recall_history` never echoes the user's own prompt.
+    pub current_user_message_id: Option<String>,
 }
 
 /// Shared handle updated as the active turn advances its branch leaf.
@@ -27,6 +30,7 @@ impl ResultScopeHandle {
         Self(Arc::new(Mutex::new(Some(ResultLookupScope {
             session_id: session_id.into(),
             leaf_message_id,
+            current_user_message_id: None,
         }))))
     }
 
@@ -34,6 +38,14 @@ impl ResultScopeHandle {
         if let Ok(mut guard) = self.0.lock() {
             if let Some(scope) = guard.as_mut() {
                 scope.leaf_message_id = leaf_message_id;
+            }
+        }
+    }
+
+    pub fn set_current_user_message(&self, message_id: Option<String>) {
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some(scope) = guard.as_mut() {
+                scope.current_user_message_id = message_id;
             }
         }
     }
@@ -212,7 +224,12 @@ mod tests {
     use super::*;
     use pivon_memory::metadata::MessageRecord;
 
-    fn mk_tool_msg(id: &str, session_id: &str, parent: Option<&str>, content: &str) -> MessageRecord {
+    fn mk_tool_msg(
+        id: &str,
+        session_id: &str,
+        parent: Option<&str>,
+        content: &str,
+    ) -> MessageRecord {
         MessageRecord {
             id: id.to_string(),
             session_id: session_id.to_string(),
@@ -314,11 +331,15 @@ mod tests {
 
         // Cannot read sibling branch B.
         let sibling_err = tool.execute(json!({"id": "#rcccc3333"})).await.unwrap_err();
-        assert!(sibling_err.to_string().contains("No stored tool output found"));
+        assert!(sibling_err
+            .to_string()
+            .contains("No stored tool output found"));
 
         // Cannot read session s2.
         let cross_err = tool.execute(json!({"id": "#rdddd4444"})).await.unwrap_err();
-        assert!(cross_err.to_string().contains("No stored tool output found"));
+        assert!(cross_err
+            .to_string()
+            .contains("No stored tool output found"));
     }
 
     #[tokio::test]
@@ -357,9 +378,6 @@ mod tests {
 
         // Missing scope fails closed.
         let unscoped = ReadResultTool::new(store, None);
-        assert!(unscoped
-            .execute(json!({"id": "#rabcdef11"}))
-            .await
-            .is_err());
+        assert!(unscoped.execute(json!({"id": "#rabcdef11"})).await.is_err());
     }
 }

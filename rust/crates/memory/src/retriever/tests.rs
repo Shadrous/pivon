@@ -1,5 +1,5 @@
 use super::*;
-use crate::{CpuEmbedder, DeterministicTestEmbedder, EmbedderConfig, DEFAULT_EMBEDDING_DIMENSION};
+use crate::{DeterministicTestEmbedder, ONNX_MINILM_DIMENSION as DEFAULT_EMBEDDING_DIMENSION};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::Notify;
 
@@ -587,15 +587,10 @@ async fn packet_d_embedding_identity_requires_rebuild() {
     first.index_directory(&root).await.unwrap();
     drop(first);
 
-    let config = EmbedderConfig {
-        endpoint_url: "http://127.0.0.1:8082/v1/embeddings".to_string(),
-        model_name: "different-model".to_string(),
-        ..Default::default()
-    };
     let second = RagPipeline::new(
         Some(&vectors),
         Some(&db),
-        CpuEmbedder::new(config),
+        IdentityTestEmbedder::new("different-model"),
         ChunkerConfig::default(),
     )
     .unwrap();

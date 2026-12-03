@@ -361,7 +361,11 @@ mod tests {
         }
     }
 
-    fn mk_tool_result(call_id: &str, name: &str, outcome: Option<ToolOutcomeStatus>) -> MessageRecord {
+    fn mk_tool_result(
+        call_id: &str,
+        name: &str,
+        outcome: Option<ToolOutcomeStatus>,
+    ) -> MessageRecord {
         MessageRecord {
             id: format!("res_{call_id}"),
             session_id: "s1".to_string(),
@@ -469,7 +473,11 @@ mod tests {
 
         let ledger = build_session_ledger(&[
             mk_rec("assistant", Some(&calls)),
-            mk_tool_result("denied_write", "write_file", Some(ToolOutcomeStatus::Denied)),
+            mk_tool_result(
+                "denied_write",
+                "write_file",
+                Some(ToolOutcomeStatus::Denied),
+            ),
             mk_tool_result("failed_cmd", "shell_exec", Some(ToolOutcomeStatus::Failed)),
             mk_tool_result(
                 "cancelled_cmd",
@@ -514,12 +522,18 @@ mod tests {
                 .to_string(),
         );
         let ledger = build_session_ledger(&[mk_rec("assistant", Some(&calls)), res]).unwrap();
-        assert!(ledger.contains("Written: file_batch(2 applied)"), "{ledger}");
+        assert!(
+            ledger.contains("Written: file_batch(2 applied)"),
+            "{ledger}"
+        );
         assert!(
             ledger.contains("Failed/Cancelled: file_batch(1 failed)"),
             "{ledger}"
         );
-        assert!(!ledger.contains("3 ops"), "must not report requested count: {ledger}");
+        assert!(
+            !ledger.contains("3 ops"),
+            "must not report requested count: {ledger}"
+        );
     }
 
     #[test]

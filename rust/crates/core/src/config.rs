@@ -403,7 +403,7 @@ pub struct PivonConfig {
     #[serde(default = "default_false")]
     pub debug_mode: bool,
 
-    /// Default trust-vs-relevance weighting for deep search ranking.
+    /// Default trust-vs-relevance weighting for web search ranking.
     #[serde(default = "default_trust_weight")]
     pub trust_weight: f64,
 
@@ -431,11 +431,6 @@ pub struct PivonConfig {
     /// (`crate::thinking::ThinkingTier`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_budgets: Option<[usize; 3]>,
-
-    /// Folder of the Auto thinking model (`crate::auto_thinking`). `None`
-    /// uses `<model_path>/auto-thinking`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_thinking_dir: Option<PathBuf>,
 
     /// Whether the user explicitly permits context values above the safe limit.
     #[serde(default = "default_false")]
@@ -595,7 +590,7 @@ fn default_embedding_port() -> u16 {
 }
 
 fn default_embedding_model() -> String {
-    "embeddinggemma-2-Q8_0.gguf".to_string()
+    pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()
 }
 
 fn default_chunk_chars() -> usize {
@@ -652,7 +647,6 @@ impl Default for PivonConfig {
             thinking_auto: false,
             auto_thinking_available: true,
             thinking_budgets: None,
-            auto_thinking_dir: None,
             allow_experimental_override: false,
             latch_position: default_latch_position(),
             island_along: default_island_along(),
@@ -1676,7 +1670,7 @@ mod tests {
             ..PivonConfig::default()
         };
         let error = config
-            .require_public_network("deep search")
+            .require_public_network("web search")
             .expect_err("public operation must be rejected offline");
         assert!(error.to_string().contains("internet access is disabled"));
     }

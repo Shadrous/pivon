@@ -2,8 +2,8 @@ use anyhow::{Context, Result};
 use chrono::Local;
 use pivon_core::debug::DebugSnapshot;
 use pivon_memory::metadata::restore::{
-    parse_backup_workflows, stage_full_backup_json, validate_full_backup_json,
-    BackupStagePublicationError, BackupValidation, RestoreImportReport, MAX_FULL_BACKUP_BYTES,
+    BackupStagePublicationError, BackupValidation, RestoreImportReport, ValidatedBackup,
+    MAX_FULL_BACKUP_BYTES,
 };
 use pivon_memory::{MetadataStore, StorageStats};
 use serde::Serialize;
@@ -561,7 +561,7 @@ pub(crate) fn run_full_backup_validation(
     let validation = (|| {
         operation.set_phase(BackupOperationPhase::Validating)?;
         let bytes = read_bounded_backup(&path)?;
-        validate_full_backup_json(&bytes)
+        ValidatedBackup::parse(&bytes).map(|backup| backup.summary())
     })();
     match validation {
         Ok(validation) => {
@@ -602,8 +602,9 @@ pub(crate) fn run_full_backup_restore(
 
         operation.set_phase(BackupOperationPhase::Validating)?;
         let bytes = read_bounded_backup(&path)?;
-        // Parse and validate the whole input before staging or acquiring active state.
-        let validation = validate_full_backup_json(&bytes)?;
+        // Parse and validate the whole input once before staging or acquiring active state.
+        let validated = ValidatedBackup::parse(&bytes)?;
+        let validation = validated.summary();
         let coordinator = crate::chat::get_runtime_coordinator()?;
         let _transition = crate::settings::config_transition()
             .lock()
@@ -621,12 +622,13 @@ pub(crate) fn run_full_backup_restore(
         ));
         let stage = RestoreStage(stage_path);
         operation.set_phase(BackupOperationPhase::Staging)?;
-        let report = stage_full_backup_json(&stage.0, &bytes)
+        let report = validated
+            .stage_to(&stage.0)
             .context("restore input failed staging validation")?;
         if report.source_version != validation.source_version {
             anyhow::bail!("restore validation version changed while staging");
         }
-        let backup_workflows = parse_backup_workflows(&bytes)?;
+        let backup_workflows = validated.workflows();
 
         operation.set_phase(BackupOperationPhase::WaitingForMaintenance)?;
         let mut maintenance = coordinator
@@ -639,7 +641,7 @@ pub(crate) fn run_full_backup_restore(
         // unwritable, or fails any constraint, restore aborts here with zero
         // live mutations. If `pivon.db` publication fails, `prepared_workflows`
         // drops and rolls back automatically.
-        let prepared_workflows = if let Some(workflows) = backup_workflows.as_deref() {
+        let prepared_workflows = if let Some(workflows) = backup_workflows {
             crate::workflows::clear_cached_store();
             let workflows_path = active_root.join("db").join("workflows.sqlite");
             Some(
@@ -809,7 +811,12 @@ pub fn list_file_batches(limit: usize) -> Result<Vec<pivon_memory::FileBatchRunR
 /// Inspect a persisted file batch run and its per-step journal.
 pub fn get_file_batch(
     batch_id: &str,
-) -> Result<Option<(pivon_memory::FileBatchRunRecord, Vec<pivon_memory::FileBatchStepRecord>)>> {
+) -> Result<
+    Option<(
+        pivon_memory::FileBatchRunRecord,
+        Vec<pivon_memory::FileBatchStepRecord>,
+    )>,
+> {
     let store = get_metadata_store()?;
     store.get_file_batch(batch_id)
 }

@@ -1,43 +1,9 @@
 use crate::Tool;
 use async_trait::async_trait;
-use pivon_memory::{ChunkerConfig, CpuEmbedder, MetadataStore, RagPipeline};
+use pivon_memory::RagPipeline;
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
-
-/// Schema-only construction deliberately has no implicit storage owner.
-pub fn default_rag_pipeline() -> anyhow::Result<Arc<RagPipeline>> {
-    anyhow::bail!("RAG storage is not configured for this runtime")
-}
-
-/// Build a persistent RAG pipeline using paths resolved by the Rust API.
-pub fn rag_pipeline_for_paths(
-    vector_path: &Path,
-    db_path: &Path,
-) -> anyhow::Result<Arc<RagPipeline>> {
-    let embedder = CpuEmbedder::default_cpu();
-    let chunker = ChunkerConfig::default();
-
-    Ok(Arc::new(RagPipeline::new(
-        Some(vector_path),
-        Some(db_path),
-        embedder,
-        chunker,
-    )?))
-}
-
-/// Build a RAG pipeline around the caller's already-open configured store.
-pub fn rag_pipeline_for_store(
-    vector_path: &Path,
-    metadata_store: MetadataStore,
-) -> anyhow::Result<Arc<RagPipeline>> {
-    Ok(Arc::new(RagPipeline::with_metadata_store(
-        Some(vector_path),
-        metadata_store,
-        CpuEmbedder::default_cpu(),
-        ChunkerConfig::default(),
-    )?))
-}
 
 /// Tool for querying the local RAG vector knowledge base.
 #[derive(Default)]
@@ -209,6 +175,7 @@ impl Tool for IndexFolderTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pivon_memory::ChunkerConfig;
     use std::fs;
 
     #[tokio::test]

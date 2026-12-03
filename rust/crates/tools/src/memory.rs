@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// Names standing preferences outright, as Open WebUI's `add_memory` does:
 /// small models otherwise read "remember that I prefer short answers" as an
 /// instruction for the current chat only.
-pub const MEMORY_TOOL_DESCRIPTION: &str = "Read or manage memories kept across conversations. list shows saved memories. remember stores what the user asks you to keep, including standing preferences and instructions about how to answer them (length, language, tone): pass it as text. update or forget need the exact memory_id from list.";
+pub const MEMORY_TOOL_DESCRIPTION: &str = "Read or manage memories kept across conversations. list shows saved memories. remember stores lasting personal facts, preferences, or standing instructions the user asks you to keep (length, language, tone): pass it as text. Do not use memory as a scratchpad for temporary file or task steps. update or forget need the exact memory_id from list.";
 
 /// Construct the one model-facing memory schema.
 ///

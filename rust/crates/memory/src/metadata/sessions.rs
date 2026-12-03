@@ -18,10 +18,7 @@ impl MetadataStore {
         parent_session_id: Option<&str>,
         title: &str,
     ) -> Result<SessionRecord> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
 
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(parent_session_id) = parent_session_id {
@@ -55,10 +52,7 @@ impl MetadataStore {
 
     /// Retrieve a session record by ID.
     pub fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
             "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
@@ -67,14 +61,7 @@ impl MetadataStore {
 
         let mut rows = stmt.query(params![session_id])?;
         if let Some(row) = rows.next()? {
-            Ok(Some(SessionRecord {
-                id: row.get(0)?,
-                parent_session_id: row.get(1)?,
-                title: row.get(2)?,
-                is_summarizing: row.get::<_, i64>(3)? != 0,
-                created_at: row.get::<_, i64>(4)? as u64,
-                updated_at: row.get::<_, i64>(5)? as u64,
-            }))
+            Ok(Some(super::session_from_row(row)?))
         } else {
             Ok(None)
         }
@@ -82,26 +69,14 @@ impl MetadataStore {
 
     /// List all sessions sorted by updated_at descending.
     pub fn list_sessions(&self) -> Result<Vec<SessionRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
             "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
              FROM sessions ORDER BY updated_at DESC",
         )?;
 
-        let rows = stmt.query_map([], |row| {
-            Ok(SessionRecord {
-                id: row.get(0)?,
-                parent_session_id: row.get(1)?,
-                title: row.get(2)?,
-                is_summarizing: row.get::<_, i64>(3)? != 0,
-                created_at: row.get::<_, i64>(4)? as u64,
-                updated_at: row.get::<_, i64>(5)? as u64,
-            })
-        })?;
+        let rows = stmt.query_map([], super::session_from_row)?;
 
         let mut sessions = Vec::new();
         for r in rows {
@@ -112,10 +87,7 @@ impl MetadataStore {
 
     /// Update a session's title.
     pub fn update_session_title(&self, session_id: &str, title: &str) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let now = Self::now_secs();
         conn.execute(
@@ -127,10 +99,7 @@ impl MetadataStore {
 
     /// Set or unset the `is_summarizing` background state flag on a session.
     pub fn set_session_summarizing(&self, session_id: &str, is_summarizing: bool) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         if is_summarizing {
             conn.execute(
@@ -149,10 +118,7 @@ impl MetadataStore {
     /// Atomically claim a session for one background summarization attempt.
     /// The SQL predicate also coordinates independent owners sharing SQLite.
     pub fn try_claim_session_summarizing(&self, session_id: &str, attempt_id: u64) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let changed = conn.execute(
             "UPDATE sessions SET is_summarizing = 1, summarizing_owner = ?1, summarizing_attempt = ?2 WHERE id = ?3 AND is_summarizing = 0",
             params![current_process_owner_id()?, attempt_id as i64, session_id],
@@ -162,10 +128,7 @@ impl MetadataStore {
 
     /// Release only the attempt that still owns the persisted claim.
     pub fn release_session_summarizing(&self, session_id: &str, attempt_id: u64) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let changed = conn.execute(
             "UPDATE sessions SET is_summarizing = 0, summarizing_owner = NULL, summarizing_attempt = NULL WHERE id = ?1 AND is_summarizing = 1 AND summarizing_owner = ?2 AND summarizing_attempt = ?3",
             params![session_id, current_process_owner_id()?, attempt_id as i64],
@@ -177,10 +140,7 @@ impl MetadataStore {
     /// Unknown legacy owners remain claimed because clearing them would not be
     /// evidence-based and could race a live owner from an older build.
     pub fn recover_stale_summarization_flags(&self) -> Result<usize> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let owners = {
             let mut statement = conn
                 .prepare("SELECT id, summarizing_owner FROM sessions WHERE is_summarizing <> 0")?;
@@ -226,10 +186,7 @@ impl MetadataStore {
 
     /// Delete a leaf session and return counts read from the deletion transaction.
     pub fn delete_session_with_counts(&self, session_id: &str) -> Result<SessionDeleteCounts> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
 
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let exists = transaction.query_row(
@@ -274,6 +231,17 @@ impl MetadataStore {
 
         reject_pending_conversation_candidates(&transaction, Some(session_id))?;
 
+        // FTS5 virtual tables ignore SQLite foreign-key cascades, so remove
+        // episodic index rows explicitly inside the same deletion transaction.
+        transaction.execute(
+            "DELETE FROM episodic_turns_fts WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM episodic_turns WHERE session_id = ?1",
+            params![session_id],
+        )?;
+
         let deleted = transaction.execute(
             "DELETE FROM sessions
              WHERE id = ?1
@@ -305,10 +273,7 @@ impl MetadataStore {
 
     /// Add a message node to the session message tree.
     pub fn add_session_message(&self, message: &MessageRecord) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         conn.execute(
             "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome)
@@ -343,10 +308,7 @@ impl MetadataStore {
     /// Content hashes of every attachment any stored message references,
     /// so unreferenced files can be removed from the attachment store.
     pub fn referenced_attachment_ids(&self) -> Result<std::collections::HashSet<String>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let mut stmt = conn
             .prepare("SELECT attachments_json FROM messages WHERE attachments_json IS NOT NULL")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -367,34 +329,14 @@ impl MetadataStore {
 
     /// Retrieve all messages stored in a session ordered by creation time.
     pub fn get_session_messages(&self, session_id: &str) -> Result<Vec<MessageRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
             "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome
              FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
 
-        let rows = stmt.query_map(params![session_id], |row| {
-            let outcome_raw: Option<String> = row.get(12)?;
-            Ok(MessageRecord {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                parent_message_id: row.get(2)?,
-                role: row.get(3)?,
-                content: row.get(4)?,
-                name: row.get(5)?,
-                tool_call_id: row.get(6)?,
-                tool_calls_json: row.get(7)?,
-                sources_json: row.get(8)?,
-                token_count: row.get::<_, i64>(9)? as usize,
-                created_at: row.get::<_, i64>(10)? as u64,
-                attachments_json: row.get(11)?,
-                tool_outcome: super::ToolOutcomeStatus::from_db_str(outcome_raw.as_deref()),
-            })
-        })?;
+        let rows = stmt.query_map(params![session_id], super::message_from_row)?;
 
         let mut messages = Vec::new();
         for r in rows {
@@ -433,12 +375,11 @@ impl MetadataStore {
             );
         }
 
-        let branch = self.get_branch_messages(session_id, leaf_message_id)?;
+        let branch = self.get_strict_branch_messages(session_id, leaf_message_id)?;
         let matches: Vec<&MessageRecord> = branch
             .iter()
             .filter(|msg| {
-                msg.role == "tool"
-                    && (msg.id == normalized || msg.id.starts_with(normalized))
+                msg.role == "tool" && (msg.id == normalized || msg.id.starts_with(normalized))
             })
             .collect();
 
@@ -456,10 +397,33 @@ impl MetadataStore {
     }
 
     /// Reconstruct the linear active branch from root to the specified leaf message (or latest message).
+    ///
+    /// Preserves legacy multi-root sessions as one chronological context for UI display.
     pub fn get_branch_messages(
         &self,
         session_id: &str,
         leaf_message_id: Option<&str>,
+    ) -> Result<Vec<MessageRecord>> {
+        self.get_branch_messages_with_policy(session_id, leaf_message_id, true)
+    }
+
+    /// Reconstruct the strict linear ancestry from root to `leaf_message_id` (or latest leaf).
+    ///
+    /// Never widens a legacy multi-root session into sibling roots; disclosure and recall
+    /// callers must use this so evidence from unrelated roots cannot leak across branches.
+    pub fn get_strict_branch_messages(
+        &self,
+        session_id: &str,
+        leaf_message_id: Option<&str>,
+    ) -> Result<Vec<MessageRecord>> {
+        self.get_branch_messages_with_policy(session_id, leaf_message_id, false)
+    }
+
+    fn get_branch_messages_with_policy(
+        &self,
+        session_id: &str,
+        leaf_message_id: Option<&str>,
+        allow_multi_root_chronological: bool,
     ) -> Result<Vec<MessageRecord>> {
         let all_messages = self.get_session_messages(session_id)?;
         if all_messages.is_empty() {
@@ -470,12 +434,14 @@ impl MetadataStore {
         // active leaf was not restored when a session was selected. Preserve
         // that existing conversation history as one chronological context
         // until subsequent messages naturally link to the latest leaf.
-        let root_count = all_messages
-            .iter()
-            .filter(|message| message.parent_message_id.is_none())
-            .count();
-        if root_count > 1 {
-            return Ok(all_messages);
+        if allow_multi_root_chronological {
+            let root_count = all_messages
+                .iter()
+                .filter(|message| message.parent_message_id.is_none())
+                .count();
+            if root_count > 1 {
+                return Ok(all_messages);
+            }
         }
 
         let map: std::collections::HashMap<String, MessageRecord> = all_messages
@@ -564,10 +530,7 @@ impl MetadataStore {
 
     /// Save a hierarchical summary (Level 1 or Level 2) into SQLite.
     pub fn save_summary(&self, summary: &SummaryRecord) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         conn.execute(
             "INSERT INTO summaries (id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason)
@@ -601,10 +564,7 @@ impl MetadataStore {
         expected_message_count: usize,
         expected_attempt_id: u64,
     ) -> Result<bool> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let transaction = conn.transaction()?;
         let current = transaction
             .query_row(
@@ -671,10 +631,7 @@ impl MetadataStore {
         session_id: &str,
         level: Option<usize>,
     ) -> Result<Vec<SummaryRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut results = Vec::new();
         if let Some(lvl) = level {
@@ -682,21 +639,7 @@ impl MetadataStore {
                 "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
                  FROM summaries WHERE session_id = ?1 AND level = ?2 ORDER BY created_at ASC",
             )?;
-            let rows = stmt.query_map(params![session_id, lvl as i64], |row| {
-                Ok(SummaryRecord {
-                    id: row.get(0)?,
-                    session_id: row.get(1)?,
-                    level: row.get::<_, i64>(2)? as usize,
-                    start_message_id: row.get(3)?,
-                    end_message_id: row.get(4)?,
-                    summary_text: row.get(5)?,
-                    token_count: row.get::<_, i64>(6)? as usize,
-                    created_at: row.get::<_, i64>(7)? as u64,
-                    method: row.get(8)?,
-                    degraded: row.get::<_, i64>(9)? != 0,
-                    failure_reason: row.get(10)?,
-                })
-            })?;
+            let rows = stmt.query_map(params![session_id, lvl as i64], super::summary_from_row)?;
             for r in rows {
                 results.push(r?);
             }
@@ -705,21 +648,7 @@ impl MetadataStore {
                 "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
                  FROM summaries WHERE session_id = ?1 ORDER BY level ASC, created_at ASC",
             )?;
-            let rows = stmt.query_map(params![session_id], |row| {
-                Ok(SummaryRecord {
-                    id: row.get(0)?,
-                    session_id: row.get(1)?,
-                    level: row.get::<_, i64>(2)? as usize,
-                    start_message_id: row.get(3)?,
-                    end_message_id: row.get(4)?,
-                    summary_text: row.get(5)?,
-                    token_count: row.get::<_, i64>(6)? as usize,
-                    created_at: row.get::<_, i64>(7)? as u64,
-                    method: row.get(8)?,
-                    degraded: row.get::<_, i64>(9)? != 0,
-                    failure_reason: row.get(10)?,
-                })
-            })?;
+            let rows = stmt.query_map(params![session_id], super::summary_from_row)?;
             for r in rows {
                 results.push(r?);
             }
@@ -730,10 +659,7 @@ impl MetadataStore {
 
     /// Retrieve the highest-level or most recent summary for a session.
     pub fn get_latest_summary(&self, session_id: &str) -> Result<Option<SummaryRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
             "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
@@ -742,21 +668,121 @@ impl MetadataStore {
 
         let mut rows = stmt.query(params![session_id])?;
         if let Some(row) = rows.next()? {
-            Ok(Some(SummaryRecord {
-                id: row.get(0)?,
-                session_id: row.get(1)?,
-                level: row.get::<_, i64>(2)? as usize,
-                start_message_id: row.get(3)?,
-                end_message_id: row.get(4)?,
-                summary_text: row.get(5)?,
-                token_count: row.get::<_, i64>(6)? as usize,
-                created_at: row.get::<_, i64>(7)? as u64,
-                method: row.get(8)?,
-                degraded: row.get::<_, i64>(9)? != 0,
-                failure_reason: row.get(10)?,
-            }))
+            Ok(Some(super::summary_from_row(row)?))
         } else {
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(
+        session_id: &str,
+        id: &str,
+        parent: Option<&str>,
+        role: &str,
+        name: Option<&str>,
+        content: &str,
+        created_at: u64,
+    ) -> MessageRecord {
+        MessageRecord {
+            id: id.to_string(),
+            session_id: session_id.to_string(),
+            parent_message_id: parent.map(str::to_string),
+            role: role.to_string(),
+            content: Some(content.to_string()),
+            name: name.map(str::to_string),
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            token_count: 8,
+            created_at,
+        }
+    }
+
+    #[test]
+    fn multi_root_legacy_session_preserves_display_but_strict_ancestry_isolates_disclosure() {
+        let store = MetadataStore::open_in_memory().expect("in-memory metadata store");
+        store.create_session("s1", None, "Multi-root").unwrap();
+
+        // Root A (legacy disconnected root with distinct tool evidence).
+        store
+            .add_session_message(&msg(
+                "s1",
+                "root-a",
+                None,
+                "user",
+                None,
+                "Root A question",
+                1,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&msg(
+                "s1",
+                "tool-aaaaaaaa",
+                Some("root-a"),
+                "tool",
+                Some("read_file"),
+                "SECRET_ALPHA_EVIDENCE",
+                2,
+            ))
+            .unwrap();
+
+        // Root B (second disconnected root with its own tool evidence).
+        store
+            .add_session_message(&msg(
+                "s1",
+                "root-b",
+                None,
+                "user",
+                None,
+                "Root B question",
+                3,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&msg(
+                "s1",
+                "tool-bbbbbbbb",
+                Some("root-b"),
+                "tool",
+                Some("read_file"),
+                "SECRET_BETA_EVIDENCE",
+                4,
+            ))
+            .unwrap();
+
+        // Legacy chronological display still returns all messages across both roots.
+        let legacy = store
+            .get_branch_messages("s1", Some("tool-bbbbbbbb"))
+            .unwrap();
+        assert_eq!(legacy.len(), 4);
+
+        // Strict ancestry returns only Root B's lineage.
+        let strict_b = store
+            .get_strict_branch_messages("s1", Some("tool-bbbbbbbb"))
+            .unwrap();
+        let strict_ids: Vec<&str> = strict_b.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(strict_ids, vec!["root-b", "tool-bbbbbbbb"]);
+
+        // Stored-result lookup from Root B must NOT disclose Root A's tool output.
+        assert_eq!(
+            store
+                .get_tool_message_in_branch("s1", Some("tool-bbbbbbbb"), "#rtool-aaaaaaaa")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .get_tool_message_in_branch("s1", Some("tool-bbbbbbbb"), "#rtool-bbbbbbbb")
+                .unwrap(),
+            Some(("read_file".to_string(), "SECRET_BETA_EVIDENCE".to_string()))
+        );
     }
 }

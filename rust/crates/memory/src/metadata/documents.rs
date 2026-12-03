@@ -8,10 +8,7 @@ use rusqlite::{params, Transaction};
 impl MetadataStore {
     /// Retrieve the stored SHA-256 hash for a document by path.
     pub fn get_document_hash(&self, path: &str) -> Result<Option<String>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare("SELECT sha256_hash FROM documents WHERE path = ?1")?;
         let mut rows = stmt.query(params![path])?;
@@ -26,10 +23,7 @@ impl MetadataStore {
 
     /// Retrieve the durable document record for a normalized source path.
     pub fn get_document(&self, path: &str) -> Result<Option<DocumentMetadata>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, path, sha256_hash, chunk_count, updated_at FROM documents WHERE path = ?1",
         )?;
@@ -49,10 +43,7 @@ impl MetadataStore {
 
     /// Retrieve all chunk IDs belonging to a document path.
     pub fn get_chunk_ids_for_document(&self, path: &str) -> Result<Vec<String>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT c.id FROM chunks c JOIN documents d ON c.doc_id = d.id WHERE d.path = ?1",
         )?;
@@ -63,10 +54,7 @@ impl MetadataStore {
 
     /// Return the durable metadata/vector publication marker.
     pub fn get_vector_publication_state(&self) -> Result<VectorPublicationState> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let (committed_generation, pending_generation, dirty): (i64, Option<i64>, i64) = conn
             .query_row(
                 "SELECT generation, pending_generation, dirty FROM vector_index_state WHERE id = 1",
@@ -99,10 +87,7 @@ impl MetadataStore {
 
     /// Mark metadata as awaiting vector publication in its own transaction.
     pub fn mark_vector_dirty(&self) -> Result<()> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         Self::mark_vector_dirty_transaction(&tx)?;
         tx.commit()?;
@@ -111,10 +96,7 @@ impl MetadataStore {
 
     /// Commit the generation marker after the vector file has been replaced.
     pub fn commit_vector_generation(&self, generation: u64) -> Result<()> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction()?;
         tx.execute(
             "UPDATE vector_index_state
@@ -128,10 +110,7 @@ impl MetadataStore {
 
     /// List document records whose normalized path is below a directory.
     pub fn list_documents_under_path(&self, directory: &str) -> Result<Vec<DocumentMetadata>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let directory = directory.trim_end_matches(['/', '\\']);
         let prefix = format!("{directory}/");
         let escaped_prefix = escape_like_pattern(&prefix);
@@ -155,10 +134,7 @@ impl MetadataStore {
 
     /// List every registered source document in stable path order.
     pub fn list_documents(&self) -> Result<Vec<DocumentMetadata>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, path, sha256_hash, chunk_count, updated_at
              FROM documents ORDER BY path",
@@ -184,10 +160,7 @@ impl MetadataStore {
         sha256_hash: &str,
         chunks: &[Chunk],
     ) -> Result<Vec<String>> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
 
         let tx = conn.transaction()?;
         let now = Self::now_secs();
@@ -242,10 +215,7 @@ impl MetadataStore {
 
     /// Delete a document and its chunks by file path. Returns deleted chunk IDs.
     pub fn delete_document_by_path(&self, path: &str) -> Result<Vec<String>> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
 
         let tx = conn.transaction()?;
 
@@ -273,10 +243,7 @@ impl MetadataStore {
 
     /// Retrieve a single chunk with its document metadata by chunk ID.
     pub fn get_chunk(&self, chunk_id: &str) -> Result<Option<ChunkMetadata>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
             "SELECT c.id, c.doc_id, d.path, c.chunk_index, c.content, c.start_line, c.end_line, c.token_count, c.created_at
@@ -316,10 +283,7 @@ impl MetadataStore {
 
     /// Total count of indexed documents.
     pub fn count_documents(&self) -> Result<usize> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))?;
         Ok(count as usize)
@@ -327,10 +291,7 @@ impl MetadataStore {
 
     /// Total count of indexed chunks.
     pub fn count_chunks(&self) -> Result<usize> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
         Ok(count as usize)

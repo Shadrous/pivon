@@ -4,6 +4,10 @@
 //! they never adopt a listener or launch a process.
 
 use crate::config::{user_profile_root, PivonConfig};
+use crate::loopback_child::{
+    capture_bounded_stream, check_port_available, verify_listener_owner, LoopbackChild,
+    PortAvailability,
+};
 use anyhow::{anyhow, Context, Result};
 use pivon_tools::shell::ProcessContainment;
 use pivon_tools::ToolExecutionPolicy;
@@ -11,13 +15,12 @@ use reqwest::{Client, Response};
 use serde::Serialize;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
@@ -229,23 +232,14 @@ fn prepare_private_settings(paths: &RuntimePaths) -> Result<PrivateSettings> {
     })?;
     let path = paths.private_settings_dir.join("settings.yml");
     if !path.exists() {
-        let template = fs::read_to_string(&paths.settings_template).with_context(|| {
-            format!(
-                "read bundled SearXNG settings template {}",
-                paths.settings_template.display()
-            )
-        })?;
         let secret = Uuid::new_v4().simple().to_string();
         let instance_name = format!(
             "{EXPECTED_INSTANCE_PREFIX}{}",
             &Uuid::new_v4().simple().to_string()[..12]
         );
-        let configured = replace_section_value(
-            &replace_section_value(&template, "server", "secret_key", &secret)?,
-            "general",
-            "instance_name",
-            &instance_name,
-        )?;
+        let configured = format!(
+            "use_default_settings: true\ngeneral:\n  instance_name: \"{instance_name}\"\nserver:\n  secret_key: \"{secret}\"\nsearch:\n  formats:\n    - html\n    - json\n"
+        );
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 file.write_all(configured.as_bytes()).with_context(|| {
@@ -268,7 +262,7 @@ fn prepare_private_settings(paths: &RuntimePaths) -> Result<PrivateSettings> {
 
     let contents = fs::read_to_string(&path)
         .with_context(|| format!("read private SearXNG settings {}", path.display()))?;
-    let secret = section_value(&contents, "server", "secret_key")
+    let secret = yaml_scalar(&contents, "secret_key")
         .filter(|value| !value.is_empty() && !is_shared_secret(value))
         .ok_or_else(|| {
             anyhow!(
@@ -276,7 +270,7 @@ fn prepare_private_settings(paths: &RuntimePaths) -> Result<PrivateSettings> {
                 path.display()
             )
         })?;
-    let instance_name = section_value(&contents, "general", "instance_name")
+    let instance_name = yaml_scalar(&contents, "instance_name")
         .filter(|value| {
             value.starts_with(EXPECTED_INSTANCE_PREFIX)
                 && value.len() > EXPECTED_INSTANCE_PREFIX.len()
@@ -301,85 +295,28 @@ fn is_shared_secret(value: &str) -> bool {
     )
 }
 
-fn section_value(contents: &str, section: &str, key: &str) -> Option<String> {
-    let mut in_section = false;
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if !line.starts_with(char::is_whitespace) && trimmed.ends_with(':') {
-            in_section = trimmed.trim_end_matches(':') == section;
-            continue;
-        }
-        if in_section {
-            let Some((name, value)) = trimmed.split_once(':') else {
-                continue;
-            };
-            if name == key {
-                return Some(unquote_yaml_scalar(value));
-            }
-        }
-    }
-    None
-}
-
-fn replace_section_value(contents: &str, section: &str, key: &str, value: &str) -> Result<String> {
-    let mut lines: Vec<String> = contents.lines().map(str::to_owned).collect();
-    let mut section_start = None;
-    let mut section_end = lines.len();
-    for (index, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if !line.starts_with(char::is_whitespace) && trimmed.ends_with(':') {
-            if section_start.is_some() {
-                section_end = index;
-                break;
-            }
-            if trimmed.trim_end_matches(':') == section {
-                section_start = Some(index);
-            }
-        }
-    }
-    let section_start =
-        section_start.ok_or_else(|| anyhow!("settings template has no {section}: section"))?;
-    let section_end = if section_end == lines.len() {
-        lines.len()
-    } else {
-        section_end
-    };
-    for index in section_start + 1..section_end {
-        let line = &lines[index];
-        let trimmed = line.trim_start();
-        let (indent, _) = line.split_at(line.len() - trimmed.len());
-        if trimmed.starts_with(&format!("{key}:")) {
-            lines[index] = format!("{indent}{key}: \"{value}\"");
-            return Ok(lines.join("\n") + "\n");
-        }
-    }
-    lines.insert(section_start + 1, format!("  {key}: \"{value}\""));
-    Ok(lines.join("\n") + "\n")
-}
-
-fn unquote_yaml_scalar(value: &str) -> String {
-    value
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .trim_matches(['"', '\''])
-        .to_owned()
+fn yaml_scalar(contents: &str, key: &str) -> Option<String> {
+    contents.lines().find_map(|line| {
+        let (name, value) = line.trim().split_once(':')?;
+        (name == key).then(|| {
+            value
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .trim_matches(['"', '\''])
+                .to_owned()
+        })
+    })
 }
 
 struct OwnedChild {
-    child: Child,
-    // Retaining this Job Object handle makes abrupt application exit close
-    // containment and terminate the bundled process tree on Windows.
-    _containment: Option<ProcessContainment>,
+    process: LoopbackChild,
     expected_instance: String,
     secret: String,
     marker_seen: Arc<AtomicBool>,
     marker_notify: Arc<Notify>,
     startup_cancel: CancellationToken,
-    stdout_reader: Option<JoinHandle<()>>,
-    stderr_text: Arc<Mutex<String>>,
-    stderr_reader: Option<JoinHandle<()>>,
 }
 
 struct Inner {
@@ -492,11 +429,11 @@ impl SearxngManager {
         let existing_child = inner
             .child
             .as_mut()
-            .map(|owner| (owner.child.try_wait(), owner.expected_instance.clone()));
+            .map(|owner| (owner.process.try_wait(), owner.expected_instance.clone()));
         if let Some((exit_status, _)) = existing_child {
             match exit_status {
                 Ok(Some(status)) => {
-                    let _ = reap_exited_child(&mut inner).await;
+                    reap_exited_child(&mut inner).await;
                     record_failure(
                         &mut inner,
                         SearxngState::Failed,
@@ -514,7 +451,7 @@ impl SearxngManager {
                 }
             }
         } else if inner.state == SearxngState::Stopped {
-            if let PortAvailability::Occupied = port_availability(self.port) {
+            if let PortAvailability::Occupied = check_port_available(self.port) {
                 inner.state = SearxngState::Conflict;
                 inner.detail = Some("127.0.0.1:8888 is already in use by a process this application does not own; it was left untouched.".into());
             }
@@ -584,11 +521,11 @@ impl SearxngManager {
         let existing_child = inner
             .child
             .as_mut()
-            .map(|owner| (owner.child.try_wait(), owner.expected_instance.clone()));
+            .map(|owner| (owner.process.try_wait(), owner.expected_instance.clone()));
         if let Some((exit_status, expected_instance)) = existing_child {
             match exit_status {
                 Ok(Some(status)) => {
-                    let _ = reap_exited_child(&mut inner).await;
+                    reap_exited_child(&mut inner).await;
                     record_failure(
                         &mut inner,
                         SearxngState::Failed,
@@ -607,7 +544,7 @@ impl SearxngManager {
                         .clone();
                     drop(inner);
                     return self
-                        .finish_existing_startup(&expected_instance, startup_cancel)
+                        .await_and_finalize_startup(&expected_instance, &startup_cancel)
                         .await;
                 }
                 Err(error) => {
@@ -640,7 +577,7 @@ impl SearxngManager {
             );
             return self.snapshot(&inner);
         }
-        match port_availability(self.port) {
+        match check_port_available(self.port) {
             PortAvailability::Occupied => {
                 record_failure(
                     &mut inner,
@@ -739,27 +676,37 @@ impl SearxngManager {
         let stderr_text = Arc::new(Mutex::new(String::new()));
         let stderr_text_for_reader = Arc::clone(&stderr_text);
         let stderr_reader = tokio::spawn(async move {
-            capture_stderr(stderr, stderr_text_for_reader).await;
+            capture_bounded_stream(stderr, stderr_text_for_reader, STDERR_CAPTURE_LIMIT).await;
         });
         inner.child = Some(OwnedChild {
-            child,
-            _containment: containment,
+            process: LoopbackChild::new(
+                child,
+                containment,
+                stderr_text,
+                vec![reader, stderr_reader],
+            ),
             expected_instance: settings.instance_name.clone(),
             secret: settings.secret.clone(),
             marker_seen,
             marker_notify,
             startup_cancel: startup_cancel.clone(),
-            stdout_reader: Some(reader),
-            stderr_text,
-            stderr_reader: Some(stderr_reader),
         });
         inner.state = SearxngState::Starting;
         inner.detail =
             Some("The managed SearXNG child is starting; local chat remains available.".into());
         drop(inner);
 
+        self.await_and_finalize_startup(&settings.instance_name, &startup_cancel)
+            .await
+    }
+
+    async fn await_and_finalize_startup(
+        &self,
+        expected_instance: &str,
+        startup_cancel: &CancellationToken,
+    ) -> SearxngStatus {
         let readiness_result = self
-            .wait_for_readiness(&settings.instance_name, &startup_cancel)
+            .wait_for_readiness(expected_instance, startup_cancel)
             .await;
         let mut inner = self.inner.lock().await;
         if !inner.desired {
@@ -797,50 +744,6 @@ impl SearxngManager {
         self.snapshot(&inner)
     }
 
-    async fn finish_existing_startup(
-        &self,
-        expected_instance: &str,
-        startup_cancel: CancellationToken,
-    ) -> SearxngStatus {
-        let readiness_result = self
-            .wait_for_readiness(expected_instance, &startup_cancel)
-            .await;
-        let mut inner = self.inner.lock().await;
-        if !inner.desired {
-            let stop_result = stop_owned_child(&mut inner).await;
-            inner.state = if stop_result.is_ok() {
-                SearxngState::BlockedOffline
-            } else {
-                SearxngState::Failed
-            };
-            inner.detail = Some(match stop_result {
-                Ok(()) => "Search was disabled while SearXNG was starting; the owned child was stopped.".into(),
-                Err(error) => format!("Search was disabled while SearXNG was starting, but child shutdown could not be confirmed: {error:#}"),
-            });
-        } else {
-            match readiness_result {
-                Ok(()) => {
-                    inner.state = SearxngState::Ready;
-                    inner.detail = Some("The managed SearXNG child passed its private readiness marker, health check, and instance configuration check.".into());
-                    inner.retry_at = None;
-                    inner.retry_delay = self.retry_initial;
-                }
-                Err(detail) => {
-                    let detail = append_child_stderr(&inner, detail).await;
-                    let _ = stop_owned_child(&mut inner).await;
-                    record_failure(
-                        &mut inner,
-                        SearxngState::Failed,
-                        detail,
-                        self.retry_initial,
-                        self.retry_max,
-                    );
-                }
-            }
-        }
-        self.snapshot(&inner)
-    }
-
     async fn wait_for_readiness(
         &self,
         expected_instance: &str,
@@ -861,7 +764,7 @@ impl SearxngManager {
                         "the managed SearXNG child was removed before it became ready".into(),
                     );
                 };
-                match owner.child.try_wait() {
+                match owner.process.try_wait() {
                     Ok(Some(status)) => {
                         drop(inner);
                         return Err(format!(
@@ -898,8 +801,8 @@ impl SearxngManager {
                                         .into(),
                                 );
                             };
-                            match owner.child.try_wait() {
-                                Ok(None) => owner.child.id(),
+                            match owner.process.try_wait() {
+                                Ok(None) => owner.process.pid(),
                                 Ok(Some(status)) => {
                                     return Err(format!("the managed SearXNG child exited during readiness checks with {status}"));
                                 }
@@ -908,7 +811,7 @@ impl SearxngManager {
                                 }
                             }
                         };
-                        verify_listener_owner(self.port, child_pid).await?;
+                        verify_listener_owner(self.port, child_pid, "SearXNG").await?;
                         return Ok(());
                     }
                     Ok(false) => {
@@ -1039,82 +942,6 @@ async fn read_bounded_body(
     Ok(body)
 }
 
-enum PortAvailability {
-    Available,
-    Occupied,
-    Error(std::io::Error),
-}
-
-fn port_availability(port: u16) -> PortAvailability {
-    match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)) {
-        Ok(listener) => {
-            drop(listener);
-            PortAvailability::Available
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => PortAvailability::Occupied,
-        Err(error) => PortAvailability::Error(error),
-    }
-}
-
-async fn verify_listener_owner(
-    port: u16,
-    child_pid: Option<u32>,
-) -> std::result::Result<(), String> {
-    #[cfg(windows)]
-    {
-        let expected_pid =
-            child_pid.ok_or_else(|| "the managed SearXNG child has no process ID".to_string())?;
-        let system_root = std::env::var_os("SystemRoot").ok_or_else(|| {
-            "Windows SystemRoot is unavailable for listener ownership verification".to_string()
-        })?;
-        let netstat = PathBuf::from(system_root)
-            .join("System32")
-            .join("netstat.exe");
-        let mut command = Command::new(netstat);
-        command
-            .args(["-ano", "-p", "tcp"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        let output = tokio::time::timeout(Duration::from_secs(2), command.output())
-            .await
-            .map_err(|_| "timed out checking the Windows listener process ID".to_string())?
-            .map_err(|error| {
-                format!("could not inspect the Windows listener process ID: {error}")
-            })?;
-        if !output.status.success() {
-            return Err("Windows netstat could not confirm the listener process ID".into());
-        }
-        let output = String::from_utf8_lossy(&output.stdout);
-        let mut listener_pids = output
-            .lines()
-            .filter_map(|line| {
-                let fields = line.split_whitespace().collect::<Vec<_>>();
-                if fields.len() < 5 || !fields[0].eq_ignore_ascii_case("TCP") {
-                    return None;
-                }
-                let local = fields[1];
-                let listening = fields[3].eq_ignore_ascii_case("LISTENING");
-                (listening && local.ends_with(&format!(":{port}")))
-                    .then(|| fields[4].parse::<u32>().ok())
-                    .flatten()
-            })
-            .collect::<Vec<_>>();
-        listener_pids.sort_unstable();
-        listener_pids.dedup();
-        if listener_pids.as_slice() == [expected_pid] {
-            Ok(())
-        } else {
-            Err(format!("127.0.0.1:{port} is not owned by the managed SearXNG child (child PID {expected_pid}, listener PIDs {listener_pids:?})"))
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (port, child_pid);
-        Ok(())
-    }
-}
-
 fn record_failure(
     inner: &mut Inner,
     state: SearxngState,
@@ -1137,9 +964,7 @@ async fn append_child_stderr(inner: &Inner, detail: String) -> String {
     let Some(owner) = inner.child.as_ref() else {
         return detail;
     };
-    let captured = owner.stderr_text.lock().await;
-    let captured = String::from_utf8_lossy(captured.as_bytes());
-    let captured = captured.trim();
+    let captured = owner.process.stderr_snapshot().await;
     if captured.is_empty() {
         detail
     } else {
@@ -1150,84 +975,22 @@ async fn append_child_stderr(inner: &Inner, detail: String) -> String {
     }
 }
 
-async fn capture_stderr<R>(mut pipe: R, captured: Arc<Mutex<String>>)
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    let mut buffer = [0u8; 1024];
-    loop {
-        let read = match pipe.read(&mut buffer).await {
-            Ok(0) | Err(_) => break,
-            Ok(read) => read,
-        };
-        let chunk = String::from_utf8_lossy(&buffer[..read]);
-        let mut stored = captured.lock().await;
-        let remaining = STDERR_CAPTURE_LIMIT.saturating_sub(stored.len());
-        if remaining == 0 {
-            continue;
-        }
-        for character in chunk.chars() {
-            if stored.len() + character.len_utf8() > STDERR_CAPTURE_LIMIT {
-                break;
-            }
-            stored.push(character);
-        }
+async fn reap_exited_child(inner: &mut Inner) {
+    if let Some(mut owner) = inner.child.take() {
+        owner.process.reap_exited(Duration::from_millis(300)).await;
     }
-}
-
-async fn finish_reader(reader: Option<JoinHandle<()>>) {
-    if let Some(mut reader) = reader {
-        if tokio::time::timeout(Duration::from_millis(300), &mut reader)
-            .await
-            .is_err()
-        {
-            reader.abort();
-            let _ = reader.await;
-        }
-    }
-}
-
-async fn reap_exited_child(inner: &mut Inner) -> Result<()> {
-    let Some(mut owner) = inner.child.take() else {
-        return Ok(());
-    };
-    finish_reader(owner.stdout_reader.take()).await;
-    finish_reader(owner.stderr_reader.take()).await;
-    Ok(())
 }
 
 async fn stop_owned_child(inner: &mut Inner) -> Result<()> {
     let Some(owner) = inner.child.as_mut() else {
         return Ok(());
     };
-    if owner.child.try_wait()?.is_none() {
-        owner
-            .child
-            .start_kill()
-            .context("send termination to the owned SearXNG child")?;
-    }
-    let wait = {
-        let owner = inner
-            .child
-            .as_mut()
-            .expect("owner retained until wait completes");
-        tokio::time::timeout(STOP_TIMEOUT, owner.child.wait()).await
-    };
-    match wait {
-        Ok(Ok(_)) => {
-            let mut owner = inner
-                .child
-                .take()
-                .expect("owner retained until wait completes");
-            finish_reader(owner.stdout_reader.take()).await;
-            finish_reader(owner.stderr_reader.take()).await;
-            Ok(())
-        }
-        Ok(Err(error)) => Err(error).context("wait for owned SearXNG child termination"),
-        Err(_) => Err(anyhow!(
-            "timed out waiting for the owned SearXNG child; ownership is retained for cleanup"
-        )),
-    }
+    owner
+        .process
+        .kill_and_reap(STOP_TIMEOUT, Duration::from_millis(300), "SearXNG")
+        .await?;
+    inner.child.take();
+    Ok(())
 }
 
 fn global_manager() -> &'static Arc<SearxngManager> {
@@ -1372,7 +1135,7 @@ mod tests {
     }
 
     fn unused_port() -> u16 {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .and_then(|listener| listener.local_addr())
             .expect("allocate a private loopback port")
             .port()
@@ -1413,7 +1176,7 @@ mod tests {
     async fn assert_port_closed(port: u16) {
         match tokio::time::timeout(
             Duration::from_millis(250),
-            TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
+            TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)),
         )
         .await
         {
@@ -1435,8 +1198,8 @@ mod tests {
         assert!(status.installed);
         let settings = fs::read_to_string(root.0.join("private-user-data").join("settings.yml"))
             .expect("private settings are persisted outside the bundle");
-        let secret = section_value(&settings, "server", "secret_key").unwrap();
-        let instance = section_value(&settings, "general", "instance_name").unwrap();
+        let secret = yaml_scalar(&settings, "secret_key").unwrap();
+        let instance = yaml_scalar(&settings, "instance_name").unwrap();
         assert_eq!(secret.len(), 32);
         assert!(instance.starts_with(EXPECTED_INSTANCE_PREFIX));
         assert!(!settings.contains("ultrasecretkey"));
@@ -1450,7 +1213,7 @@ mod tests {
     #[tokio::test]
     async fn occupied_port_is_conflict_and_foreign_listener_is_never_spawned_or_adopted() {
         let root = test_root();
-        let foreign = TokioTcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let foreign = TokioTcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
         let port = foreign.local_addr().unwrap().port();
@@ -1562,7 +1325,7 @@ mod tests {
             .unwrap()
             .parse::<u16>()
             .unwrap();
-        let listener = TokioTcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        let listener = TokioTcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
             .await
             .unwrap();
         if mode != "silent" {

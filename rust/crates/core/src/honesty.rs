@@ -187,9 +187,14 @@ pub fn unsupported_action_correction(answer: &str, outcomes: &[ToolOutcome]) -> 
     let mut corrections = Vec::new();
     let file_saved = file_write_succeeded(outcomes);
     for rule in RULES {
-        let is_memory_write_rule = std::ptr::fn_addr_eq(rule.performs, memory_write as fn(&str, &Value) -> bool);
+        let is_memory_write_rule =
+            std::ptr::fn_addr_eq(rule.performs, memory_write as fn(&str, &Value) -> bool);
         let Some(turkish) = (if is_memory_write_rule && file_saved {
-            claim_language_for_phrases(answer, EXPLICIT_MEMORY_PHRASES_EN, EXPLICIT_MEMORY_PHRASES_TR)
+            claim_language_for_phrases(
+                answer,
+                EXPLICIT_MEMORY_PHRASES_EN,
+                EXPLICIT_MEMORY_PHRASES_TR,
+            )
         } else {
             claim_language(answer, rule)
         }) else {
@@ -224,11 +229,7 @@ fn claim_language(answer: &str, rule: &ClaimRule) -> Option<bool> {
     claim_language_for_phrases(answer, rule.english, rule.turkish)
 }
 
-fn claim_language_for_phrases(
-    answer: &str,
-    english: &[&str],
-    turkish: &[&str],
-) -> Option<bool> {
+fn claim_language_for_phrases(answer: &str, english: &[&str], turkish: &[&str]) -> Option<bool> {
     for sentence in answer.split(['.', '!', '?', '\n']) {
         let lower = sentence.to_lowercase().replace('’', "'");
         if NOT_A_CLAIM.iter().any(|word| lower.contains(word)) {
@@ -339,18 +340,17 @@ mod tests {
             json!({"path": "notes/standup.md", "content": "ok"}),
             true,
         )];
-        assert!(
-            unsupported_action_correction(
-                "Done. Your standup note has been saved to `notes/standup.md`.",
-                &file_ok,
-            )
-            .is_none()
-        );
-        let mem_claim = unsupported_action_correction(
-            "Your note has been saved to your memory.",
+        assert!(unsupported_action_correction(
+            "Done. Your standup note has been saved to `notes/standup.md`.",
             &file_ok,
         )
-        .unwrap();
-        assert!(mem_claim.contains("nothing was saved to memory"), "{mem_claim}");
+        .is_none());
+        let mem_claim =
+            unsupported_action_correction("Your note has been saved to your memory.", &file_ok)
+                .unwrap();
+        assert!(
+            mem_claim.contains("nothing was saved to memory"),
+            "{mem_claim}"
+        );
     }
 }

@@ -70,11 +70,6 @@ pub fn resolve_onnx_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
         }
     }
 
-    let auto_dir = crate::auto_thinking::folder_for(config);
-    if is_valid_onnx_embedder_dir(&auto_dir) {
-        return Some(auto_dir);
-    }
-
     None
 }
 

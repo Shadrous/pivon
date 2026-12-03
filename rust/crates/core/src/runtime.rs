@@ -1,8 +1,7 @@
 use crate::config::PivonConfig;
 use anyhow::{bail, Context, Result};
 use pivon_memory::{
-    ChunkerConfig, CpuEmbedder, EmbedderConfig, EmbeddingProvider, ManagedEmbeddingServerConfig,
-    MetadataStore, RagPipeline, TrustStore,
+    ChunkerConfig, EmbeddingProvider, MetadataStore, RagPipeline, TrustStore, UnavailableEmbedder,
 };
 use pivon_tools::{
     native_tools_with_context, HardwareDiagnostics, HardwareDiagnosticsReader, NativeToolContext,
@@ -12,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
 
 /// Policy inputs shared by all native-tool runtimes.
 #[derive(Debug, Clone, Copy)]
@@ -64,194 +62,33 @@ pub struct RuntimeConfigStatus {
 pub enum EmbeddingBackendSelection {
     /// In-process ONNX MiniLM embedder at `dir` (no background server required).
     OnnxMiniLm { dir: PathBuf },
-    /// Managed `llama-server` CPU embedder using `model_path` on `port`.
-    ManagedLlamaCpp {
-        model_path: PathBuf,
-        port: u16,
-        issue: Option<String>,
-    },
-    /// Shared embedding endpoint on the `oMLX` or external chat server.
-    SharedChatServer {
-        engine: crate::engines::EngineKind,
-        model_path: PathBuf,
-        issue: Option<String>,
-    },
+    /// ONNX MiniLM weights are not installed yet.
+    Missing,
 }
 
 /// Pure, side-effect-free embedding backend resolver shared by runtime construction
 /// and Setup readiness probes. Never spawns processes or loads weights.
 pub fn resolve_embedding_backend(config: &PivonConfig) -> EmbeddingBackendSelection {
-    use crate::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
-
-    let settings = &config.engine;
-    let embedding_model_path = config.resolve_embedding_model_path();
-    let explicit_non_onnx_rag = config.effective_router_model_path().is_some()
-        && embedding_model_path.is_file()
-        && !pivon_memory::is_valid_onnx_embedder_dir(&embedding_model_path);
-
-    if settings.embedding_kind == EngineKind::LlamaCpp && !explicit_non_onnx_rag {
-        if let Some(dir) = crate::minilm::resolve_onnx_minilm_dir(config) {
-            return EmbeddingBackendSelection::OnnxMiniLm { dir };
-        }
-    }
-
-    if settings.embedding_kind == EngineKind::LlamaCpp {
-        // A present model in the wrong format is refused up front; a missing
-        // model keeps the historical lazy "missing" status.
-        let issue = if embedding_model_path.exists() {
-            check_model(
-                ModelRole::Embedding,
-                EngineKind::LlamaCpp,
-                settings.kind,
-                &embedding_model_path,
-            )
-            .map(|issue| issue.to_string())
-        } else {
-            None
-        };
-        return EmbeddingBackendSelection::ManagedLlamaCpp {
-            model_path: embedding_model_path,
-            port: config.embedding_server_port,
-            issue,
-        };
-    }
-
-    let chat_model_path = config.resolve_model_path();
-    let issue = check_model(
-        ModelRole::Embedding,
-        settings.embedding_kind,
-        settings.kind,
-        &embedding_model_path,
-    )
-    .or_else(|| check_embedding_sharing(settings, &chat_model_path, &embedding_model_path))
-    .map(|issue| issue.to_string());
-    EmbeddingBackendSelection::SharedChatServer {
-        engine: settings.embedding_kind,
-        model_path: embedding_model_path,
-        issue,
+    match crate::minilm::resolve_onnx_minilm_dir(config) {
+        Some(dir) => EmbeddingBackendSelection::OnnxMiniLm { dir },
+        None => EmbeddingBackendSelection::Missing,
     }
 }
 
 /// Build the embedder for the configured embedding engine.
 ///
-/// An incompatible embedding selection never blocks chat: RAG reports the
-/// compatibility issue (reason and choices) until the user fixes it.
+/// Missing ONNX MiniLM weights never block chat: RAG reports the missing
+/// dependency until the user downloads MiniLM.
 fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
-    use crate::engines::EngineKind;
-
-    let settings = &config.engine;
-    let selection = resolve_embedding_backend(config);
-    if let EmbeddingBackendSelection::OnnxMiniLm { dir } = &selection {
-        if let Ok(onnx) = crate::minilm::shared_embedder_at(dir) {
+    if let EmbeddingBackendSelection::OnnxMiniLm { dir } = resolve_embedding_backend(config) {
+        if let Ok(onnx) = crate::minilm::shared_embedder_at(&dir) {
             crate::minilm::set_active_embedder(Some(Arc::clone(&onnx)));
             return Ok(onnx as Arc<dyn EmbeddingProvider>);
         }
     }
-
-    let model_name = config.embedding_model_file.clone();
-    let profile = pivon_memory::EmbeddingProfile::for_model_name(&model_name);
-    let mut embedding_config = EmbedderConfig {
-        endpoint_url: String::new(),
-        model_name,
-        dimension: settings.embedding_dimension.unwrap_or(profile.dimension),
-        timeout_secs: 30,
-        query_prefix: settings
-            .embedding_query_prefix
-            .clone()
-            .unwrap_or(profile.query_prefix),
-        document_prefix: settings
-            .embedding_document_prefix
-            .clone()
-            .unwrap_or(profile.document_prefix),
-        ..EmbedderConfig::default()
-    };
-
-    match selection {
-        EmbeddingBackendSelection::OnnxMiniLm { .. }
-        | EmbeddingBackendSelection::ManagedLlamaCpp { .. } => {
-            let (embedding_model_path, embedding_port, issue) = match selection {
-                EmbeddingBackendSelection::ManagedLlamaCpp {
-                    model_path,
-                    port,
-                    issue,
-                } => (model_path, port, issue),
-                _ => (
-                    config.resolve_embedding_model_path(),
-                    config.embedding_server_port,
-                    None,
-                ),
-            };
-            embedding_config.endpoint_url =
-                format!("http://127.0.0.1:{embedding_port}/v1/embeddings");
-            if let Some(issue) = issue {
-                return Ok(Arc::new(CpuEmbedder::unavailable(embedding_config, issue)));
-            }
-            let executable_path = config.resolve_server_path();
-            let api_key = crate::engine_caps::probe(&executable_path)
-                .is_some_and(|caps| caps.has("--api-key"))
-                .then(|| crate::process::managed_engine_api_key().to_string());
-            Ok(Arc::new(CpuEmbedder::with_managed_server(
-                embedding_config,
-                ManagedEmbeddingServerConfig {
-                    executable_path,
-                    model_path: embedding_model_path,
-                    host: "127.0.0.1".to_string(),
-                    port: embedding_port,
-                    readiness_timeout: Duration::from_secs(10),
-                    api_key,
-                },
-            )?))
-        }
-        EmbeddingBackendSelection::SharedChatServer {
-            engine,
-            model_path,
-            issue,
-        } => {
-            embedding_config.endpoint_url = format!(
-                "http://{}:{}/v1/embeddings",
-                config.server_host, config.server_port
-            );
-            if let Some(issue) = issue {
-                return Ok(Arc::new(CpuEmbedder::unavailable(embedding_config, issue)));
-            }
-            if !crate::engine::is_loopback_host(&config.server_host) {
-                return Ok(Arc::new(CpuEmbedder::unavailable(
-                    embedding_config,
-                    "embeddings require a loopback inference server",
-                )));
-            }
-            let bearer = (engine == EngineKind::Omlx).then(crate::process::managed_engine_api_key);
-            Ok(Arc::new(CpuEmbedder::with_shared_engine(
-                embedding_config,
-                Arc::new(ChatEngineEmbeddingAccess {
-                    config: config.clone(),
-                }),
-                bearer,
-                &model_path,
-            )?))
-        }
-    }
-}
-
-/// Starts (or reuses) the configured chat engine and holds an inference lease
-/// for the duration of one embedding request.
-struct ChatEngineEmbeddingAccess {
-    config: PivonConfig,
-}
-
-#[async_trait::async_trait]
-impl pivon_memory::SharedEngineAccess for ChatEngineEmbeddingAccess {
-    async fn acquire(&self) -> Result<Box<dyn std::any::Any + Send>> {
-        let registry = crate::process::ProcessRegistry::global();
-        let client = crate::engine::inference_client(crate::engine::INFERENCE_TIMEOUT)?;
-        registry.ensure_server_ready(&self.config, &client).await?;
-        let lease = registry.acquire_inference_lease().await?;
-        Ok(Box::new(lease))
-    }
-
-    fn engine_name(&self) -> String {
-        self.config.engine.embedding_kind.display_name().to_string()
-    }
+    Ok(Arc::new(UnavailableEmbedder::new(
+        "Local RAG requires the MiniLM embedding model (download it in Setup or Settings).",
+    )))
 }
 
 /// One configured owner for SQLite metadata and the active RAG index.
@@ -378,6 +215,10 @@ impl RuntimeServices {
                 Err(_) => HardwareDiagnostics::unavailable(),
             }
         });
+        let query_embedder: pivon_tools::recall_history::QueryEmbedderFn =
+            Arc::new(|query: &str| {
+                crate::minilm::active_embedder().and_then(|e| e.embed_text_sync(query).ok())
+            });
         native_tools_with_context(
             &NativeToolContext::new(
                 self.metadata_store.clone(),
@@ -388,7 +229,8 @@ impl RuntimeServices {
             .with_hardware_diagnostics_reader(hardware_reader)
             .with_path_policy(self.path_policy.clone())
             .with_result_scope(result_scope)
-            .with_approved_batch_plans(approved_batch_plans),
+            .with_approved_batch_plans(approved_batch_plans)
+            .with_query_embedder(Some(query_embedder)),
         )
     }
 

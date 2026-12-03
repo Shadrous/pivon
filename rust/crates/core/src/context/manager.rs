@@ -249,11 +249,22 @@ impl ContextManager {
             None => self.ensure_active_session()?,
         };
         let leaf_id = match session_id {
-            Some(_) => self
-                .metadata_store
-                .get_branch_messages(&session.id, None)?
-                .last()
-                .map(|message| message.id.clone()),
+            Some(id) => {
+                let is_same_active = self.active_session_id.lock().unwrap().as_deref() == Some(id);
+                let current_leaf = if is_same_active {
+                    self.active_leaf_id.lock().unwrap().clone()
+                } else {
+                    None
+                };
+                match current_leaf {
+                    Some(leaf) => Some(leaf),
+                    None => self
+                        .metadata_store
+                        .get_branch_messages(&session.id, None)?
+                        .last()
+                        .map(|message| message.id.clone()),
+                }
+            }
             None => self.active_leaf_id.lock().unwrap().clone(),
         };
 
@@ -278,6 +289,21 @@ impl ContextManager {
     /// Retrieve active leaf message ID.
     pub fn get_active_leaf(&self) -> Option<String> {
         self.active_leaf_id.lock().unwrap().clone()
+    }
+
+    /// Switch to `session_id` and point the active branch leaf at `leaf_id`.
+    pub fn set_active_leaf(&self, session_id: &str, leaf_id: Option<String>) -> Result<()> {
+        let _ = self.switch_session(session_id)?;
+        if let Some(ref target) = leaf_id {
+            let branch = self
+                .metadata_store
+                .get_branch_messages(session_id, Some(target.as_str()))?;
+            if !branch.iter().any(|m| m.id == *target) {
+                anyhow::bail!("Message '{}' not found in session '{}'", target, session_id);
+            }
+        }
+        *self.active_leaf_id.lock().unwrap() = leaf_id;
+        Ok(())
     }
 
     /// List all conversation sessions.
@@ -411,40 +437,21 @@ impl ContextManager {
         content: &str,
         attachments: &[crate::attachments::MessageAttachment],
     ) -> Result<MessageRecord> {
-        self.require_session(context)?;
-        let parent_id = context.leaf_id.clone();
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        let msg_id = format!("msg_{}_{}", now, fastrand());
         let token_count = self.token_counter.estimate_text(content) + 4;
-
-        let record = MessageRecord {
-            id: msg_id.clone(),
-            session_id: context.session_id.clone(),
-            parent_message_id: parent_id,
-            role: "user".to_string(),
-            content: Some(content.to_string()),
-            name: None,
-            tool_call_id: None,
-            tool_calls_json: None,
-            sources_json: None,
-            attachments_json: crate::attachments::MessageAttachment::list_to_json(attachments),
-            tool_outcome: None,
+        let record = self.insert_message_in(
+            context,
+            "user",
+            Some(content.to_string()),
             token_count,
-            created_at: now,
-        };
-
-        self.metadata_store.add_session_message(&record)?;
-        context.leaf_id = Some(msg_id);
+            |rec| {
+                rec.attachments_json =
+                    crate::attachments::MessageAttachment::list_to_json(attachments);
+            },
+        )?;
         self.last_request_accounting
             .lock()
             .unwrap()
             .remove(context.session_id());
-
         Ok(record)
     }
 
@@ -468,18 +475,8 @@ impl ContextManager {
         content: Option<&str>,
         tool_calls: Option<&[ToolCall]>,
     ) -> Result<MessageRecord> {
-        self.require_session(context)?;
-        let parent_id = context.leaf_id.clone();
-
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        let msg_id = format!("msg_{}_{}", now, fastrand());
         let tool_calls_json =
             tool_calls.map(|calls| serde_json::to_string(calls).unwrap_or_default());
-
         let mut token_count = 4;
         if let Some(c) = content {
             token_count += self.token_counter.estimate_text(c);
@@ -489,27 +486,15 @@ impl ContextManager {
                 token_count += self.token_counter.estimate_text(&call.function.arguments) + 16;
             }
         }
-
-        let record = MessageRecord {
-            id: msg_id.clone(),
-            session_id: context.session_id.clone(),
-            parent_message_id: parent_id,
-            role: "assistant".to_string(),
-            content: content.map(|s| s.to_string()),
-            name: None,
-            tool_call_id: None,
-            tool_calls_json,
-            sources_json: None,
-            attachments_json: None,
-            tool_outcome: None,
+        self.insert_message_in(
+            context,
+            "assistant",
+            content.map(str::to_string),
             token_count,
-            created_at: now,
-        };
-
-        self.metadata_store.add_session_message(&record)?;
-        context.leaf_id = Some(msg_id);
-
-        Ok(record)
+            |rec| {
+                rec.tool_calls_json = tool_calls_json;
+            },
+        )
     }
 
     /// Record a tool execution output to the active session tree.
@@ -589,7 +574,7 @@ impl ContextManager {
         content: &str,
         tool_call_id: &str,
         name: &str,
-        sources: &[pivon_memory::search_graph::models::SourceEvidence],
+        sources: &[pivon_memory::SourceEvidence],
     ) -> Result<MessageRecord> {
         self.record_tool_message_with_outcome_in(
             context,
@@ -609,43 +594,62 @@ impl ContextManager {
         content: &str,
         tool_call_id: &str,
         name: &str,
-        sources: &[pivon_memory::search_graph::models::SourceEvidence],
+        sources: &[pivon_memory::SourceEvidence],
         outcome: pivon_memory::ToolOutcomeStatus,
     ) -> Result<MessageRecord> {
-        self.require_session(context)?;
-        let parent_id = context.leaf_id.clone();
+        let sources_json = if sources.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(sources)?)
+        };
+        let token_count = self.token_counter.estimate_text(content) + 8;
+        self.insert_message_in(
+            context,
+            "tool",
+            Some(content.to_string()),
+            token_count,
+            |rec| {
+                rec.name = Some(name.to_string());
+                rec.tool_call_id = Some(tool_call_id.to_string());
+                rec.sources_json = sources_json;
+                rec.tool_outcome = Some(outcome);
+            },
+        )
+    }
 
+    fn insert_message_in(
+        &self,
+        context: &mut SessionContext,
+        role: &str,
+        content: Option<String>,
+        token_count: usize,
+        configure: impl FnOnce(&mut MessageRecord),
+    ) -> Result<MessageRecord> {
+        self.require_session(context)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-
         let msg_id = format!("msg_{}_{}", now, fastrand());
-        let token_count = self.token_counter.estimate_text(content) + 8;
-
-        let record = MessageRecord {
+        let mut record = MessageRecord {
             id: msg_id.clone(),
             session_id: context.session_id.clone(),
-            parent_message_id: parent_id,
-            role: "tool".to_string(),
-            content: Some(content.to_string()),
-            name: Some(name.to_string()),
-            tool_call_id: Some(tool_call_id.to_string()),
+            parent_message_id: context.leaf_id.clone(),
+            role: role.to_string(),
+            content,
+            name: None,
+            tool_call_id: None,
             tool_calls_json: None,
-            sources_json: if sources.is_empty() {
-                None
-            } else {
-                Some(serde_json::to_string(sources)?)
-            },
+            sources_json: None,
             attachments_json: None,
-            tool_outcome: Some(outcome),
+            tool_outcome: None,
             token_count,
             created_at: now,
         };
-
+        configure(&mut record);
         self.metadata_store.add_session_message(&record)?;
+        index_record_episodic(&self.metadata_store, &record);
         context.leaf_id = Some(msg_id);
-
         Ok(record)
     }
 
@@ -882,6 +886,28 @@ impl ContextManager {
             summary_count: summaries.len(),
         })
     }
+}
+
+/// Best-effort episodic archival for user/assistant turns into SQLite FTS5 +
+/// MiniLM vector index (when the shared ONNX MiniLM embedder is loaded).
+fn index_record_episodic(store: &MetadataStore, record: &MessageRecord) {
+    if !matches!(record.role.as_str(), "user" | "assistant") {
+        return;
+    }
+    let Some(content) = record
+        .content
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+    else {
+        return;
+    };
+    let emb = crate::minilm::active_embedder().and_then(|e| e.embed_text_sync(content).ok());
+    let _ = store.index_episodic_turn(
+        record,
+        emb.as_deref()
+            .map(|v| (v, pivon_memory::ONNX_MINILM_MODEL_NAME)),
+    );
 }
 
 /// Simple fast random number helper for unique IDs.

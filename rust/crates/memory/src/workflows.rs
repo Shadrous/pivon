@@ -246,44 +246,6 @@ impl WorkflowStore {
         Ok(deleted > 0)
     }
 
-    /// Atomically replace all saved workflows inside one SQLite transaction (used by backup restore).
-    pub fn replace_all_workflows(&self, workflows: &[WorkflowRecord]) -> Result<()> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))?;
-        let tx = conn.transaction()?;
-        tx.execute("DELETE FROM workflows", [])?;
-        for record in workflows {
-            let triggers_json = serde_json::to_string(&record.triggers)?;
-            let steps_json = serde_json::to_string(&record.steps)?;
-            let embedding_json = record
-                .embedding
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
-            tx.execute(
-                "INSERT INTO workflows (id, name, title, triggers_json, steps_json, scope, verified_count, embedding_json, embedding_model, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                params![
-                    record.id,
-                    record.name,
-                    record.title,
-                    triggers_json,
-                    steps_json,
-                    record.scope,
-                    record.verified_count,
-                    embedding_json,
-                    record.embedding_model,
-                    record.created_at as i64,
-                    record.updated_at as i64,
-                ],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Open `path`, acquire an immediate SQLite write transaction, and stage
     /// `DELETE` + `INSERT` for every workflow record without committing yet.
     ///

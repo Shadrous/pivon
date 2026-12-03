@@ -185,7 +185,7 @@ pub(crate) fn optional_cli_setup_warnings(config: &PivonConfig) -> Vec<String> {
         }
     } else if !embedding_path.is_file() {
         warnings.push(format!(
-            "RAG is unavailable because the optional CPU embedding model is missing at '{}'. Set the full embedding model path in Setup; model files: https://huggingface.co/ggml-org/embeddinggemma-2-GGUF. Local chat remains available.",
+            "RAG is unavailable because the optional ONNX MiniLM embedding model is missing at '{}'. Download it in Setup. Local chat remains available.",
             embedding_path.display()
         ));
     }

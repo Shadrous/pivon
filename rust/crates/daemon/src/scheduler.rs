@@ -905,56 +905,61 @@ impl TaskScheduler {
             let engine = InferenceEngine::load(&scheduled_config).await?;
             let approval_dispatcher = dispatcher.clone();
             engine
-                .chat_with_tools_async_approval_streaming(
-                    &mut messages,
-                    &dispatcher,
-                    move |_call_id, tool, args| {
-                        let dispatcher = approval_dispatcher.clone();
-                        async move { Self::scheduled_tool_allowed(&dispatcher, &tool, &args) }
+                .execute_turn(
+                    pivon_core::engine::TurnRequest {
+                        messages: &mut messages,
+                        dispatcher: &dispatcher,
+                        initial_accounting: None,
+                        cancel_token: Some(cancel_token.clone()),
                     },
-                    |event| {
-                        match event {
-                            ToolEngineEvent::AssistantToolCalls { calls } => {
-                                context_manager.record_assistant_message_in(
-                                    &mut session_context,
-                                    None,
-                                    Some(calls),
-                                )?;
-                            }
-                            ToolEngineEvent::ToolResult {
-                                call_id,
-                                name,
-                                output,
-                                success,
-                                outcome,
-                                sources,
-                            } => {
-                                if !success {
-                                    attention_reason.get_or_insert_with(|| {
-                                        format!(
-                                            "scheduled tool '{}' was denied or failed: {}",
-                                            name, output
-                                        )
-                                    });
+                    pivon_core::engine::TurnHooks::new(
+                        move |_call_id, tool, args| {
+                            let dispatcher = approval_dispatcher.clone();
+                            async move { Self::scheduled_tool_allowed(&dispatcher, &tool, &args) }
+                        },
+                        |event| {
+                            match event {
+                                ToolEngineEvent::AssistantToolCalls { calls } => {
+                                    context_manager.record_assistant_message_in(
+                                        &mut session_context,
+                                        None,
+                                        Some(calls),
+                                    )?;
                                 }
-                                context_manager.record_tool_message_with_outcome_in(
-                                    &mut session_context,
-                                    output,
+                                ToolEngineEvent::ToolResult {
                                     call_id,
                                     name,
-                                    sources,
+                                    output,
+                                    success,
                                     outcome,
-                                )?;
+                                    sources,
+                                } => {
+                                    if !success {
+                                        attention_reason.get_or_insert_with(|| {
+                                            format!(
+                                                "scheduled tool '{}' was denied or failed: {}",
+                                                name, output
+                                            )
+                                        });
+                                    }
+                                    context_manager.record_tool_message_with_outcome_in(
+                                        &mut session_context,
+                                        output,
+                                        call_id,
+                                        name,
+                                        sources,
+                                        outcome,
+                                    )?;
+                                }
+                                ToolEngineEvent::CallingTool { .. }
+                                | ToolEngineEvent::GenerationStopped { .. }
+                                | ToolEngineEvent::RepeatedToolFailure { .. }
+                                | ToolEngineEvent::Decision { .. }
+                                | ToolEngineEvent::ModelRequest { .. } => {}
                             }
-                            ToolEngineEvent::CallingTool { .. }
-                            | ToolEngineEvent::GenerationStopped { .. }
-                            | ToolEngineEvent::RepeatedToolFailure { .. }
-                            | ToolEngineEvent::Decision { .. } => {}
-                        }
-                        Ok(())
-                    },
-                    |_| {},
-                    Some(cancel_token.clone()),
+                            Ok(())
+                        },
+                    ),
                 )
                 .await
         }

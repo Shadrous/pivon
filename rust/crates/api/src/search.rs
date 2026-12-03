@@ -1,9 +1,5 @@
 use anyhow::Result;
-use pivon_memory::{
-    DomainPreference, IngestionStats, SearchGraphPipeline, SearchGraphResult, SearchResult,
-    TrustRecord, TrustStore,
-};
-use pivon_tools::run_with_public_policy;
+use pivon_memory::{DomainPreference, IngestionStats, SearchResult, TrustRecord, TrustStore};
 use std::path::Path;
 
 /// Perform RAG semantic vector search over indexed documents.
@@ -19,22 +15,6 @@ pub async fn index_folder(path: String) -> Result<IngestionStats> {
         .rag_pipeline()
         .index_directory(Path::new(&path))
         .await
-}
-
-/// Execute complete Search & Trust Graph pipeline with atomic decomposition, parallel fanout, and trust weighting.
-pub async fn execute_deep_search(
-    query: String,
-    max_subqueries: Option<usize>,
-    trust_weight: Option<f64>,
-) -> Result<SearchGraphResult> {
-    let runtime = crate::chat::get_runtime_services()?;
-    let config = crate::settings::get_config();
-    config.require_public_network("deep search")?;
-    let trust_store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
-    let pipeline = SearchGraphPipeline::new(trust_store);
-    let subs = max_subqueries.unwrap_or(3);
-    let weight = trust_weight.unwrap_or(config.trust_weight).clamp(0.0, 1.0);
-    run_with_public_policy(pipeline.execute(&query, subs, weight), "deep search").await
 }
 
 /// Look up the trust score and tier for a given domain or URL.
@@ -102,8 +82,12 @@ async fn search_knowledge_base_with_config(
     let data_dir = config.resolve_data_dir();
     let store =
         pivon_memory::MetadataStore::open(&config.resolve_data_dir().join("db").join("pivon.db"))?;
-    let pipeline =
-        pivon_tools::rag_pipeline_for_store(&data_dir.join("vectors").join("index.tvec"), store)?;
+    let pipeline = pivon_memory::RagPipeline::with_metadata_store(
+        Some(&data_dir.join("vectors").join("index.tvec")),
+        store,
+        pivon_memory::UnavailableEmbedder::new("test index"),
+        pivon_memory::ChunkerConfig::default(),
+    )?;
     pipeline.search(&query, top_k, 0.0).await
 }
 
@@ -193,32 +177,5 @@ mod tests {
         let list_res = list_trusted_domains(10, 0, None);
         let list = list_res.unwrap_or_else(|error| panic!("trust listing failed: {error:#}"));
         assert!(!list.is_empty());
-    }
-
-    #[test]
-    fn deep_search_api_serializes_provider_outcomes_for_ui_consumers() {
-        let result = SearchGraphResult {
-            root_query: "fixture query".to_string(),
-            atomic_queries: Vec::new(),
-            total_sources_queried: 1,
-            nodes: Vec::new(),
-            synthesized_summary:
-                "No source findings matched; some configured search providers were unavailable."
-                    .to_string(),
-            duration_ms: 0,
-            provider_statuses: vec![
-                pivon_memory::search_graph::models::ProviderStatus::with_results("SearXNG", 0),
-                pivon_memory::search_graph::models::ProviderStatus::unavailable("Wikipedia"),
-            ],
-        };
-
-        let json = serde_json::to_value(result).expect("search DTO serializes");
-        assert_eq!(json["provider_statuses"][0]["available"], true);
-        assert_eq!(json["provider_statuses"][0]["result_count"], 0);
-        assert_eq!(json["provider_statuses"][1]["available"], false);
-        assert!(json["synthesized_summary"]
-            .as_str()
-            .expect("summary string")
-            .contains("providers were unavailable"));
     }
 }

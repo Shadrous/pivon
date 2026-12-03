@@ -52,6 +52,8 @@ pub struct Root {
     pub(crate) state: Entity<AppState>,
     pub(crate) composer: Entity<TextInput>,
     pub(crate) dialog_input: Entity<TextInput>,
+    pub(crate) handoff_input: Entity<TextInput>,
+    handoff_revision: u64,
     pub(crate) settings: Option<Entity<settings::SettingsView>>,
     pub(crate) setup: Option<Entity<setup::SetupView>>,
     pub(crate) library: library::Library,
@@ -83,6 +85,10 @@ impl Root {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| TextInput::new(cx, "Ask anything").multiline(1, 8).bare());
         let dialog_input = cx.new(|cx| TextInput::new(cx, ""));
+        let handoff_input = cx.new(|cx| {
+            TextInput::new(cx, "Edit or redact Markdown before copying or exporting…")
+                .multiline(10, 18)
+        });
         let dock_label = state.read(cx).config.hotkey_dock.clone();
         let last_session = state.read(cx).active_session.clone();
         bind_keys(&dock_label, cx);
@@ -92,6 +98,14 @@ impl Root {
                 let mode = s.mode;
                 let active_session = s.active_session.clone();
                 let dock = s.config.hotkey_dock.clone();
+                let handoff_sync = match &s.modal {
+                    Some(crate::state::Modal::HandoffBrief {
+                        draft: Some(draft),
+                        revision,
+                        ..
+                    }) => Some((draft.clone(), *revision)),
+                    _ => None,
+                };
                 if mode != Mode::Settings && root.settings.is_some() {
                     root.settings = None;
                 }
@@ -102,6 +116,21 @@ impl Root {
                 if dock != root.dock_label {
                     root.dock_label = dock.clone();
                     bind_keys(&dock, cx);
+                }
+                if let Some((mut draft, revision)) = handoff_sync {
+                    if revision != root.handoff_revision {
+                        let md = if root.handoff_revision == 0 {
+                            pivon_api::render_handoff_markdown(&draft)
+                        } else {
+                            let current = root.handoff_input.read(cx).text().to_string();
+                            pivon_api::sync_handoff_markdown_excerpts(&current, &mut draft)
+                        };
+                        root.handoff_revision = revision;
+                        root.handoff_input
+                            .update(cx, |input, cx| input.set_text(md, cx));
+                    }
+                } else {
+                    root.handoff_revision = 0;
                 }
                 cx.notify();
             }),
@@ -126,6 +155,8 @@ impl Root {
             state,
             composer,
             dialog_input,
+            handoff_input,
+            handoff_revision: 0,
             settings: None,
             setup: None,
             library: library::Library::default(),

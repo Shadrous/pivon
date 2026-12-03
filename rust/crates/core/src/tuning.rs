@@ -828,34 +828,9 @@ pub fn prefs_for(
     }
 }
 
-/// System memory for helper models that are configured but not loaded:
-/// the managed processor embedding server (its weights plus about 15% for
-/// its buffers, an estimate) and the Auto thinking model (its file size).
-pub fn aux_host_mb(config: &crate::config::PivonConfig) -> u64 {
-    let file_mb = |path: &std::path::Path| {
-        std::fs::metadata(path)
-            .ok()
-            .filter(|metadata| metadata.is_file())
-            .map(|metadata| metadata.len().div_ceil(MIB))
-    };
-    let mut total = 0;
-    if config.engine.embedding_kind == crate::engines::EngineKind::LlamaCpp
-        && !pivon_memory::embedder::managed_embedding_server_running()
-    {
-        if let Some(mb) = file_mb(&config.resolve_embedding_model_path()) {
-            total += mb + mb.div_ceil(100) * 15;
-        }
-    }
-    if config.thinking_mode() == crate::thinking::ThinkingMode::Auto
-        && !crate::thinking::auto_model_loaded()
-    {
-        let folder = crate::auto_thinking::folder_for(config);
-        total += ["vocab.txt", "embeddings.bin"]
-            .iter()
-            .filter_map(|name| file_mb(&folder.join(name)))
-            .sum::<u64>();
-    }
-    total
+/// System memory for helper models that are configured but not loaded.
+pub fn aux_host_mb(_config: &crate::config::PivonConfig) -> u64 {
+    0
 }
 
 /// Plan the configured llama.cpp chat model on this machine right now.

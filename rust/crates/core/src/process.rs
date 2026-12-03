@@ -1,5 +1,8 @@
 use crate::config::PivonConfig;
 use crate::engines::{EngineCompatibilityError, EngineKind, ModelRole};
+#[cfg(windows)]
+use crate::loopback_child::parse_listening_pid;
+use crate::loopback_child::LoopbackChild;
 use crate::native_diagnostics::{
     drain_output, runtime_diagnostic, DiagnosticPhase, NativeDiagnostic,
 };
@@ -8,9 +11,8 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::{Mutex, Notify};
-use tokio::task::JoinHandle;
 use tracing::info;
 
 #[cfg(windows)]
@@ -392,13 +394,12 @@ fn write_private_file(path: &std::path::Path, contents: &[u8]) -> Result<()> {
 }
 
 pub struct LlamaServerProcess {
-    child: Option<Child>,
+    child: Option<LoopbackChild>,
     pid: Option<u32>,
     is_alive: Arc<AtomicBool>,
     adopted: bool,
     identity: Option<ServerConfigIdentity>,
     diagnostic: Option<Arc<NativeDiagnostic>>,
-    diagnostic_drains: Vec<JoinHandle<()>>,
     #[cfg(any(test, feature = "test-helpers"))]
     kill_started: Option<Arc<Notify>>,
     #[cfg(any(test, feature = "test-helpers"))]
@@ -544,13 +545,17 @@ impl LlamaServerProcess {
         let is_alive = Arc::new(AtomicBool::new(true));
 
         let mut process = Self {
-            child: Some(child),
+            child: Some(LoopbackChild::new(
+                child,
+                None,
+                Arc::new(Mutex::new(String::new())),
+                diagnostic_drains,
+            )),
             pid,
             is_alive,
             adopted: false,
             identity: Some(ServerConfigIdentity::from_config(config)),
             diagnostic,
-            diagnostic_drains,
             #[cfg(any(test, feature = "test-helpers"))]
             kill_started: None,
             #[cfg(any(test, feature = "test-helpers"))]
@@ -604,7 +609,6 @@ impl LlamaServerProcess {
             adopted: true,
             identity: Some(ServerConfigIdentity::from_config(config)),
             diagnostic: None,
-            diagnostic_drains: Vec::new(),
             #[cfg(any(test, feature = "test-helpers"))]
             kill_started: None,
             #[cfg(any(test, feature = "test-helpers"))]
@@ -625,7 +629,6 @@ impl LlamaServerProcess {
             adopted: false,
             identity: None,
             diagnostic: None,
-            diagnostic_drains: Vec::new(),
             kill_started: None,
             kill_release: None,
             kill_error: None,
@@ -656,7 +659,6 @@ impl LlamaServerProcess {
             adopted: false,
             identity: None,
             diagnostic: None,
-            diagnostic_drains: Vec::new(),
             kill_started: Some(kill_started),
             kill_release: Some(kill_release),
             kill_error: None,
@@ -674,7 +676,6 @@ impl LlamaServerProcess {
             adopted: false,
             identity: None,
             diagnostic: None,
-            diagnostic_drains: Vec::new(),
             kill_started: None,
             kill_release: None,
             kill_error: Some(error.into()),
@@ -705,30 +706,19 @@ impl LlamaServerProcess {
                     .map_or(EngineKind::LlamaCpp, |identity| identity.engine),
                 self.pid
             );
-            let status = {
-                let child = self.child.as_mut().expect("child presence was checked");
-                #[cfg(unix)]
-                if let Some(group) = self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()) {
-                    // The child leads its own group (see `spawn`); never signal
-                    // groups 0 or 1. ESRCH means the group already exited.
-                    if group > 1 {
-                        // SAFETY: plain syscall addressing one owned process group.
-                        let _ = unsafe { libc::kill(-group, libc::SIGKILL) };
-                    }
-                }
-                child
-                    .kill()
-                    .await
-                    .context("failed to terminate llama-server child process")?;
-                child
-                    .wait()
-                    .await
-                    .context("failed to reap llama-server child process")?
-            };
-            if let Some(diagnostic) = &self.diagnostic {
+            let status = self
+                .child
+                .as_mut()
+                .expect("child presence was checked")
+                .kill_and_reap(
+                    Duration::from_secs(10),
+                    Duration::from_secs(2),
+                    "llama-server",
+                )
+                .await?;
+            if let (Some(status), Some(diagnostic)) = (status, &self.diagnostic) {
                 let _ = diagnostic.record_exit(&status);
             }
-            self.finish_diagnostic_drains().await;
             self.child.take();
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
@@ -773,17 +763,6 @@ impl LlamaServerProcess {
         self.diagnostic.clone()
     }
 
-    async fn finish_diagnostic_drains(&mut self) {
-        for mut drain in self.diagnostic_drains.drain(..) {
-            if tokio::time::timeout(Duration::from_secs(2), &mut drain)
-                .await
-                .is_err()
-            {
-                drain.abort();
-            }
-        }
-    }
-
     async fn refresh_alive(&mut self) -> bool {
         if !self.is_alive() {
             return false;
@@ -801,7 +780,9 @@ impl LlamaServerProcess {
                     }
                     self.is_alive.store(false, Ordering::SeqCst);
                     self.pid = None;
-                    self.finish_diagnostic_drains().await;
+                    if let Some(mut child) = self.child.take() {
+                        child.reap_exited(Duration::from_secs(2)).await;
+                    }
                     false
                 }
                 Ok(None) => true,
@@ -840,14 +821,6 @@ impl LlamaServerProcess {
 
     fn identity(&self) -> Option<&ServerConfigIdentity> {
         self.identity.as_ref()
-    }
-}
-
-impl Drop for LlamaServerProcess {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.start_kill();
-        }
     }
 }
 
@@ -934,26 +907,6 @@ async fn process_executable_path(pid: u32) -> Result<Option<std::path::PathBuf>>
     }
     let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok((!path.is_empty()).then(|| path.into()))
-}
-
-#[cfg(windows)]
-fn parse_listening_pid(output: &str, port: u16) -> Option<u32> {
-    output.lines().find_map(|line| {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.len() < 5
-            || !fields[0].eq_ignore_ascii_case("TCP")
-            || !fields[3].eq_ignore_ascii_case("LISTENING")
-            || endpoint_port(fields[1]) != Some(port)
-        {
-            return None;
-        }
-        fields[4].parse().ok()
-    })
-}
-
-#[cfg(windows)]
-fn endpoint_port(endpoint: &str) -> Option<u16> {
-    endpoint.rsplit_once(':')?.1.parse().ok()
 }
 
 async fn terminate_adopted_process(pid: u32) -> Result<()> {
@@ -1130,17 +1083,31 @@ async fn process_exists(_pid: u32) -> Result<bool> {
 }
 
 async fn is_healthy(client: &reqwest::Client, config: &PivonConfig) -> bool {
-    client
-        .get(format!(
-            "http://{}:{}{}",
-            config.server_host,
-            config.server_port,
-            config.engine.kind.health_path()
-        ))
-        .bearer_auth(managed_engine_api_key())
-        .send()
+    if config.validate_offline_endpoints().is_err() {
+        return false;
+    }
+    let mut request = client.get(format!(
+        "http://{}:{}{}",
+        config.server_host,
+        config.server_port,
+        config.engine.kind.health_path()
+    ));
+    if config.engine.kind.is_managed() && crate::engine::is_loopback_host(&config.server_host) {
+        request = request.bearer_auth(managed_engine_api_key());
+    }
+    if crate::engine::is_loopback_host(&config.server_host) {
+        request
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
+    } else {
+        pivon_tools::run_with_public_policy(
+            async move { request.send().await.map_err(anyhow::Error::from) },
+            "remote inference health check",
+        )
         .await
         .is_ok_and(|response| response.status().is_success())
+    }
 }
 
 async fn ensure_managed_port_available(config: &PivonConfig) -> Result<()> {
@@ -2141,12 +2108,16 @@ mod tests {
 
         let mut process = LlamaServerProcess {
             pid: child.id(),
-            child: Some(child),
+            child: Some(LoopbackChild::new(
+                child,
+                None,
+                Arc::new(Mutex::new(String::new())),
+                Vec::new(),
+            )),
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
             diagnostic: None,
-            diagnostic_drains: Vec::new(),
             kill_started: None,
             kill_release: None,
             kill_error: None,
@@ -2404,6 +2375,7 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[cfg(windows)]
     #[test]
     fn test_parse_listening_pid_only_matches_requested_port() {
         let netstat = concat!(
@@ -2421,5 +2393,55 @@ mod tests {
         assert_eq!(endpoint_port("127.0.0.1:8080"), Some(8080));
         assert_eq!(endpoint_port("[::]:8080"), Some(8080));
         assert_eq!(endpoint_port("127.0.0.1:invalid"), None);
+    }
+
+    #[tokio::test]
+    async fn external_readiness_omits_managed_key_and_obeys_offline_policy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local listener");
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept health probe");
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).await.expect("read request");
+            let raw = String::from_utf8_lossy(&buf[..n]).to_string();
+            let _ = tx.send(raw);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await;
+        });
+
+        let mut config = PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            ..PivonConfig::default()
+        };
+        config.engine.kind = EngineKind::OpenaiCompatible;
+        let client = reqwest::Client::new();
+
+        assert!(is_healthy(&client, &config).await);
+        let raw_request = rx.await.expect("captured request");
+        assert!(
+            !raw_request.to_ascii_lowercase().contains("authorization:"),
+            "external readiness must never send managed bearer key: {raw_request}"
+        );
+        server.abort();
+
+        let mut remote_offline = PivonConfig {
+            server_host: "example.com".to_string(),
+            server_port: 8080,
+            internet_enabled: false,
+            ..PivonConfig::default()
+        };
+        remote_offline.engine.kind = EngineKind::OpenaiCompatible;
+        assert!(
+            !is_healthy(&client, &remote_offline).await,
+            "external readiness must obey offline policy for non-loopback hosts"
+        );
     }
 }

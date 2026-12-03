@@ -3,16 +3,58 @@ pub mod chat;
 pub mod desktop;
 pub mod engine_setup;
 pub mod export;
-pub mod learned_fixes;
+pub mod handoff;
 pub mod memory;
 pub mod search;
-pub mod searxng;
 pub mod settings;
 pub mod setup;
 pub mod skills;
 pub mod state;
 pub mod system;
 pub mod workflows;
+
+pub mod searxng {
+    use pivon_core::config::PivonConfig;
+    use pivon_core::searxng::{self, SearxngStatus};
+
+    pub async fn start(config: &PivonConfig) -> SearxngStatus {
+        searxng::start_managed_searxng(config).await
+    }
+
+    pub async fn reconcile(config: &PivonConfig) -> SearxngStatus {
+        searxng::reconcile_managed_searxng(config).await
+    }
+
+    pub async fn status() -> SearxngStatus {
+        searxng::get_managed_searxng_status().await
+    }
+
+    pub async fn shutdown() -> anyhow::Result<()> {
+        searxng::stop_managed_searxng().await
+    }
+}
+
+pub mod learned_fixes {
+    use anyhow::Result;
+    use pivon_core::learned_fixes::{LearnedFix, LearnedFixStore};
+
+    fn open_store() -> LearnedFixStore {
+        let config = crate::settings::get_config();
+        LearnedFixStore::open(LearnedFixStore::default_path(&config.resolve_data_dir()))
+    }
+
+    pub fn list_learned_fixes(model: Option<&str>) -> Result<Vec<LearnedFix>> {
+        Ok(open_store().list_active(model))
+    }
+
+    pub fn delete_learned_fix(id: &str) -> Result<bool> {
+        open_store().delete_fix(id)
+    }
+
+    pub fn reset_learned_fixes(model: Option<&str>) -> Result<usize> {
+        open_store().reset(model)
+    }
+}
 
 pub use state::ApiState;
 
@@ -31,10 +73,18 @@ pub use export::{
     restore_full_backup_from_file, undo_file_batch, validate_full_backup_file, wipe_vector_cache,
     BackupExportSummary, BackupOperationKind, BackupOperationPhase, BackupOperationStatus,
 };
-pub use memory::{forget_memory, list_memories, remember_memory, update_memory};
+pub use handoff::{
+    build_handoff_brief, build_handoff_brief_from_messages, capture_handoff_excerpt_edits,
+    export_handoff_brief_to_desktop, get_message_provenance, render_handoff_markdown,
+    sync_handoff_markdown_excerpts, HandoffBriefDraft, HandoffExcerpt, MessageProvenanceDetail,
+};
+pub use memory::{
+    forget_memory, forget_message, list_memories, rebuild_episodic_index, remember_memory,
+    update_memory,
+};
 pub use search::{
-    delete_trusted_domain, execute_deep_search, get_domain_trust, index_folder,
-    list_trusted_domains, record_domain_rating, search_knowledge_base, set_domain_trust,
+    delete_trusted_domain, get_domain_trust, index_folder, list_trusted_domains,
+    record_domain_rating, search_knowledge_base, set_domain_trust,
 };
 pub use settings::{get_config, get_hardware_profile, save_config, HardwareProfile};
 pub use skills::{SkillCatalog, SkillManifest};

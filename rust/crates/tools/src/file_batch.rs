@@ -40,6 +40,12 @@ impl ApprovedBatchPlanHandle {
     pub fn take(&self, key: &str) -> Option<BatchPreview> {
         self.0.lock().ok().and_then(|mut map| map.remove(key))
     }
+
+    pub fn remove(&self, key: &str) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(key);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -125,8 +131,8 @@ fn now_secs() -> u64 {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
-    let bytes =
-        fs::read(path).with_context(|| format!("failed to read '{}' for hashing", path.display()))?;
+    let bytes = fs::read(path)
+        .with_context(|| format!("failed to read '{}' for hashing", path.display()))?;
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     Ok(format!("{:x}", hasher.finalize()))
@@ -311,53 +317,49 @@ pub enum CrashPoint {
 }
 
 /// Preview a `file_batch` tool invocation's arguments without mutating disk,
+fn decode_batch_args(args: &Value) -> Result<(Vec<BatchOperationSpec>, CollisionPolicy)> {
+    let ops: Vec<BatchOperationSpec> = serde_json::from_value(
+        args.get("operations")
+            .cloned()
+            .context("file_batch requires an 'operations' array")?,
+    )
+    .context("invalid 'operations' entries for file_batch")?;
+    let on_collision: CollisionPolicy = args
+        .get("on_collision")
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .context("invalid 'on_collision' value (expected fail, rename, or skip)")?
+        .unwrap_or_default();
+    Ok((ops, on_collision))
+}
+
 /// returning a JSON object suitable for the desktop approval card and, on
 /// success, the exact `BatchPreview` to freeze for execution after approval.
 pub fn preview_file_batch_args(
     args: &Value,
     path_policy: Option<&PathPolicy>,
 ) -> (Value, Option<BatchPreview>) {
-    let ops: Result<Vec<BatchOperationSpec>> = args
-        .get("operations")
-        .cloned()
-        .context("missing 'operations'")
-        .and_then(|v| serde_json::from_value(v).context("invalid 'operations'"));
-    let on_collision: Result<CollisionPolicy> = args
-        .get("on_collision")
-        .cloned()
-        .map(|v| serde_json::from_value(v).context("invalid 'on_collision'"))
-        .transpose()
-        .map(|opt| opt.unwrap_or_default());
-
-    match (ops, on_collision) {
-        (Ok(ops), Ok(policy)) => match plan_batch(&ops, path_policy, policy) {
-            Ok(preview) => {
-                let json_preview = json!({
-                    "ok": true,
-                    "collisions_detected": preview.collisions_detected,
-                    "steps": preview.steps.iter().map(|s| json!({
-                        "step_index": s.step_index,
-                        "op": s.op.as_str(),
-                        "src": s.src_path.display().to_string(),
-                        "dst": s.dst_path.display().to_string(),
-                        "renamed_from_collision": s.renamed_from_collision,
-                        "skipped_collision": s.skipped_collision,
-                    })).collect::<Vec<_>>(),
-                });
-                (json_preview, Some(preview))
-            }
-            Err(err) => (
-                json!({
-                    "ok": false,
-                    "error": err.to_string(),
-                }),
-                None,
-            ),
-        },
-        (Err(e), _) | (_, Err(e)) => (
+    match decode_batch_args(args).and_then(|(ops, policy)| plan_batch(&ops, path_policy, policy)) {
+        Ok(preview) => {
+            let json_preview = json!({
+                "ok": true,
+                "collisions_detected": preview.collisions_detected,
+                "steps": preview.steps.iter().map(|s| json!({
+                    "step_index": s.step_index,
+                    "op": s.op.as_str(),
+                    "src": s.src_path.display().to_string(),
+                    "dst": s.dst_path.display().to_string(),
+                    "renamed_from_collision": s.renamed_from_collision,
+                    "skipped_collision": s.skipped_collision,
+                })).collect::<Vec<_>>(),
+            });
+            (json_preview, Some(preview))
+        }
+        Err(err) => (
             json!({
                 "ok": false,
-                "error": e.to_string(),
+                "error": err.to_string(),
             }),
             None,
         ),
@@ -496,7 +498,10 @@ pub fn execute_batch(
     let (loaded_run, loaded_steps) = store
         .get_file_batch(&batch_id)?
         .context("batch journal missing after execution")?;
-    let pending = loaded_steps.iter().filter(|s| s.status == "pending").count();
+    let pending = loaded_steps
+        .iter()
+        .filter(|s| s.status == "pending")
+        .count();
 
     Ok(BatchExecutionReport {
         batch_id,
@@ -524,6 +529,10 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
     let mut uncertain_ownership = Vec::new();
     let mut skipped_conflicts = Vec::new();
 
+    let record_undo = |step_index: usize, status: &str, note: Option<&str>| {
+        store.update_file_batch_step(batch_id, step_index, status, None, None, note)
+    };
+
     for step in steps.iter().rev() {
         let expected_dst_hash: Option<&str> = match step.status.as_str() {
             // Re-surface previously preserved/uncertain items accurately on repeated Undo clicks.
@@ -543,14 +552,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
                 if !dst.exists() && src.exists() {
                     // Crashed before filesystem mutation took effect.
                     prior_unexecuted += 1;
-                    store.update_file_batch_step(
-                        batch_id,
-                        step.step_index,
-                        "reverted",
-                        None,
-                        None,
-                        None,
-                    )?;
+                    record_undo(step.step_index, "reverted", None)?;
                     continue;
                 }
                 if !is_move && dst.exists() {
@@ -562,14 +564,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
                         step.dst_path
                     );
                     uncertain_ownership.push(step.dst_path.clone());
-                    store.update_file_batch_step(
-                        batch_id,
-                        step.step_index,
-                        "uncertain_ownership",
-                        None,
-                        None,
-                        Some(&note),
-                    )?;
+                    record_undo(step.step_index, "uncertain_ownership", Some(&note))?;
                     continue;
                 }
                 if is_move && dst.exists() && !src.exists() {
@@ -585,14 +580,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
                         dst.exists()
                     );
                     uncertain_ownership.push(step.dst_path.clone());
-                    store.update_file_batch_step(
-                        batch_id,
-                        step.step_index,
-                        "uncertain_ownership",
-                        None,
-                        None,
-                        Some(&note),
-                    )?;
+                    record_undo(step.step_index, "uncertain_ownership", Some(&note))?;
                     continue;
                 }
             }
@@ -605,14 +593,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
         if !dst.exists() {
             let msg = format!("'{}' no longer exists at destination", step.dst_path);
             skipped_conflicts.push(msg.clone());
-            store.update_file_batch_step(
-                batch_id,
-                step.step_index,
-                &step.status,
-                None,
-                None,
-                Some(&msg),
-            )?;
+            record_undo(step.step_index, &step.status, Some(&msg))?;
             continue;
         }
 
@@ -624,14 +605,7 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
                 step.dst_path
             );
             preserved_external_edits.push(step.dst_path.clone());
-            store.update_file_batch_step(
-                batch_id,
-                step.step_index,
-                "preserved_external_edit",
-                None,
-                None,
-                Some(&note),
-            )?;
+            record_undo(step.step_index, "preserved_external_edit", Some(&note))?;
             continue;
         }
 
@@ -643,37 +617,16 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
                         step.dst_path, step.src_path
                     );
                     skipped_conflicts.push(msg.clone());
-                    store.update_file_batch_step(
-                        batch_id,
-                        step.step_index,
-                        "applied",
-                        None,
-                        None,
-                        Some(&msg),
-                    )?;
+                    record_undo(step.step_index, "applied", Some(&msg))?;
                     continue;
                 }
                 move_no_clobber(dst, src)?;
-                store.update_file_batch_step(
-                    batch_id,
-                    step.step_index,
-                    "reverted",
-                    None,
-                    None,
-                    None,
-                )?;
+                record_undo(step.step_index, "reverted", None)?;
                 reverted += 1;
             }
             "copy" => {
                 fs::remove_file(dst)?;
-                store.update_file_batch_step(
-                    batch_id,
-                    step.step_index,
-                    "reverted",
-                    None,
-                    None,
-                    None,
-                )?;
+                record_undo(step.step_index, "reverted", None)?;
                 reverted += 1;
             }
             other => {
@@ -793,12 +746,7 @@ impl Tool for FileBatchTool {
     }
 
     fn mutation_for_args(&self, args: &Value) -> Result<bool> {
-        let ops: Vec<BatchOperationSpec> = serde_json::from_value(
-            args.get("operations")
-                .cloned()
-                .context("file_batch requires an 'operations' array")?,
-        )
-        .context("invalid 'operations' entries for file_batch")?;
+        let (ops, _) = decode_batch_args(args)?;
         if ops.is_empty() {
             bail!("file_batch 'operations' must not be empty");
         }
@@ -807,36 +755,32 @@ impl Tool for FileBatchTool {
 
     async fn execute(&self, args: Value) -> Result<String> {
         let plan_key = approval_plan_key(&args);
-        let preview = if let Some(staged) = self
-            .approved_plans
-            .as_ref()
-            .and_then(|h| h.take(&plan_key))
-        {
-            // Execute strictly the exact resolved destinations the user approved;
-            // never silently re-rename to a different filename if a collision
-            // appeared while the user was deciding.
-            staged
-        } else {
-            let ops: Vec<BatchOperationSpec> = serde_json::from_value(
-                args.get("operations")
-                    .cloned()
-                    .context("file_batch requires an 'operations' array")?,
-            )
-            .context("invalid 'operations' entries for file_batch")?;
-            let on_collision: CollisionPolicy = args
-                .get("on_collision")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .context("invalid 'on_collision' value (expected fail, rename, or skip)")?
-                .unwrap_or_default();
-            plan_batch(&ops, self.path_policy.as_deref(), on_collision)?
+        let preview = match self.approved_plans.as_ref() {
+            Some(handle) => {
+                // Interactive dispatch: require the exact pre-approved staged
+                // plan. Never silently re-plan against the current filesystem,
+                // otherwise a blocked preview could become executable after a
+                // later filesystem change without fresh approval.
+                handle.take(&plan_key).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "file_batch refused: no approved staged plan exists for this invocation (preview failed, was blocked, or requires fresh approval)."
+                    )
+                })?
+            }
+            None => {
+                let (ops, on_collision) = decode_batch_args(&args)?;
+                plan_batch(&ops, self.path_policy.as_deref(), on_collision)?
+            }
         };
         let report = execute_batch(&self.store, None, &preview, None)?;
 
         let mut lines = vec![format!(
             "Batch {} ({}): {} applied, {} skipped, {} failed.",
-            report.batch_id, report.status, report.applied, report.skipped_collisions, report.failed
+            report.batch_id,
+            report.status,
+            report.applied,
+            report.skipped_collisions,
+            report.failed
         )];
         for step in &report.steps {
             let detail = step
@@ -866,10 +810,8 @@ mod tests {
     /// file #1 before reopening SQLite, and run recovery/undo.
     #[test]
     fn crash_after_move_two_with_external_edit_recovers_safely() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon_m1b_crash_recovery_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pivon_m1b_crash_recovery_{}", uuid::Uuid::new_v4()));
         let src_dir = root.join("inbox");
         let dst_dir = root.join("sorted");
         fs::create_dir_all(&src_dir).unwrap();
@@ -957,10 +899,7 @@ mod tests {
 
     #[test]
     fn execution_time_collision_after_preview_preserves_existing_file() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon_m1b_toctou_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("pivon_m1b_toctou_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("inbox")).unwrap();
         fs::create_dir_all(root.join("archive")).unwrap();
         fs::write(root.join("inbox/budget.txt"), "Draft: $12,000").unwrap();
@@ -993,10 +932,7 @@ mod tests {
 
     #[test]
     fn collision_policy_rename_keeps_both_files_intact() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon_m1b_rename_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = std::env::temp_dir().join(format!("pivon_m1b_rename_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("inbox")).unwrap();
         fs::create_dir_all(root.join("archive")).unwrap();
         fs::write(root.join("inbox/budget_2026.txt"), "Draft: $12,000").unwrap();
@@ -1122,10 +1058,7 @@ mod tests {
             fs::read_to_string(src_dir.join("f1.txt")).unwrap(),
             "payload 1\n"
         );
-        let (run_after, steps_after) = reopened2
-            .get_file_batch(&batch_id_edited)
-            .unwrap()
-            .unwrap();
+        let (run_after, steps_after) = reopened2.get_file_batch(&batch_id_edited).unwrap().unwrap();
         assert_eq!(run_after.status, "partially_reverted");
         assert_eq!(steps_after[1].status, "preserved_external_edit");
 
@@ -1134,10 +1067,8 @@ mod tests {
 
     #[tokio::test]
     async fn approved_preview_never_silently_switches_destination_on_race() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon_m1b_approved_exact_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pivon_m1b_approved_exact_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("inbox")).unwrap();
         fs::create_dir_all(root.join("archive")).unwrap();
         fs::write(root.join("inbox/budget.txt"), "Draft: $12,000").unwrap();
@@ -1164,7 +1095,10 @@ mod tests {
         // 3. User approves -> execution MUST fail rather than silently switching to budget_2.txt.
         let tool = FileBatchTool::new(store, Some(policy), Some(plans));
         let err = tool.execute(args).await.unwrap_err();
-        assert!(err.to_string().contains("Execution-time collision"), "{err}");
+        assert!(
+            err.to_string().contains("Execution-time collision"),
+            "{err}"
+        );
         assert!(!root.join("archive/budget_2.txt").exists());
         assert_eq!(
             fs::read_to_string(root.join("archive/budget_1.txt")).unwrap(),
@@ -1176,10 +1110,8 @@ mod tests {
 
     #[test]
     fn in_progress_copy_crash_leaves_file_alone_and_repeat_undo_keeps_explanation() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon_m1b_uncertain_copy_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pivon_m1b_uncertain_copy_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("inbox")).unwrap();
         fs::create_dir_all(root.join("archive")).unwrap();
         fs::write(root.join("inbox/doc.txt"), "same content\n").unwrap();
@@ -1214,7 +1146,12 @@ mod tests {
         assert_eq!(first.uncertain_ownership.len(), 1);
         assert!(root.join("archive/doc.txt").exists());
         assert_eq!(
-            reopened.get_file_batch(&batch_id).unwrap().unwrap().0.status,
+            reopened
+                .get_file_batch(&batch_id)
+                .unwrap()
+                .unwrap()
+                .0
+                .status,
             "partially_reverted"
         );
 
@@ -1224,8 +1161,70 @@ mod tests {
         assert_eq!(second.uncertain_ownership, first.uncertain_ownership);
         assert!(root.join("archive/doc.txt").exists());
         assert_eq!(
-            reopened.get_file_batch(&batch_id).unwrap().unwrap().0.status,
+            reopened
+                .get_file_batch(&batch_id)
+                .unwrap()
+                .unwrap()
+                .0
+                .status,
             "partially_reverted"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn blocked_preview_cannot_become_executable_after_filesystem_change() {
+        let root = std::env::temp_dir().join(format!(
+            "pivon_blocker5_blocked_preview_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(root.join("inbox")).unwrap();
+        fs::create_dir_all(root.join("archive")).unwrap();
+        fs::write(root.join("inbox/report.txt"), "new report\n").unwrap();
+        // Existing destination causes preview with on_collision=fail to be blocked.
+        fs::write(root.join("archive/report.txt"), "existing report\n").unwrap();
+
+        let store = MetadataStore::open_in_memory().unwrap();
+        let policy = Arc::new(PathPolicy::new(root.clone()));
+        let plans = ApprovedBatchPlanHandle::default();
+        let args = json!({
+            "on_collision": "fail",
+            "operations": [{
+                "op": "move",
+                "src": "inbox/report.txt",
+                "dst": "archive/report.txt"
+            }]
+        });
+
+        let (preview_json, staged) = preview_file_batch_args(&args, Some(&policy));
+        assert_eq!(
+            preview_json.get("ok").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert!(staged.is_none(), "blocked preview must not stage a plan");
+
+        // Later filesystem change removes the colliding destination file.
+        fs::remove_file(root.join("archive/report.txt")).unwrap();
+
+        // Interactive dispatch (with `Some(plans)`) MUST still refuse execution
+        // without a fresh approved preview!
+        let tool = FileBatchTool::new(store, Some(policy), Some(plans));
+        let err = tool
+            .execute(args)
+            .await
+            .expect_err("blocked preview must fail closed even after filesystem change");
+        assert!(
+            err.to_string().contains("no approved staged plan"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            root.join("inbox/report.txt").exists(),
+            "source file must remain untouched"
+        );
+        assert!(
+            !root.join("archive/report.txt").exists(),
+            "destination must not be created without fresh approval"
         );
 
         let _ = fs::remove_dir_all(&root);

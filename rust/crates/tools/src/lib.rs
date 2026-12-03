@@ -1,4 +1,3 @@
-pub mod deep_search;
 pub mod file_batch;
 pub mod file_ops;
 pub mod hardware_diagnostics;
@@ -8,6 +7,7 @@ pub mod path_policy;
 pub mod pre_extract;
 pub mod rag;
 pub mod read_result;
+pub mod recall_history;
 pub mod repair;
 pub mod sandbox;
 pub mod schedule;
@@ -29,10 +29,7 @@ pub use hardware_diagnostics::{
 };
 pub use memory::MemoryTool;
 pub use path_policy::{Access, PathPolicy};
-pub use rag::{
-    default_rag_pipeline, rag_pipeline_for_paths, rag_pipeline_for_store, IndexFolderTool,
-    RagSearchTool,
-};
+pub use rag::{IndexFolderTool, RagSearchTool};
 pub use sandbox::{shell_sandbox_status, ShellSandboxStatus};
 pub use schedule::{CancelScheduledTaskTool, ListScheduledTasksTool, ScheduleTaskTool};
 pub use search::RipgrepTool;
@@ -361,7 +358,7 @@ pub trait Tool: Send + Sync {
 pub struct ToolExecutionResult {
     pub output: String,
     pub exit_code: Option<i32>,
-    pub sources: Vec<pivon_memory::search_graph::models::SourceEvidence>,
+    pub sources: Vec<pivon_memory::SourceEvidence>,
 }
 
 impl ToolExecutionResult {
@@ -385,6 +382,7 @@ pub struct NativeToolContext {
     pub path_policy: Option<Arc<PathPolicy>>,
     pub result_scope: Option<read_result::ResultScopeHandle>,
     pub approved_batch_plans: Option<file_batch::ApprovedBatchPlanHandle>,
+    pub query_embedder: Option<recall_history::QueryEmbedderFn>,
 }
 
 impl NativeToolContext {
@@ -403,6 +401,7 @@ impl NativeToolContext {
             path_policy: None,
             result_scope: None,
             approved_batch_plans: None,
+            query_embedder: None,
         }
     }
 
@@ -416,7 +415,10 @@ impl NativeToolContext {
         self
     }
 
-    pub fn with_result_scope(mut self, result_scope: Option<read_result::ResultScopeHandle>) -> Self {
+    pub fn with_result_scope(
+        mut self,
+        result_scope: Option<read_result::ResultScopeHandle>,
+    ) -> Self {
         self.result_scope = result_scope;
         self
     }
@@ -426,6 +428,14 @@ impl NativeToolContext {
         approved_batch_plans: Option<file_batch::ApprovedBatchPlanHandle>,
     ) -> Self {
         self.approved_batch_plans = approved_batch_plans;
+        self
+    }
+
+    pub fn with_query_embedder(
+        mut self,
+        query_embedder: Option<recall_history::QueryEmbedderFn>,
+    ) -> Self {
+        self.query_embedder = query_embedder;
         self
     }
 }
@@ -493,6 +503,11 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
         context.metadata_store.clone(),
         context.result_scope.clone(),
     )));
+    tools.push(Arc::new(recall_history::RecallHistoryTool::new(
+        context.metadata_store.clone(),
+        context.result_scope.clone(),
+        context.query_embedder.clone(),
+    )));
     tools.push(Arc::new(file_batch::FileBatchTool::new(
         context.metadata_store.clone(),
         context.path_policy.clone(),
@@ -528,6 +543,7 @@ pub(crate) fn default_native_tools_schemas() -> serde_json::Value {
     let mut definitions = definitions;
     definitions.extend(memory::memory_tool_schemas());
     definitions.push(read_result::read_result_tool_schema());
+    definitions.push(recall_history::recall_history_tool_schema());
     serde_json::Value::Array(definitions)
 }
 

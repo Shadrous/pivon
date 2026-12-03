@@ -380,6 +380,7 @@ fn gui_schema_snapshot_matches_the_configured_runtime_registry() {
             "read_file",
             "read_result",
             "read_skills",
+            "recall_history",
             "ripgrep_search",
             "schedule_task",
             "search",
@@ -677,8 +678,8 @@ fn source_event_and_durable_record_share_the_same_invocation_evidence() {
         &ToolEngineEvent::AssistantToolCalls { calls: &calls },
     )
     .unwrap();
-    let sources = vec![pivon_memory::search_graph::SourceEvidence {
-        source_id: pivon_memory::search_graph::source_identity("https://fixture.example/source"),
+    let sources = vec![pivon_memory::SourceEvidence {
+        source_id: pivon_memory::source_identity("https://fixture.example/source"),
         url: "https://fixture.example/source".into(),
         title: "Fixture".into(),
         snippet: "Evidence".into(),
@@ -707,7 +708,7 @@ fn source_event_and_durable_record_share_the_same_invocation_evidence() {
         .into_iter()
         .find(|record| record.role == "tool")
         .unwrap();
-    let durable: Vec<pivon_memory::search_graph::SourceEvidence> =
+    let durable: Vec<pivon_memory::SourceEvidence> =
         serde_json::from_str(record.sources_json.as_deref().unwrap()).unwrap();
     assert_eq!(record.tool_call_id.as_deref(), Some("source-invocation"));
     match stream {
@@ -1055,4 +1056,232 @@ fn title_from_message_cuts_long_text_at_a_word() {
     assert!(title.ends_with("word"));
     let one = "x".repeat(200);
     assert_eq!(super::title_from_message(&one).unwrap().chars().count(), 80);
+}
+
+#[tokio::test]
+async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
+    let root = std::env::temp_dir().join(format!(
+        "pivon-blocker3-recall-forget-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let db_path = root.join("db").join("pivon.db");
+    let attachments_dir = root.join("attachments");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&attachments_dir).unwrap();
+
+    let png_bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x04\0\0\0\x04\x08\x06\0\0\0";
+    let attachment =
+        pivon_core::attachments::import(&attachments_dir, "confidential_diagram.png", png_bytes)
+            .unwrap();
+    let attachment_disk_path =
+        pivon_core::attachments::path_for(&attachments_dir, &attachment.id).unwrap();
+    assert!(attachment_disk_path.exists());
+    let attachments_json =
+        pivon_core::attachments::MessageAttachment::list_to_json(std::slice::from_ref(&attachment));
+
+    let secret_msg_id = "msg_secret_attach_01".to_string();
+    {
+        let store = MetadataStore::open(&db_path).unwrap();
+        store
+            .create_session("s1", None, "Blocker3 Session")
+            .unwrap();
+
+        // 1. Original secret turn with attachment.
+        let secret_msg = pivon_memory::MessageRecord {
+            id: secret_msg_id.clone(),
+            session_id: "s1".to_string(),
+            parent_message_id: None,
+            role: "user".to_string(),
+            content: Some("Secret launch passphrase is ORION_9911_DELTA.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: attachments_json.clone(),
+            tool_outcome: None,
+            token_count: 20,
+            created_at: 1_700_000_001,
+        };
+        store.add_session_message(&secret_msg).unwrap();
+        store.index_episodic_turn(&secret_msg, None).unwrap();
+
+        // 2. Recall the secret turn via RecallHistoryTool and persist the tool + assistant turns.
+        let scope =
+            pivon_tools::read_result::ResultScopeHandle::new("s1", Some(secret_msg_id.clone()));
+        let recall_tool =
+            pivon_tools::recall_history::RecallHistoryTool::new(store.clone(), Some(scope), None);
+        let recalled = pivon_tools::Tool::execute_result(
+            &recall_tool,
+            serde_json::json!({"query": "launch passphrase"}),
+        )
+        .await
+        .unwrap();
+        assert!(recalled.output.contains("ORION_9911_DELTA"));
+        assert!(!recalled.sources.is_empty());
+        let sources_json = serde_json::to_string(&recalled.sources).unwrap();
+
+        let call_json = serde_json::to_string(&vec![ToolCall {
+            id: "call_recall_1".to_string(),
+            call_type: "function".to_string(),
+            function: FunctionCall {
+                name: "recall_history".to_string(),
+                arguments: r#"{"query":"launch passphrase"}"#.to_string(),
+            },
+        }])
+        .unwrap();
+        store
+            .add_session_message(&pivon_memory::MessageRecord {
+                id: "m_asst_call".to_string(),
+                session_id: "s1".to_string(),
+                parent_message_id: Some(secret_msg_id.clone()),
+                role: "assistant".to_string(),
+                content: None,
+                name: None,
+                tool_call_id: None,
+                tool_calls_json: Some(call_json),
+                sources_json: None,
+                attachments_json: None,
+                tool_outcome: None,
+                token_count: 10,
+                created_at: 1_700_000_002,
+            })
+            .unwrap();
+        store
+            .add_session_message(&pivon_memory::MessageRecord {
+                id: "m_recall_tool".to_string(),
+                session_id: "s1".to_string(),
+                parent_message_id: Some("m_asst_call".to_string()),
+                role: "tool".to_string(),
+                content: Some(recalled.output),
+                name: Some("recall_history".to_string()),
+                tool_call_id: Some("call_recall_1".to_string()),
+                tool_calls_json: None,
+                sources_json: Some(sources_json.clone()),
+                attachments_json: None,
+                tool_outcome: Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess),
+                token_count: 30,
+                created_at: 1_700_000_003,
+            })
+            .unwrap();
+        store
+            .add_session_message(&pivon_memory::MessageRecord {
+                id: "m_asst_reply".to_string(),
+                session_id: "s1".to_string(),
+                parent_message_id: Some("m_recall_tool".to_string()),
+                role: "assistant".to_string(),
+                content: Some("I checked your history.".to_string()),
+                name: None,
+                tool_call_id: None,
+                tool_calls_json: None,
+                sources_json: Some(sources_json),
+                attachments_json: None,
+                tool_outcome: None,
+                token_count: 8,
+                created_at: 1_700_000_004,
+            })
+            .unwrap();
+
+        // 3. Forget the secret turn and prune unreferenced attachments on disk.
+        assert!(store.forget_message(&secret_msg_id).unwrap());
+        let removed = crate::attachments::remove_unreferenced_in(&store, &root).unwrap();
+        assert_eq!(removed, 1, "unreferenced attachment blob must be deleted");
+    }
+
+    assert!(
+        !attachment_disk_path.exists(),
+        "forgotten attachment file must be removed from disk"
+    );
+
+    // 4. Reopen SQLite from disk, export JSON & Markdown, and inspect the next model request.
+    let reopened = MetadataStore::open(&db_path).unwrap();
+    let export_json = reopened.export_session_json("s1").unwrap();
+    let export_md = reopened.export_session_markdown("s1").unwrap();
+    for (label, text) in [("json", &export_json), ("markdown", &export_md)] {
+        assert!(
+            !text.contains("ORION_9911_DELTA"),
+            "{label} export leaked forgotten passphrase: {text}"
+        );
+        assert!(
+            !text.contains("confidential_diagram.png"),
+            "{label} export leaked forgotten attachment name: {text}"
+        );
+        assert!(
+            !text.contains(&attachment.id),
+            "{label} export leaked forgotten attachment hash: {text}"
+        );
+    }
+
+    // 5. Inspect the next model request built by ContextManager.
+    let cfg = PivonConfig {
+        data_dir: root.clone(),
+        ..PivonConfig::default()
+    };
+    let cm = ContextManager::new(reopened, &cfg);
+    cm.set_active_leaf("s1", Some("m_asst_reply".to_string()))
+        .unwrap();
+    cm.record_user_message("What did I say earlier?").unwrap();
+    let assembled = cm.assemble_context(None).unwrap();
+    for msg in &assembled.messages {
+        let serialized = serde_json::to_string(msg).unwrap();
+        assert!(
+            !serialized.contains("ORION_9911_DELTA"),
+            "next model request leaked forgotten content: {serialized}"
+        );
+        assert!(
+            !serialized.contains("confidential_diagram.png"),
+            "next model request leaked forgotten attachment: {serialized}"
+        );
+        assert!(
+            msg.media.attachments.is_empty(),
+            "next model request still carried forgotten attachment media"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn persists_tool_protocol_before_a_turn_can_fail() {
+    let store = MetadataStore::open_in_memory().unwrap();
+    let manager = ContextManager::new(store.clone(), &PivonConfig::default());
+    let session = manager
+        .create_session(Some("Interrupted tool turn"), None)
+        .unwrap();
+    let mut ctx = manager.bind_session(Some(&session.id)).unwrap();
+    manager
+        .record_user_message_in(&mut ctx, "Inspect a file")
+        .unwrap();
+    let calls: Vec<pivon_core::engine::ToolCall> = serde_json::from_value(serde_json::json!([
+        {"id":"denied-write", "type":"function", "function":{"name":"write_file", "arguments":"{\"path\":\"private.txt\",\"content\":\"sentinel\"}"}}
+    ])).unwrap();
+    persist_tool_event_in(
+        &manager,
+        &mut ctx,
+        &ToolEngineEvent::AssistantToolCalls { calls: &calls },
+    )
+    .unwrap();
+    persist_tool_event_in(
+        &manager,
+        &mut ctx,
+        &ToolEngineEvent::ToolResult {
+            call_id: "denied-write",
+            name: "write_file",
+            output: "Rejected",
+            success: false,
+            outcome: pivon_memory::ToolOutcomeStatus::Denied,
+            sources: &[],
+        },
+    )
+    .unwrap();
+    let messages = store.get_session_messages(&session.id).unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(
+        messages[1].tool_calls_json.as_deref(),
+        Some(serde_json::to_string(&calls).unwrap().as_str())
+    );
+    assert_eq!(
+        messages[2].parent_message_id.as_deref(),
+        Some(messages[1].id.as_str())
+    );
+    assert_eq!(messages[2].tool_call_id.as_deref(), Some("denied-write"));
 }

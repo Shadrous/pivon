@@ -303,6 +303,7 @@ impl Root {
     fn chat_pane(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
         let title = self.state.read(cx).active_title();
+        let handoff_state = self.state.clone();
         div()
             .flex()
             .flex_col()
@@ -326,6 +327,14 @@ impl Root {
                             .line_height(px(28.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(marquee("docked-title", title)),
+                    )
+                    .child(
+                        Button::new("open-handoff-brief", "Handoff Brief")
+                            .subtle()
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                handoff_state.update(cx, |s, cx| s.open_handoff_brief(cx));
+                            }),
                     )
                     .child(self.context_meter(cx)),
             )

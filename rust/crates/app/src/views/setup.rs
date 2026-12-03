@@ -117,7 +117,7 @@ pub fn dependency_list(status: Option<&SetupStatusDto>, cx: &App) -> Div {
         )
         .when(!status.rag_dependencies_ready, |el| {
             el.child(caption(
-                "Knowledge search needs the embedding model and backend. Local chat still works.",
+                "Knowledge search needs the ONNX MiniLM model. Local chat still works.",
                 cx,
             ))
         })
@@ -127,12 +127,11 @@ pub fn dependency_list(status: Option<&SetupStatusDto>, cx: &App) -> Div {
                 cx,
             ))
         })
-        .child(strong("Local inference"))
+        .child(strong("Local chat"))
         .child(dependency_row(&status.inference_runtime, cx))
         .child(dependency_row(&status.inference_model, cx))
-        .child(strong("Knowledge and optional services"))
-        .child(dependency_row(&status.cpu_embedding_model, cx))
-        .child(dependency_row(&status.cpu_embedding_backend, cx))
+        .child(strong("Local memory and web search"))
+        .child(dependency_row(&status.local_memory_model, cx))
         .child(dependency_row(&status.searxng, cx))
         .child(dependency_row(&status.mcp_config, cx));
     for program in &status.mcp_programs {
@@ -626,7 +625,6 @@ impl SetupView {
     fn recommendations(&self, status: Option<&SetupStatusDto>, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
         let chat_engine = status.map(|s| s.engine_kind).unwrap_or_default();
-        let embedding_engine = status.map(|s| s.embedding_engine_kind).unwrap_or_default();
         let mut el = card(cx);
         if let Some(error) = &self.preset_error {
             return el
@@ -643,33 +641,20 @@ impl SetupView {
                 );
         }
         let busy = self.download.as_ref().is_some_and(|d| !terminal(d.phase));
-        let groups = [
-            (
-                ModelPurpose::Inference,
-                chat_engine,
-                "Chat model",
-                "Start with the recommended one. You can switch at any time; your conversations stay.",
-            ),
-            (
-                ModelPurpose::Embedding,
-                embedding_engine,
-                "Document search model (optional)",
-                "Only needed to search your own files. Chat works without it.",
-            ),
-        ];
-        for (purpose, engine, heading, hint) in groups {
-            el = el.child(subtitle(heading)).child(caption(hint, cx));
-            if engine == EngineKind::OpenaiCompatible {
-                el = el.child(body_muted(
-                    "Your own server decides which model runs. Load the model you want there; Pivon uses whatever it serves.",
-                    cx,
-                ));
-                continue;
-            }
+        el = el.child(subtitle("Chat model")).child(caption(
+            "Start with the recommended one. You can switch at any time; your conversations stay.",
+            cx,
+        ));
+        if chat_engine == EngineKind::OpenaiCompatible {
+            el = el.child(body_muted(
+                "Your own server decides which model runs. Load the model you want there; Pivon uses whatever it serves.",
+                cx,
+            ));
+        } else {
             let matching: Vec<ModelPresetDto> = self
                 .presets
                 .iter()
-                .filter(|p| p.engine == engine && p.purpose == purpose)
+                .filter(|p| p.engine == chat_engine && p.purpose == ModelPurpose::Inference)
                 .cloned()
                 .collect();
             if matching.is_empty() && !self.presets.is_empty() {

@@ -29,7 +29,51 @@ pub fn update_memory(id: String, update: MemoryUpdate) -> Result<MemoryRecord> {
 
 /// Erase a memory's key/text from the configured application database.
 pub fn forget_memory(id: String, scope: MemoryScope) -> Result<bool> {
-    with_configured_memory_store(|store| forget_in_store(store, &id, scope))
+    with_configured_memory_store(|store| {
+        let forgotten = forget_in_store(store, &id, scope)?;
+        if forgotten {
+            if let Err(error) = crate::attachments::remove_unreferenced(store) {
+                tracing::warn!(
+                    "Failed to prune unreferenced attachments after forget_memory: {error}"
+                );
+            }
+        }
+        Ok(forgotten)
+    })
+}
+
+/// Permanently forget a conversation turn (`Forget = Deletion` contract):
+/// scrubs `messages.content`, attachments, tool-call arguments, source snippets,
+/// and derived recall excerpts, removes it from FTS5 and MiniLM episodic
+/// indexes, clears derived session summaries, forgets linked explicit memories,
+/// and deletes any now-unreferenced attachment files on disk.
+pub fn forget_message(message_id: String) -> Result<bool> {
+    with_configured_memory_store(|store| {
+        let forgotten = store.forget_message(&message_id)?;
+        if forgotten {
+            if let Err(error) = crate::attachments::remove_unreferenced(store) {
+                tracing::warn!(
+                    "Failed to prune unreferenced attachments after forget_message: {error}"
+                );
+            }
+        }
+        Ok(forgotten)
+    })
+}
+
+/// Rebuild the hybrid episodic conversation index from non-scrubbed turns.
+pub fn rebuild_episodic_index(session_id: Option<String>) -> Result<usize> {
+    let config = crate::settings::get_config();
+    let embedder = pivon_core::minilm::ensure_active_embedder(&config);
+    with_configured_memory_store(|store| {
+        store.rebuild_episodic_index(session_id.as_deref(), |text| {
+            embedder.as_ref().and_then(|e| {
+                e.embed_text_sync(text)
+                    .ok()
+                    .map(|v| (v, pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()))
+            })
+        })
+    })
 }
 
 /// List only unconfirmed conversation-derived facts awaiting user review.

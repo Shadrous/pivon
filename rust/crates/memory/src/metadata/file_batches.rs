@@ -40,10 +40,7 @@ impl MetadataStore {
         run: &FileBatchRunRecord,
         steps: &[FileBatchStepRecord],
     ) -> Result<()> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO file_batch_runs (batch_id, session_id, status, created_at, updated_at)
@@ -90,10 +87,7 @@ impl MetadataStore {
         dst_sha256_after: Option<&str>,
         error: Option<&str>,
     ) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let now = Self::now_secs() as i64;
         conn.execute(
             "UPDATE file_batch_steps
@@ -122,10 +116,7 @@ impl MetadataStore {
 
     /// Durably update the overall batch run status.
     pub fn update_file_batch_status(&self, batch_id: &str, status: &str) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let now = Self::now_secs() as i64;
         conn.execute(
             "UPDATE file_batch_runs SET status = ?1, updated_at = ?2 WHERE batch_id = ?3",
@@ -139,10 +130,7 @@ impl MetadataStore {
         &self,
         batch_id: &str,
     ) -> Result<Option<(FileBatchRunRecord, Vec<FileBatchStepRecord>)>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let run = conn
             .query_row(
                 "SELECT batch_id, session_id, status, created_at, updated_at
@@ -193,10 +181,7 @@ impl MetadataStore {
 
     /// List recent batch runs newest-first.
     pub fn list_file_batches(&self, limit: usize) -> Result<Vec<FileBatchRunRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT batch_id, session_id, status, created_at, updated_at
              FROM file_batch_runs

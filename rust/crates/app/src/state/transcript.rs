@@ -2,8 +2,8 @@
 //! answers (with the evidence their turn's tools returned), tool requests and
 //! tool results. Old text-only records get no invented sources.
 
-use pivon_memory::search_graph::models::SourceEvidence;
 use pivon_memory::MessageRecord;
+use pivon_memory::SourceEvidence;
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]

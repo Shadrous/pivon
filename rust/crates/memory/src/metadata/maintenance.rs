@@ -9,10 +9,7 @@ impl MetadataStore {
 
     /// Retrieve live database storage metrics across all tables.
     pub fn get_storage_stats(&self) -> Result<StorageStats> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         let document_count = count_rows(&conn, "SELECT COUNT(*) FROM documents")?;
         let chunk_count = count_rows(&conn, "SELECT COUNT(*) FROM chunks")?;
@@ -143,14 +140,13 @@ impl MetadataStore {
 
     /// Clear all conversation sessions, messages, and summaries.
     pub fn clear_session_history(&self) -> Result<()> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         reject_pending_conversation_candidates(&transaction, None)?;
         transaction.execute_batch(
-            "DELETE FROM summaries;
+            "DELETE FROM episodic_turns_fts;
+             DELETE FROM episodic_turns;
+             DELETE FROM summaries;
              DELETE FROM messages;
              DELETE FROM sessions;",
         )?;
@@ -160,10 +156,7 @@ impl MetadataStore {
 
     /// Reset source trust scores to curated authoritative seeds.
     pub fn reset_trust_scores_to_curated(&self) -> Result<usize> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let mut conn = self.conn()?;
 
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM source_trust", [])?;

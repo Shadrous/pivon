@@ -114,69 +114,6 @@ const QWEN35_9B_MLX: &[FolderFile] = &[
     },
 ];
 
-const EMBEDDINGGEMMA_MLX: &[FolderFile] = &[
-    FolderFile {
-        path: "added_tokens.json",
-        bytes: 35,
-        sha256: "50b2f405ba56a26d4913fd772089992252d7f942123cc0a034d96424221ba946",
-    },
-    FolderFile {
-        path: "config.json",
-        bytes: 1_726,
-        sha256: "8f7e856558357fea02487ff368eac6dd899fcc557290e34efa70ffd4d6ea78e8",
-    },
-    FolderFile {
-        path: "config_sentence_transformers.json",
-        bytes: 997,
-        sha256: "8eadac15526f83d8950aa8d962a7f4f6e3d678bea71689960194561f33a5f64f",
-    },
-    FolderFile {
-        path: "generation_config.json",
-        bytes: 133,
-        sha256: "1fb1efd221c1ca88a736d1b36cb47d754c177677e222acb3b1e5424c5d664870",
-    },
-    FolderFile {
-        path: "model.safetensors.index.json",
-        bytes: 46_809,
-        sha256: "98a2ae36bcda747cb785d60ed521bd5a31c36406fc23117ad8435bc4cb32735b",
-    },
-    FolderFile {
-        path: "modules.json",
-        bytes: 573,
-        sha256: "5b5649645fb756dad1a8e2efe7872d3bb32bc00b93c95f276dd17f474eedccdc",
-    },
-    FolderFile {
-        path: "sentence_bert_config.json",
-        bytes: 58,
-        sha256: "5ea26221ce733ace29a3897360e7c6ac8816b2ca0f7306657d69e594fece7325",
-    },
-    FolderFile {
-        path: "special_tokens_map.json",
-        bytes: 662,
-        sha256: "2f7b0adf4fb469770bb1490e3e35df87b1dc578246c5e7e6fc76ecf33213a397",
-    },
-    FolderFile {
-        path: "tokenizer.json",
-        bytes: 33_385_008,
-        sha256: "6852f8d561078cc0cebe70ca03c5bfdd0d60a45f9d2e0e1e4cc05b68e9ec329e",
-    },
-    FolderFile {
-        path: "tokenizer.model",
-        bytes: 4_689_074,
-        sha256: "1299c11d7cf632ef3b4e11937501358ada021bbdf7c47638d13c0ee982f2e79c",
-    },
-    FolderFile {
-        path: "tokenizer_config.json",
-        bytes: 1_155_346,
-        sha256: "9076840490613047bc9115963ee96b7702018b0d26ba644240bf856efda93118",
-    },
-    FolderFile {
-        path: "model.safetensors",
-        bytes: 173_210_751,
-        sha256: "f2366c4c0dfdac15b30548ee44c9e06d7e7c0eb0bd13d26279f953fe2c9b278a",
-    },
-];
-
 /// Curated, SHA-256-pinned models. GGUF entries are one file; MLX entries
 /// are a pinned file list downloaded into a folder named `filename`, from a
 /// fixed repository commit so upstream edits cannot change what is installed.
@@ -224,19 +161,6 @@ pub(super) const MODEL_PRESETS: &[ModelPreset] = &[
         folder: &[],
     },
     ModelPreset {
-        id: "embeddinggemma2_q8_0",
-        label: "EmbeddingGemma 2 · Q8_0",
-        purpose: ModelPurpose::Embedding,
-        engine: EngineKind::LlamaCpp,
-        tier: ModelTier::Recommended,
-        summary: "Turns your documents into searchable vectors on the processor, leaving the graphics hardware for chat. Works across many languages and with code.",
-        filename: "embeddinggemma-2-Q8_0.gguf",
-        source_url: "https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/resolve/6ea3e3a309d12a4779cfda98b8c19800d2d5da71/embeddinggemma-2-Q8_0.gguf",
-        expected_bytes: 309_855_456,
-        sha256: "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135",
-        folder: &[],
-    },
-    ModelPreset {
         id: "qwen35_4b_mlx_4bit",
         label: "Qwen3.5 4B · MLX 4-bit",
         purpose: ModelPurpose::Inference,
@@ -261,19 +185,6 @@ pub(super) const MODEL_PRESETS: &[ModelPreset] = &[
         expected_bytes: 5_977_071_067,
         sha256: "",
         folder: QWEN35_9B_MLX,
-    },
-    ModelPreset {
-        id: "embeddinggemma_300m_mlx_4bit",
-        label: "EmbeddingGemma 300M · MLX 4-bit",
-        purpose: ModelPurpose::Embedding,
-        engine: EngineKind::Omlx,
-        tier: ModelTier::Recommended,
-        summary: "Small document-search model for oMLX. It is saved next to the chat model, which oMLX requires.",
-        filename: "embeddinggemma-300m-4bit",
-        source_url: "https://huggingface.co/mlx-community/embeddinggemma-300m-4bit/resolve/5d9ef074df3957afc5c77127f208fddbc3c54187",
-        expected_bytes: 212_491_172,
-        sha256: "",
-        folder: EMBEDDINGGEMMA_MLX,
     },
 ];
 

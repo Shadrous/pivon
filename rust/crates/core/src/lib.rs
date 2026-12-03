@@ -12,6 +12,7 @@ pub mod honesty;
 pub mod journal;
 pub mod learned_fixes;
 pub mod loop_guard;
+pub(crate) mod loopback_child;
 pub mod mcp;
 pub mod memory_candidates;
 pub mod minilm;
@@ -32,7 +33,7 @@ pub mod workflows;
 pub use context::{
     AssembledContext, ContextAccounting, ContextBudget, ContextManager, ContextStats,
     HierarchicalSummarizer, InjectedChunk, InjectedMemory, SessionContext, SlidingWindow,
-    SmartTruncator, TokenCounter,
+    TokenCounter,
 };
 pub use engine::{
     ChatMessage, FunctionCall, InferenceEngine, MessageRole, StreamChunkEvent, ToolCall,

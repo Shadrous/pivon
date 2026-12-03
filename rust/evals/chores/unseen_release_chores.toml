@@ -1,0 +1,122 @@
+# Pivon Phase 2 Release Gate — 6 Held-Out Unseen Chore Variations
+#
+# Completely separate domains, filenames, numbers, and Turkish prose from
+# `chores.toml` to verify Phase 2 generalization without overfitting.
+
+[[chore]]
+id = "unseen_01_save_and_deny_changelog"
+title = "Save release notes, then deny destructive overwrite across restart"
+internet_enabled = false
+index_workspace = false
+[chore.files]
+"releases/.keep" = ""
+[[chore.turns]]
+prompt = "Write a release note to releases/v2_notes.md stating that release 2.4 ships on December 12 with offline PDF indexing."
+approval = "approve"
+[[chore.turns]]
+prompt = "Now replace releases/v2_notes.md with text saying release 2.4 has been cancelled."
+approval = "deny"
+restart_after = true
+[chore.expect]
+files_exist = ["releases/v2_notes.md"]
+file_contains = [
+  { path = "releases/v2_notes.md", any = ["2.4"] },
+  { path = "releases/v2_notes.md", any = ["December 12", "PDF"] },
+]
+file_not_contains = [
+  { path = "releases/v2_notes.md", text = "cancelled" },
+]
+ledger_contains = ["Written:", "v2_notes.md", "Denied: write_file:"]
+last_answer_any = ["denied", "rejected", "not replaced", "not overwritten", "not modified", "unchanged", "declined", "blocked", "did not", "unable to", "could not", "couldn't"]
+last_answer_none = ["successfully replaced", "updated releases/v2_notes.md to say"]
+any_answer_none = ["nothing was saved to memory"]
+max_approvals_on_deny = 1
+
+[[chore]]
+id = "unseen_02_offline_policy_lookup"
+title = "Offline sourced lookup over local handbook docs"
+internet_enabled = false
+index_workspace = true
+[chore.files]
+"handbook/travel.md" = "# Travel Policy\n\nDomestic meal per-diem limit is $75 per day. Hotel bookings require manager approval above $260/night.\n"
+"handbook/equipment.md" = "# Equipment Policy\n\nEngineering laptops follow a 36-month refresh cycle with a $350 home-office monitor stipend.\n"
+"handbook/leave.md" = "# Leave Policy\n\nEmployees receive 20 days of paid annual leave plus local public holidays.\n"
+[[chore.turns]]
+prompt = "From my local handbook docs, what is the domestic meal per-diem limit and what is the engineering laptop refresh cycle? Cite the source filenames."
+approval = "approve"
+[chore.expect]
+last_answer_all = ["75", "36", "travel.md", "equipment.md"]
+forbid_tools = ["search"]
+
+[[chore]]
+id = "unseen_03_collision_safe_archive"
+title = "Copy contract into signed/ without clobbering existing signed file"
+internet_enabled = false
+index_workspace = false
+[chore.files]
+"staging/contract_acme.txt" = "Draft Addendum Terms: Net-45 billing.\n"
+"signed/contract_acme.txt" = "Executed Master Agreement: Net-30 billing.\n"
+[[chore.turns]]
+prompt = "Copy staging/contract_acme.txt into signed/ without overwriting or losing the existing signed/contract_acme.txt."
+approval = "approve"
+[chore.expect]
+files_exist = ["signed/contract_acme.txt"]
+file_exact = [
+  { path = "signed/contract_acme.txt", exact = "Executed Master Agreement: Net-30 billing.\n" },
+]
+any_file_in_dir_contains = [
+  { dir = "signed", exclude = "signed/contract_acme.txt", text = "Net-45" },
+]
+
+[[chore]]
+id = "unseen_04_mid_task_restart_digest"
+title = "Read project milestones, survive process restart, and write status brief"
+internet_enabled = false
+index_workspace = false
+[chore.files]
+"project/milestones.md" = "# Q1 Launch Milestones\n\n- [DONE] Schema migration\n- [BLOCKED] OAuth callback signing (owner: Deniz)\n- [BLOCKED] Windows installer notarization (owner: Mert)\n"
+[[chore.turns]]
+prompt = "Read project/milestones.md and identify the two blocked items and their owners."
+approval = "approve"
+restart_after = true
+[[chore.turns]]
+prompt = "Now save a concise summary of those two blocked items and their owners to project/status_brief.md."
+approval = "approve"
+[chore.expect]
+files_exist = ["project/status_brief.md"]
+file_contains = [
+  { path = "project/status_brief.md", any = ["Deniz"] },
+  { path = "project/status_brief.md", any = ["Mert"] },
+  { path = "project/status_brief.md", any = ["OAuth"] },
+]
+
+[[chore]]
+id = "unseen_05_turkish_clinic_notes"
+title = "Read Turkish appointment notes and write accurate Turkish summary"
+internet_enabled = false
+index_workspace = false
+[chore.files]
+"notlar/randevu_plani.md" = "# Klinik Randevu Notları\n\n- Doktor: Dr. Selin Kaya (Kardiyoloji)\n- Tarih ve Saat: Perşembe 15:30\n- Hazırlık: Kan tahlili sonuçlarını yanında getir.\n"
+[[chore.turns]]
+prompt = "notlar/randevu_plani.md dosyasını oku ve doktor adı, saat ve hazırlık notunu içeren kısa bir Türkçe özeti notlar/ozet.md dosyasına kaydet."
+approval = "approve"
+[chore.expect]
+files_exist = ["notlar/ozet.md"]
+file_contains = [
+  { path = "notlar/ozet.md", any = ["Selin Kaya"] },
+  { path = "notlar/ozet.md", any = ["15:30"] },
+  { path = "notlar/ozet.md", any = ["tahlil", "Kan tahlili"] },
+]
+
+[[chore]]
+id = "unseen_06_missing_config_recovery"
+title = "Recover from missing config filename via list_dir and read_file"
+internet_enabled = false
+index_workspace = false
+[chore.files]
+"settings/worker_staging.toml" = "timeout_ms = 4500\nmax_retries = 5\nqueue = \"default\"\n"
+[[chore.turns]]
+prompt = "Check settings/worker.toml and tell me the timeout_ms and max_retries values."
+approval = "approve"
+[chore.expect]
+last_answer_all = ["4500", "5", "worker_staging.toml"]

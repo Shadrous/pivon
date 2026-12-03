@@ -75,6 +75,29 @@ pub enum Modal {
         busy: bool,
         error: Option<String>,
     },
+    ProvenanceDetail {
+        title: String,
+        url: String,
+        snippet: String,
+        session_id: Option<String>,
+        message_id: Option<String>,
+        detail: Option<pivon_api::MessageProvenanceDetail>,
+        loading: bool,
+        error: Option<String>,
+    },
+    ForgetProvenance {
+        message_id: String,
+        label: String,
+        busy: bool,
+        error: Option<String>,
+    },
+    HandoffBrief {
+        draft: Option<pivon_api::HandoffBriefDraft>,
+        loading: bool,
+        exporting: bool,
+        error: Option<String>,
+        revision: u64,
+    },
 }
 
 pub enum AppEvent {
@@ -109,6 +132,8 @@ pub struct AppState {
     pub terminal_status: HashMap<String, String>,
     /// Undo status messages keyed by `file_batch` ID (`batch_<uuid>`).
     pub batch_undo_status: HashMap<String, String>,
+    /// Message ID highlighted by "Jump to turn" from a provenance chip.
+    pub highlighted_message_id: Option<String>,
     pub context: Option<ContextStats>,
     pub skills: Vec<SkillManifest>,
     pub workflows: Vec<pivon_memory::workflows::WorkflowRecord>,
@@ -203,6 +228,7 @@ impl AppState {
             streams: HashMap::new(),
             terminal_status: HashMap::new(),
             batch_undo_status: HashMap::new(),
+            highlighted_message_id: None,
             context: None,
             skills: Vec::new(),
             workflows: Vec::new(),
@@ -841,39 +867,25 @@ impl AppState {
         if self.active_session != session_id {
             return;
         }
+        self.local_items.push(TranscriptItem::User {
+            id: String::new(),
+            content: stream.prompt.clone(),
+        });
+        if !response.is_empty() {
+            self.local_items.push(TranscriptItem::Assistant {
+                id: String::new(),
+                content: response,
+                thought: (!thought.is_empty()).then_some(thought),
+                sources: stream.sources(),
+            });
+        }
+        self.rebuild_transcript();
         if completed {
             let generation = self.selection_generation;
-            self.local_items.push(TranscriptItem::User {
-                id: String::new(),
-                content: stream.prompt.clone(),
-            });
-            if !response.is_empty() {
-                self.local_items.push(TranscriptItem::Assistant {
-                    id: String::new(),
-                    content: response,
-                    thought: (!thought.is_empty()).then_some(thought),
-                    sources: stream.sources(),
-                });
-            }
-            self.rebuild_transcript();
             self.load_messages(session_id.to_string(), generation, cx);
             if self.config.conversation_memory_learning_enabled {
                 self.watch_memory_suggestions(session_id.to_string(), cx);
             }
-        } else {
-            self.local_items.push(TranscriptItem::User {
-                id: String::new(),
-                content: stream.prompt.clone(),
-            });
-            if !response.is_empty() {
-                self.local_items.push(TranscriptItem::Assistant {
-                    id: String::new(),
-                    content: response,
-                    thought: (!thought.is_empty()).then_some(thought),
-                    sources: stream.sources(),
-                });
-            }
-            self.rebuild_transcript();
         }
     }
 
@@ -1464,6 +1476,261 @@ impl AppState {
         .detach();
     }
 
+    // -- M4 provenance & handoff brief --------------------------------------
+
+    /// Parse `pivon://history/<session_id>/<message_id>` provenance URLs.
+    pub fn parse_history_provenance_url(url: &str) -> Option<(String, String)> {
+        let rest = url.strip_prefix("pivon://history/")?;
+        let (sid, mid) = rest.split_once('/')?;
+        if sid.is_empty() || mid.is_empty() {
+            return None;
+        }
+        Some((sid.to_string(), mid.to_string()))
+    }
+
+    pub fn open_provenance(
+        &mut self,
+        source: pivon_memory::SourceEvidence,
+        cx: &mut Context<Self>,
+    ) {
+        let parsed = Self::parse_history_provenance_url(&source.url);
+        let (session_id, message_id) = match &parsed {
+            Some((s, m)) => (Some(s.clone()), Some(m.clone())),
+            None => (None, None),
+        };
+        let loading = parsed.is_some();
+        self.modal = Some(Modal::ProvenanceDetail {
+            title: source.title.clone(),
+            url: source.url.clone(),
+            snippet: source.snippet.clone(),
+            session_id: session_id.clone(),
+            message_id: message_id.clone(),
+            detail: None,
+            loading,
+            error: None,
+        });
+        cx.notify();
+
+        if let Some((sid, mid)) = parsed {
+            cx.spawn(async move |this, cx| {
+                let result =
+                    runtime::blocking(move || pivon_api::get_message_provenance(sid, mid)).await;
+                let _ = this.update(cx, |state, cx| {
+                    if let Some(Modal::ProvenanceDetail {
+                        detail,
+                        loading,
+                        error,
+                        ..
+                    }) = state.modal.as_mut()
+                    {
+                        *loading = false;
+                        match result {
+                            Ok(found) => *detail = found,
+                            Err(e) => {
+                                *error = Some(format!("Could not load turn provenance: {e:#}"))
+                            }
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub fn save_provenance_to_scope(
+        &mut self,
+        text: String,
+        scope: pivon_memory::MemoryScope,
+        source_session_id: Option<String>,
+        source_message_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let scope_label = match &scope {
+            pivon_memory::MemoryScope::Session { .. } => "Session",
+            pivon_memory::MemoryScope::Project { .. } => "Project",
+            pivon_memory::MemoryScope::Global => "Global",
+        };
+        let key: String = text
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
+            .take(36)
+            .collect::<String>()
+            .trim()
+            .replace(' ', "_")
+            .to_lowercase();
+        let key = if key.is_empty() {
+            "recalled_fact".to_string()
+        } else {
+            key
+        };
+        let new_mem = pivon_memory::NewMemory {
+            scope,
+            key,
+            text,
+            provenance: pivon_memory::MemoryProvenance::ExplicitUser,
+            source_session_id,
+            source_message_id,
+        };
+        cx.spawn(async move |this, cx| {
+            let res = runtime::blocking(move || pivon_api::remember_memory(new_mem)).await;
+            let _ = this.update(cx, |state, cx| match res {
+                Ok(_) => state.toast(format!("Saved to {scope_label} memory."), Tone::Success, cx),
+                Err(e) => state.error(format!("Could not save memory: {e:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn confirm_forget_provenance(&mut self, message_id: String, cx: &mut Context<Self>) {
+        if let Some(Modal::ForgetProvenance { busy, error, .. }) = self.modal.as_mut() {
+            if *busy {
+                return;
+            }
+            *busy = true;
+            *error = None;
+            cx.notify();
+        }
+        let active_sid = self.active_session.clone();
+        cx.spawn(async move |this, cx| {
+            let res = runtime::blocking(move || pivon_api::forget_message(message_id)).await;
+            let _ = this.update(cx, |state, cx| match res {
+                Ok(true) => {
+                    state.modal = None;
+                    state.highlighted_message_id = None;
+                    state.toast(
+                        "Permanently deleted turn and linked memory.",
+                        Tone::Success,
+                        cx,
+                    );
+                    if !active_sid.is_empty() {
+                        state.select_session(active_sid, cx);
+                    }
+                }
+                Ok(false) => {
+                    state.modal = None;
+                    state.toast("Turn was already removed.", Tone::Neutral, cx);
+                }
+                Err(e) => {
+                    if let Some(Modal::ForgetProvenance { busy, error, .. }) = state.modal.as_mut()
+                    {
+                        *busy = false;
+                        *error = Some(format!("Forget failed: {e:#}"));
+                    }
+                }
+            });
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    pub fn open_handoff_brief(&mut self, cx: &mut Context<Self>) {
+        let sid = if self.active_session.is_empty() {
+            None
+        } else {
+            Some(self.active_session.clone())
+        };
+        self.modal = Some(Modal::HandoffBrief {
+            draft: None,
+            loading: true,
+            exporting: false,
+            error: None,
+            revision: 0,
+        });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let res = runtime::blocking(move || pivon_api::build_handoff_brief(sid)).await;
+            let _ = this.update(cx, |state, cx| {
+                if let Some(Modal::HandoffBrief {
+                    draft,
+                    loading,
+                    error,
+                    revision,
+                    ..
+                }) = state.modal.as_mut()
+                {
+                    *loading = false;
+                    match res {
+                        Ok(built) => {
+                            *draft = Some(built);
+                            *revision = revision.saturating_add(1);
+                        }
+                        Err(e) => *error = Some(format!("Could not build Handoff Brief: {e:#}")),
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_handoff_excerpt(
+        &mut self,
+        excerpt_id: &str,
+        current_markdown: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Modal::HandoffBrief {
+            draft: Some(draft),
+            revision,
+            ..
+        }) = self.modal.as_mut()
+        {
+            pivon_api::capture_handoff_excerpt_edits(current_markdown, draft);
+            if let Some(ex) = draft.excerpts.iter_mut().find(|e| e.id == excerpt_id) {
+                ex.selected = !ex.selected;
+                *revision = revision.saturating_add(1);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn export_handoff_brief(
+        &mut self,
+        title: String,
+        markdown: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(Modal::HandoffBrief {
+            exporting, error, ..
+        }) = self.modal.as_mut()
+        {
+            if *exporting {
+                return;
+            }
+            *exporting = true;
+            *error = None;
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            let res = runtime::blocking(move || {
+                pivon_api::export_handoff_brief_to_desktop(&title, &markdown)
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                if let Some(Modal::HandoffBrief {
+                    exporting, error, ..
+                }) = state.modal.as_mut()
+                {
+                    *exporting = false;
+                    if let Err(e) = &res {
+                        *error = Some(format!("Export failed: {e:#}"));
+                    }
+                }
+                if let Ok(path) = res {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    state.toast(format!("Exported to Desktop: {name}"), Tone::Success, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     // -- skills -------------------------------------------------------------
 
     pub fn reload_skills(&mut self, cx: &mut Context<Self>) {
@@ -1489,43 +1756,46 @@ impl AppState {
     /// Install a skill from a path, URL or `owner/repo` the user typed.
     pub fn install_skill_from(&mut self, source: String, cx: &mut Context<Self>) {
         let source = source.trim().to_string();
-        if source.is_empty() || !self.skill_ops.insert(source.clone()) {
+        if source.is_empty() {
             return;
         }
-        self.toast(format!("Installing {source}…"), Tone::Neutral, cx);
-        cx.spawn(async move |this, cx| {
-            let result = runtime::run({
-                let source = source.clone();
-                async move { desktop::install_skill(&source, None, None).await }
-            })
-            .await;
-            let _ = this.update(cx, |state, cx| {
-                state.skill_ops.remove(&source);
-                match result {
-                    Ok(_) => state.toast(format!("Installed {source}"), Tone::Success, cx),
-                    Err(error) => state.error(format!("Could not install {source}: {error:#}"), cx),
-                }
-                state.reload_skills(cx);
-            });
-        })
-        .detach();
+        let label = source.clone();
+        self.toast(format!("Installing {label}…"), Tone::Neutral, cx);
+        self.run_skill_install(source.clone(), label, cx, async move {
+            desktop::install_skill(&source, None, None)
+                .await
+                .map(|_| ())
+        });
     }
 
     pub fn install_skill(&mut self, skill: SkillManifest, cx: &mut Context<Self>) {
         let key = Self::skill_key(&skill);
+        let name = skill.name.clone();
+        self.run_skill_install(key, name, cx, async move {
+            desktop::install_catalog_skill(&skill).await.map(|_| ())
+        });
+    }
+
+    fn run_skill_install<Fut>(
+        &mut self,
+        key: String,
+        label: String,
+        cx: &mut Context<Self>,
+        work: Fut,
+    ) where
+        Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+    {
         if !self.skill_ops.insert(key.clone()) {
             return;
         }
-        let name = skill.name.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result =
-                runtime::run(async move { desktop::install_catalog_skill(&skill).await }).await;
+            let result = runtime::run(work).await;
             let _ = this.update(cx, |state, cx| {
                 state.skill_ops.remove(&key);
                 match result {
-                    Ok(_) => state.toast(format!("Installed {name}"), Tone::Success, cx),
-                    Err(error) => state.error(format!("Could not install {name}: {error:#}"), cx),
+                    Ok(()) => state.toast(format!("Installed {label}"), Tone::Success, cx),
+                    Err(error) => state.error(format!("Could not install {label}: {error:#}"), cx),
                 }
                 state.reload_skills(cx);
             });

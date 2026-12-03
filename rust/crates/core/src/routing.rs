@@ -22,7 +22,11 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Tools offered for every request that is not small talk or arithmetic.
-const CORE_TOOLS: &[&str] = &["search", "knowledge_search", "memory", "read_skills"];
+///
+/// `read_skills` lives in the skills group rather than core: keeping it out of
+/// every non-skill turn trims ~150 prompt tokens and prevents small models from
+/// repeatedly calling `read_skills` during local-notes lookups.
+const CORE_TOOLS: &[&str] = &["search", "knowledge_search", "memory"];
 
 struct ToolGroup {
     tools: &'static [&'static str],
@@ -32,7 +36,13 @@ struct ToolGroup {
 
 const GROUPS: &[ToolGroup] = &[
     ToolGroup {
-        tools: &["read_file", "write_file", "list_dir", "ripgrep_search", "file_batch"],
+        tools: &[
+            "read_file",
+            "write_file",
+            "list_dir",
+            "ripgrep_search",
+            "file_batch",
+        ],
         cues: &[
             "file",
             "folder",
@@ -155,7 +165,7 @@ const GROUPS: &[ToolGroup] = &[
         path_like: false,
     },
     ToolGroup {
-        tools: &["find_skills", "install_skill"],
+        tools: &["read_skills", "find_skills", "install_skill"],
         cues: &[
             "skill",
             "plugin",
@@ -170,7 +180,9 @@ const GROUPS: &[ToolGroup] = &[
 
 /// Every native tool the router knows how to place.
 fn known_native_tool(name: &str) -> bool {
-    CORE_TOOLS.contains(&name) || GROUPS.iter().any(|group| group.tools.contains(&name))
+    CORE_TOOLS.contains(&name)
+        || matches!(name, "read_result" | "recall_history")
+        || GROUPS.iter().any(|group| group.tools.contains(&name))
 }
 
 /// The routing decision for one request.
@@ -220,42 +232,96 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
         .unwrap_or("");
     let has_attachments = latest_msg.is_some_and(|message| !message.media.attachments.is_empty());
 
-    if !has_attachments && is_small_talk(latest) {
+    let user_texts: Vec<&str> = messages
+        .iter()
+        .filter(|message| {
+            message.role == MessageRole::User
+                && message.name.as_deref() != Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
+        })
+        .filter_map(|message| message.content.as_deref())
+        .collect();
+    let is_first_turn = user_texts.len() <= 1;
+
+    if is_first_turn && !has_attachments && is_small_talk(latest) {
         return ToolRoute {
             tools: BTreeSet::new(),
             reason: "small talk",
         };
     }
-    if !has_attachments && is_plain_arithmetic(latest) {
+    if is_first_turn && !has_attachments && is_plain_arithmetic(latest) {
         return ToolRoute {
             tools: BTreeSet::new(),
             reason: "arithmetic",
         };
     }
 
-    let lower = latest.to_lowercase();
-    let path_like = mentions_path(latest);
+    // Union group matches across user turns in this conversation so warm
+    // follow-ups do not drop previously offered tool schemas and invalidate
+    // token 0 of the engine's KV prefix cache.
+    let mut matched_groups = [false; 5];
+    for text in &user_texts {
+        let lower = text.to_lowercase();
+        let path_like = mentions_path(text);
+        let semantic_groups = semantic_matched_groups(text);
+        for (idx, group) in GROUPS.iter().enumerate() {
+            if !matched_groups[idx]
+                && ((group.path_like && path_like)
+                    || group.cues.iter().any(|cue| lower.contains(cue))
+                    || semantic_groups[idx])
+            {
+                matched_groups[idx] = true;
+            }
+        }
+    }
     let recently_used = recently_used_tools(messages);
-    let semantic_groups = semantic_matched_groups(latest);
     let has_result_handles = messages.iter().any(|m| {
         m.content
             .as_deref()
             .is_some_and(|c| c.contains("[#r") || c.contains("read_result(id="))
     });
+    let has_compaction_summary = messages.iter().any(|m| {
+        m.role == MessageRole::System
+            && m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("<conversation_summary>"))
+    });
+    let has_history_cues = user_texts.iter().any(|text| {
+        let lower = text.to_lowercase();
+        const HISTORY_CUES: &[&str] = &[
+            "earlier",
+            "previously",
+            "before",
+            "history",
+            "mentioned",
+            "what did i say",
+            "what was the",
+            "remind me what",
+            "daha önce",
+            "önceki",
+            "ne demiştim",
+            "bahset",
+            "geçmiş",
+            "hatırla",
+        ];
+        HISTORY_CUES.iter().any(|cue| lower.contains(cue))
+    });
     let mut tools = BTreeSet::new();
     for name in available {
         let offered = if name == "read_result" {
             has_result_handles || recently_used.contains("read_result")
+        } else if name == "recall_history" {
+            has_compaction_summary
+                || messages.len() >= 6
+                || has_history_cues
+                || recently_used.contains("recall_history")
         } else {
             !known_native_tool(name)
                 || CORE_TOOLS.contains(&name.as_str())
                 || recently_used.contains(name.as_str())
-                || GROUPS.iter().enumerate().any(|(idx, group)| {
-                    group.tools.contains(&name.as_str())
-                        && ((group.path_like && path_like)
-                            || group.cues.iter().any(|cue| lower.contains(cue))
-                            || semantic_groups[idx])
-                })
+                || GROUPS
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, group)| matched_groups[idx] && group.tools.contains(&name.as_str()))
         };
         if offered {
             tools.insert(name.clone());
@@ -693,9 +759,26 @@ mod tests {
                 "knowledge_search",
                 "mcp_github_create_issue",
                 "memory",
-                "read_skills",
                 "search"
             ]
+        );
+    }
+
+    #[test]
+    fn multi_turn_retains_earlier_tool_groups_for_kv_cache_stability() {
+        let turn1 = vec![ChatMessage::user(
+            "Save a note to notes/brief.md with heading Weekly Sync.",
+        )];
+        let route1 = route_tools(&turn1, &all_tools());
+        let turn2 = vec![
+            turn1[0].clone(),
+            ChatMessage::assistant("Saved."),
+            ChatMessage::user("Now add a bullet about KV cache metrics."),
+        ];
+        let route2 = route_tools(&turn2, &all_tools());
+        assert_eq!(
+            route1.tools, route2.tools,
+            "warm follow-up should retain turn-1 tool groups so KV prefix stays valid"
         );
     }
 

@@ -1,7 +1,7 @@
 use super::{
     explicit_memory::{MemoryProvenance, MemoryRecord, MemoryRevision, MemoryScope, MemoryState},
-    FullBackupPayload, MessageRecord, MetadataStore, ScheduledTaskRecord, SessionRecord,
-    SummaryRecord, TrustSufficientStatistics, FULL_BACKUP_VERSION,
+    MessageRecord, MetadataStore, ScheduledTaskRecord, SessionRecord, SummaryRecord,
+    TrustSufficientStatistics, FULL_BACKUP_VERSION,
 };
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -13,7 +13,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_FULL_BACKUP_BYTES: usize = 64 * 1024 * 1024;
-const LEGACY_FULL_BACKUP_VERSION: &str = "0.5.0";
+const MAX_RECORDS_PER_TABLE: usize = 500_000;
 const TRUST_STATISTICS_VERSION: i64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -63,9 +63,11 @@ impl BackupStagePublicationError {
     }
 }
 
-struct ParsedBackup {
-    source_version: String,
-    payload: FullBackupPayload,
+/// A parsed and validated v0.6.0 portable backup ready for inspection,
+/// workflow extraction, and private SQLite staging.
+pub struct ValidatedBackup {
+    payload: BackupPayloadV06,
+    workflows: Option<Vec<crate::workflows::WorkflowRecord>>,
 }
 
 /// `serde_json::Value` accepts duplicate object keys and keeps the last value.
@@ -166,137 +168,227 @@ fn parse_unique_json(bytes: &[u8]) -> Result<Value> {
     Ok(value.0)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyBackupV05 {
-    export_timestamp: u64,
-    version: String,
-    sessions: Vec<LegacySessionV05>,
-    messages: Vec<LegacyMessageV05>,
-    summaries: Vec<LegacySummaryV05>,
-    source_trust: Vec<crate::trust::TrustRecord>,
-    scheduled_tasks: Vec<LegacyTaskV05>,
+fn deserialize_non_null_vec<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Vec::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LegacySessionV05 {
+struct BackupPayloadV06 {
+    export_timestamp: u64,
+    version: String,
+    sessions: Vec<SessionRecord>,
+    messages: Vec<MessageRecord>,
+    summaries: Vec<SummaryRecord>,
+    source_trust: Vec<BackupTrustV06>,
+    trust_statistics: Vec<TrustSufficientStatistics>,
+    #[serde(default, deserialize_with = "deserialize_non_null_vec")]
+    domain_preferences: Option<Vec<BackupDomainPreferenceV06>>,
+    scheduled_tasks: Vec<ScheduledTaskRecord>,
+    scheduled_task_runs: Vec<BackupTaskRunV06>,
+    explicit_memories: Vec<MemoryRecord>,
+    explicit_memory_revisions: Vec<MemoryRevision>,
+    #[serde(default, deserialize_with = "deserialize_non_null_vec")]
+    workflows: Option<Vec<BackupWorkflowV06>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupTrustV06 {
+    domain: String,
+    trust_score: f64,
+    total_ratings: i64,
+    tier: String,
+    badge_color: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupDomainPreferenceV06 {
+    domain: String,
+    preference: i8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupTaskRunV06 {
+    run_id: String,
+    task_id: String,
+    occurrence_at: u64,
+    task_revision: u64,
+    owner_id: String,
+    attempt: usize,
+    claimed_at: u64,
+    started_at: Option<u64>,
+    finished_at: Option<u64>,
+    status: String,
+    result: Option<String>,
+    transcript_ref: Option<String>,
+    error: Option<String>,
+    result_truncated: bool,
+    cancel_requested_at: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupWorkflowV06 {
     id: String,
-    parent_session_id: Option<String>,
+    name: String,
     title: String,
-    is_summarizing: bool,
+    triggers: Vec<String>,
+    steps: Vec<String>,
+    scope: String,
+    verified_count: u32,
+    #[serde(default)]
+    embedding: Option<Vec<f32>>,
+    #[serde(default)]
+    embedding_model: Option<String>,
     created_at: u64,
     updated_at: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyMessageV05 {
-    id: String,
-    session_id: String,
-    parent_message_id: Option<String>,
-    role: String,
-    content: Option<String>,
-    name: Option<String>,
-    tool_call_id: Option<String>,
-    tool_calls_json: Option<String>,
-    token_count: usize,
-    created_at: u64,
+impl ValidatedBackup {
+    /// Parse, schema-check, and validate a v0.6.0 full backup JSON snapshot
+    /// in a single pass.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.is_empty() {
+            bail!("backup file is empty");
+        }
+        if bytes.len() > MAX_FULL_BACKUP_BYTES {
+            bail!(
+                "backup exceeds the {} MiB size limit",
+                MAX_FULL_BACKUP_BYTES / (1024 * 1024)
+            );
+        }
+        let value = parse_unique_json(bytes)?;
+        let version = value
+            .as_object()
+            .context("backup root must be a JSON object")?
+            .get("version")
+            .and_then(Value::as_str)
+            .context("backup version is missing or is not a string")?;
+        if version != FULL_BACKUP_VERSION {
+            bail!("unsupported backup version '{version}'");
+        }
+        let mut payload: BackupPayloadV06 =
+            serde_json::from_value(value).context("backup 0.6.0 has an invalid field or record")?;
+        let workflows = payload.workflows.take().map(|records| {
+            records
+                .into_iter()
+                .map(|w| crate::workflows::WorkflowRecord {
+                    id: w.id,
+                    name: w.name,
+                    title: w.title,
+                    triggers: w.triggers,
+                    steps: w.steps,
+                    scope: w.scope,
+                    verified_count: w.verified_count,
+                    embedding: w.embedding,
+                    embedding_model: w.embedding_model,
+                    created_at: w.created_at,
+                    updated_at: w.updated_at,
+                })
+                .collect::<Vec<_>>()
+        });
+        payload.check_record_limits()?;
+        validate_payload(&payload, workflows.as_deref().unwrap_or(&[]))?;
+        Ok(Self { payload, workflows })
+    }
+
+    pub fn summary(&self) -> BackupValidation {
+        BackupValidation {
+            source_version: self.payload.version.clone(),
+            session_count: self.payload.sessions.len(),
+            message_count: self.payload.messages.len(),
+            summary_count: self.payload.summaries.len(),
+            trust_domain_count: self.payload.source_trust.len(),
+            scheduled_task_count: self.payload.scheduled_tasks.len(),
+            scheduled_task_run_count: self.payload.scheduled_task_runs.len(),
+            explicit_memory_count: self.payload.explicit_memories.len(),
+            explicit_memory_revision_count: self.payload.explicit_memory_revisions.len(),
+            workflow_count: self.workflows.as_ref().map_or(0, Vec::len),
+        }
+    }
+
+    /// Return the optional `workflows` section from the validated backup, or
+    /// `None` when an older v0.6.0 backup omitted the `workflows` field.
+    pub fn workflows(&self) -> Option<&[crate::workflows::WorkflowRecord]> {
+        self.workflows.as_deref()
+    }
+
+    /// Build a private SQLite database from this validated backup.
+    /// The destination must be a newly-created private sibling selected by the API.
+    pub fn stage_to(&self, path: &Path) -> Result<RestoreImportReport> {
+        if path.exists() {
+            bail!("restore staging path already exists");
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create staging directory {}", parent.display())
+            })?;
+        }
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .with_context(|| {
+                format!(
+                    "failed to reserve private restore database {}",
+                    path.display()
+                )
+            })?;
+
+        let result = import_to_database(path, self);
+        if result.is_err() {
+            remove_database_family(path);
+        }
+        result
+    }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacySummaryV05 {
-    id: String,
-    session_id: String,
-    level: usize,
-    start_message_id: Option<String>,
-    end_message_id: Option<String>,
-    summary_text: String,
-    token_count: usize,
-    created_at: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LegacyTaskV05 {
-    id: String,
-    task_type: String,
-    schedule_type: String,
-    schedule_expr: String,
-    next_run_at: u64,
-    payload: String,
-    description: String,
-    enabled: bool,
-    created_at: u64,
-    last_run_at: Option<u64>,
-    last_status: Option<String>,
-    run_count: usize,
-    max_runs: Option<usize>,
+impl BackupPayloadV06 {
+    fn check_record_limits(&self) -> Result<()> {
+        for (label, len) in [
+            ("sessions", self.sessions.len()),
+            ("messages", self.messages.len()),
+            ("summaries", self.summaries.len()),
+            ("source_trust", self.source_trust.len()),
+            ("trust_statistics", self.trust_statistics.len()),
+            (
+                "domain_preferences",
+                self.domain_preferences.as_ref().map_or(0, Vec::len),
+            ),
+            ("scheduled_tasks", self.scheduled_tasks.len()),
+            ("scheduled_task_runs", self.scheduled_task_runs.len()),
+            ("explicit_memories", self.explicit_memories.len()),
+            (
+                "explicit_memory_revisions",
+                self.explicit_memory_revisions.len(),
+            ),
+            ("workflows", self.workflows.as_ref().map_or(0, Vec::len)),
+        ] {
+            if len > MAX_RECORDS_PER_TABLE {
+                bail!("backup field '{label}' has too many records");
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn validate_full_backup_json(bytes: &[u8]) -> Result<BackupValidation> {
-    let parsed = parse_full_backup(bytes)?;
-    let payload = parsed.payload;
-    Ok(BackupValidation {
-        source_version: parsed.source_version,
-        session_count: payload.sessions.len(),
-        message_count: payload.messages.len(),
-        summary_count: payload.summaries.len(),
-        trust_domain_count: payload.source_trust.len(),
-        scheduled_task_count: payload.scheduled_tasks.len(),
-        scheduled_task_run_count: payload.scheduled_task_runs.len(),
-        explicit_memory_count: payload.explicit_memories.len(),
-        explicit_memory_revision_count: payload.explicit_memory_revisions.len(),
-        workflow_count: payload.workflows.len(),
-    })
-}
-
-/// Extract the optional `workflows` section from a validated full-backup JSON
-/// payload. Returns `Ok(None)` when an older backup does not include the
-/// `workflows` field so existing workflows are preserved on legacy restore.
-pub fn parse_backup_workflows(
-    bytes: &[u8],
-) -> Result<Option<Vec<crate::workflows::WorkflowRecord>>> {
-    let value = parse_unique_json(bytes)?;
-    let has_workflows = value
-        .as_object()
-        .is_some_and(|object| object.contains_key("workflows"));
-    let parsed = parse_full_backup(bytes)?;
-    if has_workflows {
-        Ok(Some(parsed.payload.workflows))
-    } else {
-        Ok(None)
-    }
+    ValidatedBackup::parse(bytes).map(|backup| backup.summary())
 }
 
 /// Build a private SQLite database from a validated full-backup JSON snapshot.
 /// The destination must be a newly-created private sibling selected by the API.
 pub fn stage_full_backup_json(path: &Path, bytes: &[u8]) -> Result<RestoreImportReport> {
-    let parsed = parse_full_backup(bytes)?;
-    if path.exists() {
-        bail!("restore staging path already exists");
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create staging directory {}", parent.display()))?;
-    }
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| {
-            format!(
-                "failed to reserve private restore database {}",
-                path.display()
-            )
-        })?;
-
-    let result = import_to_database(path, &parsed);
-    if result.is_err() {
-        remove_database_family(path);
-    }
-    result
+    ValidatedBackup::parse(bytes)?.stage_to(path)
 }
 
 impl MetadataStore {
@@ -311,461 +403,10 @@ impl MetadataStore {
     }
 }
 
-fn parse_full_backup(bytes: &[u8]) -> Result<ParsedBackup> {
-    if bytes.is_empty() {
-        bail!("backup file is empty");
-    }
-    if bytes.len() > MAX_FULL_BACKUP_BYTES {
-        bail!(
-            "backup exceeds the {} MiB size limit",
-            MAX_FULL_BACKUP_BYTES / (1024 * 1024)
-        );
-    }
-    let value = parse_unique_json(bytes)?;
-    let object = value
-        .as_object()
-        .context("backup root must be a JSON object")?;
-    let version = object
-        .get("version")
-        .and_then(Value::as_str)
-        .context("backup version is missing or is not a string")?
-        .to_owned();
-
-    let parsed = match version.as_str() {
-        FULL_BACKUP_VERSION => {
-            check_object_keys_with_optional(
-                &value,
-                &[
-                    "export_timestamp",
-                    "version",
-                    "sessions",
-                    "messages",
-                    "summaries",
-                    "source_trust",
-                    "trust_statistics",
-                    "scheduled_tasks",
-                    "scheduled_task_runs",
-                    "explicit_memories",
-                    "explicit_memory_revisions",
-                ],
-                &["domain_preferences", "workflows"],
-                "backup",
-            )?;
-            check_v06_shape(&value)?;
-            let payload: FullBackupPayload = serde_json::from_value(value)
-                .context("backup 0.6.0 has an invalid field or record")?;
-            ParsedBackup {
-                source_version: version.clone(),
-                payload,
-            }
-        }
-        LEGACY_FULL_BACKUP_VERSION => {
-            check_object_keys(
-                &value,
-                &[
-                    "export_timestamp",
-                    "version",
-                    "sessions",
-                    "messages",
-                    "summaries",
-                    "source_trust",
-                    "scheduled_tasks",
-                ],
-                "legacy backup",
-            )?;
-            check_v05_shape(&value)?;
-            let legacy: LegacyBackupV05 = serde_json::from_value(value)
-                .context("backup 0.5.0 has an invalid field or record")?;
-            ParsedBackup {
-                source_version: version.clone(),
-                payload: migrate_v05(legacy)?,
-            }
-        }
-        unsupported => bail!("unsupported backup version '{unsupported}'"),
-    };
-    validate_payload(&parsed.payload)?;
-    Ok(parsed)
-}
-
-fn check_v06_shape(value: &Value) -> Result<()> {
-    for (key, expected) in [
-        ("sessions", SESSION_KEYS),
-        ("summaries", SUMMARY_V06_KEYS),
-        ("source_trust", TRUST_KEYS),
-        ("trust_statistics", TRUST_STAT_KEYS),
-        ("scheduled_tasks", TASK_V06_KEYS),
-        ("scheduled_task_runs", TASK_RUN_KEYS),
-        ("explicit_memories", MEMORY_KEYS),
-        ("explicit_memory_revisions", MEMORY_REVISION_KEYS),
-    ] {
-        let records = value[key]
-            .as_array()
-            .with_context(|| format!("backup field '{key}' must be an array"))?;
-        check_record_array(records, expected, key)?;
-    }
-    for (index, record) in value["messages"].as_array().unwrap().iter().enumerate() {
-        check_object_keys_with_optional(
-            record,
-            MESSAGE_KEYS,
-            &["sources_json", "attachments_json", "tool_outcome"],
-            &format!("messages[{index}]"),
-        )?;
-    }
-    if let Some(preferences) = value.get("domain_preferences") {
-        let records = preferences
-            .as_array()
-            .context("backup field 'domain_preferences' must be an array")?;
-        check_record_array(records, DOMAIN_PREFERENCE_KEYS, "domain_preferences")?;
-    }
-    if let Some(workflows) = value.get("workflows") {
-        let records = workflows
-            .as_array()
-            .context("backup field 'workflows' must be an array")?;
-        for (index, record) in records.iter().enumerate() {
-            check_object_keys_with_optional(
-                record,
-                WORKFLOW_KEYS,
-                &["embedding", "embedding_model"],
-                &format!("workflows[{index}]"),
-            )?;
-        }
-    }
-    for record in value["explicit_memories"].as_array().unwrap() {
-        match record.get("scope").and_then(Value::as_object) {
-            Some(scope) => match scope.get("kind").and_then(Value::as_str) {
-                Some("global") => {
-                    check_object_keys(record.get("scope").unwrap(), &["kind"], "memory scope")?
-                }
-                Some("session") => check_object_keys(
-                    record.get("scope").unwrap(),
-                    &["kind", "session_id"],
-                    "memory scope",
-                )?,
-                Some("project") => check_object_keys(
-                    record.get("scope").unwrap(),
-                    &["kind", "project_root"],
-                    "memory scope",
-                )?,
-                _ => bail!("memory scope has an unsupported kind"),
-            },
-            _ => bail!("memory scope must be a tagged JSON object"),
-        }
-    }
-    Ok(())
-}
-
-fn check_v05_shape(value: &Value) -> Result<()> {
-    for (key, expected) in [
-        ("sessions", SESSION_KEYS),
-        ("messages", MESSAGE_KEYS),
-        ("summaries", SUMMARY_V05_KEYS),
-        ("source_trust", TRUST_KEYS),
-        ("scheduled_tasks", TASK_V05_KEYS),
-    ] {
-        let records = value[key]
-            .as_array()
-            .with_context(|| format!("backup field '{key}' must be an array"))?;
-        check_record_array(records, expected, key)?;
-    }
-    Ok(())
-}
-
-const SESSION_KEYS: &[&str] = &[
-    "id",
-    "parent_session_id",
-    "title",
-    "is_summarizing",
-    "created_at",
-    "updated_at",
-];
-const MESSAGE_KEYS: &[&str] = &[
-    "id",
-    "session_id",
-    "parent_message_id",
-    "role",
-    "content",
-    "name",
-    "tool_call_id",
-    "tool_calls_json",
-    "token_count",
-    "created_at",
-];
-const DOMAIN_PREFERENCE_KEYS: &[&str] = &["domain", "preference"];
-const WORKFLOW_KEYS: &[&str] = &[
-    "id",
-    "name",
-    "title",
-    "triggers",
-    "steps",
-    "scope",
-    "verified_count",
-    "created_at",
-    "updated_at",
-];
-const SUMMARY_V05_KEYS: &[&str] = &[
-    "id",
-    "session_id",
-    "level",
-    "start_message_id",
-    "end_message_id",
-    "summary_text",
-    "token_count",
-    "created_at",
-];
-const SUMMARY_V06_KEYS: &[&str] = &[
-    "id",
-    "session_id",
-    "level",
-    "start_message_id",
-    "end_message_id",
-    "summary_text",
-    "token_count",
-    "created_at",
-    "method",
-    "degraded",
-    "failure_reason",
-];
-const TRUST_KEYS: &[&str] = &[
-    "domain",
-    "trust_score",
-    "total_ratings",
-    "tier",
-    "badge_color",
-];
-const TRUST_STAT_KEYS: &[&str] = &[
-    "domain",
-    "feedback_sum",
-    "feedback_count",
-    "prior_score",
-    "prior_weight",
-    "statistics_version",
-];
-const TASK_V05_KEYS: &[&str] = &[
-    "id",
-    "task_type",
-    "schedule_type",
-    "schedule_expr",
-    "next_run_at",
-    "payload",
-    "description",
-    "enabled",
-    "created_at",
-    "last_run_at",
-    "last_status",
-    "run_count",
-    "max_runs",
-];
-const TASK_V06_KEYS: &[&str] = &[
-    "id",
-    "task_type",
-    "schedule_type",
-    "schedule_expr",
-    "next_run_at",
-    "payload",
-    "description",
-    "enabled",
-    "created_at",
-    "last_run_at",
-    "last_status",
-    "run_count",
-    "max_runs",
-    "permission_policy",
-];
-const TASK_RUN_KEYS: &[&str] = &[
-    "run_id",
-    "task_id",
-    "occurrence_at",
-    "task_revision",
-    "owner_id",
-    "attempt",
-    "claimed_at",
-    "started_at",
-    "finished_at",
-    "status",
-    "result",
-    "transcript_ref",
-    "error",
-    "result_truncated",
-    "cancel_requested_at",
-];
-const MEMORY_KEYS: &[&str] = &[
-    "id",
-    "key",
-    "text",
-    "scope",
-    "source_session_id",
-    "source_message_id",
-    "provenance",
-    "state",
-    "revision",
-    "created_at",
-    "updated_at",
-];
-const MEMORY_REVISION_KEYS: &[&str] = &["memory_id", "revision", "changed_at", "change"];
-
-fn check_record_array(records: &[Value], keys: &[&str], label: &str) -> Result<()> {
-    if records.len() > 500_000 {
-        bail!("backup field '{label}' has too many records");
-    }
-    for (index, record) in records.iter().enumerate() {
-        check_object_keys(record, keys, &format!("{label}[{index}]"))?;
-    }
-    Ok(())
-}
-
-fn check_object_keys(value: &Value, expected: &[&str], label: &str) -> Result<()> {
-    let object = value
-        .as_object()
-        .with_context(|| format!("{label} must be a JSON object"))?;
-    let expected: HashSet<&str> = expected.iter().copied().collect();
-    let actual: HashSet<&str> = object.keys().map(String::as_str).collect();
-    if actual != expected {
-        let missing = expected.difference(&actual).copied().collect::<Vec<_>>();
-        let unknown = actual.difference(&expected).copied().collect::<Vec<_>>();
-        bail!("{label} has missing fields {missing:?} or unsupported fields {unknown:?}");
-    }
-    Ok(())
-}
-
-fn check_object_keys_with_optional(
-    value: &Value,
-    required: &[&str],
-    optional: &[&str],
-    label: &str,
+fn validate_payload(
+    payload: &BackupPayloadV06,
+    workflows: &[crate::workflows::WorkflowRecord],
 ) -> Result<()> {
-    let object = value
-        .as_object()
-        .with_context(|| format!("{label} must be a JSON object"))?;
-    let actual: HashSet<&str> = object.keys().map(String::as_str).collect();
-    let required: HashSet<&str> = required.iter().copied().collect();
-    let optional: HashSet<&str> = optional.iter().copied().collect();
-    let missing = required.difference(&actual).copied().collect::<Vec<_>>();
-    let unknown = actual
-        .difference(&required)
-        .filter(|key| !optional.contains(**key))
-        .copied()
-        .collect::<Vec<_>>();
-    if !missing.is_empty() || !unknown.is_empty() {
-        bail!("{label} has missing fields {missing:?} or unsupported fields {unknown:?}");
-    }
-    Ok(())
-}
-
-fn migrate_v05(legacy: LegacyBackupV05) -> Result<FullBackupPayload> {
-    if legacy.version != LEGACY_FULL_BACKUP_VERSION {
-        bail!("legacy payload version changed during parse");
-    }
-    let source_trust = legacy.source_trust;
-    let trust_statistics = source_trust
-        .iter()
-        .map(|record| TrustSufficientStatistics {
-            domain: record.domain.clone(),
-            feedback_sum: 0.0,
-            feedback_count: 0,
-            prior_score: record.trust_score,
-            prior_weight: if record.total_ratings > 0 {
-                record.total_ratings as f64
-            } else {
-                3.0
-            },
-            statistics_version: TRUST_STATISTICS_VERSION,
-        })
-        .collect();
-    Ok(FullBackupPayload {
-        export_timestamp: legacy.export_timestamp,
-        version: FULL_BACKUP_VERSION.to_owned(),
-        sessions: legacy
-            .sessions
-            .into_iter()
-            .map(|session| {
-                let _prior_summary_was_running = session.is_summarizing;
-                SessionRecord {
-                    id: session.id,
-                    parent_session_id: session.parent_session_id,
-                    title: session.title,
-                    // An in-progress summary belongs to the old process and cannot
-                    // be resumed after import.
-                    is_summarizing: false,
-                    created_at: session.created_at,
-                    updated_at: session.updated_at,
-                }
-            })
-            .collect(),
-        messages: legacy
-            .messages
-            .into_iter()
-            .map(|message| MessageRecord {
-                id: message.id,
-                session_id: message.session_id,
-                parent_message_id: message.parent_message_id,
-                role: message.role,
-                content: message.content,
-                name: message.name,
-                tool_call_id: message.tool_call_id,
-                tool_calls_json: message.tool_calls_json,
-                sources_json: None,
-                attachments_json: None,
-                tool_outcome: None,
-                token_count: message.token_count,
-                created_at: message.created_at,
-            })
-            .collect(),
-        summaries: legacy
-            .summaries
-            .into_iter()
-            .map(|summary| SummaryRecord {
-                id: summary.id,
-                session_id: summary.session_id,
-                level: summary.level,
-                start_message_id: summary.start_message_id,
-                end_message_id: summary.end_message_id,
-                summary_text: summary.summary_text,
-                token_count: summary.token_count,
-                created_at: summary.created_at,
-                method: "legacy".to_owned(),
-                degraded: true,
-                failure_reason: None,
-            })
-            .collect(),
-        source_trust,
-        trust_statistics,
-        domain_preferences: Vec::new(),
-        scheduled_tasks: legacy
-            .scheduled_tasks
-            .into_iter()
-            .map(|task| {
-                let permission_policy = match task.task_type.as_str() {
-                    "system_command" => "exact_system_command",
-                    "reminder" => "notify_only",
-                    "agent_prompt" => "bounded_local_reads",
-                    _ => "notify_only",
-                };
-                ScheduledTaskRecord {
-                    id: task.id,
-                    task_type: task.task_type,
-                    schedule_type: task.schedule_type,
-                    schedule_expr: task.schedule_expr,
-                    next_run_at: task.next_run_at,
-                    payload: task.payload,
-                    description: task.description,
-                    enabled: task.enabled,
-                    created_at: task.created_at,
-                    last_run_at: task.last_run_at,
-                    last_status: task.last_status,
-                    run_count: task.run_count,
-                    max_runs: task.max_runs,
-                    permission_policy: permission_policy.to_owned(),
-                }
-            })
-            .collect(),
-        scheduled_task_runs: Vec::new(),
-        explicit_memories: Vec::<MemoryRecord>::new(),
-        explicit_memory_revisions: Vec::<MemoryRevision>::new(),
-        workflows: Vec::new(),
-    })
-}
-
-fn validate_payload(payload: &FullBackupPayload) -> Result<()> {
     if payload.version != FULL_BACKUP_VERSION {
         bail!("normalized backup version is invalid");
     }
@@ -836,7 +477,7 @@ fn validate_payload(payload: &FullBackupPayload) -> Result<()> {
                     message.id
                 );
             }
-            let evidence: Vec<crate::search_graph::SourceEvidence> = serde_json::from_str(sources)
+            let evidence: Vec<crate::sources::SourceEvidence> = serde_json::from_str(sources)
                 .with_context(|| {
                     format!("message '{}' has invalid source evidence JSON", message.id)
                 })?;
@@ -847,12 +488,12 @@ fn validate_payload(payload: &FullBackupPayload) -> Result<()> {
                 );
             }
             for source in &evidence {
-                if !crate::search_graph::is_citable_source_url(&source.url)
+                if !crate::sources::is_citable_source_url(&source.url)
                     || source.source_id.trim().is_empty()
-                    || source.source_id != crate::search_graph::source_identity(&source.url)
+                    || source.source_id != crate::sources::source_identity(&source.url)
                     || source.domain != crate::trust::normalize_domain(&source.url)
-                    || source.title.len() > crate::search_graph::models::MAX_SOURCE_TITLE_BYTES
-                    || source.snippet.len() > crate::search_graph::models::MAX_SOURCE_SNIPPET_BYTES
+                    || source.title.len() > crate::sources::MAX_SOURCE_TITLE_BYTES
+                    || source.snippet.len() > crate::sources::MAX_SOURCE_SNIPPET_BYTES
                     || !source.relevance_score.is_finite()
                     || !source.rank_score.is_finite()
                     || !source.domain_prior_score.is_finite()
@@ -930,14 +571,14 @@ fn validate_payload(payload: &FullBackupPayload) -> Result<()> {
     validate_domain_preferences(payload)?;
     validate_tasks(payload)?;
     validate_memories(payload, &sessions, &messages)?;
-    validate_workflows(payload)?;
+    validate_workflows(workflows)?;
     Ok(())
 }
 
-fn validate_workflows(payload: &FullBackupPayload) -> Result<()> {
+fn validate_workflows(workflows: &[crate::workflows::WorkflowRecord]) -> Result<()> {
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
-    for wf in &payload.workflows {
+    for wf in workflows {
         validate_id(&wf.id, "workflow ID")?;
         if wf.name.trim().is_empty() {
             bail!("workflow '{}' has an empty name", wf.id);
@@ -965,9 +606,9 @@ fn validate_workflows(payload: &FullBackupPayload) -> Result<()> {
     Ok(())
 }
 
-fn validate_domain_preferences(payload: &FullBackupPayload) -> Result<()> {
+fn validate_domain_preferences(payload: &BackupPayloadV06) -> Result<()> {
     let mut domains = HashSet::new();
-    for preference in &payload.domain_preferences {
+    for preference in payload.domain_preferences.as_deref().unwrap_or(&[]) {
         let normalized = crate::trust::normalize_preference_domain(&preference.domain)?;
         if normalized != preference.domain {
             bail!("backup contains a non-normalized or empty preference domain");
@@ -985,7 +626,7 @@ fn validate_domain_preferences(payload: &FullBackupPayload) -> Result<()> {
     Ok(())
 }
 
-fn validate_trust(payload: &FullBackupPayload) -> Result<()> {
+fn validate_trust(payload: &BackupPayloadV06) -> Result<()> {
     let mut records = HashMap::new();
     for trust in &payload.source_trust {
         let domain = crate::trust::normalize_domain(&trust.domain);
@@ -1078,7 +719,7 @@ fn validate_trust(payload: &FullBackupPayload) -> Result<()> {
     Ok(())
 }
 
-fn validate_tasks(payload: &FullBackupPayload) -> Result<()> {
+fn validate_tasks(payload: &BackupPayloadV06) -> Result<()> {
     let mut tasks = HashMap::new();
     for task in &payload.scheduled_tasks {
         validate_id(&task.id, "scheduled task ID")?;
@@ -1127,20 +768,10 @@ fn validate_tasks(payload: &FullBackupPayload) -> Result<()> {
                 task.id
             );
         }
-        if !matches!(
-            task.permission_policy.as_str(),
-            "bounded_local_reads" | "exact_system_command" | "notify_only"
-        ) {
-            bail!(
-                "scheduled task '{}' has an unsupported permission policy",
-                task.id
-            );
-        }
     }
     let mut run_ids = HashSet::new();
     let mut occurrences = HashSet::new();
-    for record in &payload.scheduled_task_runs {
-        let run = &record.run;
+    for run in &payload.scheduled_task_runs {
         validate_id(&run.run_id, "scheduled run ID")?;
         validate_id(&run.owner_id, "scheduled run owner ID")?;
         if !run_ids.insert(run.run_id.as_str()) {
@@ -1162,7 +793,7 @@ fn validate_tasks(payload: &FullBackupPayload) -> Result<()> {
         ensure_sqlite_integer(run.task_revision, "scheduled run task revision")?;
         ensure_sqlite_integer(run.attempt as u64, "scheduled run attempt")?;
         ensure_sqlite_integer(run.claimed_at, "scheduled run claim time")?;
-        for value in [run.started_at, run.finished_at, record.cancel_requested_at]
+        for value in [run.started_at, run.finished_at, run.cancel_requested_at]
             .into_iter()
             .flatten()
         {
@@ -1193,7 +824,7 @@ fn validate_tasks(payload: &FullBackupPayload) -> Result<()> {
 }
 
 fn validate_memories(
-    payload: &FullBackupPayload,
+    payload: &BackupPayloadV06,
     sessions: &HashMap<&str, &SessionRecord>,
     messages: &HashMap<&str, &MessageRecord>,
 ) -> Result<()> {
@@ -1416,7 +1047,7 @@ fn ensure_sqlite_integer(value: u64, label: &str) -> Result<()> {
     Ok(())
 }
 
-fn import_to_database(path: &Path, parsed: &ParsedBackup) -> Result<RestoreImportReport> {
+fn import_to_database(path: &Path, parsed: &ValidatedBackup) -> Result<RestoreImportReport> {
     let store = MetadataStore::open(path).context("failed to initialize staged metadata schema")?;
     // TrustStore owns the additive Bayesian schema migration for old metadata
     // files; it is dropped before the staged database is checkpointed.
@@ -1424,17 +1055,14 @@ fn import_to_database(path: &Path, parsed: &ParsedBackup) -> Result<RestoreImpor
         .context("failed to initialize staged trust schema")?;
     drop(trust_store);
     {
-        let mut conn = store
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("staged metadata SQLite mutex poisoned"))?;
+        let mut conn = store.conn()?;
         insert_payload(&mut conn, &parsed.payload)?;
         verify_foreign_keys(&conn)?;
         checkpoint_for_publish(&conn)?;
     }
     drop(store);
 
-    let report = report_for(&parsed.payload, &parsed.source_version);
+    let report = report_for(parsed);
     Ok(report)
 }
 
@@ -1458,9 +1086,9 @@ fn publish_staged_database_with_failure(
         )));
     }
     let stage = stage_path.to_string_lossy();
-    let mut conn_arc = store.conn.lock().map_err(|_| {
-        BackupStagePublicationError::BeforeCommit(anyhow::anyhow!("metadata store lock poisoned"))
-    })?;
+    let mut conn_arc = store
+        .conn()
+        .map_err(BackupStagePublicationError::BeforeCommit)?;
     conn_arc
         .execute("ATTACH DATABASE ?1 AS restore_source", [stage.as_ref()])
         .context("failed to attach validated restore stage")
@@ -1476,6 +1104,8 @@ fn publish_staged_database_with_failure(
                 "DELETE FROM scheduled_task_runs;
                  DELETE FROM explicit_memory_revisions;
                  DELETE FROM explicit_memories;
+                 DELETE FROM episodic_turns_fts;
+                 DELETE FROM episodic_turns;
                  DELETE FROM summaries;
                  DELETE FROM messages;
                  DELETE FROM sessions;
@@ -1674,7 +1304,7 @@ fn ensure_trust_statistics_schema(transaction: &rusqlite::Transaction<'_>) -> Re
     Ok(())
 }
 
-fn insert_payload(conn: &mut Connection, payload: &FullBackupPayload) -> Result<()> {
+fn insert_payload(conn: &mut Connection, payload: &BackupPayloadV06) -> Result<()> {
     let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // TrustStore initialization seeds a fresh database; the portable snapshot
     // is authoritative and must replace those seeds exactly.
@@ -1716,7 +1346,9 @@ fn insert_payload(conn: &mut Connection, payload: &FullBackupPayload) -> Result<
                 message.token_count as i64,
                 message.created_at as i64,
                 message.attachments_json,
-                message.tool_outcome.map(super::ToolOutcomeStatus::as_db_str),
+                message
+                    .tool_outcome
+                    .map(super::ToolOutcomeStatus::as_db_str),
             ],
         )?;
     }
@@ -1765,8 +1397,7 @@ fn insert_payload(conn: &mut Connection, payload: &FullBackupPayload) -> Result<
             ],
         )?;
     }
-    for record in &payload.scheduled_task_runs {
-        let run = &record.run;
+    for run in &payload.scheduled_task_runs {
         transaction.execute(
             "INSERT INTO scheduled_task_runs
                 (run_id, task_id, occurrence_at, task_revision, owner_id, attempt,
@@ -1788,7 +1419,7 @@ fn insert_payload(conn: &mut Connection, payload: &FullBackupPayload) -> Result<
                 run.transcript_ref,
                 run.error,
                 i64::from(run.result_truncated),
-                record.cancel_requested_at.map(|value| value as i64),
+                run.cancel_requested_at.map(|value| value as i64),
             ],
         )?;
     }
@@ -1818,7 +1449,7 @@ fn insert_payload(conn: &mut Connection, payload: &FullBackupPayload) -> Result<
             ],
         )?;
     }
-    for preference in &payload.domain_preferences {
+    for preference in payload.domain_preferences.as_deref().unwrap_or(&[]) {
         transaction.execute(
             "INSERT INTO domain_preferences (domain, preference) VALUES (?1, ?2)",
             params![preference.domain, preference.preference],
@@ -1915,10 +1546,11 @@ fn checkpoint_for_publish(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn report_for(payload: &FullBackupPayload, source_version: &str) -> RestoreImportReport {
+fn report_for(backup: &ValidatedBackup) -> RestoreImportReport {
+    let payload = &backup.payload;
     RestoreImportReport {
-        source_version: source_version.to_owned(),
-        migrated_from_legacy: source_version == LEGACY_FULL_BACKUP_VERSION,
+        source_version: payload.version.clone(),
+        migrated_from_legacy: false,
         session_count: payload.sessions.len(),
         message_count: payload.messages.len(),
         summary_count: payload.summaries.len(),
@@ -1927,7 +1559,7 @@ fn report_for(payload: &FullBackupPayload, source_version: &str) -> RestoreImpor
         scheduled_task_run_count: payload.scheduled_task_runs.len(),
         explicit_memory_count: payload.explicit_memories.len(),
         explicit_memory_revision_count: payload.explicit_memory_revisions.len(),
-        workflow_count: payload.workflows.len(),
+        workflow_count: backup.workflows.as_ref().map_or(0, Vec::len),
         disabled_task_count: payload.scheduled_tasks.len(),
         vector_cache_included: false,
     }

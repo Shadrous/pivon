@@ -3,7 +3,7 @@
 
 use pivon_api::chat::StreamEvent;
 use pivon_core::context::ContextStats;
-use pivon_memory::search_graph::models::SourceEvidence;
+use pivon_memory::SourceEvidence;
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -154,6 +154,7 @@ impl SessionStream {
                 }
             }
             StreamEvent::ContextUpdate { stats } => self.context = Some(stats),
+            StreamEvent::ModelRequest { .. } => {}
             StreamEvent::ToolApprovalRequired {
                 request_id,
                 tool_name,

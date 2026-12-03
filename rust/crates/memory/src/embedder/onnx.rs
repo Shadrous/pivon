@@ -12,13 +12,14 @@
 
 use crate::embedder::unigram::UnigramTokenizer;
 use crate::embedder::{
-    CpuEmbedder, EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity, EmbeddingProvider,
+    l2_normalize, EmbeddingBackendStatus, EmbeddingError, EmbeddingIdentity, EmbeddingProvider,
 };
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::Tensor;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tracing::info;
@@ -105,7 +106,7 @@ impl OnnxMiniLmEmbedder {
                 model_dir.display()
             )
         })?;
-        let fingerprint = super::fingerprint_model_dir(&model_dir);
+        let fingerprint = fingerprint_model_dir(&model_dir);
         let identity = EmbeddingIdentity {
             endpoint_url: format!("in-process://onnx/{ONNX_MINILM_MODEL_NAME}"),
             model_name: ONNX_MINILM_MODEL_NAME.to_string(),
@@ -316,7 +317,7 @@ fn run_batch(loaded: &mut LoadedOnnxModel, texts: &[&str]) -> Result<Vec<Vec<f32
         let mut pooled = Vec::with_capacity(batch_size);
         for row in 0..batch_size {
             let slice = &data[row * ONNX_MINILM_DIMENSION..(row + 1) * ONNX_MINILM_DIMENSION];
-            pooled.push(CpuEmbedder::l2_normalize(slice));
+            pooled.push(l2_normalize(slice));
         }
         return Ok(pooled);
     }
@@ -356,10 +357,41 @@ fn run_batch(loaded: &mut LoadedOnnxModel, texts: &[&str]) -> Result<Vec<Vec<f32
                 *slot /= mask_sum;
             }
         }
-        pooled.push(CpuEmbedder::l2_normalize(&sum));
+        pooled.push(l2_normalize(&sum));
     }
 
     Ok(pooled)
+}
+
+fn fingerprint_model_dir(path: &Path) -> String {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return "unavailable".to_string();
+    };
+    let mut files = entries
+        .flatten()
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok()?;
+            metadata.is_file().then(|| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    metadata.len(),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    let mut hasher = Sha256::new();
+    for (name, size) in &files {
+        hasher.update(name.as_bytes());
+        hasher.update(size.to_le_bytes());
+        if name.ends_with(".json") {
+            match std::fs::read(path.join(name)) {
+                Ok(bytes) => hasher.update(&bytes),
+                Err(_) => return "unavailable".to_string(),
+            }
+        }
+    }
+    format!("sha256-dir:{:x}", hasher.finalize())
 }
 
 #[async_trait]

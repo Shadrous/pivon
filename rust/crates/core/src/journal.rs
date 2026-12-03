@@ -76,6 +76,7 @@ impl JournalBuilder {
                 record.signals.push(format!("repeated_failure:{count}"));
             }
             ToolEngineEvent::Decision { code } => record.signals.push((*code).to_string()),
+            ToolEngineEvent::ModelRequest { .. } => {}
         }
     }
 

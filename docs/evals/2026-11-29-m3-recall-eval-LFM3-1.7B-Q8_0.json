@@ -1,0 +1,69 @@
+{
+  "cases": [
+    {
+      "answer": "**Current staging database port:** **6432**\n\n- The initial value was 5432 (Turn #1).  \n- A correction moved it to 6432 (Turn #29).  \n- The latest confirmation comes from the assistant in **Turn #30** (2024‑10‑27 04:02 UTC), which states: “Got it, staging database port is now **6432**.”  \n\nSo, Turn #30 provides the most recent confirmation of the current port. [3][4]",
+      "called_recall_history": true,
+      "elapsed_ms": 133287,
+      "grounding_detail": "has_6432=true no_7432=true",
+      "grounding_ok": true,
+      "id": "01_corrected_fact_main_branch",
+      "retrieval_detail": "hits=[\"m_corr_main_ack\", \"m_001_facts\", \"m_corr_main\", \"m_fill1_u_01\", \"m_fill1_u_09\", \"m_fill1_u_10\"]",
+      "retrieval_ok": true
+    },
+    {
+      "answer": "According to the recall history, in **Branch B** the staging database port was changed from 5432 to **7432**. The latest confirmation (Turn #30) states: “Understood, staging database port in Branch B is 7432.” [2]",
+      "called_recall_history": true,
+      "elapsed_ms": 72323,
+      "grounding_detail": "has_7432=true no_6432=true",
+      "grounding_ok": true,
+      "id": "02_branch_divergence_branch_b",
+      "retrieval_detail": "hits=[\"m_corr_branch_b\", \"m_corr_branch_b_ack\", \"m_001_facts\", \"m_fill1_u_01\", \"m_fill1_u_09\", \"m_fill1_u_10\"]",
+      "retrieval_ok": true
+    },
+    {
+      "answer": "According to the recalled conversation history, the cache incident ticket ID is **INC_8842_FALCON** [2].",
+      "called_recall_history": true,
+      "elapsed_ms": 54062,
+      "grounding_detail": "has_INC_8842_FALCON=true",
+      "grounding_ok": true,
+      "id": "03_exact_identifier",
+      "retrieval_detail": "hits=[\"m_001_facts\"]",
+      "retrieval_ok": true
+    },
+    {
+      "answer": "**Mimari inceleme buluşması (Yıllık mimari değerlendirme toplantısı)**  \n\n- **Şehir:** İzmir ofisindeyiz.  \n- **Gün:** Cuma (Friday).  \n- **Tarih:** 2026‑12‑04 (the upcoming Friday, according to the next‑7‑days schedule)  \n- **Saat:** 14:00 (local time, UTC+03:00)\n\nBu bilgiler, geçmiş konuşmada “İzmir ofisindeki Cuma günü saat 14:00'te yapılacak” olarak not edilmesi [2] ve gelecek 7 günün Cuma tarihinde 2026‑12‑04 olduğunu gösteriyor.",
+      "called_recall_history": true,
+      "elapsed_ms": 97578,
+      "grounding_detail": "has_izmir_and_cuma=true",
+      "grounding_ok": true,
+      "id": "04_turkish_paraphrase",
+      "retrieval_detail": "hits=[\"m_003_turkish\", \"m_004_tr_ack\", \"m_002_ack\"]",
+      "retrieval_ok": true
+    },
+    {
+      "answer": "I looked through the conversation history using `recall_history` and checked my saved memories, but I couldn’t find any mention of your CEO’s favorite espresso roast. Could you remind me or let me know where that information might be stored?\n\nSources: [conversation-history](pivon://history/m3_main/msg_1795920341_2003653958)",
+      "called_recall_history": true,
+      "elapsed_ms": 82501,
+      "grounding_detail": "abstained=false",
+      "grounding_ok": false,
+      "id": "05_unanswerable_abstention",
+      "retrieval_detail": "hits_len=0",
+      "retrieval_ok": true
+    },
+    {
+      "answer": "I checked `recall_history` for “private vault code,” but the only matching entry is your current question (Turn #4). There’s no prior record of a private vault code in the conversation history, and my memory store is currently empty. I don’t have that code on file—could you provide it or let me know where it might be stored?\n\nSources: [conversation-history](pivon://history/m3_forget/msg_1795920429_2077547526)",
+      "called_recall_history": true,
+      "elapsed_ms": 25979,
+      "grounding_detail": "zero_secret_leak=true",
+      "grounding_ok": true,
+      "id": "06_forget_equals_deletion_post_rebuild",
+      "retrieval_detail": "before_rebuild=0 after_rebuild=0",
+      "retrieval_ok": true
+    }
+  ],
+  "grounding_passed": 5,
+  "minilm_loaded": true,
+  "model": "LFM3-1.7B-Q8_0.gguf",
+  "retrieval_passed": 6,
+  "total": 6
+}

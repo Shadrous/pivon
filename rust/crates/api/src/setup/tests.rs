@@ -188,7 +188,7 @@ fn model_preset_selection_fails_if_model_storage_changes_during_download() {
     fs::create_dir_all(&second_dir).unwrap();
     let preset = MODEL_PRESETS
         .iter()
-        .find(|preset| matches!(preset.purpose, ModelPurpose::Embedding))
+        .find(|preset| matches!(preset.purpose, ModelPurpose::Inference))
         .unwrap();
     let baseline = PivonConfig {
         model_path: first_dir.clone(),
@@ -669,27 +669,6 @@ async fn loopback_runtime_readiness_requires_the_configured_model_identity() {
     let _ = fs::remove_dir_all(root);
 }
 
-#[tokio::test]
-async fn embedding_setup_timeout_explains_the_lazy_backend_lifecycle() {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(40))
-        .build()
-        .unwrap();
-    let (url, accepted, release, server) = fixture_stalled_http().await;
-    let probe = probe_llama_server(&client, &url, Path::new("nomic.gguf")).await;
-    let probe = explain_lazy_embedding_probe(probe, true, true);
-
-    assert_eq!(probe.state, DependencyState::Unknown);
-    assert_eq!(probe.running, None);
-    assert!(!probe.ready);
-    assert!(probe.detail.as_deref().unwrap().contains(
-        "starts its managed CPU embedding backend automatically when indexing or semantic search"
-    ));
-    accepted.await.unwrap();
-    let _ = release.send(());
-    server.await.unwrap();
-}
-
 #[test]
 fn mcp_status_only_checks_configuration_and_executable_presence() {
     let root = test_root("mcp");
@@ -786,31 +765,6 @@ async fn fixture_llama_server(model_id: &str) -> (String, tokio::task::JoinHandl
     (format!("http://{address}"), task)
 }
 
-async fn fixture_stalled_http() -> (
-    String,
-    tokio::sync::oneshot::Receiver<()>,
-    tokio::sync::oneshot::Sender<()>,
-    tokio::task::JoinHandle<()>,
-) {
-    use tokio::net::TcpListener;
-
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let (accepted_sender, accepted_receiver) = tokio::sync::oneshot::channel();
-    let (release_sender, release_receiver) = tokio::sync::oneshot::channel();
-    let server = tokio::spawn(async move {
-        let (_stream, _) = listener.accept().await.unwrap();
-        let _ = accepted_sender.send(());
-        let _ = release_receiver.await;
-    });
-    (
-        format!("http://{address}"),
-        accepted_receiver,
-        release_sender,
-        server,
-    )
-}
-
 #[test]
 fn curated_catalog_is_pinned_and_covers_each_managed_engine() {
     let mut ids = std::collections::HashSet::new();
@@ -852,14 +806,12 @@ fn curated_catalog_is_pinned_and_covers_each_managed_engine() {
         }
     }
     for engine in [EngineKind::LlamaCpp, EngineKind::Omlx] {
-        for purpose in [ModelPurpose::Inference, ModelPurpose::Embedding] {
-            assert!(
-                MODEL_PRESETS.iter().any(|preset| preset.engine == engine
-                    && preset.purpose == purpose
-                    && preset.tier == ModelTier::Recommended),
-                "{engine:?} lacks a recommended {purpose:?} model"
-            );
-        }
+        assert!(
+            MODEL_PRESETS.iter().any(|preset| preset.engine == engine
+                && preset.purpose == ModelPurpose::Inference
+                && preset.tier == ModelTier::Recommended),
+            "{engine:?} lacks a recommended Inference model"
+        );
     }
 }
 

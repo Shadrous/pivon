@@ -86,20 +86,10 @@ impl SleepWakeController {
             "Initiating managed llama-server shutdown",
         );
         let result = ProcessRegistry::global().unload_server().await;
-        // The CPU embedding server and in-process ONNX MiniLM session sleep too;
-        // the next search, routing, or index request starts them again on demand.
-        let embeddings =
-            pivon_memory::embedder::unload_idle_embedding_servers(Duration::ZERO).await;
-        let onnx_unloaded = pivon_core::minilm::unload_active_embedder();
-        if embeddings > 0 || onnx_unloaded {
-            info!(
-                "Stopped {embeddings} idle embedding server(s){} for sleep.",
-                if onnx_unloaded {
-                    " and unloaded ONNX MiniLM session"
-                } else {
-                    ""
-                }
-            );
+        // The in-process ONNX MiniLM session sleeps too; the next search,
+        // routing, or index request loads it again on demand.
+        if pivon_core::minilm::unload_active_embedder() {
+            info!("Unloaded ONNX MiniLM session for sleep.");
         }
         match result {
             Ok(duration_ms) => {
@@ -170,10 +160,6 @@ impl SleepWakeController {
                             // knowledge search) still stops after the inactivity timeout.
                             if self.is_sleeping() {
                                 if self.is_auto_sleep_enabled() {
-                                    let _ = pivon_memory::embedder::unload_idle_embedding_servers(
-                                        self.inactivity_timeout(),
-                                    )
-                                    .await;
                                     let _ = pivon_core::minilm::unload_active_embedder();
                                 }
                                 continue;

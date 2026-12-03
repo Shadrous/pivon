@@ -321,12 +321,12 @@ impl Tool for FileWriteTool {
                 .await
             {
                 Ok(mut file) => {
-                    file.write_all(content.as_bytes()).await.map_err(|e| {
-                        anyhow::anyhow!("Failed to write to '{}': {}", path_str, e)
-                    })?;
-                    file.flush().await.map_err(|e| {
-                        anyhow::anyhow!("Failed to flush '{}': {}", path_str, e)
-                    })?;
+                    file.write_all(content.as_bytes())
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Failed to write to '{}': {}", path_str, e))?;
+                    file.flush()
+                        .await
+                        .map_err(|e| anyhow::anyhow!("Failed to flush '{}': {}", path_str, e))?;
                 }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {
                     let existing_len = fs::metadata(&path).await.map(|m| m.len()).unwrap_or(0);
@@ -469,10 +469,8 @@ mod tests {
 
     #[tokio::test]
     async fn write_file_refuses_silent_overwrite_unless_explicit() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon_write_collision_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pivon_write_collision_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).await.unwrap();
         let policy = Arc::new(PathPolicy::new(root.clone()));
         let write_tool = FileWriteTool::with_policy(Some(policy));
@@ -510,8 +508,7 @@ mod tests {
 
     #[tokio::test]
     async fn list_dir_is_confined_and_hides_secret_files() {
-        let root =
-            std::env::temp_dir().join(format!("pivon_list_dir_{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("pivon_list_dir_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("configs")).await.unwrap();
         fs::write(root.join("configs/server_prod.toml"), "port = 8443")
             .await

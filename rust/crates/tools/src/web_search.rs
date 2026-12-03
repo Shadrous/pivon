@@ -1,16 +1,18 @@
 use crate::{Tool, ToolCapability, ToolExecutionResult};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
-use pivon_memory::search_graph::providers::{
-    clean_wikipedia_snippet, duckduckgo_optional_string, parse_duckduckgo_topics,
-    wikipedia_article_url, RawSearchResult,
+use pivon_memory::sources::{
+    is_citable_source_url, source_identity, truncate_source_preview, MAX_SOURCE_SNIPPET_BYTES,
+    MAX_SOURCE_TITLE_BYTES,
 };
 use pivon_memory::{
-    candidate_relevance, parse_unresponsive_engines, rank_search_results,
-    search_graph::SearchLanguage, TrustStore,
+    calculate_composite_rank_score, normalize_domain, SourceEvidence, TrustRecord, TrustStore,
 };
+use regex::Regex;
 use reqwest::Client;
 use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tracing::info;
 
@@ -18,29 +20,51 @@ fn redirect_policy() -> reqwest::redirect::Policy {
     crate::public_network_redirect_policy()
 }
 
-/// Native web search tool powered by SearXNG and supported JSON APIs with structured source evidence.
+/// Validate an optional ISO 639-1/2/3 language code (with optional region) for SearXNG.
+pub(crate) fn validate_search_language(value: Option<&str>) -> Result<Option<String>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut parts = value.split('-');
+    let primary = parts.next().unwrap_or_default();
+    let region = parts.next();
+    if parts.next().is_some()
+        || !(primary.len() == 2 || primary.len() == 3)
+        || !primary.bytes().all(|byte| byte.is_ascii_alphabetic())
+        || region.is_some_and(|part| {
+            !(part.len() == 2 && part.bytes().all(|byte| byte.is_ascii_alphabetic())
+                || part.len() == 3 && part.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+    {
+        bail!(
+            "search language must be a valid ISO 639-1/2/3 code, optionally followed by a region (for example 'tr' or 'tr-TR')"
+        );
+    }
+    Ok(Some(primary.to_ascii_lowercase()))
+}
+
+struct RawSearchResult {
+    title: String,
+    snippet: String,
+    url: String,
+    relevance: f64,
+}
+
+struct RankedFinding {
+    title: String,
+    snippet: String,
+    url: String,
+    relevance_score: f64,
+    rank_score: f64,
+    evidence: SourceEvidence,
+}
+
+/// Native web search tool powered by SearXNG with structured source evidence.
 pub struct WebSearchTool {
     client: Client,
     trust_store: Option<TrustStore>,
-    endpoints: SearchEndpoints,
+    searxng_endpoint: String,
     trust_weight: f64,
-}
-
-#[derive(Clone)]
-struct SearchEndpoints {
-    searxng: String,
-    duckduckgo: String,
-    wikipedia: String,
-}
-
-impl Default for SearchEndpoints {
-    fn default() -> Self {
-        Self {
-            searxng: "http://127.0.0.1:8888/search".to_string(),
-            duckduckgo: "https://api.duckduckgo.com/".to_string(),
-            wikipedia: "https://en.wikipedia.org/w/api.php".to_string(),
-        }
-    }
 }
 
 impl Default for WebSearchTool {
@@ -54,7 +78,7 @@ impl Default for WebSearchTool {
         Self {
             client,
             trust_store: None,
-            endpoints: SearchEndpoints::default(),
+            searxng_endpoint: "http://127.0.0.1:8888/search".to_string(),
             trust_weight: 0.35,
         }
     }
@@ -65,12 +89,10 @@ impl WebSearchTool {
         Self {
             client,
             trust_store,
-            endpoints: SearchEndpoints::default(),
-            trust_weight: 0.35,
+            ..Self::default()
         }
     }
 
-    /// Builds the default search tool with persisted domain trust data.
     pub fn with_trust_store(trust_store: TrustStore) -> Self {
         Self {
             trust_store: Some(trust_store),
@@ -81,6 +103,13 @@ impl WebSearchTool {
     pub fn with_trust_store_and_weight(trust_store: TrustStore, trust_weight: f64) -> Self {
         Self {
             trust_store: Some(trust_store),
+            trust_weight: trust_weight.clamp(0.0, 1.0),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_default_trust_weight(trust_weight: f64) -> Self {
+        Self {
             trust_weight: trust_weight.clamp(0.0, 1.0),
             ..Self::default()
         }
@@ -105,7 +134,6 @@ impl WebSearchTool {
                         title: title.to_owned(),
                         snippet: snippet.to_owned(),
                         url: url.to_owned(),
-                        provider: "SearXNG".to_owned(),
                         relevance,
                     });
                 }
@@ -117,91 +145,98 @@ impl WebSearchTool {
         Ok(results)
     }
 
-    fn parse_duckduckgo_candidates(
-        &self,
-        body: &[u8],
-        query: &str,
-    ) -> Result<Vec<RawSearchResult>> {
-        let data: Value = serde_json::from_slice(body).context("invalid DuckDuckGo JSON")?;
-        if data.get("AbstractText").is_none() && data.get("RelatedTopics").is_none() {
-            bail!("DuckDuckGo response is missing AbstractText and RelatedTopics");
-        }
-        let abstract_text = duckduckgo_optional_string(&data, "AbstractText")?;
-        let heading = duckduckgo_optional_string(&data, "Heading")?.unwrap_or("DuckDuckGo result");
-        let _abstract_source = duckduckgo_optional_string(&data, "AbstractSource")?;
-        let abstract_url = duckduckgo_optional_string(&data, "AbstractURL")?.unwrap_or("");
-        let topics = data
-            .get("RelatedTopics")
-            .map(|value| {
-                value
-                    .as_array()
-                    .map(Vec::as_slice)
-                    .ok_or_else(|| anyhow::anyhow!("DuckDuckGo RelatedTopics is not an array"))
-            })
-            .transpose()?
-            .unwrap_or(&[]);
-        let mut output = Vec::new();
-        if let Some(snippet) = abstract_text.filter(|value| !value.trim().is_empty()) {
-            if let Some(relevance) = candidate_relevance(query, heading, snippet) {
-                output.push(RawSearchResult {
-                    title: heading.to_owned(),
-                    snippet: snippet.to_owned(),
-                    url: abstract_url.to_owned(),
-                    provider: "DuckDuckGo API".to_owned(),
-                    relevance,
-                });
+    fn rank_and_deduplicate(&self, raw: Vec<RawSearchResult>) -> Result<Vec<RankedFinding>> {
+        let trust_store = match &self.trust_store {
+            Some(store) => store.clone(),
+            None => TrustStore::open_in_memory()?,
+        };
+        let mut ranked = Vec::new();
+        for item in raw {
+            if !is_citable_source_url(&item.url) {
+                continue;
             }
+            let domain = normalize_domain(&item.url);
+            let trust_record = trust_store
+                .get_domain_trust(&domain)
+                .unwrap_or_else(|_| TrustRecord::neutral(domain.clone()));
+            let (domain_preference, preference_available) = trust_store
+                .get_domain_preference(&domain)
+                .map(|pref| (pref.map(|v| v.preference), true))
+                .unwrap_or((None, false));
+            let domain_prior_score = trust_store
+                .get_domain_prior_score(&domain)
+                .ok()
+                .flatten()
+                .unwrap_or(trust_record.trust_score);
+            let rank_score = (calculate_composite_rank_score(
+                item.relevance,
+                trust_record.trust_score,
+                self.trust_weight,
+            ) + f64::from(domain_preference.unwrap_or_default()) * 0.08)
+                .clamp(0.0, 1.0);
+            let evidence = SourceEvidence {
+                source_id: source_identity(&item.url),
+                url: item.url.clone(),
+                title: truncate_source_preview(&item.title, MAX_SOURCE_TITLE_BYTES),
+                snippet: truncate_source_preview(&item.snippet, MAX_SOURCE_SNIPPET_BYTES),
+                domain: trust_record.domain,
+                provider: "SearXNG".to_owned(),
+                relevance_score: item.relevance,
+                rank_score,
+                domain_prior_score,
+                legacy_rating_count: trust_record.total_ratings,
+                domain_preference,
+                preference_available,
+            };
+            ranked.push(RankedFinding {
+                title: item.title,
+                snippet: item.snippet,
+                url: item.url,
+                relevance_score: item.relevance,
+                rank_score,
+                evidence,
+            });
         }
-        for (text, url) in parse_duckduckgo_topics(topics)? {
-            if let Some(relevance) = candidate_relevance(query, "", &text) {
-                output.push(RawSearchResult {
-                    title: text.clone(),
-                    snippet: text,
-                    url,
-                    provider: "DuckDuckGo API".to_owned(),
-                    relevance,
-                });
-            }
-        }
-        Ok(output)
-    }
 
-    fn parse_wikipedia_candidates(
-        &self,
-        body: &[u8],
-        query: &str,
-        language: &str,
-    ) -> Result<Vec<RawSearchResult>> {
-        let data: Value = serde_json::from_slice(body).context("invalid Wikipedia JSON")?;
-        let items = data
-            .get("query")
-            .and_then(|query| query.get("search"))
-            .and_then(Value::as_array)
-            .ok_or_else(|| anyhow::anyhow!("Wikipedia response is missing query.search array"))?;
-        let mut valid = 0;
-        let mut results = Vec::new();
-        for item in items {
-            let title = item.get("title").and_then(Value::as_str).unwrap_or("");
-            let snippet =
-                clean_wikipedia_snippet(item.get("snippet").and_then(Value::as_str).unwrap_or(""));
-            if !title.is_empty() && !snippet.is_empty() {
-                valid += 1;
-                if let Some(relevance) = candidate_relevance(query, title, &snippet) {
-                    let url = wikipedia_article_url(language, title);
-                    results.push(RawSearchResult {
-                        title: title.to_owned(),
-                        snippet,
-                        url,
-                        provider: "Wikipedia".to_owned(),
-                        relevance,
-                    });
+        ranked.sort_by(|a, b| {
+            b.rank_score
+                .partial_cmp(&a.rank_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| {
+                    b.relevance_score
+                        .partial_cmp(&a.relevance_score)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| a.url.cmp(&b.url))
+                .then_with(|| a.title.cmp(&b.title))
+                .then_with(|| a.snippet.cmp(&b.snippet))
+        });
+
+        let mut seen_urls = HashSet::new();
+        let mut seen_snippets = HashSet::new();
+        Ok(ranked
+            .into_iter()
+            .filter(|finding| {
+                let url_id = &finding.evidence.source_id;
+                if !url_id.is_empty() && seen_urls.contains(url_id) {
+                    return false;
                 }
-            }
-        }
-        if !items.is_empty() && valid == 0 {
-            bail!("Wikipedia search array contains no valid findings");
-        }
-        Ok(results)
+                let snippet_key: String = finding
+                    .snippet
+                    .chars()
+                    .take(60)
+                    .collect::<String>()
+                    .to_lowercase();
+                if seen_snippets.contains(&snippet_key) {
+                    return false;
+                }
+                if !url_id.is_empty() {
+                    seen_urls.insert(url_id.clone());
+                }
+                seen_snippets.insert(snippet_key);
+                true
+            })
+            .collect())
     }
 }
 
@@ -212,7 +247,7 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web for current facts, documentation, and external information. Treat provider failures as incomplete coverage; a more specific query does not repair provider connectivity."
+        "Search the web for current facts, documentation, and external information via SearXNG. Treat provider failures as incomplete coverage; a more specific query does not repair provider connectivity."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -241,8 +276,7 @@ impl Tool for WebSearchTool {
     }
 
     async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
-        self.execute_result_with_language(args, &SearchLanguage::default())
-            .await
+        self.execute_result_with_language(args, None).await
     }
 }
 
@@ -250,7 +284,7 @@ impl WebSearchTool {
     pub(crate) async fn execute_result_with_language(
         &self,
         args: Value,
-        language: &SearchLanguage,
+        language: Option<&str>,
     ) -> Result<ToolExecutionResult> {
         let policy = crate::ToolExecutionPolicy::current();
         if !policy.allows(ToolCapability::PublicNetwork) {
@@ -272,15 +306,12 @@ impl WebSearchTool {
         let mut unavailable = Vec::new();
         let mut responsive = 0usize;
 
-        let searx_url = if language.is_explicit() {
-            format!(
+        let searx_url = match language {
+            Some(lang) => format!(
                 "{}?q={}&format=json&language={}",
-                self.endpoints.searxng,
-                encoded,
-                language.as_str()
-            )
-        } else {
-            format!("{}?q={}&format=json", self.endpoints.searxng, encoded)
+                self.searxng_endpoint, encoded, lang
+            ),
+            None => format!("{}?q={}&format=json", self.searxng_endpoint, encoded),
         };
         match crate::send_public_request(self.client.get(&searx_url), self.name()).await {
             Err(error) if crate::is_policy_revoked(&error) => return Err(error),
@@ -310,77 +341,20 @@ impl WebSearchTool {
             },
         }
 
-        let api_url = format!(
-            "{}?q={}&format=json&no_html=1&skip_disambig=1",
-            self.endpoints.duckduckgo, encoded
-        );
-        match crate::send_public_request(self.client.get(&api_url), self.name()).await {
-            Err(error) if crate::is_policy_revoked(&error) => return Err(error),
-            Err(error) => unavailable.push(format!("DuckDuckGo API ({error})")),
-            Ok(resp) if !resp.status().is_success() => {
-                unavailable.push(format!("DuckDuckGo API (HTTP {})", resp.status()));
-            }
-            Ok(resp) => match crate::read_public_response_body(resp, self.name()).await {
-                Err(error) if crate::is_policy_revoked(&error) => return Err(error),
-                Err(error) => unavailable.push(format!("DuckDuckGo API ({error})")),
-                Ok(body) => match self.parse_duckduckgo_candidates(&body, query) {
-                    Ok(results) => {
-                        responsive += 1;
-                        findings.extend(results);
-                    }
-                    Err(error) => unavailable.push(format!("DuckDuckGo API ({error})")),
-                },
-            },
-        }
-
-        let wiki_url = format!(
-            "{}?action=query&list=search&srsearch={}&utf8=1&format=json",
-            self.endpoints.wikipedia.replace(
-                "en.wikipedia.org",
-                &format!("{}.wikipedia.org", language.as_str())
-            ),
-            encoded
-        );
-        match crate::send_public_request(self.client.get(&wiki_url), self.name()).await {
-            Err(error) if crate::is_policy_revoked(&error) => return Err(error),
-            Err(error) => unavailable.push(format!("Wikipedia ({error})")),
-            Ok(resp) if !resp.status().is_success() => {
-                unavailable.push(format!("Wikipedia (HTTP {})", resp.status()));
-            }
-            Ok(resp) => match crate::read_public_response_body(resp, self.name()).await {
-                Err(error) if crate::is_policy_revoked(&error) => return Err(error),
-                Err(error) => unavailable.push(format!("Wikipedia ({error})")),
-                Ok(body) => {
-                    match self.parse_wikipedia_candidates(&body, query, language.as_str()) {
-                        Ok(results) => {
-                            responsive += 1;
-                            findings.extend(results);
-                        }
-                        Err(error) => unavailable.push(format!("Wikipedia ({error})")),
-                    }
-                }
-            },
-        }
-
-        findings.retain(|finding| pivon_memory::search_graph::is_citable_source_url(&finding.url));
-        if !findings.is_empty() {
-            let trust_store = match &self.trust_store {
-                Some(store) => store.clone(),
-                None => TrustStore::open_in_memory()?,
-            };
-            let ranked = rank_search_results(findings, trust_store, self.trust_weight);
+        let ranked = self.rank_and_deduplicate(findings)?;
+        if !ranked.is_empty() {
             let sources = ranked
                 .iter()
                 .take(5)
-                .map(|node| node.source_evidence())
+                .map(|finding| finding.evidence.clone())
                 .collect::<Vec<_>>();
             let rendered = ranked
                 .iter()
                 .take(5)
-                .map(|node| {
+                .map(|finding| {
                     format!(
                         "• **{}**\n  {}\n  URL: {}",
-                        node.title, node.snippet, node.url
+                        finding.title, finding.snippet, finding.url
                     )
                 })
                 .collect::<Vec<_>>();
@@ -420,6 +394,128 @@ impl WebSearchTool {
             query
         )))
     }
+}
+
+fn parse_unresponsive_engines(data: &Value) -> Result<Vec<String>> {
+    let Some(value) = data.get("unresponsive_engines") else {
+        return Ok(Vec::new());
+    };
+    let engines = value
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("SearXNG unresponsive_engines is not an array"))?;
+    let mut names = Vec::new();
+    for engine in engines.iter().take(5) {
+        let name = engine
+            .as_array()
+            .and_then(|parts| parts.first())
+            .and_then(Value::as_str)
+            .or_else(|| engine.get("engine").and_then(Value::as_str))
+            .or_else(|| engine.get("name").and_then(Value::as_str))
+            .ok_or_else(|| {
+                anyhow::anyhow!("SearXNG unresponsive_engines contains an invalid entry")
+            })?;
+        let bounded = name
+            .chars()
+            .filter(|character| !character.is_control())
+            .take(64)
+            .collect::<String>()
+            .trim()
+            .to_owned();
+        names.push(if bounded.is_empty() {
+            "<unnamed>".to_owned()
+        } else {
+            bounded
+        });
+    }
+    Ok(names)
+}
+
+fn terms(text: &str) -> HashSet<String> {
+    const STOP: &[&str] = &[
+        "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "could", "did",
+        "do", "does", "for", "from", "had", "has", "have", "he", "her", "his", "how", "i", "in",
+        "is", "it", "its", "of", "on", "or", "she", "that", "the", "their", "them", "there",
+        "these", "they", "this", "those", "to", "was", "we", "were", "what", "when", "where",
+        "which", "who", "why", "will", "with", "would", "you", "your",
+    ];
+    let mut result = HashSet::new();
+    let mut token = String::new();
+    let mut push = |token: &mut String| {
+        if token.chars().count() > 1 && !STOP.contains(&token.as_str()) {
+            result.insert(match token.as_str() {
+                "heights" | "tall" | "stature" => "height".to_owned(),
+                _ => token.clone(),
+            });
+        }
+        token.clear();
+    };
+    for character in text.chars().flat_map(char::to_lowercase) {
+        let character = match character {
+            'ı' => 'i',
+            'ç' => 'c',
+            'ğ' => 'g',
+            'ö' => 'o',
+            'ş' => 's',
+            'ü' => 'u',
+            _ => character,
+        };
+        if character.is_alphanumeric() {
+            token.push(character);
+        } else {
+            push(&mut token);
+        }
+    }
+    push(&mut token);
+    result
+}
+
+fn paired_human_height(text: &str) -> bool {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(
+        r"(?is)(?:\b(?:1[.,][2-9]\d?|2[.,][0-3]\d?)\s*(?:m|meters?|metres?)\s*\(\s*[4-7]\s*(?:ft|feet|foot)\s*(?:[0-9]|1[01])(?:[.,]\d+)?\s*(?:in|inches?)\s*\)|\b(?:12\d|1[3-9]\d|2[0-3]\d)\s*cm\s*\(\s*[4-7]\s*(?:ft|feet|foot)\s*(?:[0-9]|1[01])(?:[.,]\d+)?\s*(?:in|inches?)\s*\)|\b[4-7]\s*(?:ft|feet|foot)\s*(?:[0-9]|1[01])(?:[.,]\d+)?\s*(?:in|inches?)\s*\(\s*(?:1[.,][2-9]\d?|2[.,][0-3]\d?)\s*(?:m|meters?|metres?)\s*\)|\b[4-7]\s*(?:ft|feet|foot)\s*(?:[0-9]|1[01])(?:[.,]\d+)?\s*(?:in|inches?)\s*\(\s*(?:12\d|1[3-9]\d|2[0-3]\d)\s*cm\s*\))"
+    ).expect("valid paired human height expression")).is_match(text)
+}
+
+fn candidate_relevance(query: &str, title: &str, snippet: &str) -> Option<f64> {
+    let query_terms = terms(query);
+    if query_terms.is_empty() {
+        return Some(1.0);
+    }
+    let text = format!("{title} {snippet}");
+    let result_terms = terms(&text);
+    let measurement = paired_human_height(&text);
+    if query_terms.contains("height") {
+        const OBJECTS: &[&str] = &[
+            "airport",
+            "bridge",
+            "building",
+            "bust",
+            "dam",
+            "mask",
+            "monument",
+            "runway",
+            "sculpture",
+            "statue",
+            "tower",
+            "viaduct",
+        ];
+        let query_object = OBJECTS.iter().any(|term| query_terms.contains(*term));
+        let result_object = OBJECTS.iter().any(|term| result_terms.contains(*term));
+        let has_signal = result_terms.contains("height") || measurement;
+        if !has_signal || (result_object && !query_object) {
+            return None;
+        }
+    }
+    let matches = query_terms
+        .iter()
+        .filter(|term| result_terms.contains(*term) || (**term == "height" && measurement))
+        .count();
+    let required = if query_terms.len() == 1 {
+        1
+    } else {
+        2.max(query_terms.len().div_ceil(2))
+    };
+    (matches >= required).then_some(matches as f64 / query_terms.len() as f64)
 }
 
 #[cfg(test)]

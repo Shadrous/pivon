@@ -14,6 +14,7 @@ pub mod restore;
 
 mod admission;
 mod documents;
+pub mod episodic;
 mod file_batches;
 mod maintenance;
 mod scheduler;
@@ -21,9 +22,10 @@ mod schema;
 mod sessions;
 
 pub use admission::ProfileMaintenanceGuard;
-pub use file_batches::{FileBatchRunRecord, FileBatchStepRecord};
 #[allow(unused_imports)]
 use admission::{profile_admission_paths, scheduled_task_run_from_row, ProfileAdmissionLock};
+pub use episodic::EpisodicHit;
+pub use file_batches::{FileBatchRunRecord, FileBatchStepRecord};
 use maintenance::{escape_like_pattern, reject_pending_conversation_candidates};
 use schema::enable_wal_with_retry;
 
@@ -64,6 +66,7 @@ pub struct Chunk {
 
 /// A conversation session record stored in SQLite.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SessionRecord {
     pub id: String,
     pub parent_session_id: Option<String>,
@@ -132,6 +135,7 @@ impl ToolOutcomeStatus {
 
 /// A conversation message node stored in SQLite with parent pointer for branching.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct MessageRecord {
     pub id: String,
     pub session_id: String,
@@ -156,6 +160,7 @@ pub struct MessageRecord {
 
 /// A hierarchical summary record stored in SQLite.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SummaryRecord {
     pub id: String,
     pub session_id: String,
@@ -182,6 +187,7 @@ pub struct SessionTreeNode {
 
 /// A scheduled background task stored in SQLite.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduledTaskRecord {
     pub id: String,
     pub task_type: String,     // "system_command", "agent_prompt", "reminder"
@@ -202,6 +208,7 @@ pub struct ScheduledTaskRecord {
 
 /// Durable execution record for one scheduled occurrence.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct ScheduledTaskRunRecord {
     pub run_id: String,
     pub task_id: String,
@@ -252,6 +259,7 @@ pub struct VectorPublicationState {
 
 /// Unified portable full backup payload container.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FullBackupPayload {
     pub export_timestamp: u64,
     pub version: String,
@@ -305,6 +313,7 @@ pub struct BackupScheduledTaskRunRecord {
 
 /// The durable inputs from which each persisted Bayesian source score is derived.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct TrustSufficientStatistics {
     pub domain: String,
     pub feedback_sum: f64,
@@ -423,6 +432,12 @@ impl MetadataStore {
         self.process_query_failure.swap(false, Ordering::SeqCst)
     }
 
+    pub(super) fn conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))
+    }
+
     /// Initialize SQLite tables and indexes.
     ///
     /// Several processes (app, CLI, scheduled runs) can open the same database
@@ -431,10 +446,7 @@ impl MetadataStore {
     /// waiting on the busy timeout, so WAL is set on its own with retries and
     /// the schema work runs in one `BEGIN IMMEDIATE` transaction, which waits.
     fn init_schema(&self) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Failed to acquire SQLite mutex lock"))?;
+        let conn = self.conn()?;
 
         conn.execute_batch(
             "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
@@ -449,6 +461,75 @@ impl MetadataStore {
             }
         }
     }
+}
+
+pub(super) fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
+    Ok(SessionRecord {
+        id: row.get(0)?,
+        parent_session_id: row.get(1)?,
+        title: row.get(2)?,
+        is_summarizing: row.get::<_, i64>(3)? != 0,
+        created_at: row.get::<_, i64>(4)? as u64,
+        updated_at: row.get::<_, i64>(5)? as u64,
+    })
+}
+
+pub(super) fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
+    let outcome_raw: Option<String> = row.get(12)?;
+    Ok(MessageRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        parent_message_id: row.get(2)?,
+        role: row.get(3)?,
+        content: row.get(4)?,
+        name: row.get(5)?,
+        tool_call_id: row.get(6)?,
+        tool_calls_json: row.get(7)?,
+        sources_json: row.get(8)?,
+        token_count: row.get::<_, i64>(9)? as usize,
+        created_at: row.get::<_, i64>(10)? as u64,
+        attachments_json: row.get(11)?,
+        tool_outcome: ToolOutcomeStatus::from_db_str(outcome_raw.as_deref()),
+    })
+}
+
+pub(super) fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SummaryRecord> {
+    Ok(SummaryRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        level: row.get::<_, i64>(2)? as usize,
+        start_message_id: row.get(3)?,
+        end_message_id: row.get(4)?,
+        summary_text: row.get(5)?,
+        token_count: row.get::<_, i64>(6)? as usize,
+        created_at: row.get::<_, i64>(7)? as u64,
+        method: row.get(8)?,
+        degraded: row.get::<_, i64>(9)? != 0,
+        failure_reason: row.get(10)?,
+    })
+}
+
+pub(super) fn scheduled_task_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ScheduledTaskRecord> {
+    let last_run: Option<i64> = row.get(9)?;
+    let max_runs: Option<i64> = row.get(12)?;
+    Ok(ScheduledTaskRecord {
+        id: row.get(0)?,
+        task_type: row.get(1)?,
+        schedule_type: row.get(2)?,
+        schedule_expr: row.get(3)?,
+        next_run_at: row.get::<_, i64>(4)? as u64,
+        payload: row.get(5)?,
+        description: row.get(6)?,
+        enabled: row.get::<_, i64>(7)? == 1,
+        created_at: row.get::<_, i64>(8)? as u64,
+        last_run_at: last_run.map(|r| r as u64),
+        last_status: row.get(10)?,
+        run_count: row.get::<_, i64>(11)? as usize,
+        max_runs: max_runs.map(|m| m as usize),
+        permission_policy: row.get(13)?,
+    })
 }
 
 #[cfg(test)]

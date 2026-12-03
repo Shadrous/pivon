@@ -660,6 +660,13 @@ impl SlidingWindow {
             content = Some(joined);
         }
 
+        // Scrubbed turns (Forget = Deletion) have `content = None` in SQLite.
+        // Non-assistant messages must always carry a string `content` for
+        // OpenAI-compatible chat templates while preserving turn alternation.
+        if role != MessageRole::Assistant && content.is_none() && media.attachments.is_empty() {
+            content = Some("[removed by user]".to_string());
+        }
+
         let tool_calls = rec
             .tool_calls_json
             .as_deref()

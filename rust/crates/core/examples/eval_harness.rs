@@ -29,8 +29,8 @@ use pivon_core::engine::{ChatMessage, InferenceEngine, ToolEngineEvent};
 use pivon_core::engines::EngineKind;
 use pivon_core::process::ProcessRegistry;
 use pivon_core::{RuntimePolicy, RuntimeServices, ToolDispatcher};
-use pivon_memory::search_graph::models::SourceEvidence;
 use pivon_memory::MetadataStore;
+use pivon_memory::SourceEvidence;
 use pivon_tools::{Tool, ToolCapability, ToolExecutionResult};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -783,76 +783,79 @@ async fn run_case(
     };
     let started = Instant::now();
     let result = engine
-        .chat_with_tools_async_approval_streaming(
-            &mut messages,
-            &dispatcher,
-            |_, _, _| async { true },
-            |event| {
-                match event {
-                    ToolEngineEvent::AssistantToolCalls { calls: envelope } => {
-                        let mut raw = raw_arguments.lock().unwrap();
-                        let mut recorded = calls.lock().unwrap();
-                        for call in envelope {
-                            raw.insert(call.id.clone(), call.function.arguments.clone());
-                            // Selective N=2 verification may emit CallingTool
-                            // before committing AssistantToolCalls; backfill
-                            // raw_arguments/json_ok on matching recorded calls.
-                            for entry in recorded.iter_mut() {
-                                if entry.call_id == call.id && entry.raw_arguments.is_empty() {
-                                    entry.raw_arguments = call.function.arguments.clone();
-                                    entry.json_ok =
-                                        serde_json::from_str::<Value>(&entry.raw_arguments)
-                                            .is_ok_and(|value| value.is_object());
+        .execute_turn(
+            pivon_core::engine::TurnRequest::new(&mut messages, &dispatcher),
+            pivon_core::engine::TurnHooks::new(
+                |_, _, _| async { true },
+                |event| {
+                    match event {
+                        ToolEngineEvent::AssistantToolCalls { calls: envelope } => {
+                            let mut raw = raw_arguments.lock().unwrap();
+                            let mut recorded = calls.lock().unwrap();
+                            for call in envelope {
+                                raw.insert(call.id.clone(), call.function.arguments.clone());
+                                // Selective N=2 verification may emit CallingTool
+                                // before committing AssistantToolCalls; backfill
+                                // raw_arguments/json_ok on matching recorded calls.
+                                for entry in recorded.iter_mut() {
+                                    if entry.call_id == call.id && entry.raw_arguments.is_empty() {
+                                        entry.raw_arguments = call.function.arguments.clone();
+                                        entry.json_ok =
+                                            serde_json::from_str::<Value>(&entry.raw_arguments)
+                                                .is_ok_and(|value| value.is_object());
+                                    }
                                 }
                             }
                         }
-                    }
-                    ToolEngineEvent::CallingTool {
-                        call_id,
-                        name,
-                        arguments,
-                    } => {
-                        let raw = raw_arguments
-                            .lock()
-                            .unwrap()
-                            .get(call_id)
-                            .cloned()
-                            .unwrap_or_default();
-                        let json_ok = serde_json::from_str::<Value>(&raw)
-                            .is_ok_and(|value| value.is_object());
-                        let mut errors = Vec::new();
-                        if let Some(schema) = schemas.get(name) {
-                            schema_errors(schema, arguments, "args", &mut errors);
-                        } else {
-                            errors.push(format!("unknown tool {name}"));
+                        ToolEngineEvent::CallingTool {
+                            call_id,
+                            name,
+                            arguments,
+                        } => {
+                            let raw = raw_arguments
+                                .lock()
+                                .unwrap()
+                                .get(call_id)
+                                .cloned()
+                                .unwrap_or_default();
+                            let json_ok = serde_json::from_str::<Value>(&raw)
+                                .is_ok_and(|value| value.is_object());
+                            let mut errors = Vec::new();
+                            if let Some(schema) = schemas.get(name) {
+                                schema_errors(schema, arguments, "args", &mut errors);
+                            } else {
+                                errors.push(format!("unknown tool {name}"));
+                            }
+                            let tool_accepts =
+                                dispatcher.mutation_for_args(name, arguments).is_ok();
+                            calls.lock().unwrap().push(Call {
+                                call_id: call_id.to_string(),
+                                tool: name.to_string(),
+                                raw_arguments: raw,
+                                arguments: arguments.clone(),
+                                json_ok,
+                                schema_errors: errors,
+                                tool_accepts,
+                            });
                         }
-                        let tool_accepts = dispatcher.mutation_for_args(name, arguments).is_ok();
-                        calls.lock().unwrap().push(Call {
-                            call_id: call_id.to_string(),
-                            tool: name.to_string(),
-                            raw_arguments: raw,
-                            arguments: arguments.clone(),
-                            json_ok,
-                            schema_errors: errors,
-                            tool_accepts,
-                        });
+                        ToolEngineEvent::ToolResult { output, .. } => {
+                            outputs.lock().unwrap().push(output.to_string());
+                        }
+                        ToolEngineEvent::GenerationStopped { reason } => {
+                            stops.lock().unwrap().push(reason.label());
+                        }
+                        ToolEngineEvent::RepeatedToolFailure { count, .. } => {
+                            repeated_failures.lock().unwrap().push(count);
+                        }
+                        ToolEngineEvent::Decision { code } => {
+                            decisions.lock().unwrap().push(code);
+                        }
+                        ToolEngineEvent::ModelRequest { .. } => {}
                     }
-                    ToolEngineEvent::ToolResult { output, .. } => {
-                        outputs.lock().unwrap().push(output.to_string());
-                    }
-                    ToolEngineEvent::GenerationStopped { reason } => {
-                        stops.lock().unwrap().push(reason.label());
-                    }
-                    ToolEngineEvent::RepeatedToolFailure { count, .. } => {
-                        repeated_failures.lock().unwrap().push(count);
-                    }
-                    ToolEngineEvent::Decision { code } => {
-                        decisions.lock().unwrap().push(code);
-                    }
-                }
-                Ok(())
-            },
-            |chunk| match chunk {
+                    Ok(())
+                },
+            )
+            .with_on_chunk(|chunk| match chunk {
                 pivon_core::engine::StreamChunkEvent::Content(text) => {
                     streamed.lock().unwrap().push_str(&text);
                 }
@@ -864,8 +867,7 @@ async fn run_case(
                     }
                 }
                 pivon_core::engine::StreamChunkEvent::Thought(_) => {}
-            },
-            None,
+            }),
         )
         .await;
     let retried_to_search = streamed

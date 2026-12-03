@@ -13,8 +13,8 @@ pub(crate) use client::{
 };
 use helpers::move_environment_to_latest_user_message;
 pub use protocol::{
-    ChatMessage, FunctionCall, MessageMedia, MessageRole, StreamChunkEvent, ToolCall,
-    ToolEngineEvent,
+    ChatMessage, FunctionCall, MessageMedia, MessageRole, ModelRequestMetrics, ModelRequestOutcome,
+    StreamChunkEvent, ToolCall, ToolEngineEvent,
 };
 
 use protocol::{
@@ -30,6 +30,96 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
+
+/// Inputs for [`InferenceEngine::execute_turn`].
+pub struct TurnRequest<'a> {
+    pub messages: &'a mut Vec<ChatMessage>,
+    pub dispatcher: &'a ToolDispatcher,
+    pub initial_accounting: Option<ContextAccounting>,
+    pub cancel_token: Option<CancellationToken>,
+}
+
+impl<'a> TurnRequest<'a> {
+    pub fn new(messages: &'a mut Vec<ChatMessage>, dispatcher: &'a ToolDispatcher) -> Self {
+        Self {
+            messages,
+            dispatcher,
+            initial_accounting: None,
+            cancel_token: None,
+        }
+    }
+}
+
+fn noop_chunk(_: StreamChunkEvent) {}
+fn noop_request(_: ContextAccounting) {}
+fn noop_prepare(_: usize, _: &mut Vec<ChatMessage>) -> Result<Option<ContextAccounting>> {
+    Ok(None)
+}
+
+/// Lifecycle callbacks for [`InferenceEngine::execute_turn`].
+pub struct TurnHooks<F, E, C, A, P> {
+    pub should_approve: F,
+    pub on_event: E,
+    pub on_chunk: C,
+    pub on_request: A,
+    pub prepare_request: P,
+}
+
+impl<F, Fut, E>
+    TurnHooks<
+        F,
+        E,
+        fn(StreamChunkEvent),
+        fn(ContextAccounting),
+        fn(usize, &mut Vec<ChatMessage>) -> Result<Option<ContextAccounting>>,
+    >
+where
+    F: Fn(String, String, Value) -> Fut + Send + Sync,
+    Fut: std::future::Future<Output = bool> + Send,
+    E: FnMut(ToolEngineEvent) -> Result<()> + Send,
+{
+    pub fn new(should_approve: F, on_event: E) -> Self {
+        Self {
+            should_approve,
+            on_event,
+            on_chunk: noop_chunk,
+            on_request: noop_request,
+            prepare_request: noop_prepare,
+        }
+    }
+}
+
+impl<F, E, C, A, P> TurnHooks<F, E, C, A, P> {
+    pub fn with_on_chunk<C2>(self, on_chunk: C2) -> TurnHooks<F, E, C2, A, P> {
+        TurnHooks {
+            should_approve: self.should_approve,
+            on_event: self.on_event,
+            on_chunk,
+            on_request: self.on_request,
+            prepare_request: self.prepare_request,
+        }
+    }
+
+    pub fn with_on_request<A2>(self, on_request: A2) -> TurnHooks<F, E, C, A2, P> {
+        TurnHooks {
+            should_approve: self.should_approve,
+            on_event: self.on_event,
+            on_chunk: self.on_chunk,
+            on_request,
+            prepare_request: self.prepare_request,
+        }
+    }
+
+    pub fn with_prepare_request<P2>(self, prepare_request: P2) -> TurnHooks<F, E, C, A, P2> {
+        TurnHooks {
+            should_approve: self.should_approve,
+            on_event: self.on_event,
+            on_chunk: self.on_chunk,
+            on_request: self.on_request,
+            prepare_request,
+        }
+    }
+}
 
 /// The core inference engine, managing llama-server and streaming completions.
 pub struct InferenceEngine {
@@ -165,6 +255,7 @@ impl InferenceEngine {
             max_tokens: self.config.effective_max_tokens(),
             chat_template_kwargs: self.config.chat_template_kwargs(),
             stream: false,
+            stream_options: None,
             tools: None,
             tool_choice: None,
         };
@@ -245,122 +336,6 @@ impl InferenceEngine {
             diagnostic.record_phase(DiagnosticPhase::RequestComplete)?;
         }
         Ok(content)
-    }
-
-    /// Multi-turn tool execution loop with synchronous permission gating.
-    pub async fn chat_with_tools<A, E>(
-        &self,
-        messages: &mut Vec<ChatMessage>,
-        dispatcher: &ToolDispatcher,
-        should_approve: A,
-        on_event: E,
-    ) -> Result<String>
-    where
-        A: Fn(&str, &Value) -> bool + Send + Sync,
-        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
-    {
-        self.chat_with_tools_async_approval(
-            messages,
-            dispatcher,
-            |_call_id, tool, args| {
-                let approved = should_approve(&tool, &args);
-                async move { approved }
-            },
-            on_event,
-            None,
-        )
-        .await
-    }
-
-    /// Multi-turn tool execution loop with asynchronous permission gating and cancellation support.
-    pub async fn chat_with_tools_async_approval<F, Fut, E>(
-        &self,
-        messages: &mut Vec<ChatMessage>,
-        dispatcher: &ToolDispatcher,
-        should_approve: F,
-        on_event: E,
-        cancel_token: Option<CancellationToken>,
-    ) -> Result<String>
-    where
-        F: Fn(String, String, Value) -> Fut + Send + Sync,
-        Fut: std::future::Future<Output = bool> + Send,
-        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
-    {
-        self.chat_with_tools_async_approval_streaming(
-            messages,
-            dispatcher,
-            should_approve,
-            on_event,
-            |_| {},
-            cancel_token,
-        )
-        .await
-    }
-
-    /// Multi-turn tool execution with streaming thought/content callbacks.
-    pub async fn chat_with_tools_async_approval_streaming<F, Fut, E, C>(
-        &self,
-        messages: &mut Vec<ChatMessage>,
-        dispatcher: &ToolDispatcher,
-        should_approve: F,
-        on_event: E,
-        on_chunk: C,
-        cancel_token: Option<CancellationToken>,
-    ) -> Result<String>
-    where
-        F: Fn(String, String, Value) -> Fut + Send + Sync,
-        Fut: std::future::Future<Output = bool> + Send,
-        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
-        C: FnMut(StreamChunkEvent) + Send,
-    {
-        self.chat_with_tools_async_approval_streaming_with_accounting(
-            messages,
-            dispatcher,
-            should_approve,
-            on_event,
-            on_chunk,
-            |_| {},
-            None,
-            cancel_token,
-        )
-        .await
-    }
-
-    /// Streaming multi-turn inference with a callback at every actual HTTP
-    /// request boundary. The optional initial accounting carries semantic
-    /// summary/RAG partitions from ContextManager assembly; all other fields
-    /// are derived from the final serialized request payload here.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn chat_with_tools_async_approval_streaming_with_accounting<F, Fut, E, C, A>(
-        &self,
-        messages: &mut Vec<ChatMessage>,
-        dispatcher: &ToolDispatcher,
-        should_approve: F,
-        on_event: E,
-        on_chunk: C,
-        on_request: A,
-        initial_accounting: Option<ContextAccounting>,
-        cancel_token: Option<CancellationToken>,
-    ) -> Result<String>
-    where
-        F: Fn(String, String, Value) -> Fut + Send + Sync,
-        Fut: std::future::Future<Output = bool> + Send,
-        E: FnMut(ToolEngineEvent) -> Result<()> + Send,
-        C: FnMut(StreamChunkEvent) + Send,
-        A: FnMut(ContextAccounting) + Send,
-    {
-        self.chat_with_tools_async_approval_streaming_with_request_preparation(
-            messages,
-            dispatcher,
-            should_approve,
-            on_event,
-            on_chunk,
-            on_request,
-            initial_accounting,
-            |_, _| Ok(None),
-            cancel_token,
-        )
-        .await
     }
 }
 

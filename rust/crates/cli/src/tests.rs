@@ -1,48 +1,5 @@
 use super::*;
-use pivon_core::context::ContextManager;
-use pivon_memory::MetadataStore;
 use std::fs;
-
-#[test]
-fn cli_persists_tool_protocol_before_a_turn_can_fail() {
-    let store = MetadataStore::open_in_memory().unwrap();
-    let manager = ContextManager::new(store.clone(), &PivonConfig::default());
-    let session = manager
-        .create_session(Some("Interrupted tool turn"), None)
-        .unwrap();
-    manager.record_user_message("Inspect a file").unwrap();
-    let calls: Vec<pivon_core::engine::ToolCall> = serde_json::from_value(serde_json::json!([
-        {"id":"denied-write", "type":"function", "function":{"name":"write_file", "arguments":"{\"path\":\"private.txt\",\"content\":\"sentinel\"}"}}
-    ])).unwrap();
-    pivon_api::chat::persist_tool_event(
-        &manager,
-        &ToolEngineEvent::AssistantToolCalls { calls: &calls },
-    )
-    .unwrap();
-    pivon_api::chat::persist_tool_event(
-        &manager,
-        &ToolEngineEvent::ToolResult {
-            call_id: "denied-write",
-            name: "write_file",
-            output: "Rejected",
-            success: false,
-            outcome: pivon_memory::ToolOutcomeStatus::Denied,
-            sources: &[],
-        },
-    )
-    .unwrap();
-    let messages = store.get_session_messages(&session.id).unwrap();
-    assert_eq!(messages.len(), 3);
-    assert_eq!(
-        messages[1].tool_calls_json.as_deref(),
-        Some(serde_json::to_string(&calls).unwrap().as_str())
-    );
-    assert_eq!(
-        messages[2].parent_message_id.as_deref(),
-        Some(messages[1].id.as_str())
-    );
-    assert_eq!(messages[2].tool_call_id.as_deref(), Some("denied-write"));
-}
 
 #[test]
 fn cli_setup_errors_are_actionable_and_optional_rag_does_not_block_chat() {
@@ -84,7 +41,7 @@ fn cli_setup_errors_are_actionable_and_optional_rag_does_not_block_chat() {
         .expect("valid local inference files should pass even when optional services are absent");
     let warnings = optional_cli_setup_warnings(&config);
     assert!(warnings.iter().any(|warning| {
-        warning.contains("optional CPU embedding model is missing")
+        warning.contains("optional ONNX MiniLM embedding model is missing")
             && warning.contains("Local chat remains available")
     }));
     assert!(warnings
@@ -252,56 +209,6 @@ async fn cli_explicit_index_and_consolidated_knowledge_search_remain_available()
         .unwrap();
     assert!(output.contains("Rust ownership rules"));
     fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn cli_persistence_boundary_ignores_ephemeral_memory_refresh() {
-    let mut initial_memory = ChatMessage::user("old memory");
-    initial_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
-    let initial = vec![
-        ChatMessage::system("trusted system"),
-        initial_memory,
-        ChatMessage::user("persisted prompt"),
-        ChatMessage::assistant("persisted answer"),
-    ];
-    let history_count = durable_history_message_count(&initial);
-    assert_eq!(history_count, 2);
-
-    let after_forget = vec![
-        ChatMessage::system("trusted system"),
-        ChatMessage::user("persisted prompt"),
-        ChatMessage::assistant("persisted answer"),
-        ChatMessage::assistant("new tool call"),
-        ChatMessage::tool("new tool result", "call-1", "fixture"),
-    ];
-    let persisted_after_forget: Vec<_> =
-        new_durable_messages(&after_forget, history_count).collect();
-    assert_eq!(persisted_after_forget.len(), 2);
-    assert_eq!(
-        persisted_after_forget[0].content.as_deref(),
-        Some("new tool call")
-    );
-    assert_eq!(
-        persisted_after_forget[1].content.as_deref(),
-        Some("new tool result")
-    );
-
-    let mut newly_added_memory = ChatMessage::user("new memory");
-    newly_added_memory.name = Some(EXPLICIT_MEMORY_MESSAGE_NAME.to_owned());
-    let after_remember = vec![
-        ChatMessage::system("trusted system"),
-        newly_added_memory,
-        ChatMessage::user("persisted prompt"),
-        ChatMessage::assistant("persisted answer"),
-        ChatMessage::assistant("new response"),
-    ];
-    let persisted_after_remember: Vec<_> =
-        new_durable_messages(&after_remember, history_count).collect();
-    assert_eq!(persisted_after_remember.len(), 1);
-    assert_eq!(
-        persisted_after_remember[0].content.as_deref(),
-        Some("new response")
-    );
 }
 
 #[test]

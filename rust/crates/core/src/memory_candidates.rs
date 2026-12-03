@@ -673,7 +673,7 @@ mod tests {
                 tool_calls_json: None,
                 sources_json: None,
                 attachments_json: None,
-            tool_outcome: None,
+                tool_outcome: None,
                 token_count: 1,
                 created_at: 1,
             })

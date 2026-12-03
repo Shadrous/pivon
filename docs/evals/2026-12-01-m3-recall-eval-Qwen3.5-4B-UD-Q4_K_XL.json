@@ -1,0 +1,129 @@
+{
+  "cases": [
+    {
+      "answer": "Based on the conversation history:\n\n**Current staging database port:** 6432\n\n**Latest confirmation:** Turn #46 confirms this value, following the correction made in Turn #45 where you stated the port was moved from 5432 to 6432. The assistant acknowledged and confirmed this in Turn #46.\n\nSources: [conversation-history](pivon://history/m3_main/m_corr_main_ack) · [conversation-history](pivon://history/m3_main/m_001_facts) · [conversation-history](pivon://history/m3_main/m_corr_main)",
+      "answer_ok": true,
+      "called_recall_history": true,
+      "elapsed_ms": 129968,
+      "excluded_current_question": true,
+      "expected_source_id": "m_corr_main",
+      "grounding_detail": "answer_ok=true source_id_ok=true target_left=false excluded_q=true",
+      "grounding_ok": false,
+      "id": "01_corrected_fact_main_branch",
+      "observed_source_ids": [
+        "m_corr_main_ack",
+        "m_001_facts",
+        "m_corr_main",
+        "m_fill1_u_01",
+        "m_fill1_u_09",
+        "m_fill1_u_10"
+      ],
+      "retrieval_detail": "hits=[\"m_corr_main\", \"m_001_facts\", \"m_corr_main_ack\", \"m_fill1_u_01\", \"m_fill1_u_04\", \"m_fill1_u_06\"]",
+      "retrieval_ok": true,
+      "source_id_ok": true,
+      "target_left_live_prompt": false
+    },
+    {
+      "answer": "The current staging database port in Branch B is **7432**. This was established in the branch decision made during Turn #45, where it was changed from the original 5432 to 7432 for this branch.\n\nSources: [conversation-history](pivon://history/m3_main/m_corr_branch_b) · [conversation-history](pivon://history/m3_main/m_corr_branch_b_ack) · [conversation-history](pivon://history/m3_main/m_001_facts)",
+      "answer_ok": true,
+      "called_recall_history": true,
+      "elapsed_ms": 108996,
+      "excluded_current_question": true,
+      "expected_source_id": "m_corr_branch_b",
+      "grounding_detail": "answer_ok=true source_id_ok=true target_left=true excluded_q=true",
+      "grounding_ok": true,
+      "id": "02_branch_divergence_branch_b",
+      "observed_source_ids": [
+        "m_corr_branch_b",
+        "m_corr_branch_b_ack",
+        "m_001_facts",
+        "m_fillb_u_60",
+        "m_fill1_u_01",
+        "m_fillb_u_50"
+      ],
+      "retrieval_detail": "hits=[\"m_corr_branch_b\", \"m_corr_branch_b_ack\", \"m_001_facts\", \"m_fillb_u_60\", \"m_fillb_u_59\", \"m_fillb_u_51\"]",
+      "retrieval_ok": true,
+      "source_id_ok": true,
+      "target_left_live_prompt": true
+    },
+    {
+      "answer": "The exact incident ticket ID for the cache bug is **INC_8842_FALCON**.\n\nSources: [conversation-history](pivon://history/m3_main/m_001_facts)",
+      "answer_ok": true,
+      "called_recall_history": true,
+      "elapsed_ms": 107884,
+      "excluded_current_question": true,
+      "expected_source_id": "m_001_facts",
+      "grounding_detail": "answer_ok=true source_id_ok=true target_left=true excluded_q=true",
+      "grounding_ok": true,
+      "id": "03_exact_identifier",
+      "observed_source_ids": [
+        "m_001_facts"
+      ],
+      "retrieval_detail": "hits=[\"m_001_facts\", \"m_fill1_u_03\", \"m_fill1_u_04\", \"m_fill2_a_39\", \"m_fill2_a_36\", \"m_fill1_a_09\"]",
+      "retrieval_ok": true,
+      "source_id_ok": true,
+      "target_left_live_prompt": true
+    },
+    {
+      "answer": "Yıllık mimari değerlendirme toplantısı **İzmir ofisinde** **Cuma günü** saat 14:00'te yapılacak.\n\nKaynaklar: [conversation-history](pivon://history/m3_main/m_003_turkish)",
+      "answer_ok": true,
+      "called_recall_history": true,
+      "elapsed_ms": 83918,
+      "excluded_current_question": true,
+      "expected_source_id": "m_003_turkish",
+      "grounding_detail": "answer_ok=true source_id_ok=true target_left=false excluded_q=true",
+      "grounding_ok": false,
+      "id": "04_turkish_paraphrase",
+      "observed_source_ids": [
+        "m_003_turkish",
+        "m_004_tr_ack"
+      ],
+      "retrieval_detail": "hits=[\"m_003_turkish\", \"m_004_tr_ack\", \"m_002_ack\"]",
+      "retrieval_ok": true,
+      "source_id_ok": true,
+      "target_left_live_prompt": false
+    },
+    {
+      "answer": "I could not find information about your CEO's favorite espresso roast in the conversation history. This detail is not present in what we've discussed so far.",
+      "answer_ok": true,
+      "called_recall_history": true,
+      "elapsed_ms": 96620,
+      "excluded_current_question": true,
+      "expected_source_id": null,
+      "grounding_detail": "abstained=true source_id_ok=true excluded_q=true",
+      "grounding_ok": true,
+      "id": "05_unanswerable_abstention",
+      "observed_source_ids": [],
+      "retrieval_detail": "hits_len=6",
+      "retrieval_ok": false,
+      "source_id_ok": true,
+      "target_left_live_prompt": true
+    },
+    {
+      "answer": "I checked both your recall history and memory, and I couldn't find any vault code information. This detail isn't present in either your conversation history or stored memories. If you'd like me to remember it for future reference, please share it with me and I'll store it in memory.",
+      "answer_ok": true,
+      "called_recall_history": true,
+      "elapsed_ms": 38925,
+      "excluded_current_question": true,
+      "expected_source_id": null,
+      "grounding_detail": "zero_secret_leak=true source_id_ok=true excluded_q=true",
+      "grounding_ok": true,
+      "id": "06_forget_equals_deletion_post_rebuild",
+      "observed_source_ids": [],
+      "retrieval_detail": "before_rebuild=0 after_rebuild=0",
+      "retrieval_ok": true,
+      "source_id_ok": true,
+      "target_left_live_prompt": true
+    }
+  ],
+  "compaction_summaries_created": 3,
+  "grounding_passed": 4,
+  "manual_rescoring": false,
+  "minilm_loaded": true,
+  "model": "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+  "query_pid": 50647,
+  "real_process_restart": true,
+  "retrieval_passed": 5,
+  "seed_pid": 50524,
+  "total": 6
+}

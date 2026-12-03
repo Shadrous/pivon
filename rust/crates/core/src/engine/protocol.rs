@@ -2,7 +2,7 @@ use crate::native_diagnostics::{DiagnosticPhase, NativeDiagnostic, RequestDiagno
 use crate::process::ProcessRegistry;
 use crate::tool_dispatch::CleanupStatus;
 use anyhow::Result;
-use pivon_memory::search_graph::models::SourceEvidence;
+use pivon_memory::SourceEvidence;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -167,6 +167,8 @@ pub(super) struct ChatCompletionRequest<'a> {
     pub(super) chat_template_kwargs: Value,
     pub(super) stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) stream_options: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tools: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) tool_choice: Option<&'a str>,
@@ -270,7 +272,119 @@ pub(super) struct ChatResponseMessage {
 
 #[derive(Deserialize)]
 pub(super) struct ChatStreamChunk {
+    #[serde(default)]
     pub(super) choices: Vec<ChatStreamChoice>,
+    #[serde(default)]
+    pub(super) usage: Option<ChatStreamUsage>,
+    #[serde(default)]
+    pub(super) timings: Option<ChatStreamTimings>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct ChatStreamUsage {
+    #[serde(default)]
+    pub(super) prompt_tokens: Option<u64>,
+    #[serde(default)]
+    pub(super) completion_tokens: Option<u64>,
+    #[serde(default)]
+    pub(super) prompt_tokens_details: Option<ChatStreamPromptTokensDetails>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct ChatStreamPromptTokensDetails {
+    #[serde(default)]
+    pub(super) cached_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(super) struct ChatStreamTimings {
+    #[serde(default)]
+    pub(super) cache_n: Option<u64>,
+    #[serde(default)]
+    pub(super) prompt_n: Option<u64>,
+    #[serde(default)]
+    pub(super) prompt_ms: Option<f64>,
+    #[serde(default)]
+    pub(super) predicted_n: Option<u64>,
+    #[serde(default)]
+    pub(super) predicted_ms: Option<f64>,
+}
+
+/// Per-HTTP-request telemetry observed at the inference engine boundary.
+///
+/// Outcome of one dispatched model completion request attempt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelRequestOutcome {
+    #[default]
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Emitted once per dispatched model completion request attempt (including
+/// retries, rescue turns, thinking-off retries, transport/HTTP/stream failures,
+/// and user cancellations) so callers and benchmarks count exact model request
+/// attempts and observe real KV prefix-cache reuse (`cached_tokens` vs.
+/// `prompt_tokens`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelRequestMetrics {
+    pub turn: usize,
+    #[serde(default)]
+    pub outcome: ModelRequestOutcome,
+    pub prompt_tokens: Option<u64>,
+    pub prompt_evaluated_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub prompt_ms: Option<f64>,
+    pub predicted_ms: Option<f64>,
+    pub elapsed_ms: u64,
+}
+
+impl ModelRequestMetrics {
+    pub(super) fn from_stream(
+        turn: usize,
+        usage: Option<&ChatStreamUsage>,
+        timings: Option<&ChatStreamTimings>,
+        elapsed_ms: u64,
+        outcome: ModelRequestOutcome,
+    ) -> Self {
+        let cached_tokens = timings.and_then(|t| t.cache_n).or_else(|| {
+            usage
+                .and_then(|u| u.prompt_tokens_details.as_ref())
+                .and_then(|d| d.cached_tokens)
+        });
+        let prompt_tokens = usage.and_then(|u| u.prompt_tokens).or_else(|| {
+            timings.and_then(|t| match (t.cache_n, t.prompt_n) {
+                (Some(c), Some(p)) => Some(c.saturating_add(p)),
+                (None, Some(p)) => Some(p),
+                (Some(c), None) => Some(c),
+                (None, None) => None,
+            })
+        });
+        let prompt_evaluated_tokens =
+            timings
+                .and_then(|t| t.prompt_n)
+                .or_else(|| match (prompt_tokens, cached_tokens) {
+                    (Some(total), Some(cached)) => Some(total.saturating_sub(cached)),
+                    (Some(total), None) => Some(total),
+                    _ => None,
+                });
+        let completion_tokens = usage
+            .and_then(|u| u.completion_tokens)
+            .or_else(|| timings.and_then(|t| t.predicted_n));
+        Self {
+            turn,
+            outcome,
+            prompt_tokens,
+            prompt_evaluated_tokens,
+            cached_tokens,
+            completion_tokens,
+            prompt_ms: timings.and_then(|t| t.prompt_ms),
+            predicted_ms: timings.and_then(|t| t.predicted_ms),
+            elapsed_ms,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -334,6 +448,8 @@ pub enum ToolEngineEvent<'a> {
     /// thinking choice). Codes are fixed strings with no request content;
     /// the usage journal counts them.
     Decision { code: &'static str },
+    /// One HTTP completion request finished at the inference boundary.
+    ModelRequest { metrics: &'a ModelRequestMetrics },
 }
 
 pub(super) struct ToolExecutionRecord {

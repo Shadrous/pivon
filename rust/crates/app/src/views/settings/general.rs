@@ -96,9 +96,6 @@ impl SettingsView {
                 |c, v| c.auto_thinking_available = v,
                 cx,
             ))
-            .when(d.auto_thinking_available, |el| {
-                el.child(divider(cx)).child(self.auto_model_row(cx))
-            })
             .child(divider(cx))
             .child(self.choice_row(
                 "depth",
@@ -124,7 +121,7 @@ impl SettingsView {
             .child(self.switch_row(
                 "page-reading",
                 "Read the top pages after a web search",
-                "Adds the passages that match your question from the first two pages (three for deep searches). Pages are read on this computer.",
+                "Adds the passages that match your question from the first two pages. Pages are read on this computer.",
                 d.search_page_reading,
                 |c, v| c.search_page_reading = v,
                 cx,

@@ -43,10 +43,7 @@ impl MetadataStore {
     /// Capture a content-free snapshot of durable memory revisions before
     /// starting slow inference. Persistence compares it again transactionally.
     pub fn memory_revision_epoch(&self) -> Result<MemoryRevisionEpoch> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let conn = self.conn()?;
         revision_epoch(&conn)
     }
 
@@ -78,25 +75,28 @@ impl MetadataStore {
             bail!("conversation memory candidates require a source session and message");
         }
 
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if revision_epoch(&tx)? != *expected_epoch {
             return Ok(MemoryCandidateCreation::Stale);
         }
-        let source_text: Option<String> = tx
+        let source_row: Option<(Option<String>, i64)> = tx
             .query_row(
-                "SELECT content FROM messages
+                "SELECT content, COALESCE(scrubbed, 0) FROM messages
                  WHERE id = ?1 AND session_id = ?2 AND role = 'user'",
                 params![source_message_id, source_session_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .optional()?
-            .flatten();
-        let Some(source_text) = source_text else {
-            bail!("conversation memory source must be a persisted user-authored message");
+            .optional()?;
+        let source_text = match source_row {
+            Some((_, scrubbed)) if scrubbed != 0 => {
+                // Source turn was permanently scrubbed via Forget = Deletion;
+                // ignore any late background candidate extraction for it.
+                tx.commit()?;
+                return Ok(MemoryCandidateCreation::Created(Vec::new()));
+            }
+            Some((Some(text), _)) => text,
+            _ => bail!("conversation memory source must be a persisted user-authored message"),
         };
 
         for candidate in &candidates {
@@ -188,10 +188,7 @@ impl MetadataStore {
     ) -> Result<MemoryRecord> {
         let expected_scope = expected_scope.normalize()?;
         let now = unix_time()?;
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let candidate = load_memory(&tx, id)?.context("memory candidate ID does not exist")?;
         if candidate.scope != expected_scope {
@@ -285,10 +282,7 @@ impl MetadataStore {
     /// source link as a content-free marker against repeated extraction.
     pub fn reject_memory_candidate(&self, id: &str) -> Result<MemoryRecord> {
         let now = unix_time()?;
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata store lock poisoned"))?;
+        let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let candidate = load_memory(&tx, id)?.context("memory candidate ID does not exist")?;
         if candidate.state == MemoryState::Rejected {

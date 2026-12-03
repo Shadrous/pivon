@@ -10,7 +10,7 @@ use crate::theme::*;
 use gpui::{
     div, prelude::*, px, AnyElement, ClipboardItem, Context, Div, FontWeight, SharedString,
 };
-use pivon_memory::search_graph::models::SourceEvidence;
+use pivon_memory::SourceEvidence;
 
 const MAX_TOOL_OUTPUT: usize = 4000;
 
@@ -186,8 +186,21 @@ impl Root {
         docked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let highlighted = self.state.read(cx).highlighted_message_id.clone();
+        let theme = *cx.theme();
         match item {
-            TranscriptItem::User { content, .. } => any(user_bubble(content, cx)),
+            TranscriptItem::User { id, content, .. } => {
+                let is_hi = highlighted.as_deref() == Some(id.as_str()) && !id.is_empty();
+                let mut wrap = div().flex().flex_col();
+                if is_hi {
+                    wrap = wrap
+                        .p(SPACE_2)
+                        .rounded(RADIUS_MD)
+                        .border_1()
+                        .border_color(theme.accent);
+                }
+                any(wrap.child(user_bubble(content, cx)))
+            }
             TranscriptItem::Assistant {
                 id,
                 content,
@@ -199,12 +212,23 @@ impl Root {
                 } else {
                     id.clone()
                 };
+                let is_hi = highlighted.as_deref() == Some(id.as_str()) && !id.is_empty();
                 let mut el = div().flex().flex_col().gap(SPACE_2);
+                if is_hi {
+                    el = el
+                        .p(SPACE_2)
+                        .rounded(RADIUS_MD)
+                        .border_1()
+                        .border_color(theme.accent);
+                }
                 if let Some(thought) = thought {
                     el = el.child(self.thought_disclosure(&key, thought, false, cx));
                 }
                 el = el.child(markdown::render(&format!("md-{key}"), content, cx));
                 if !sources.is_empty() {
+                    if let Some(chips) = self.provenance_chips(&key, sources, cx) {
+                        el = el.child(chips);
+                    }
                     el = el.child(self.sources_panel(&key, sources, cx));
                 }
                 el = el.child(self.message_actions(&key, id, content, docked));
@@ -334,12 +358,7 @@ impl Root {
     }
 
     fn tool_request(&self, key: &str, calls: &[ToolCallView], cx: &mut Context<Self>) -> Div {
-        let names: Vec<String> = calls.iter().map(|c| friendly_tool_name(&c.name)).collect();
-        let label = if names.is_empty() {
-            "Requested a tool".to_string()
-        } else {
-            format!("Used {}", names.join(", "))
-        };
+        let label = tool_request_label(calls);
         let calls = calls.to_vec();
         let muted = cx.theme().ink_muted;
         self.disclosure(
@@ -370,19 +389,17 @@ impl Root {
     }
 
     fn tool_result(&self, key: &str, name: &str, output: &str, cx: &mut Context<Self>) -> Div {
-        let batch_id = (name == "file_batch").then(|| extract_batch_id(output)).flatten();
-        let undo_status = batch_id.as_ref().and_then(|id| {
-            self.state
-                .read(cx)
-                .batch_undo_status
-                .get(id)
-                .cloned()
-        });
+        let batch_id = (name == "file_batch")
+            .then(|| extract_batch_id(output))
+            .flatten();
+        let undo_status = batch_id
+            .as_ref()
+            .and_then(|id| self.state.read(cx).batch_undo_status.get(id).cloned());
         let output = clip(output, MAX_TOOL_OUTPUT);
         let disclosure = self.disclosure(
             key.to_string(),
             Icon::Check,
-            format!("{} result", friendly_tool_name(name)),
+            tool_result_label(name),
             move || any(mono(output)),
             cx,
         );
@@ -402,7 +419,12 @@ impl Root {
             if let Some(status) = undo_status {
                 row = row.child(caption(status, cx));
             }
-            div().flex().flex_col().gap(SPACE_1).child(disclosure).child(row)
+            div()
+                .flex()
+                .flex_col()
+                .gap(SPACE_1)
+                .child(disclosure)
+                .child(row)
         } else {
             disclosure
         }
@@ -421,19 +443,16 @@ impl Root {
             .iter()
             .filter_map(|item| match item {
                 TranscriptItem::ToolRequest { calls, .. } => {
-                    let names: Vec<String> =
-                        calls.iter().map(|c| friendly_tool_name(&c.name)).collect();
                     let args = calls
                         .iter()
                         .map(|c| clip(&pretty_args(&c.arguments), 400))
                         .collect::<Vec<_>>()
                         .join("\n");
-                    Some((format!("Used {}", names.join(", ")), args))
+                    Some((tool_request_label(calls), args))
                 }
-                TranscriptItem::ToolResult { name, output } => Some((
-                    format!("{} result", friendly_tool_name(name)),
-                    clip(output, MAX_TOOL_OUTPUT),
-                )),
+                TranscriptItem::ToolResult { name, output } => {
+                    Some((tool_result_label(name), clip(output, MAX_TOOL_OUTPUT)))
+                }
                 _ => None,
             })
             .collect();
@@ -525,12 +544,14 @@ impl Root {
         let approval = stream.approval.as_ref()?;
         let theme = *cx.theme();
         let preview_text = if approval.tool_name == "file_batch" {
-            format_file_batch_preview(&approval.arguments)
-                .unwrap_or_else(|| serde_json::to_string_pretty(&approval.arguments).unwrap_or_default())
+            format_file_batch_preview(&approval.arguments).unwrap_or_else(|| {
+                serde_json::to_string_pretty(&approval.arguments).unwrap_or_default()
+            })
         } else {
             serde_json::to_string_pretty(&approval.arguments).unwrap_or_default()
         };
         let busy = stream.resolving_approval || stream.approval_decision.is_some();
+        let allow_blocked = file_batch_preview_blocked(&approval.tool_name, &approval.arguments);
         let deny = self.state.clone();
         let approve = self.state.clone();
         Some(
@@ -593,7 +614,7 @@ impl Root {
                         .child(
                             Button::new("approval-allow", "Allow")
                                 .accent()
-                                .disabled(busy)
+                                .disabled(busy || allow_blocked)
                                 .on_click(move |_, _, cx| {
                                     approve.update(cx, |s, cx| s.resolve_approval(true, cx))
                                 }),
@@ -645,6 +666,71 @@ impl Root {
             el = el.child(self.sources_panel(&key, &sources, cx));
         }
         el
+    }
+
+    /// Clickable provenance chips for personal-history recall (`pivon://history/...`),
+    /// explicit memories, and local notes. Clicking opens the Provenance Inspector
+    /// with exact excerpt, timestamp, scope controls (`Session`/`Project`/`Global`),
+    /// and `Forget` (`Forget = Deletion`).
+    fn provenance_chips(
+        &self,
+        key: &str,
+        sources: &[SourceEvidence],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let local_sources: Vec<(usize, &SourceEvidence)> = sources
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.url.starts_with("pivon://history/")
+                    || s.provider == "episodic_recall"
+                    || s.provider == "local_rag"
+                    || s.domain == "conversation-history"
+                    || s.domain == "local-knowledge"
+            })
+            .collect();
+        if local_sources.is_empty() {
+            return None;
+        }
+        let theme = *cx.theme();
+        let mut row = div().flex().flex_wrap().items_center().gap(SPACE_1);
+        for (idx, source) in local_sources {
+            let state = self.state.clone();
+            let src = source.clone();
+            let glyph = if source.url.starts_with("pivon://history/") {
+                Icon::Memory
+            } else {
+                Icon::Book
+            };
+            let label = if source.title.trim().is_empty() {
+                clip(&source.url, 36)
+            } else {
+                clip(&source.title, 42)
+            };
+            row = row.child(
+                div()
+                    .id(SharedString::from(format!("prov-chip-{key}-{idx}")))
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_1)
+                    .px(SPACE_2)
+                    .py(px(3.))
+                    .rounded(RADIUS_SM)
+                    .border_1()
+                    .border_color(theme.stroke)
+                    .bg(theme.surface_raised)
+                    .cursor_pointer()
+                    .text_size(TEXT_CAPTION)
+                    .text_color(theme.ink)
+                    .hover(move |s| s.bg(theme.surface_hover).border_color(theme.accent))
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| s.open_provenance(src.clone(), cx));
+                    })
+                    .child(icon(glyph, theme.accent, px(12.)))
+                    .child(label),
+            );
+        }
+        Some(row)
     }
 
     pub(crate) fn sources_panel(
@@ -851,6 +937,17 @@ fn extract_batch_id(output: &str) -> Option<String> {
     id.starts_with("batch_").then(|| id.to_string())
 }
 
+fn file_batch_preview_blocked(tool_name: &str, arguments: &serde_json::Value) -> bool {
+    if tool_name != "file_batch" {
+        return false;
+    }
+    !arguments
+        .get("resolved_preview")
+        .and_then(|p| p.get("ok"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
 fn format_file_batch_preview(arguments: &serde_json::Value) -> Option<String> {
     let preview = arguments.get("resolved_preview")?;
     if !preview.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
@@ -886,6 +983,19 @@ fn format_file_batch_preview(arguments: &serde_json::Value) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+fn tool_request_label(calls: &[ToolCallView]) -> String {
+    let names: Vec<String> = calls.iter().map(|c| friendly_tool_name(&c.name)).collect();
+    if names.is_empty() {
+        "Requested a tool".to_string()
+    } else {
+        format!("Used {}", names.join(", "))
+    }
+}
+
+fn tool_result_label(name: &str) -> String {
+    format!("{} result", friendly_tool_name(name))
+}
+
 #[cfg(test)]
 mod batch_ui_tests {
     use super::*;
@@ -911,5 +1021,29 @@ mod batch_ui_tests {
             extract_batch_id("Batch batch_abc123 (completed): 1 applied, 0 skipped, 0 failed."),
             Some("batch_abc123".to_string())
         );
+    }
+
+    #[test]
+    fn disables_allow_button_after_failed_file_batch_preview() {
+        let failed = json!({
+            "resolved_preview": {
+                "ok": false,
+                "error": "destination already exists"
+            }
+        });
+        assert!(file_batch_preview_blocked("file_batch", &failed));
+        assert!(
+            file_batch_preview_blocked("file_batch", &json!({})),
+            "missing resolved_preview must fail closed"
+        );
+
+        let ok = json!({
+            "resolved_preview": {
+                "ok": true,
+                "steps": []
+            }
+        });
+        assert!(!file_batch_preview_blocked("file_batch", &ok));
+        assert!(!file_batch_preview_blocked("write_file", &failed));
     }
 }

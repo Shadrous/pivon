@@ -23,7 +23,6 @@ use gpui::{
 };
 use pivon_api::desktop::{self, AppFolder, ThinkingMode, ThinkingTier};
 use pivon_api::export::{BackupOperationKind, BackupOperationPhase, BackupOperationStatus};
-use pivon_api::setup::{AutoThinkingStatusDto, ModelDownloadPhase, ModelDownloadStatusDto};
 use pivon_core::config::PivonConfig;
 use pivon_core::hardware::VramSnapshot;
 use pivon_core::runtime::RuntimeConfigStatus;
@@ -100,10 +99,6 @@ pub struct SettingsView {
     confirm: Option<Confirm>,
     /// The selected model's own sampling, keyed by its path.
     recommended_sampling: Option<(std::path::PathBuf, SamplingSettings)>,
-    /// The Auto thinking model's install state and its running install.
-    auto_model: AutoThinkingStatusDto,
-    auto_download: Option<ModelDownloadStatusDto>,
-    auto_error: Option<String>,
     /// Active per-model learned tool & argument aliases (`2.3` / `2.4`).
     learned_fixes: Vec<pivon_core::learned_fixes::LearnedFix>,
     _poll: Task<()>,
@@ -192,9 +187,6 @@ impl SettingsView {
             validated_path: None,
             confirm: None,
             recommended_sampling: None,
-            auto_model: pivon_api::setup::auto_thinking_status(),
-            auto_download: None,
-            auto_error: None,
             learned_fixes: Vec::new(),
             _poll: poll,
             _subs: subs,

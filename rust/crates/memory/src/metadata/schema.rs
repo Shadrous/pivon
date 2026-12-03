@@ -170,6 +170,30 @@ impl MetadataStore {
                 PRIMARY KEY (batch_id, step_index),
                 FOREIGN KEY(batch_id) REFERENCES file_batch_runs(batch_id) ON DELETE CASCADE
             );
+
+            -- M3: Hybrid episodic conversation recall (MiniLM vectors + FTS5 lexical)
+            CREATE TABLE IF NOT EXISTS episodic_turns (
+                message_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                parent_message_id TEXT,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                embedding BLOB,
+                embedding_dim INTEGER,
+                embedding_model TEXT,
+                FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_episodic_turns_session
+                ON episodic_turns(session_id, created_at);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS episodic_turns_fts USING fts5(
+                message_id UNINDEXED,
+                session_id UNINDEXED,
+                content,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
             ",
         )?;
 
@@ -199,6 +223,12 @@ impl MetadataStore {
             .any(|column| column == "tool_outcome")
         {
             conn.execute("ALTER TABLE messages ADD COLUMN tool_outcome TEXT", [])?;
+        }
+        if !message_columns.iter().any(|column| column == "scrubbed") {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN scrubbed INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
         }
 
         // Older databases only had the committed generation. Add the
