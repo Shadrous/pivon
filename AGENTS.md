@@ -19,8 +19,8 @@
 | Path | Role | Policy |
 |---|---|---|
 | `rust/crates/{core,memory,tools,daemon,mcp-client,api,app,cli}` | Workspace source | Rust owns all logic; `app` holds view state only (no inference, storage, policy, or process logic). |
-| `rust/config/`, `rust/evals/` | Embedded config & eval suites | Active harness evals (`cases.toml`, `regression.toml`, `context.toml`, `decisions.toml`, `auto_thinking_train.toml`). |
-| `docs/` | Active plans, benchmarks, evals | Active docs: [`IMPROVEMENT_PLAN.md`](docs/IMPROVEMENT_PLAN.md) (Phase 2 roadmap), [`USER_ACCEPTANCE.md`](docs/USER_ACCEPTANCE.md), [`AB_TESTING_GUIDE.md`](docs/AB_TESTING_GUIDE.md), [`docs/evals/README.md`](docs/evals/README.md), [`docs/benchmarks/`](docs/benchmarks/). Phase 1 plans/research and legacy history live in `docs/archive/*.zip`. |
+| `rust/config/` | Embedded config | Default app/prompt configuration. Evals, benchmarks, and harnesses live in the sibling `../pivon-evals` repo. |
+| `docs/` | Active plans | Active docs: [`IMPROVEMENT_PLAN.md`](docs/IMPROVEMENT_PLAN.md), [`DREAMING_PLAN.md`](docs/DREAMING_PLAN.md), [`USER_ACCEPTANCE.md`](docs/USER_ACCEPTANCE.md), [`CODEBASE_SIMPLIFICATION_PLAN.md`](docs/CODEBASE_SIMPLIFICATION_PLAN.md). Phase 1 plans/research live in `docs/archive/*.zip`. |
 | `bin/llama/` | Vendored `llama-server` binaries | Update only via `scripts/update_llama.ps1` (pinned tag + SHA-256). macOS dev builds live in `bin/llama-macos-arm64-<build>/`. |
 | `data/` | User runtime data & weights | Never commit or wipe in tests. Local test models live in `~/Projects/local-model-storage`. |
 
