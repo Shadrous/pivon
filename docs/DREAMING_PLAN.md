@@ -95,3 +95,14 @@ Each pass is idempotent, resumable, and strictly capped per cycle:
 | **D1 — Idle Harness & CPU Passes** | `daemon/src/dreamer.rs`, `dream_state` table, watchdog hook, foreground preemption, **Pass 1** (episodic vector backfill + verified tool-outcome indexing) & **Pass 2** (MiniLM duplicate collapse). | Unit tests prove: never wakes sleeping engine, cancels immediately on foreground generation, never runs under heavy load, never resurrects forgotten turns, and indexes verified tool outcomes cleanly. |
 | **D2 — Warm-LLM Reconciliation & Pre-Compaction** | `supersedes_memory_id` column + review-UI approval path, **Pass 3** (`ADD`/`UPDATE`/`NOOP` reconciliation with `Thinking::Off`), **Pass 4** (pre-compaction + 600-token L2 cap). | Tests prove: superseding updates preserve user review gate, `Forget = Deletion` scrubs linked revisions, L2 cap prevents `Context capacity exceeded` in long sessions, and `m3_recall_eval` stays 6/6 retrieval (and tests bounded L2 eviction cleanly). |
 | **D3 — UI Polish & Eval** | Single toggle in Settings > General ("Optimize memory while idle"), review card diff display for `UPDATE` memories (`old → new`), and one live macOS smoke pass confirming auto-sleep still fires on schedule. | Full workspace `fmt` + `clippy -- -D warnings` + `cargo test --locked` + live idle → dream → sleep journal trace. |
+
+---
+
+## 6. Post-D1 Polish Backlog (Hold Until Live Daily-Use Observation)
+
+Passes 1–3, the `dream_state` watermark table, the ~600-token live summary cap, and the Settings > General toggle are shipped (`48594b6`). Hold these follow-ups until live background usage shows they earn their complexity:
+
+1. **Idle pre-compaction (Pass 4):** Trigger `ContextManager::summarize_background` when uncompacted tokens cross 75% of budget during the awake-and-idle window, eliminating interactive compaction stalls on long threads.
+2. **Superseded memory diff card (`old → new`):** Add nullable `supersedes_memory_id` on `explicit_memories` so when Pass 3 identifies a conflicting update (`5432` → `6432`), the Memory review UI displays a side-by-side update prompt instead of two separate cards.
+3. **Subtle island indicator / journal view:** Surface `JournalEventType::DreamCycleCompleted` counters in the runtime diagnostics view so users can see when background optimization ran without interrupting focus.
+4. **Live trace check:** Confirm over a real workday that `Dreamer` runs cleanly in the 60s–300s idle window, never delays auto-sleep, and stays at 0% CPU once watermarks are caught up.

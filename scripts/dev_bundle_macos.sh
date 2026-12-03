@@ -10,6 +10,20 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # invalidates its code signature and macOS kills it on the next page-in.
 cp "$root/rust/target/debug/pivon" "$app/Contents/MacOS/pivon.new"
 mv -f "$app/Contents/MacOS/pivon.new" "$app/Contents/MacOS/pivon"
+
+icon_png="$root/rust/crates/app/assets/app_icon.png"
+if [ -f "$icon_png" ] && command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
+  iconset="$(mktemp -d)/AppIcon.iconset"
+  mkdir -p "$iconset"
+  for sz in 16 32 128 256 512; do
+    sips -z "$sz" "$sz" "$icon_png" --out "$iconset/icon_${sz}x${sz}.png" >/dev/null
+    sz2=$((sz * 2))
+    sips -z "$sz2" "$sz2" "$icon_png" --out "$iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+  rm -rf "$(dirname "$iconset")"
+fi
+
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -18,6 +32,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Pivon (dev)</string>
   <key>CFBundleIdentifier</key><string>dev.pivon.app</string>
   <key>CFBundleExecutable</key><string>pivon</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.5.0</string>
   <key>NSHighResolutionCapable</key><true/>

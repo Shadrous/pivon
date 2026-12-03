@@ -49,7 +49,8 @@
   - Backups & attachments: v0.6-only portable snapshots (`ValidatedBackup` single-pass parse with `#[serde(deny_unknown_fields)]` and `UniqueJson`, no legacy v0.5 migration). Attachments are content-addressed (SHA-256) under `<data_dir>/attachments/`, referenced by `messages.attachments_json`, copied beside backups as `<backup>.attachments/` (alongside saved workflows in the full backup payload), removed when no message or draft references them, and never shown to memory candidates.
   - Search evidence (`SourceEvidence`, `memory/src/sources.rs`) travels separately from model text via `sources_json` with fresh invocation UUIDs.
   - RAG validates embedding model/endpoint/dimension/prefix/generation identity; incompatible or dirty indexes require explicit rebuild.
-  - Sleep mode unloads the chat server (restartable on demand).
+  - Sleep mode unloads the chat server and ONNX MiniLM session (restartable on demand). While awake and idle (`dream_enabled`, default on; `daemon/src/dreamer.rs`), `Dreamer` runs bounded, preemptible background memory passes (episodic vector backfill, verified tool-outcome indexing, semantic candidate dedup, warm-LLM `NOOP` reconciliation with `Thinking::Off`) without waking a sleeping engine, resetting inactivity, or auto-approving unreviewed memories.
+  - Brand mark ("Orbital Pivot"): `scripts/generate_icons.py` generates `app/assets/app_icon.{png,ico}`, `scripts/dev_bundle_macos.sh` builds `AppIcon.icns`, and `app/src/shell/tray.rs` renders the matching SDF template mark for the macOS menu bar and obsidian badge elsewhere.
 
 ## 4. Build, Test & Eval Commands
 

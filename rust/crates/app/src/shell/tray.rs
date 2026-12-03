@@ -17,34 +17,98 @@ mod imp {
         quit: MenuItem,
     }
 
-    /// The logo: a disc with the latch notch. On macOS a menu-bar template
-    /// (black ring and notch on transparent, 18 pt at 2x) so the system
-    /// draws it like every other menu-bar icon; elsewhere the colored disc.
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Pivon's "Orbital Pivot" brand mark: open orbital ring with rounded caps,
+    /// 4-point central pivot star, and upper-right satellite dot.
+    ///
+    /// On macOS, rendered as a 4x4 supersampled 44x44 (@2x Retina, 22pt) monochrome
+    /// template image so AppKit tints it cleanly for both light and dark menu bars.
+    /// Elsewhere, rendered on a dark obsidian badge with a cobalt satellite accent.
     fn icon() -> tray_icon::Icon {
         let template = cfg!(target_os = "macos");
-        let n: u32 = if template { 36 } else { 32 };
-        let c = (n as f32 - 1.0) / 2.0;
-        let outer = n as f32 / 2.0 - if template { 3.0 } else { 1.0 };
+        let n: u32 = if template { 44 } else { 32 };
+        let half = n as f32 / 2.0;
+        // Leave comfortable menu-bar optical breathing room on macOS (~18pt glyph in 22pt box).
+        let scale = if template {
+            n as f32 * 0.40
+        } else {
+            n as f32 * 0.46
+        };
+        let aa = 1.25 / scale;
+
+        let ring_r = 0.78f32;
+        let ring_half_w = if template { 0.095f32 } else { 0.09f32 };
+        let gap_center = (-32.0f32).to_radians();
+        let gap_half = 33.0f32.to_radians();
+        let cap1 = (
+            ring_r * (gap_center - gap_half).cos(),
+            ring_r * (gap_center - gap_half).sin(),
+        );
+        let cap2 = (
+            ring_r * (gap_center + gap_half).cos(),
+            ring_r * (gap_center + gap_half).sin(),
+        );
+        let sat = (ring_r * gap_center.cos(), ring_r * gap_center.sin());
+        let sat_r = 0.135f32;
+        let star_r = 0.43f32;
+        let star_p = 0.64f32;
+
         let mut rgba = Vec::with_capacity((n * n * 4) as usize);
         for y in 0..n {
+            let ny = (y as f32 + 0.5 - half) / scale;
             for x in 0..n {
-                let (dx, dy) = (x as f32 - c, y as f32 - c);
-                let d = (dx * dx + dy * dy).sqrt();
-                // Notch: a bar from the center to the right edge.
-                let notch = dx > 0.0 && dy.abs() < n as f32 / 14.0 && d <= outer;
-                let pixel = if template {
-                    let ring = d <= outer && d >= outer - n as f32 / 9.0;
-                    if ring || notch {
-                        [0, 0, 0, 0xff]
-                    } else {
-                        [0, 0, 0, 0]
-                    }
-                } else if d > outer {
-                    [0, 0, 0, 0]
-                } else if dx > 4.0 && dy.abs() < 3.0 {
-                    [0xb0, 0x5c, 0x00, 0xff]
+                let nx = (x as f32 + 0.5 - half) / scale;
+                let dist_c = nx.hypot(ny);
+
+                // Open orbital ring with rounded caps
+                let ang = ny.atan2(nx);
+                let da = (ang - gap_center).sin().atan2((ang - gap_center).cos());
+                let ring_d = if da.abs() >= gap_half {
+                    (dist_c - ring_r).abs() - ring_half_w
                 } else {
-                    [0x25, 0x56, 0xd1, 0xff]
+                    (nx - cap1.0)
+                        .hypot(ny - cap1.1)
+                        .min((nx - cap2.0).hypot(ny - cap2.1))
+                        - ring_half_w
+                };
+                let ring_a = 1.0 - smoothstep(-aa, aa, ring_d);
+
+                // 4-point central pivot star
+                let (ax, ay) = (nx.abs(), ny.abs());
+                let star_val = (ax.powf(star_p) + ay.powf(star_p)).powf(1.0 / star_p);
+                let star_d = (star_val - star_r) * 0.58;
+                let star_a = 1.0 - smoothstep(-aa, aa, star_d);
+
+                // Upper-right satellite dot
+                let sat_d = (nx - sat.0).hypot(ny - sat.1) - sat_r;
+                let dot_a = 1.0 - smoothstep(-aa, aa, sat_d);
+
+                let pixel = if template {
+                    let a = ring_a.max(star_a).max(dot_a);
+                    [0, 0, 0, (a * 255.0).round() as u8]
+                } else {
+                    let bg_a = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, dist_c);
+                    if bg_a <= 0.0 {
+                        [0, 0, 0, 0]
+                    } else {
+                        let fg_white = ring_a.max(star_a);
+                        let mut r = 14.0f32 + (246.0 - 14.0) * fg_white;
+                        let mut g = 16.0f32 + (249.0 - 16.0) * fg_white;
+                        let mut b = 22.0f32 + (255.0 - 22.0) * fg_white;
+                        r += (87.0 - r) * dot_a;
+                        g += (168.0 - g) * dot_a;
+                        b += (255.0 - b) * dot_a;
+                        [
+                            r.round() as u8,
+                            g.round() as u8,
+                            b.round() as u8,
+                            (bg_a * 255.0).round() as u8,
+                        ]
+                    }
                 };
                 rgba.extend_from_slice(&pixel);
             }
