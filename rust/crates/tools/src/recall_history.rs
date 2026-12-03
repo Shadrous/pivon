@@ -116,7 +116,7 @@ impl Tool for RecallHistoryTool {
         };
 
         let query_vec = self.embedder.as_ref().and_then(|f| f(query));
-        let hits = self.store.search_episodic_history_excluding(
+        let mut hits = self.store.search_episodic_history_excluding(
             &scope.session_id,
             scope.leaf_message_id.as_deref(),
             query,
@@ -132,9 +132,14 @@ impl Tool for RecallHistoryTool {
             ));
         }
 
+        // Present the top-k relevant turns in chronological order (oldest -> newest)
+        // so small models can resolve updates and superseding values reliably.
+        hits.sort_by_key(|h| h.turn_index);
+        let latest_turn = hits.last().map(|h| h.turn_index);
+
         let mut lines = Vec::with_capacity(hits.len() + 1);
         lines.push(
-            "Recalled conversation history (active branch only; higher Turn # is newer and supersedes earlier values):"
+            "Recalled conversation history (active branch only, chronological oldest -> newest; higher Turn # supersedes earlier values):"
                 .to_string(),
         );
         let mut sources = Vec::with_capacity(hits.len());
@@ -147,14 +152,20 @@ impl Tool for RecallHistoryTool {
                 (false, true) => "semantic",
                 (false, false) => "match",
             };
+            let latest_tag = if hits.len() > 1 && Some(hit.turn_index) == latest_turn {
+                " | LATEST"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "{}. [Turn #{} | msg:{} | {} | {} | {}] {}",
+                "{}. [Turn #{} | msg:{} | {} | {} | {}{}] {}",
                 i + 1,
                 hit.turn_index,
                 hit.message_id,
                 ts,
                 hit.role,
                 mode,
+                latest_tag,
                 hit.excerpt
             ));
             sources.push(SourceEvidence {
@@ -309,6 +320,19 @@ mod tests {
                 .any(|s| s.source_id == "history:m3_current_q"),
             "current user question must be excluded from recall: {:?}",
             res.sources
+        );
+        // Chronological order: Turn #1 must appear before Turn #2, and Turn #2 is tagged LATEST.
+        let pos_t1 = res.output.find("Turn #1").expect("Turn #1 present");
+        let pos_t2 = res.output.find("Turn #2").expect("Turn #2 present");
+        assert!(
+            pos_t1 < pos_t2,
+            "expected chronological ordering oldest -> newest: {}",
+            res.output
+        );
+        assert!(
+            res.output.contains("Turn #2") && res.output.contains("| LATEST]"),
+            "expected LATEST marker on newest turn: {}",
+            res.output
         );
     }
 }

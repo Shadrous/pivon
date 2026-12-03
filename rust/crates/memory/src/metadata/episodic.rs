@@ -71,13 +71,139 @@ fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
+/// Common English and Turkish function words excluded from FTS5 `OR` queries so
+/// natural-language questions do not match unrelated turns on filler words.
+fn is_fts_stopword(lower: &str) -> bool {
+    matches!(
+        lower,
+        "an" | "as"
+            | "at"
+            | "be"
+            | "by"
+            | "do"
+            | "if"
+            | "in"
+            | "is"
+            | "it"
+            | "my"
+            | "no"
+            | "of"
+            | "on"
+            | "or"
+            | "so"
+            | "to"
+            | "up"
+            | "we"
+            | "all"
+            | "and"
+            | "any"
+            | "are"
+            | "but"
+            | "can"
+            | "did"
+            | "for"
+            | "had"
+            | "has"
+            | "her"
+            | "him"
+            | "his"
+            | "how"
+            | "its"
+            | "not"
+            | "our"
+            | "out"
+            | "she"
+            | "the"
+            | "was"
+            | "who"
+            | "why"
+            | "you"
+            | "also"
+            | "been"
+            | "does"
+            | "each"
+            | "from"
+            | "have"
+            | "into"
+            | "just"
+            | "more"
+            | "most"
+            | "only"
+            | "over"
+            | "some"
+            | "such"
+            | "than"
+            | "that"
+            | "them"
+            | "then"
+            | "they"
+            | "this"
+            | "very"
+            | "were"
+            | "what"
+            | "when"
+            | "with"
+            | "your"
+            | "about"
+            | "being"
+            | "could"
+            | "should"
+            | "their"
+            | "there"
+            | "these"
+            | "those"
+            | "where"
+            | "which"
+            | "while"
+            | "would"
+            | "ve"
+            | "veya"
+            | "bir"
+            | "bu"
+            | "şu"
+            | "ile"
+            | "için"
+            | "ama"
+            | "fakat"
+            | "da"
+            | "de"
+            | "ki"
+            | "mi"
+            | "mı"
+            | "mu"
+            | "mü"
+            | "ne"
+            | "nasıl"
+            | "hangi"
+            | "nerede"
+            | "olarak"
+            | "daha"
+            | "çok"
+            | "gibi"
+            | "kadar"
+            | "olan"
+            | "var"
+            | "yok"
+            | "ben"
+            | "sen"
+            | "biz"
+            | "siz"
+            | "onlar"
+    )
+}
+
 /// Extract clean FTS5 query tokens while preserving exact identifiers (codes,
 /// filenames, config keys) and Turkish/Unicode words.
 fn build_fts5_query(query: &str) -> Option<String> {
     let mut terms = Vec::new();
+    let mut seen = HashSet::new();
     for raw in query.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
         let trimmed = raw.trim();
         if trimmed.chars().count() < 2 {
+            continue;
+        }
+        let lower = trimmed.to_lowercase();
+        if is_fts_stopword(&lower) || !seen.insert(lower) {
             continue;
         }
         // Quote each token so FTS5 operators (AND/OR/NOT/NEAR) or punctuation
@@ -888,6 +1014,12 @@ impl MetadataStore {
         }
 
         // 4. MiniLM semantic search over embedded rows in `lineage_index`.
+        // Use a stricter abstention floor (0.40) for dense-only candidates that
+        // have no lexical support, while keeping 0.34 for lexically corroborated
+        // turns so cross-lingual paraphrases stay accurate without noise floods.
+        const SEMANTIC_FLOOR_CORROBORATED: f32 = 0.34;
+        const SEMANTIC_FLOOR_DENSE_ONLY: f32 = 0.40;
+        let lexical_ids: HashSet<&str> = lexical_ranked.iter().map(|(id, _)| id.as_str()).collect();
         let mut semantic_ranked: Vec<(String, f32)> = Vec::new();
         if let Some(q_emb) = query_embedding.filter(|v| !v.is_empty()) {
             let conn = self.conn()?;
@@ -905,9 +1037,12 @@ impl MetadataStore {
                 }
                 if let Some(vec) = decode_f32_le(&blob) {
                     let sim = cosine_similarity(q_emb, &vec);
-                    // Require a meaningful semantic floor so unrelated/unanswerable
-                    // queries do not flood results with noise.
-                    if sim >= 0.34 {
+                    let floor = if lexical_ids.contains(mid.as_str()) {
+                        SEMANTIC_FLOOR_CORROBORATED
+                    } else {
+                        SEMANTIC_FLOOR_DENSE_ONLY
+                    };
+                    if sim >= floor {
                         semantic_ranked.push((mid, sim));
                     }
                 }
@@ -1768,5 +1903,39 @@ mod tests {
             .unwrap();
         let short_text = short_marker.content.as_deref().unwrap_or_default();
         assert_eq!(short_text, RECALL_SCRUBBED_PLACEHOLDER);
+    }
+
+    #[test]
+    fn unanswerable_query_abstains_despite_stopwords_and_weak_semantic_noise() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store.create_session("s1", None, "Abstention").unwrap();
+        let m1 = add_turn(
+            &store,
+            "s1",
+            "m1",
+            None,
+            "user",
+            "What is our staging database port? It is 5432 in the main cluster.",
+        );
+        // Orthogonal-ish vector with cosine ~0.37 to query [1.0, 0.0] (below 0.40 dense-only floor).
+        let weak_vec = [0.37f32, (1.0f32 - 0.37f32 * 0.37f32).sqrt()];
+        store
+            .index_episodic_turn(&m1, Some((&weak_vec, "minilm-test")))
+            .unwrap();
+
+        let query_vec = [1.0f32, 0.0f32];
+        let hits = store
+            .search_episodic_history(
+                "s1",
+                Some("m1"),
+                "What is our CEO's favorite espresso roast?",
+                Some(&query_vec),
+                6,
+            )
+            .unwrap();
+        assert!(
+            hits.is_empty(),
+            "unanswerable query must abstain cleanly, got: {hits:?}"
+        );
     }
 }
