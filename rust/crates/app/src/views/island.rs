@@ -410,6 +410,9 @@ impl Root {
                         .gap(px(CARD_OUTLINE))
                         .when(self.show_model_menu, |el| el.child(self.model_list(cx)))
                         .child(self.composer_box(true, cx))
+                        .when(!self.state.read(cx).toasts.is_empty(), |el| {
+                            el.child(self.render_inline_toasts(cx))
+                        })
                         .child(
                             canvas(
                                 move |bounds, _, _| measured.set(f32::from(bounds.size.height)),

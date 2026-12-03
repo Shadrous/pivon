@@ -93,6 +93,15 @@ pub async fn preload_model() -> Result<()> {
 /// working, and the error says so.
 pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Result<PivonConfig> {
     let saved = save_quick_config(baseline, requested).await?;
+    // Unload the previous model before planning/loading the replacement so
+    // free-memory checks reflect the memory we just reclaimed instead of
+    // falsely double-counting both models at once.
+    if baseline.model_file != requested.model_file || baseline.engine.kind != requested.engine.kind
+    {
+        let _ = pivon_core::process::ProcessRegistry::global()
+            .unload_server()
+            .await;
+    }
     let Err(error) = load_model().await else {
         return Ok(saved);
     };

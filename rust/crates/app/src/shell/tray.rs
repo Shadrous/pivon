@@ -22,86 +22,94 @@ mod imp {
         t * t * (3.0 - 2.0 * t)
     }
 
-    /// Pivon's "Orbital Pivot" brand mark: open orbital ring with rounded caps,
-    /// 4-point central pivot star, and upper-right satellite dot.
+    fn sd_rounded_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
+        let qx = px.abs() - bx + r;
+        let qy = py.abs() - by + r;
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    }
+
+    /// Pivon's "Pivoted P" monogram: vertical stem + detached pivoted D-bowl.
     ///
-    /// On macOS, rendered as a 4x4 supersampled 44x44 (@2x Retina, 22pt) monochrome
+    /// On macOS, rendered as a smooth SDF 44x44 (@2x Retina, 22pt) monochrome
     /// template image so AppKit tints it cleanly for both light and dark menu bars.
-    /// Elsewhere, rendered on a dark obsidian badge with a cobalt satellite accent.
+    /// Elsewhere, rendered on a matte obsidian badge with warm ivory stem and
+    /// terracotta-copper pivoted bowl.
     fn icon() -> tray_icon::Icon {
         let template = cfg!(target_os = "macos");
         let n: u32 = if template { 44 } else { 32 };
         let half = n as f32 / 2.0;
-        // Leave comfortable menu-bar optical breathing room on macOS (~18pt glyph in 22pt box).
         let scale = if template {
-            n as f32 * 0.40
+            n as f32 * 0.52
         } else {
             n as f32 * 0.46
         };
         let aa = 1.25 / scale;
 
-        let ring_r = 0.78f32;
-        let ring_half_w = if template { 0.095f32 } else { 0.09f32 };
-        let gap_center = (-32.0f32).to_radians();
-        let gap_half = 33.0f32.to_radians();
-        let cap1 = (
-            ring_r * (gap_center - gap_half).cos(),
-            ring_r * (gap_center - gap_half).sin(),
-        );
-        let cap2 = (
-            ring_r * (gap_center + gap_half).cos(),
-            ring_r * (gap_center + gap_half).sin(),
-        );
-        let sat = (ring_r * gap_center.cos(), ring_r * gap_center.sin());
-        let sat_r = 0.135f32;
-        let star_r = 0.43f32;
-        let star_p = 0.64f32;
+        let bowl_cy = -0.22f32;
+        let bowl_r_outer = 0.34f32;
+        let bowl_r_inner = 0.145f32;
+        let bowl_cx = 0.12f32;
+        let bowl_left = -0.13f32;
 
         let mut rgba = Vec::with_capacity((n * n * 4) as usize);
         for y in 0..n {
             let ny = (y as f32 + 0.5 - half) / scale;
             for x in 0..n {
                 let nx = (x as f32 + 0.5 - half) / scale;
-                let dist_c = nx.hypot(ny);
+                let mark_scale = if template { 1.0 } else { 0.72 };
+                let mx = nx / mark_scale;
+                let my = ny / mark_scale;
+                let aa_m = aa / mark_scale;
 
-                // Open orbital ring with rounded caps
-                let ang = ny.atan2(nx);
-                let da = (ang - gap_center).sin().atan2((ang - gap_center).cos());
-                let ring_d = if da.abs() >= gap_half {
-                    (dist_c - ring_r).abs() - ring_half_w
+                let stem_d = sd_rounded_box(mx - (-0.34), my, 0.12, 0.56, 0.075);
+
+                let dy = my - bowl_cy;
+                let d_outer = if mx >= bowl_cx {
+                    (mx - bowl_cx).hypot(dy) - bowl_r_outer
                 } else {
-                    (nx - cap1.0)
-                        .hypot(ny - cap1.1)
-                        .min((nx - cap2.0).hypot(ny - cap2.1))
-                        - ring_half_w
+                    let half_w = (bowl_cx - bowl_left) * 0.5;
+                    let mid_x = (bowl_cx + bowl_left) * 0.5;
+                    sd_rounded_box(mx - mid_x, dy, half_w + 0.08, bowl_r_outer, 0.065)
+                        .max(bowl_left - mx)
                 };
-                let ring_a = 1.0 - smoothstep(-aa, aa, ring_d);
+                let d_inner = if mx >= bowl_cx {
+                    (mx - bowl_cx).hypot(dy) - bowl_r_inner
+                } else {
+                    dy.abs() - bowl_r_inner
+                };
+                let bowl_d = if mx < bowl_left + 0.06 {
+                    let tip_top = sd_rounded_box(
+                        mx - (bowl_left + 0.06),
+                        my - (-0.4625),
+                        0.06,
+                        0.0975,
+                        0.055,
+                    );
+                    let tip_bot =
+                        sd_rounded_box(mx - (bowl_left + 0.06), my - 0.0225, 0.06, 0.0975, 0.055);
+                    tip_top.min(tip_bot)
+                } else {
+                    d_outer.max(-d_inner)
+                };
 
-                // 4-point central pivot star
-                let (ax, ay) = (nx.abs(), ny.abs());
-                let star_val = (ax.powf(star_p) + ay.powf(star_p)).powf(1.0 / star_p);
-                let star_d = (star_val - star_r) * 0.58;
-                let star_a = 1.0 - smoothstep(-aa, aa, star_d);
-
-                // Upper-right satellite dot
-                let sat_d = (nx - sat.0).hypot(ny - sat.1) - sat_r;
-                let dot_a = 1.0 - smoothstep(-aa, aa, sat_d);
+                let stem_a = 1.0 - smoothstep(-aa_m, aa_m, stem_d);
+                let bowl_a = 1.0 - smoothstep(-aa_m, aa_m, bowl_d);
 
                 let pixel = if template {
-                    let a = ring_a.max(star_a).max(dot_a);
+                    let a = stem_a.max(bowl_a);
                     [0, 0, 0, (a * 255.0).round() as u8]
                 } else {
+                    let dist_c = nx.hypot(ny);
                     let bg_a = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, dist_c);
                     if bg_a <= 0.0 {
                         [0, 0, 0, 0]
                     } else {
-                        let fg_white = ring_a.max(star_a);
-                        let mut r = 14.0f32 + (246.0 - 14.0) * fg_white;
-                        let mut g = 16.0f32 + (249.0 - 16.0) * fg_white;
-                        let mut b = 22.0f32 + (255.0 - 22.0) * fg_white;
-                        r += (87.0 - r) * dot_a;
-                        g += (168.0 - g) * dot_a;
-                        b += (255.0 - b) * dot_a;
+                        let mut r = 18.0f32 + (242.0 - 18.0) * stem_a;
+                        let mut g = 18.0f32 + (240.0 - 18.0) * stem_a;
+                        let mut b = 21.0f32 + (236.0 - 21.0) * stem_a;
+                        r += (234.0 - r) * bowl_a;
+                        g += (128.0 - g) * bowl_a;
+                        b += (64.0 - b) * bowl_a;
                         [
                             r.round() as u8,
                             g.round() as u8,

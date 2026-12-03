@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Generate Pivon's brand app icons (PNG, multi-size ICO) using supersampled SDF rendering.
+"""Generate Pivon's brand app icons (PNG, multi-size ICO) using analytical SDF rendering.
 
-Brand mark ("The Orbital Pivot"):
-  - Continuous obsidian-slate squircle with subtle top rim highlight and cobalt ambient glow
-  - Open precision orbital ring (upper-right aperture with rounded caps)
-  - Faceted 4-point pivot star at center
-  - Electric cobalt-cyan orbiting satellite dot completing the aperture
+Brand mark ("The Pivoted P"):
+  - Matte charcoal-obsidian macOS squircle with subtle machined rim highlight
+  - Sculptural geometric "P" monogram: confident vertical stem paired with a
+    detached, pivoted D-bowl separated by a precision negative-space hinge gap
+  - Zero generic AI sparkles or neon glow; warm titanium-ivory on obsidian
 """
 
 import math
 import os
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image
 
 
 def clamp(v: float, lo: float, hi: float) -> float:
@@ -26,37 +26,71 @@ def mix(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
 
 
+def sd_rounded_box(px: float, py: float, bx: float, by: float, r: float) -> float:
+    qx = abs(px) - bx + r
+    qy = abs(py) - by + r
+    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
+
+
+def sd_pivon_p(nx: float, ny: float) -> tuple[float, float]:
+    """Signed distance to the Pivon geometric 'P' mark in normalized [-1, 1] mark space.
+
+    Returns (stem_d, bowl_d) so the app icon can subtly shade the two interlocking
+    architectural pieces while the macOS tray template uses min(stem_d, bowl_d).
+    """
+    # 1. Vertical stem (left pillar): x in [-0.46, -0.22], y in [-0.56, 0.56]
+    #    Crisp rounded corners (r = 0.075) for a machined Swiss-grotesk feel.
+    stem_d = sd_rounded_box(nx - (-0.34), ny, 0.12, 0.56, 0.075)
+
+    # 2. Pivoted D-bowl (upper right): detached by a clean vertical hinge gap
+    #    from x = -0.13 out to x = +0.46, y in [-0.56, 0.12].
+    #    Built as a hollow pill/stadium whose left flat edge sits at x = -0.13,
+    #    creating an unmistakable architectural "P" that reads crisply at 18pt.
+    bowl_cy = -0.22
+    bowl_r_outer = 0.34  # y spans [-0.56, +0.12]
+    bowl_r_inner = 0.145
+    bowl_cx = 0.12  # semicircle center; outer right edge reaches 0.12 + 0.34 = +0.46
+    bowl_left = -0.13  # leaves a crisp 0.09 gap from stem right edge (-0.22)
+
+    dy = ny - bowl_cy
+    # Outer D-shape: rounded on the right (x >= bowl_cx), flat with small corner radius on the left
+    if nx >= bowl_cx:
+        d_outer = math.hypot(nx - bowl_cx, dy) - bowl_r_outer
+    else:
+        # Box spanning [bowl_left, bowl_cx], y in [bowl_cy - bowl_r_outer, bowl_cy + bowl_r_outer]
+        half_w = (bowl_cx - bowl_left) * 0.5
+        mid_x = (bowl_cx + bowl_left) * 0.5
+        d_outer = sd_rounded_box(nx - mid_x, dy, half_w + 0.08, bowl_r_outer, 0.065)
+        # Clip cleanly at bowl_left with soft corner
+        d_left_clip = bowl_left - nx
+        d_outer = max(d_outer, d_left_clip)
+
+    # Inner counter cutout (open toward the left hinge gap so the bowl reads as a C-hook pivoting off the stem!)
+    if nx >= bowl_cx:
+        d_inner = math.hypot(nx - bowl_cx, dy) - bowl_r_inner
+    else:
+        # Extend inner cutout cleanly past bowl_left so it opens into the hinge gap
+        d_inner = abs(dy) - bowl_r_inner
+
+    bowl_d = max(d_outer, -d_inner)
+
+    # Round the two left tips of the C-hook slightly for optical polish
+    tip_top_d = sd_rounded_box(nx - (bowl_left + 0.06), ny - (-0.4625), 0.06, 0.0975, 0.055)
+    tip_bot_d = sd_rounded_box(nx - (bowl_left + 0.06), ny - (0.0225), 0.06, 0.0975, 0.055)
+    if nx < bowl_left + 0.06:
+        bowl_d = min(tip_top_d, tip_bot_d)
+
+    return stem_d, bowl_d
+
+
 def render_pivon_icon(size: int = 1024) -> Image.Image:
-    # Render at 1024 with analytical SDF anti-aliasing for mathematically crisp curves.
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     px = img.load()
 
-    # Apple HIG icon canvas inset (~9.5% margin around the squircle)
     half = size / 2.0
-    scale = size * 0.405  # squircle half-extent in pixels
-    aa = 1.35 / scale  # ~1.35px anti-aliasing band in normalized [-1, 1] units
-
-    # Open orbital ring geometry (normalized to mark space inside squircle)
-    mark_scale = 0.68
-    ring_r = 0.78 * mark_scale
-    ring_half_w = 0.078 * mark_scale
-    # Upper-right aperture gap: centered at -32 deg (screen y-down, so upper-right is negative angle)
-    gap_center = math.radians(-32.0)
-    gap_half = math.radians(31.0)
-    # Endpoints of the open arc for rounded pill caps
-    cap1_a = gap_center - gap_half
-    cap2_a = gap_center + gap_half
-    cap1 = (ring_r * math.cos(cap1_a), ring_r * math.sin(cap1_a))
-    cap2 = (ring_r * math.cos(cap2_a), ring_r * math.sin(cap2_a))
-
-    # Satellite dot centered inside the upper-right aperture
-    sat_x = ring_r * math.cos(gap_center)
-    sat_y = ring_r * math.sin(gap_center)
-    sat_r = 0.115 * mark_scale
-
-    # 4-point pivot star (superellipse |x|^p + |y|^p <= r^p)
-    star_r = 0.42 * mark_scale
-    star_p = 0.64
+    scale = size * 0.405  # Apple HIG squircle inset (~9.5%)
+    aa = 1.35 / scale
+    mark_scale = 0.68  # lettermark scale inside squircle
 
     for y in range(size):
         ny = (y + 0.5 - half) / scale
@@ -70,78 +104,48 @@ def render_pivon_icon(size: int = 1024) -> Image.Image:
             if sq_alpha <= 0.0:
                 continue
 
-            # Obsidian-slate vertical gradient + subtle radial cobalt-indigo bloom
+            # Matte warm charcoal-obsidian background (Braun / Leica / Linear restraint)
             vt = clamp((ny + 1.0) * 0.5, 0.0, 1.0)
-            br = mix(24.0, 9.0, vt)
-            bg = mix(28.0, 11.0, vt)
-            bb = mix(38.0, 16.0, vt)
+            r = mix(29.0, 11.0, vt)
+            g = mix(29.0, 11.0, vt)
+            b = mix(33.0, 13.0, vt)
 
-            dist_c = math.hypot(nx, ny)
-            bloom = math.exp(-dist_c * dist_c * 3.0) * 0.24
-            # Slight upper-right cyan tint near the satellite dot
-            sat_dist = math.hypot(nx - sat_x, ny - sat_y)
-            sat_glow = math.exp(-sat_dist * sat_dist * 10.0) * 0.26
-
-            r = br + 46.0 * bloom + 60.0 * sat_glow
-            g = bg + 108.0 * bloom + 150.0 * sat_glow
-            b = bb + 235.0 * bloom + 255.0 * sat_glow
-
-            # Whisper-thin specular inner border along the squircle rim
+            # Subtle machined top-edge specular rim
             rim = smoothstep(0.955, 0.982, sq_norm) * (1.0 - smoothstep(0.985, 1.002, sq_norm))
-            rim_top = clamp(0.75 - ny * 0.55, 0.15, 1.0)
-            rim_k = rim * 0.16 * rim_top
+            rim_top = clamp(0.8 - ny * 0.55, 0.12, 1.0)
+            rim_k = rim * 0.15 * rim_top
             r = mix(r, 255.0, rim_k)
             g = mix(g, 255.0, rim_k)
             b = mix(b, 255.0, rim_k)
 
-            # 2. Open orbital ring SDF with rounded caps
-            ang = math.atan2(ny, nx)
-            # Shortest angular distance from gap center
-            da = math.atan2(math.sin(ang - gap_center), math.cos(ang - gap_center))
-            if abs(da) >= gap_half:
-                ring_d = abs(dist_c - ring_r) - ring_half_w
-            else:
-                d1 = math.hypot(nx - cap1[0], ny - cap1[1])
-                d2 = math.hypot(nx - cap2[0], ny - cap2[1])
-                ring_d = min(d1, d2) - ring_half_w
-            ring_a = 1.0 - smoothstep(-aa, aa, ring_d)
-            if ring_a > 0.0:
-                # Brushed silver-platinum diagonal gradient
-                gt = clamp((nx + ny + 1.2) / 2.4, 0.0, 1.0)
-                rr = mix(252.0, 178.0, gt)
-                rg = mix(254.0, 194.0, gt)
-                rb = mix(255.0, 218.0, gt)
-                r = mix(r, rr, ring_a)
-                g = mix(g, rg, ring_a)
-                b = mix(b, rb, ring_a)
+            # 2. Geometric Pivoted "P" mark
+            mx = nx / mark_scale
+            my = ny / mark_scale
+            stem_d, bowl_d = sd_pivon_p(mx, my)
+            aa_m = aa / mark_scale
 
-            # 3. Central 4-point pivot star SDF
-            if ax < star_r + 0.05 and ay < star_r + 0.05:
-                star_val = (ax ** star_p + ay ** star_p) ** (1.0 / star_p)
-                # Approximate Euclidean distance for clean AA
-                star_d = (star_val - star_r) * 0.58
-                star_a = 1.0 - smoothstep(-aa, aa, star_d)
-                if star_a > 0.0:
-                    st = clamp((ny / star_r + 1.0) * 0.5, 0.0, 1.0)
-                    sr = mix(255.0, 214.0, st)
-                    sg = mix(255.0, 234.0, st)
-                    sb = 255.0
-                    r = mix(r, sr, star_a)
-                    g = mix(g, sg, star_a)
-                    b = mix(b, sb, star_a)
+            stem_a = 1.0 - smoothstep(-aa_m, aa_m, stem_d)
+            bowl_a = 1.0 - smoothstep(-aa_m, aa_m, bowl_d)
 
-            # 4. Electric cobalt-cyan satellite dot
-            dot_d = sat_dist - sat_r
-            dot_a = 1.0 - smoothstep(-aa, aa, dot_d)
-            if dot_a > 0.0:
-                # Subtle top-left highlight on the orb
-                hl = clamp(1.0 - math.hypot(nx - (sat_x - sat_r * 0.3), ny - (sat_y - sat_r * 0.3)) / (sat_r * 1.4), 0.0, 1.0)
-                dr = mix(72.0, 185.0, hl)
-                dg = mix(164.0, 232.0, hl)
-                db = 255.0
-                r = mix(r, dr, dot_a)
-                g = mix(g, dg, dot_a)
-                b = mix(b, db, dot_a)
+            if stem_a > 0.0:
+                # Warm brushed titanium-ivory on the stem
+                st = clamp((my + 0.6) / 1.2, 0.0, 1.0)
+                sr = mix(248.0, 212.0, st)
+                sg = mix(247.0, 210.0, st)
+                sb = mix(244.0, 205.0, st)
+                r = mix(r, sr, stem_a)
+                g = mix(g, sg, stem_a)
+                b = mix(b, sb, stem_a)
+
+            if bowl_a > 0.0:
+                # Subtle warm-copper / amber-terracotta architectural accent on the pivoted bowl
+                bt = clamp((mx + my + 0.6) / 1.4, 0.0, 1.0)
+                br = mix(242.0, 214.0, bt)
+                bg = mix(142.0, 102.0, bt)
+                bb = mix(74.0, 48.0, bt)
+                r = mix(r, br, bowl_a)
+                g = mix(g, bg, bowl_a)
+                b = mix(b, bb, bowl_a)
 
             px[x, y] = (
                 int(clamp(r, 0.0, 255.0)),

@@ -284,18 +284,70 @@ impl Render for Root {
             .when(!floating, |el| el.bg(theme.surface))
             .child(surface)
             .when(has_modal, |el| el.child(self.render_dialog(window, cx)))
-            .when(!(floating && self.island.shape.is_rest()), |el| {
-                el.child(self.render_toasts(cx))
-            })
+            .when(
+                !(floating && self.island.shape.is_rest())
+                    && self.state.read(cx).mode != Mode::InputBar,
+                |el| el.child(self.render_toasts(cx)),
+            )
     }
 }
 
 impl Root {
-    fn render_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toast_card(
+        &self,
+        toast: crate::state::Toast,
+        full_width: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = *cx.theme();
+        let state = self.state.clone();
+        let color = toast.tone.color(&theme);
+        div()
+            .id(("toast", toast.id as usize))
+            .map(|el| {
+                if full_width {
+                    el.w_full()
+                } else {
+                    el.max_w(px(420.))
+                }
+            })
+            .flex()
+            .items_start()
+            .gap(SPACE_2)
+            .px(SPACE_3)
+            .py(SPACE_2)
+            .rounded(RADIUS_WELL)
+            .bg(theme.surface_raised)
+            .border_1()
+            .border_color(color.opacity(0.45))
+            .shadow_md()
+            .text_size(TEXT_CAPTION)
+            .text_color(theme.ink)
+            .cursor_pointer()
+            .on_click(move |_, _, cx| state.update(cx, |s, cx| s.dismiss_toast(toast.id, cx)))
+            .when_some(toast.tone.icon(), |el, i| {
+                el.child(div().pt(px(2.)).flex_none().child(icon(i, color, px(13.))))
+            })
+            .child(div().flex_1().min_w_0().child(toast.message.clone()))
+            .child(div().pt(px(2.)).flex_none().child(icon(
+                crate::assets::Icon::Close,
+                theme.ink_muted,
+                px(12.),
+            )))
+    }
+
+    pub(super) fn render_inline_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let toasts = self.state.read(cx).toasts.clone();
+        div().w_full().flex().flex_col().gap(SPACE_1).children(
+            toasts
+                .into_iter()
+                .map(|toast| self.toast_card(toast, true, cx)),
+        )
+    }
+
+    fn render_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let floating = matches!(self.state.read(cx).mode, Mode::InputBar | Mode::Working);
         let toasts = self.state.read(cx).toasts.clone();
-        let state = self.state.clone();
         div()
             .absolute()
             .bottom(SPACE_3)
@@ -305,38 +357,10 @@ impl Root {
             .flex_col()
             .items_end()
             .gap(SPACE_2)
-            .children(toasts.into_iter().map(move |toast| {
-                let state = state.clone();
-                let color = toast.tone.color(&theme);
-                div()
-                    .id(("toast", toast.id as usize))
-                    // Within the island's width, so long text wraps.
-                    .map(|el| {
-                        if floating {
-                            el.max_w_full()
-                        } else {
-                            el.max_w(px(420.))
-                        }
-                    })
-                    .flex()
-                    .items_start()
-                    .gap(SPACE_2)
-                    .px(SPACE_3)
-                    .py(SPACE_2)
-                    .rounded(RADIUS_WELL)
-                    .bg(theme.surface_raised)
-                    .border_1()
-                    .border_color(theme.stroke)
-                    .shadow_md()
-                    .text_size(TEXT_BODY)
-                    .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        state.update(cx, |s, cx| s.dismiss_toast(toast.id, cx))
-                    })
-                    .when_some(toast.tone.icon(), |el, i| {
-                        el.child(div().pt(px(2.)).child(icon(i, color, px(14.))))
-                    })
-                    .child(div().flex_1().min_w_0().child(toast.message.clone()))
-            }))
+            .children(
+                toasts
+                    .into_iter()
+                    .map(|toast| self.toast_card(toast, floating, cx)),
+            )
     }
 }
