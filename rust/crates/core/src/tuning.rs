@@ -592,15 +592,16 @@ pub fn plan(
         };
         let fits_when_idle = (0..=layers).any(|n| fits_idle(estimator.footprint(n, 0)));
         let needed_mb = (footprint.device + footprint.host) / MIB;
+        let reserve_mb = RAM_RESERVE_MB + prefs.aux_host_mb;
+        let free_mb = machine.ram_available_mb.unwrap_or(0);
         busy = fits_when_idle;
         if fits_when_idle {
             reasons.push(format!(
-                "It needs about {needed_mb} MB of memory and other programs are using most of it right now ({} MB free). Close some programs and try again; the model fits this computer when it is less busy.",
-                machine.ram_available_mb.unwrap_or(0)
+                "Needs ~{needed_mb} MB + {reserve_mb} MB OS reserve ({free_mb} MB free). Close some programs and try again."
             ));
         } else {
             reasons.push(format!(
-                "It needs about {needed_mb} MB of memory, more than this computer can spare. A smaller variant (fewer parameters or a lower quantization) would fit better."
+                "Needs ~{needed_mb} MB, more than this computer can spare. Try a smaller variant or lower quantization."
             ));
         }
     }

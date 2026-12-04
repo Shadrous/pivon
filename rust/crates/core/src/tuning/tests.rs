@@ -271,7 +271,10 @@ fn a_busy_machine_is_not_called_too_small() {
     assert_eq!(plan.strategy, Strategy::TooBig);
     assert!(plan.busy);
     assert_eq!(plan.headline(), "Not enough free memory right now.");
-    assert!(plan.reasons.last().unwrap().contains("Close some programs"));
+    let last = plan.reasons.last().unwrap();
+    assert!(last.contains("1536 MB OS reserve"), "{last}");
+    assert!(last.contains("2000 MB free"), "{last}");
+    assert!(last.contains("Close some programs"), "{last}");
 }
 
 #[test]

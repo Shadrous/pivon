@@ -11,6 +11,15 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$root/rust/target/debug/pivon" "$app/Contents/MacOS/pivon.new"
 mv -f "$app/Contents/MacOS/pivon.new" "$app/Contents/MacOS/pivon"
 
+# Stage the bundled SearXNG runtime once into rust/target/debug/bin/searxng
+# and link it beside the app executable so managed web search works in dev.
+searxng_stage="$root/rust/target/debug/bin/searxng"
+if [ ! -f "$searxng_stage/RUNTIME_MANIFEST.json" ]; then
+  cargo run --manifest-path "$root/rust/Cargo.toml" -p pivon-xtask -- prepare-runtimes --searxng-only
+fi
+mkdir -p "$app/Contents/MacOS/bin"
+ln -sfn "$searxng_stage" "$app/Contents/MacOS/bin/searxng"
+
 icon_png="$root/rust/crates/app/assets/app_icon.png"
 if [ -f "$icon_png" ] && command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
   iconset="$(mktemp -d)/AppIcon.iconset"
@@ -38,4 +47,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST
+# Bump bundle mtime and refresh LaunchServices/Spotlight so updated icons show up immediately.
+touch "$app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 || true
+mdimport "$app" >/dev/null 2>&1 || true
 echo "$app"

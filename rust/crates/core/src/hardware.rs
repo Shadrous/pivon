@@ -95,13 +95,38 @@ pub struct GpuFacts {
 /// (`recommendedMaxWorkingSetSize` is ~70% on 16 GB Macs).
 const UNIFIED_GPU_SHARE_PERCENT: u64 = 70;
 
-/// Memory macOS can hand to a new process without swapping: free,
-/// inactive and speculative pages. `sysinfo` counts much less on macOS
-/// (3.9 GB where Activity Monitor and `vm_stat` show about 7 GB on a 16 GB
-/// M1), which made the planner call a busy-looking but healthy machine full.
+/// Compute macOS reclaimable memory in MiB from non-overlapping XNU VM
+/// counters: `used = (internal - purgeable) + wired + compressor`,
+/// `reclaimable = total - used`.
+///
+/// Using the non-overlapping used set avoids double-counting
+/// `speculative_count` (already included in `free_count` by XNU
+/// `host_statistics64`) and accounts for reclaimable file-backed (`external`)
+/// and `purgeable` pages without overlapping `active`/`inactive` queues.
+#[cfg(any(target_os = "macos", test))]
+fn macos_reclaimable_mb_from_counts(
+    total_bytes: u64,
+    page_size: u64,
+    internal_pages: u64,
+    purgeable_pages: u64,
+    wired_pages: u64,
+    compressor_pages: u64,
+) -> u64 {
+    let app_pages = internal_pages.saturating_sub(purgeable_pages);
+    let used_pages = app_pages
+        .saturating_add(wired_pages)
+        .saturating_add(compressor_pages);
+    let used_bytes = used_pages.saturating_mul(page_size);
+    total_bytes.saturating_sub(used_bytes) / (1024 * 1024)
+}
+
+/// Memory macOS can hand to a new process without swapping.
 #[cfg(target_os = "macos")]
 #[allow(deprecated)] // libc marks mach_host_self deprecated in favour of mach2.
-fn macos_reclaimable_mb() -> Option<u64> {
+fn macos_reclaimable_mb(total_bytes: u64) -> Option<u64> {
+    if total_bytes == 0 {
+        return None;
+    }
     let mut stats: libc::vm_statistics64 = unsafe { std::mem::zeroed() };
     let mut count = libc::HOST_VM_INFO64_COUNT;
     // SAFETY: host_statistics64 writes at most `count` integers into `stats`,
@@ -119,13 +144,18 @@ fn macos_reclaimable_mb() -> Option<u64> {
     }
     // SAFETY: vm_page_size is a process-wide constant set by the kernel.
     let page = unsafe { libc::vm_page_size } as u64;
-    let pages =
-        stats.free_count as u64 + stats.inactive_count as u64 + stats.speculative_count as u64;
-    Some(pages * page / (1024 * 1024))
+    Some(macos_reclaimable_mb_from_counts(
+        total_bytes,
+        page,
+        stats.internal_page_count as u64,
+        stats.purgeable_count as u64,
+        stats.wire_count as u64,
+        stats.compressor_page_count as u64,
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn macos_reclaimable_mb() -> Option<u64> {
+fn macos_reclaimable_mb(_total_bytes: u64) -> Option<u64> {
     None
 }
 
@@ -167,8 +197,9 @@ pub fn unified_memory_snapshot(server_pid: Option<u32>) -> Option<VramSnapshot> 
     let mib = 1024 * 1024;
     let mut system = sysinfo::System::new();
     system.refresh_memory();
-    let total_mb = system.total_memory() / mib;
-    let free_mb = macos_reclaimable_mb()?.min(total_mb);
+    let total_bytes = system.total_memory();
+    let total_mb = total_bytes / mib;
+    let free_mb = macos_reclaimable_mb(total_bytes)?.min(total_mb);
     let used_mb = total_mb.saturating_sub(free_mb);
     let llama_server_used_mb = server_pid.and_then(|pid| {
         let pid = sysinfo::Pid::from_u32(pid);
@@ -195,8 +226,9 @@ pub fn machine_facts(server_pid: Option<u32>) -> MachineFacts {
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     let mib = 1024 * 1024;
-    let ram_total_mb = Some(system.total_memory() / mib).filter(|mb| *mb > 0);
-    let ram_available_mb = macos_reclaimable_mb()
+    let total_bytes = system.total_memory();
+    let ram_total_mb = Some(total_bytes / mib).filter(|mb| *mb > 0);
+    let ram_available_mb = macos_reclaimable_mb(total_bytes)
         .or(Some(system.available_memory() / mib))
         .filter(|mb| *mb > 0);
     let physical_cores = system.physical_core_count().map(|cores| cores as u32);
@@ -249,4 +281,38 @@ pub fn machine_facts_recent() -> MachineFacts {
         *guard = Some((Instant::now(), facts.clone()));
     }
     facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::macos_reclaimable_mb_from_counts;
+
+    #[test]
+    fn macos_reclaimable_uses_non_overlapping_used_pages() {
+        // 16 GiB with 16 KiB pages = 1,048,576 pages (64 pages per MiB).
+        let page = 16 * 1024;
+        let total = 16 * 1024 * 1024 * 1024;
+        // internal = 4096 MiB (incl. 1024 MiB purgeable -> 3072 MiB app),
+        // wired = 2048 MiB, compressor = 512 MiB -> used = 5632 MiB,
+        // reclaimable = 16384 - 5632 = 10752 MiB.
+        let avail = macos_reclaimable_mb_from_counts(
+            total,
+            page,
+            4096 * 64,
+            1024 * 64,
+            2048 * 64,
+            512 * 64,
+        );
+        assert_eq!(avail, 10_752);
+
+        // Saturates cleanly when purgeable exceeds internal or used exceeds total.
+        assert_eq!(
+            macos_reclaimable_mb_from_counts(total, page, 100, 500, 1024 * 64, 0),
+            15_360
+        );
+        assert_eq!(
+            macos_reclaimable_mb_from_counts(total, page, 20_000 * 64, 0, 0, 0),
+            0
+        );
+    }
 }
