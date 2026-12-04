@@ -47,6 +47,15 @@ pub enum EmbeddingError {
 #[async_trait]
 pub trait EmbeddingProvider: Send + Sync {
     fn dimension(&self) -> usize;
+    /// Maximum number of content tokens (excluding special tokens like BOS/EOS)
+    /// that this embedder encodes without truncation.
+    fn max_content_tokens(&self) -> usize {
+        ONNX_MINILM_MAX_CONTENT_TOKENS
+    }
+    /// Count content tokens for `text` using this embedder's tokenizer.
+    fn count_content_tokens(&self, text: &str) -> usize {
+        text.split_whitespace().count()
+    }
     fn identity(&self) -> EmbeddingIdentity;
     async fn backend_status(&self) -> EmbeddingBackendStatus {
         EmbeddingBackendStatus::Ready
@@ -182,7 +191,7 @@ pub mod onnx;
 mod unigram;
 pub use onnx::{
     find_onnx_model_file, is_valid_onnx_embedder_dir, OnnxMiniLmEmbedder, ONNX_MINILM_DIMENSION,
-    ONNX_MINILM_MODEL_NAME,
+    ONNX_MINILM_MAX_CONTENT_TOKENS, ONNX_MINILM_MODEL_NAME,
 };
 
 #[cfg(test)]

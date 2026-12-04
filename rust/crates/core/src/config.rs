@@ -376,13 +376,13 @@ pub struct PivonConfig {
     #[serde(default)]
     pub router_model_path: String,
 
-    /// Max chunk character length for RAG indexing.
-    #[serde(default = "default_chunk_chars")]
-    pub chunk_size_chars: usize,
+    /// Max chunk token length for RAG indexing.
+    #[serde(default = "default_chunk_tokens")]
+    pub chunk_size_tokens: usize,
 
-    /// Chunk overlap character length for RAG indexing.
-    #[serde(default = "default_overlap_chars")]
-    pub chunk_overlap_chars: usize,
+    /// Chunk overlap token length for RAG indexing.
+    #[serde(default = "default_overlap_tokens")]
+    pub chunk_overlap_tokens: usize,
 
     /// Whether internet access and live web search are enabled.
     #[serde(default = "default_true")]
@@ -614,12 +614,12 @@ fn default_embedding_model() -> String {
     pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()
 }
 
-fn default_chunk_chars() -> usize {
-    1500
+fn default_chunk_tokens() -> usize {
+    116
 }
 
-fn default_overlap_chars() -> usize {
-    200
+fn default_overlap_tokens() -> usize {
+    20
 }
 
 impl Default for PivonConfig {
@@ -656,8 +656,8 @@ impl Default for PivonConfig {
             embedding_model_file: default_embedding_model(),
             separate_router_model: false,
             router_model_path: String::new(),
-            chunk_size_chars: default_chunk_chars(),
-            chunk_overlap_chars: default_overlap_chars(),
+            chunk_size_tokens: default_chunk_tokens(),
+            chunk_overlap_tokens: default_overlap_tokens(),
             internet_enabled: true,
             search_page_reading: true,
             usage_journal_enabled: true,

@@ -187,12 +187,12 @@ impl SettingsView {
             (
                 "Knowledge chunking",
                 format!(
-                    "{}/{}",
-                    status.active_chunk_size_chars, status.active_chunk_overlap_chars
+                    "{}/{} tok",
+                    status.active_chunk_size_tokens, status.active_chunk_overlap_tokens
                 ),
                 format!(
-                    "{}/{}",
-                    status.saved_chunk_size_chars, status.saved_chunk_overlap_chars
+                    "{}/{} tok",
+                    status.saved_chunk_size_tokens, status.saved_chunk_overlap_tokens
                 ),
             ),
             (

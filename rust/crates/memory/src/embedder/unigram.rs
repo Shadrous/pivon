@@ -100,6 +100,11 @@ impl UnigramTokenizer {
         ids
     }
 
+    /// Count content tokens (excluding BOS/EOS) produced for `text`, capped at `max_len` total sequence tokens.
+    pub fn count_tokens(&self, text: &str, max_len: usize) -> usize {
+        self.encode(text, max_len).len().saturating_sub(2)
+    }
+
     fn viterbi_word(&self, word: &str, out: &mut Vec<i64>, max_body: usize) {
         let len = word.len();
         if len == 0 {

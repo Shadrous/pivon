@@ -165,7 +165,7 @@ impl HierarchicalSummarizer {
             ));
         }
         let prompt = format!(
-            "Consolidate these section summaries into a single executive synopsis (1-2 paragraphs) of the whole session:\n\n{}\n\nExecutive Synopsis:",
+            "Consolidate these section summaries into a single executive synopsis (1-2 paragraphs) of the whole session. Later sections supersede earlier sections whenever decisions, plans, or facts are updated or corrected:\n\n{}\n\nExecutive Synopsis:",
             blocks_text
         );
         match self.call_llm_summary(&prompt).await {
@@ -406,6 +406,21 @@ impl HierarchicalSummarizer {
         session_id: String,
         messages_to_compact: Vec<MessageRecord>,
     ) -> Result<Option<tokio::task::JoinHandle<()>>> {
+        if messages_to_compact.is_empty() {
+            return Ok(None);
+        }
+        if let (Some(start_id), Some(end_id)) = (
+            messages_to_compact.first().map(|m| m.id.as_str()),
+            messages_to_compact.last().map(|m| m.id.as_str()),
+        ) {
+            let existing_l1 = metadata_store.get_summaries(&session_id, Some(1))?;
+            if existing_l1.iter().any(|summary| {
+                summary.start_message_id.as_deref() == Some(start_id)
+                    && summary.end_message_id.as_deref() == Some(end_id)
+            }) {
+                return Ok(None);
+            }
+        }
         let Some(session) = metadata_store.get_session(&session_id)? else {
             return Ok(None);
         };
@@ -534,8 +549,12 @@ impl HierarchicalSummarizer {
                         id: format!("sum_l2_{}_{}_{}", now, session_id, next_attempt_id()),
                         session_id: session_id.clone(),
                         level: 2,
-                        start_message_id: None,
-                        end_message_id: None,
+                        start_message_id: all_l1
+                            .first()
+                            .and_then(|summary| summary.start_message_id.clone()),
+                        end_message_id: all_l1
+                            .last()
+                            .and_then(|summary| summary.end_message_id.clone()),
                         token_count: self.token_counter.estimate_text(&summary_text),
                         summary_text,
                         created_at: now,

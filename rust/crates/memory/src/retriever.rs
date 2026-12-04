@@ -75,20 +75,20 @@ fn is_lock_contended(error: &std::io::Error) -> bool {
     error.kind() == ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(32 | 33))
 }
 
-/// Configuration for the recursive text & code chunker.
+/// Configuration for the token-bounded text & code chunker.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChunkerConfig {
-    /// Maximum character length per chunk (default 1500 chars ~ 375-500 tokens).
-    pub max_chunk_chars: usize,
-    /// Character overlap between successive chunks (default 200 chars ~ 50 tokens).
-    pub overlap_chars: usize,
+    /// Maximum content tokens per chunk (default 116, clamped to embedder's `max_content_tokens()`).
+    pub max_chunk_tokens: usize,
+    /// Token overlap between successive chunks (default 20, clamped to `< max_chunk_tokens`).
+    pub overlap_tokens: usize,
 }
 
 impl Default for ChunkerConfig {
     fn default() -> Self {
         Self {
-            max_chunk_chars: 1500,
-            overlap_chars: 200,
+            max_chunk_tokens: 116,
+            overlap_tokens: 20,
         }
     }
 }
@@ -608,85 +608,226 @@ impl RagPipeline {
         format!("{:x}", hasher.finalize())
     }
 
-    /// Split a document into line-aware chunks respecting paragraphs and code boundaries.
+    /// Split a document into token-bounded, line-aware passages matched to the embedder's context limit.
     pub fn chunk_document(&self, doc_path: &str, content: &str) -> Vec<Chunk> {
         if content.trim().is_empty() {
             return Vec::new();
         }
 
-        let lines: Vec<&str> = content.lines().collect();
+        let effective_max = self
+            .chunker_config
+            .max_chunk_tokens
+            .min(self.embedder.max_content_tokens())
+            .max(1);
+        let effective_overlap = self
+            .chunker_config
+            .overlap_tokens
+            .min(effective_max.saturating_sub(1));
+
         let mut chunks = Vec::new();
+        let mut current_segments: Vec<ChunkSegment<'_>> = Vec::new();
 
-        let max_chars = self.chunker_config.max_chunk_chars;
-        let overlap = self.chunker_config.overlap_chars;
-
-        let mut current_chunk_lines: Vec<&str> = Vec::new();
-        let mut current_char_count = 0;
-        let mut start_line = 1;
-
-        for (idx, line) in lines.iter().enumerate() {
+        for (idx, line) in content.lines().enumerate() {
             let line_num = idx + 1;
-            let line_len = line.len() + 1; // including newline
-
-            if current_char_count + line_len > max_chars && !current_chunk_lines.is_empty() {
-                // Conclude current chunk
-                let chunk_text = current_chunk_lines.join("\n");
-                let end_line = line_num - 1;
-                let chunk_idx = chunks.len();
-                let chunk_id = format!("{}:c{}", doc_path, chunk_idx);
-                let approx_tokens = chunk_text.split_whitespace().count() * 4 / 3;
-
-                chunks.push(Chunk {
-                    id: chunk_id,
-                    chunk_index: chunk_idx,
-                    content: chunk_text,
-                    start_line,
-                    end_line,
-                    token_count: approx_tokens.max(1),
-                });
-
-                // Compute overlap rollback
-                let mut overlap_chars = 0;
-                let mut rollback_lines: Vec<&str> = Vec::new();
-
-                for rev_line in current_chunk_lines.iter().rev() {
-                    if overlap_chars + rev_line.len() <= overlap {
-                        overlap_chars += rev_line.len() + 1;
-                        rollback_lines.push(*rev_line);
-                    } else {
-                        break;
+            for seg in self.decompose_line(line, line_num, effective_max) {
+                if !current_segments.is_empty() {
+                    let mut candidate = current_segments.clone();
+                    candidate.push(seg);
+                    let candidate_text = join_segments(&candidate);
+                    if self.embedder.count_content_tokens(&candidate_text) > effective_max {
+                        self.emit_chunk(doc_path, &current_segments, &mut chunks);
+                        current_segments =
+                            self.compute_overlap_segments(&current_segments, effective_overlap);
+                        while !current_segments.is_empty() {
+                            let mut with_next = current_segments.clone();
+                            with_next.push(seg);
+                            if self
+                                .embedder
+                                .count_content_tokens(&join_segments(&with_next))
+                                <= effective_max
+                            {
+                                break;
+                            }
+                            current_segments.remove(0);
+                        }
                     }
                 }
-
-                rollback_lines.reverse();
-                start_line = end_line.saturating_sub(rollback_lines.len()) + 1;
-                current_chunk_lines = rollback_lines;
-                current_char_count = overlap_chars;
+                current_segments.push(seg);
             }
-
-            current_chunk_lines.push(*line);
-            current_char_count += line_len;
         }
 
-        // Add trailing chunk
-        if !current_chunk_lines.is_empty() {
-            let chunk_text = current_chunk_lines.join("\n");
-            let end_line = lines.len();
-            let chunk_idx = chunks.len();
-            let chunk_id = format!("{}:c{}", doc_path, chunk_idx);
-            let approx_tokens = chunk_text.split_whitespace().count() * 4 / 3;
-
-            chunks.push(Chunk {
-                id: chunk_id,
-                chunk_index: chunk_idx,
-                content: chunk_text,
-                start_line,
-                end_line,
-                token_count: approx_tokens.max(1),
-            });
+        if !current_segments.is_empty() {
+            self.emit_chunk(doc_path, &current_segments, &mut chunks);
         }
 
         chunks
+    }
+
+    fn emit_chunk(&self, doc_path: &str, segments: &[ChunkSegment<'_>], chunks: &mut Vec<Chunk>) {
+        let chunk_text = join_segments(segments);
+        if chunk_text.trim().is_empty() {
+            return;
+        }
+        let start_line = segments.first().map(|s| s.line_num).unwrap_or(1);
+        let end_line = segments.last().map(|s| s.line_num).unwrap_or(start_line);
+        let chunk_idx = chunks.len();
+        let chunk_id = format!("{}:c{}", doc_path, chunk_idx);
+        let token_count = self.embedder.count_content_tokens(&chunk_text).max(1);
+
+        chunks.push(Chunk {
+            id: chunk_id,
+            chunk_index: chunk_idx,
+            content: chunk_text,
+            start_line,
+            end_line,
+            token_count,
+        });
+    }
+
+    fn decompose_line<'a>(
+        &self,
+        line: &'a str,
+        line_num: usize,
+        effective_max: usize,
+    ) -> Vec<ChunkSegment<'a>> {
+        if self.embedder.count_content_tokens(line) <= effective_max {
+            return vec![ChunkSegment {
+                text: line,
+                line_num,
+                join_with_space: true,
+            }];
+        }
+
+        let mut segments = Vec::new();
+        for sentence in split_sentences(line) {
+            if self.embedder.count_content_tokens(sentence) <= effective_max {
+                segments.push(ChunkSegment {
+                    text: sentence,
+                    line_num,
+                    join_with_space: true,
+                });
+            } else {
+                for word in sentence.split_whitespace() {
+                    if self.embedder.count_content_tokens(word) <= effective_max {
+                        segments.push(ChunkSegment {
+                            text: word,
+                            line_num,
+                            join_with_space: true,
+                        });
+                    } else {
+                        segments.extend(self.split_word_by_chars(word, line_num, effective_max));
+                    }
+                }
+            }
+        }
+        segments
+    }
+
+    fn split_word_by_chars<'a>(
+        &self,
+        word: &'a str,
+        line_num: usize,
+        effective_max: usize,
+    ) -> Vec<ChunkSegment<'a>> {
+        let mut out = Vec::new();
+        let mut rest = word;
+        let mut first = true;
+        while !rest.is_empty() {
+            if self.embedder.count_content_tokens(rest) <= effective_max {
+                out.push(ChunkSegment {
+                    text: rest,
+                    line_num,
+                    join_with_space: first,
+                });
+                break;
+            }
+            let boundaries: Vec<usize> = rest.char_indices().map(|(i, _)| i).collect();
+            let mut lo = 1usize;
+            let mut hi = boundaries.len();
+            let mut best = 1usize;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let end = boundaries[mid];
+                if self.embedder.count_content_tokens(&rest[..end]) <= effective_max {
+                    best = mid;
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let split_at = boundaries.get(best).copied().unwrap_or(rest.len());
+            out.push(ChunkSegment {
+                text: &rest[..split_at],
+                line_num,
+                join_with_space: first,
+            });
+            rest = &rest[split_at..];
+            first = false;
+        }
+        out
+    }
+
+    fn compute_overlap_segments<'a>(
+        &self,
+        previous: &[ChunkSegment<'a>],
+        effective_overlap: usize,
+    ) -> Vec<ChunkSegment<'a>> {
+        if effective_overlap == 0 || previous.is_empty() {
+            return Vec::new();
+        }
+
+        let mut rollback_rev: Vec<ChunkSegment<'a>> = Vec::new();
+        for seg in previous.iter().rev() {
+            let mut candidate = rollback_rev.clone();
+            candidate.push(*seg);
+            candidate.reverse();
+            if self
+                .embedder
+                .count_content_tokens(&join_segments(&candidate))
+                <= effective_overlap
+            {
+                rollback_rev.push(*seg);
+            } else {
+                break;
+            }
+        }
+
+        if !rollback_rev.is_empty() {
+            rollback_rev.reverse();
+            return rollback_rev;
+        }
+
+        // The trailing segment alone exceeds `effective_overlap`; roll back trailing words from it.
+        let last = previous[previous.len() - 1];
+        let mut word_starts = Vec::new();
+        let mut in_word = false;
+        for (idx, ch) in last.text.char_indices() {
+            if ch.is_whitespace() {
+                in_word = false;
+            } else if !in_word {
+                in_word = true;
+                word_starts.push(idx);
+            }
+        }
+
+        let mut chosen_start = None;
+        for &start in word_starts.iter().rev() {
+            if self.embedder.count_content_tokens(&last.text[start..]) <= effective_overlap {
+                chosen_start = Some(start);
+            } else {
+                break;
+            }
+        }
+
+        chosen_start
+            .map(|start| {
+                vec![ChunkSegment {
+                    text: &last.text[start..],
+                    line_num: last.line_num,
+                    join_with_space: true,
+                }]
+            })
+            .unwrap_or_default()
     }
 
     /// Index a single file with incremental SHA-256 hash checking.
@@ -1353,6 +1494,73 @@ impl RagPipeline {
     pub fn shutdown_now(&self) {
         self.embedder.shutdown();
     }
+}
+
+#[derive(Clone, Copy)]
+struct ChunkSegment<'a> {
+    text: &'a str,
+    line_num: usize,
+    join_with_space: bool,
+}
+
+fn join_segments(segments: &[ChunkSegment<'_>]) -> String {
+    let mut out = String::new();
+    let mut prev_line: Option<usize> = None;
+    for seg in segments {
+        if let Some(prev) = prev_line {
+            if seg.line_num != prev {
+                out.push('\n');
+            } else if seg.join_with_space && !out.is_empty() {
+                out.push(' ');
+            }
+        }
+        out.push_str(seg.text);
+        prev_line = Some(seg.line_num);
+    }
+    out
+}
+
+/// Split a line at sentence boundaries (`. `, `? `, `! ` or punctuation followed by whitespace).
+fn split_sentences(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        if matches!(bytes[i], b'.' | b'?' | b'!') {
+            let after_punct = i + 1;
+            if let Some(next_ch) = line[after_punct..].chars().next() {
+                if next_ch.is_whitespace() {
+                    let piece = line[start..after_punct].trim();
+                    if !piece.is_empty() {
+                        out.push(piece);
+                    }
+                    let mut ws_end = after_punct;
+                    for ch in line[after_punct..].chars() {
+                        if ch.is_whitespace() {
+                            ws_end += ch.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    start = ws_end;
+                    i = ws_end;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    if start < line.len() {
+        let tail = line[start..].trim();
+        if !tail.is_empty() {
+            out.push(tail);
+        }
+    }
+    if out.is_empty() && !line.trim().is_empty() {
+        out.push(line.trim());
+    }
+    out
 }
 
 #[cfg(test)]

@@ -59,14 +59,14 @@ fn status_and_schema_do_not_replace_runtime_while_work_is_admitted() {
 
     let admitted = get_runtime_services().unwrap();
     let mut pending = initial.clone();
-    pending.chunk_size_chars += 128;
+    pending.chunk_size_tokens += 10;
     crate::settings::save_config(pending.clone()).unwrap();
 
     let status_before_reads = runtime_config_status();
     assert!(status_before_reads.replacement_pending);
     assert_eq!(
-        status_before_reads.active_chunk_size_chars,
-        initial.chunk_size_chars
+        status_before_reads.active_chunk_size_tokens,
+        initial.chunk_size_tokens
     );
 
     let _system_status = crate::system::get_system_status();
@@ -74,8 +74,8 @@ fn status_and_schema_do_not_replace_runtime_while_work_is_admitted() {
     let status_during_work = runtime_config_status();
     assert!(status_during_work.replacement_pending);
     assert_eq!(
-        status_during_work.active_chunk_size_chars,
-        initial.chunk_size_chars,
+        status_during_work.active_chunk_size_tokens,
+        initial.chunk_size_tokens,
     );
 
     drop(admitted);
@@ -87,8 +87,8 @@ fn status_and_schema_do_not_replace_runtime_while_work_is_admitted() {
     let status_after_work = runtime_config_status();
     assert!(!status_after_work.replacement_pending);
     assert_eq!(
-        status_after_work.active_chunk_size_chars,
-        pending.chunk_size_chars
+        status_after_work.active_chunk_size_tokens,
+        pending.chunk_size_tokens
     );
 }
 

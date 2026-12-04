@@ -47,8 +47,8 @@ confine_tools = true
 # --- RAG & Vector Knowledge Base Settings ---
 embedding_server_port = 8081
 embedding_model_file = "embeddinggemma-2-Q8_0.gguf"
-chunk_size_chars = 1500
-chunk_overlap_chars = 200
+chunk_size_tokens = 116
+chunk_overlap_tokens = 20
 internet_enabled = true
 debug_mode = false
 trust_weight = 0.35

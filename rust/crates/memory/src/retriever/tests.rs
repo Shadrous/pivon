@@ -113,8 +113,8 @@ async fn test_rag_pipeline_end_to_end() {
 
     let embedder = DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION);
     let chunker = ChunkerConfig {
-        max_chunk_chars: 200,
-        overlap_chars: 30,
+        max_chunk_tokens: 116,
+        overlap_tokens: 20,
     };
 
     let pipeline = RagPipeline::new(None, None, embedder, chunker).unwrap();
@@ -1094,4 +1094,207 @@ fn r06_lock_child_holds_until_process_exit() {
     // Deliberately bypass Drop so the operating system, rather than the
     // test helper, proves that a dead writer cannot strand the lock.
     std::process::exit(0);
+}
+
+struct SubwordTestEmbedder {
+    max_tokens: usize,
+}
+
+#[async_trait::async_trait]
+impl crate::embedder::EmbeddingProvider for SubwordTestEmbedder {
+    fn dimension(&self) -> usize {
+        DEFAULT_EMBEDDING_DIMENSION
+    }
+
+    fn max_content_tokens(&self) -> usize {
+        self.max_tokens
+    }
+
+    fn count_content_tokens(&self, text: &str) -> usize {
+        // Simulate SentencePiece subword expansion (e.g. Turkish agglutinative words).
+        text.split_whitespace()
+            .map(|word| word.chars().count().div_ceil(4).max(1))
+            .sum()
+    }
+
+    fn identity(&self) -> crate::embedder::EmbeddingIdentity {
+        crate::embedder::EmbeddingIdentity {
+            endpoint_url: "test://subword".to_string(),
+            model_name: "subword-test".to_string(),
+            model_fingerprint: "subword-test".to_string(),
+            dimension: DEFAULT_EMBEDDING_DIMENSION,
+            query_prefix: String::new(),
+            document_prefix: String::new(),
+            pooling: "mean".to_string(),
+            normalization: "l2".to_string(),
+        }
+    }
+
+    async fn embed_documents(&self, texts: &[&str]) -> anyhow::Result<Vec<Vec<f32>>> {
+        Ok(texts
+            .iter()
+            .map(|_| vec![0.1; DEFAULT_EMBEDDING_DIMENSION])
+            .collect())
+    }
+
+    async fn embed_query(&self, _text: &str) -> anyhow::Result<Vec<f32>> {
+        Ok(vec![0.1; DEFAULT_EMBEDDING_DIMENSION])
+    }
+}
+
+#[test]
+fn token_bounded_chunker_handles_multilingual_paragraphs_and_preserves_tail_facts() {
+    let embedder = SubwordTestEmbedder { max_tokens: 126 };
+    let pipeline = RagPipeline::new(
+        None,
+        None,
+        SubwordTestEmbedder { max_tokens: 126 },
+        ChunkerConfig {
+            max_chunk_tokens: 500, // Must clamp to embedder.max_content_tokens() (126)
+            overlap_tokens: 20,
+        },
+    )
+    .unwrap();
+
+    // Long multi-paragraph English + Turkish document with facts at start, middle, and end.
+    let mut lines = Vec::new();
+    lines.push("EN-START-FACT: The aurora observatory operates on a 42-minute telemetry cycle.".to_string());
+    for i in 0..25 {
+        lines.push(format!(
+            "Paragraph line {i}: Local desktop assistants index personal notes into compact vector passages without external cloud calls."
+        ));
+    }
+    lines.push("TR-MIDDLE-FACT: Yerel yapay zeka asistanı belgeleri 116 tokenlik parçalara ayırarak hızlı arama sağlar.".to_string());
+    for i in 0..25 {
+        lines.push(format!(
+            "Türkçe paragraf satırı {i}: Uzun cümleler ve eklemeli kelimeler anlam bütünlüğü korunarak cümle sınırlarından bölünür."
+        ));
+    }
+    lines.push("TAIL-FACT: Emergency coolant valve B7 closes automatically at 91 degrees Celsius.".to_string());
+    let doc = lines.join("\n");
+
+    let chunks = pipeline.chunk_document("multilingual.md", &doc);
+    assert!(chunks.len() >= 4, "expected multiple token-bounded chunks");
+
+    for chunk in &chunks {
+        let measured = embedder.count_content_tokens(&chunk.content);
+        assert_eq!(chunk.token_count, measured);
+        assert!(
+            measured <= 126,
+            "chunk {} exceeded 126 tokens: {}",
+            chunk.chunk_index,
+            measured
+        );
+        assert!(chunk.start_line >= 1);
+        assert!(chunk.end_line >= chunk.start_line);
+        assert!(chunk.end_line <= lines.len());
+    }
+
+    let joined: String = chunks.iter().map(|c| c.content.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(joined.contains("EN-START-FACT"));
+    assert!(joined.contains("TR-MIDDLE-FACT"));
+    assert!(joined.contains("TAIL-FACT"));
+
+    // Verify overlap between successive chunks.
+    let has_overlap = chunks.windows(2).any(|w| {
+        let prev_words: std::collections::HashSet<&str> = w[0].content.split_whitespace().collect();
+        w[1].content
+            .split_whitespace()
+            .any(|word| prev_words.contains(word))
+    });
+    assert!(has_overlap, "expected token overlap between consecutive chunks");
+}
+
+#[test]
+fn token_bounded_chunker_splits_single_long_line_en_tr_and_oversized_word() {
+    let embedder = SubwordTestEmbedder { max_tokens: 126 };
+    let pipeline = RagPipeline::new(
+        None,
+        None,
+        SubwordTestEmbedder { max_tokens: 126 },
+        ChunkerConfig::default(), // 116 max, 20 overlap
+    )
+    .unwrap();
+
+    let single_line_en = (0..30)
+        .map(|i| format!("Sentence {i} explains how token-bounded chunking avoids silent MiniLM truncation."))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let single_line_tr = (0..30)
+        .map(|i| format!("Cümle {i} Türkçe eklemeli sözcüklerin belirlenen sınır içinde kalmasını doğrular!"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let oversized_word = "abcdefghij".repeat(80); // 800 chars, ~200 subword tokens in SubwordTestEmbedder
+
+    let doc = format!("{single_line_en}\n{single_line_tr} FINAL_TAIL_TOKEN.\n{oversized_word}");
+    let chunks = pipeline.chunk_document("single_lines.txt", &doc);
+    assert!(chunks.len() >= 6);
+
+    for chunk in &chunks {
+        let measured = embedder.count_content_tokens(&chunk.content);
+        assert_eq!(chunk.token_count, measured);
+        assert!(
+            measured <= 116,
+            "chunk {} exceeded max_chunk_tokens 116: {}",
+            chunk.chunk_index,
+            measured
+        );
+        assert!(chunk.start_line >= 1 && chunk.end_line <= 3);
+    }
+
+    assert!(chunks.iter().any(|c| c.content.contains("FINAL_TAIL_TOKEN")));
+}
+
+#[test]
+fn onnx_minilm_tokenizer_counts_and_bounds_chunks_when_model_present() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let model_dir = PathBuf::from(home)
+        .join("Projects/local-model-storage/embedding/paraphrase-multilingual-MiniLM-L12-v2-onnx");
+    if !crate::embedder::is_valid_onnx_embedder_dir(&model_dir) {
+        return;
+    }
+
+    let embedder = crate::embedder::OnnxMiniLmEmbedder::new(&model_dir).unwrap();
+    assert_eq!(
+        embedder.max_content_tokens(),
+        crate::embedder::ONNX_MINILM_MAX_CONTENT_TOKENS
+    );
+    assert_eq!(embedder.max_content_tokens(), 126);
+
+    let pipeline = RagPipeline::new(
+        None,
+        None,
+        crate::embedder::OnnxMiniLmEmbedder::new(&model_dir).unwrap(),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+
+    let long_tr_en = (0..40)
+        .map(|i| {
+            format!(
+                "Kayıt {i}: Çevrimdışı belge dizinleme sırasında hiçbir önemli bilgi sessizce kesilmemelidir. Entry {i}: All tail facts remain searchable."
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let chunks = pipeline.chunk_document("real_minilm.txt", &long_tr_en);
+    assert!(chunks.len() >= 5);
+    for chunk in &chunks {
+        let measured = embedder.count_content_tokens(&chunk.content);
+        assert!(
+            measured <= 126,
+            "MiniLM chunk {} exceeded 126 content tokens: {}",
+            chunk.chunk_index,
+            measured
+        );
+        assert_eq!(chunk.token_count, measured);
+    }
+    assert!(chunks
+        .last()
+        .unwrap()
+        .content
+        .contains("All tail facts remain searchable."));
 }

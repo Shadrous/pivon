@@ -927,3 +927,186 @@ fn heuristic_block_summary() {
     assert!(summary.contains("Tool: executed 'read_file'"));
     assert!(summary.contains("Agent: Found the workspace members in Cargo.toml."));
 }
+
+#[tokio::test]
+async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_history() {
+    use crate::context::budget::ContextBudget;
+    use crate::context::injected_memory::InjectedMemory;
+    use crate::context::sliding_window::SlidingWindow;
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let request_count = Arc::new(AtomicUsize::new(0));
+    let request_count_srv = request_count.clone();
+    let prompts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let prompts_srv = prompts.clone();
+    let scripted = Arc::new(std::sync::Mutex::new(VecDeque::from(vec![
+        "L1-1: Initial decision is SQLite.".to_string(),
+        "L1-2: Decision updated to Postgres.".to_string(),
+        "L2-1: Decision is Postgres (supersedes SQLite).".to_string(),
+        "L1-3: Decision corrected to DuckDB.".to_string(),
+        "L2-2: Final decision is DuckDB (supersedes Postgres).".to_string(),
+    ])));
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            request_count_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = vec![0; 16384];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
+            prompts_srv.lock().unwrap().push(req_text);
+            let reply = scripted
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| "unexpected extra call".to_string());
+            let body = serde_json::json!({
+                "choices": [{"message": {"content": reply}}]
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+
+    let store = MetadataStore::open_in_memory().unwrap();
+    let session = store
+        .create_session("l2-freshness-session", None, "Freshness")
+        .unwrap();
+    let add_msg = |id: &str, role: &str, content: &str, created_at: u64| {
+        let rec = MessageRecord {
+            id: id.to_string(),
+            session_id: session.id.clone(),
+            parent_message_id: None,
+            role: role.to_string(),
+            content: Some(content.to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            token_count: 10,
+            created_at,
+        };
+        store.add_session_message(&rec).unwrap();
+        rec
+    };
+
+    let pad = "context ".repeat(80);
+    let m1 = add_msg("m1", "user", &format!("Let's use SQLite. {pad}"), 1);
+    let m2 = add_msg("m2", "assistant", &format!("Agreed, SQLite it is. {pad}"), 2);
+
+    let config = crate::config::PivonConfig {
+        server_host: "127.0.0.1".to_string(),
+        server_port: port,
+        ..crate::config::PivonConfig::default()
+    };
+    let runtime = runtime_for_summary(config, &store);
+    let summarizer = Arc::new(HierarchicalSummarizer::with_runtime(
+        TokenCounter::new("127.0.0.1", port),
+        runtime,
+    ));
+
+    // Compaction 1: L1-1
+    summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), session.id.clone(), vec![m1.clone(), m2.clone()])
+        .await
+        .unwrap()
+        .unwrap()
+        .await
+        .unwrap();
+
+    // Compaction 2: L1-2 + L2-1
+    let m3 = add_msg("m3", "user", &format!("Actually switch to Postgres. {pad}"), 3);
+    let m4 = add_msg("m4", "assistant", &format!("Switched to Postgres. {pad}"), 4);
+    summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), session.id.clone(), vec![m3.clone(), m4.clone()])
+        .await
+        .unwrap()
+        .unwrap()
+        .await
+        .unwrap();
+
+    // Compaction 3: L1-3 + L2-2 (second L2 superseding L2-1)
+    let m5 = add_msg("m5", "user", &format!("Final correction: use DuckDB. {pad}"), 5);
+    let m6 = add_msg("m6", "assistant", &format!("Updated to DuckDB. {pad}"), 6);
+    summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), session.id.clone(), vec![m5.clone(), m6.clone()])
+        .await
+        .unwrap()
+        .unwrap()
+        .await
+        .unwrap();
+
+    let l2s = store.get_summaries(&session.id, Some(2)).unwrap();
+    assert_eq!(l2s.len(), 2);
+    assert_eq!(l2s[1].start_message_id.as_deref(), Some("m1"));
+    assert_eq!(l2s[1].end_message_id.as_deref(), Some("m6"));
+
+    // Verify L2 prompt instructs that later sections supersede earlier sections
+    assert!(prompts
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.contains("Later sections supersede earlier sections")));
+
+    let m7 = add_msg("m7", "user", "What database did we pick?", 7);
+    let all_messages = vec![m1, m2, m3, m4, m5, m6, m7];
+    let all_summaries = store.get_summaries(&session.id, None).unwrap();
+    let budget = ContextBudget::new(500, 200);
+    let counter = TokenCounter::new("127.0.0.1", port);
+
+    let assembled = SlidingWindow::assemble(
+        "system",
+        &InjectedMemory::new(),
+        &all_summaries,
+        &all_messages,
+        &budget,
+        &counter,
+        None,
+    )
+    .unwrap();
+    let sys = assembled.messages[0].content.as_deref().unwrap();
+    assert!(sys.contains("L2-2: Final decision is DuckDB (supersedes Postgres)."));
+    assert!(!sys.contains("L2-1: Decision is Postgres (supersedes SQLite)."));
+    assert!(!assembled.needs_compaction);
+    assert!(assembled.messages_to_compact.is_empty());
+
+    // Re-assembling identical history schedules ZERO additional summarization calls
+    let calls_before = request_count.load(Ordering::SeqCst);
+    assert!(summarizer
+        .clone()
+        .spawn_background_compaction_for_test(
+            store.clone(),
+            session.id.clone(),
+            assembled.messages_to_compact.clone(),
+        )
+        .await
+        .unwrap()
+        .is_none());
+    // Also calling directly with an already-covered L1 range returns Ok(None)
+    assert!(summarizer
+        .spawn_background_compaction_for_test(
+            store,
+            session.id,
+            all_messages[4..6].to_vec(),
+        )
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(request_count.load(Ordering::SeqCst), calls_before);
+
+    server.abort();
+}

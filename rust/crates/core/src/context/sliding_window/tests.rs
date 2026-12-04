@@ -406,3 +406,129 @@ fn oversized_latest_prompt_returns_capacity_error_instead_of_system_only_request
     .expect_err("latest prompt overflow must be explicit");
     assert!(error.to_string().contains("current user prompt"));
 }
+
+fn summary(
+    id: &str,
+    level: usize,
+    start_message_id: Option<&str>,
+    end_message_id: Option<&str>,
+    summary_text: &str,
+    created_at: u64,
+) -> SummaryRecord {
+    SummaryRecord {
+        id: id.to_string(),
+        session_id: "c01-session".to_string(),
+        level,
+        start_message_id: start_message_id.map(str::to_string),
+        end_message_id: end_message_id.map(str::to_string),
+        summary_text: summary_text.to_string(),
+        token_count: 10,
+        created_at,
+        method: "llm".to_string(),
+        degraded: false,
+        failure_reason: None,
+    }
+}
+
+#[test]
+fn format_summary_block_selects_latest_l2_and_appends_trailing_l1() {
+    let summaries = vec![
+        summary("l1-1", 1, Some("m1"), Some("m2"), "Decision: use SQLite.", 10),
+        summary("l1-2", 1, Some("m3"), Some("m4"), "Update: switched to Postgres.", 20),
+        summary("l1-3", 1, Some("m5"), Some("m6"), "Latest: added Redis cache.", 30),
+        summary("l2-1", 2, Some("m1"), Some("m2"), "Old L2: use SQLite.", 15),
+        summary("l2-2", 2, Some("m1"), Some("m4"), "New L2: switched to Postgres.", 25),
+    ];
+
+    let formatted = SlidingWindow::format_summary_block(&summaries).unwrap();
+    assert!(formatted.contains("New L2: switched to Postgres."));
+    assert!(formatted.contains("Latest: added Redis cache."));
+    assert!(!formatted.contains("Old L2: use SQLite."));
+    assert!(!formatted.contains("Decision: use SQLite."));
+}
+
+#[test]
+fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
+    let budget = ContextBudget::new(600, 200);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let history = vec![
+        record("m1", "user", &"old question ".repeat(250), None, None, None),
+        record("m2", "assistant", &"old answer ".repeat(250), None, None, None),
+        record("m3", "user", &"mid question ".repeat(250), None, None, None),
+        record("m4", "assistant", &"mid answer ".repeat(250), None, None, None),
+        record("m5", "user", "latest question", None, None, None),
+    ];
+
+    let first = SlidingWindow::assemble(
+        "system",
+        &InjectedMemory::new(),
+        &[],
+        &history,
+        &budget,
+        &counter,
+        None,
+    )
+    .unwrap();
+    assert!(first.needs_compaction);
+    assert_eq!(first.messages_to_compact.len(), 4);
+
+    let covered = vec![summary(
+        "l1-1",
+        1,
+        Some("m1"),
+        Some("m4"),
+        "Compacted m1..m4",
+        10,
+    )];
+    let second = SlidingWindow::assemble(
+        "system",
+        &InjectedMemory::new(),
+        &covered,
+        &history,
+        &budget,
+        &counter,
+        None,
+    )
+    .unwrap();
+    assert!(!second.needs_compaction);
+    assert!(second.messages_to_compact.is_empty());
+}
+
+#[test]
+fn branch_isolation_l1_summary_on_branch_a_does_not_suppress_branch_b_compaction() {
+    let budget = ContextBudget::new(600, 200);
+    let counter = TokenCounter::new("127.0.0.1", 9);
+    let branch_b = vec![
+        record("m1", "user", &"shared root ".repeat(150), None, None, None),
+        record("m2", "assistant", &"shared reply ".repeat(150), None, None, None),
+        record("b1", "user", &"branch b turn ".repeat(150), None, None, None),
+        record("b2", "assistant", &"branch b reply ".repeat(150), None, None, None),
+        record("b3", "user", "latest on branch b", None, None, None),
+    ];
+    let branch_a_summary = vec![summary(
+        "l1-branch-a",
+        1,
+        Some("a1"),
+        Some("m2"),
+        "Branch A summary",
+        10,
+    )];
+
+    let assembled = SlidingWindow::assemble(
+        "system",
+        &InjectedMemory::new(),
+        &branch_a_summary,
+        &branch_b,
+        &budget,
+        &counter,
+        None,
+    )
+    .unwrap();
+    assert!(assembled.needs_compaction);
+    let ids: Vec<&str> = assembled
+        .messages_to_compact
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["m1", "m2", "b1", "b2"]);
+}

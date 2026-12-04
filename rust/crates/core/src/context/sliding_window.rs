@@ -441,20 +441,25 @@ impl SlidingWindow {
             .map(|(_, unit)| unit.start)
             .min()
             .unwrap_or(branch_messages.len());
-        let older_messages = if first_selected_index > 0 {
-            branch_messages[..first_selected_index].to_vec()
-        } else {
-            Vec::new()
-        };
-
-        let needs_compaction = !older_messages.is_empty()
-            || budget.needs_compaction(
-                accumulated_tokens,
-                window_overhead_tokens,
-                tool_schema_tokens,
-                0,
-                0,
-            );
+        let older_messages = &branch_messages[..first_selected_index];
+        let max_covered_end = summaries
+            .iter()
+            .filter(|summary| summary.level == 1)
+            .filter_map(|summary| {
+                let end_id = summary.end_message_id.as_deref()?;
+                let end_idx = older_messages.iter().position(|msg| msg.id == end_id)?;
+                if let Some(start_id) = summary.start_message_id.as_deref() {
+                    let start_idx = older_messages.iter().position(|msg| msg.id == start_id)?;
+                    if start_idx > end_idx {
+                        return None;
+                    }
+                }
+                Some(end_idx + 1)
+            })
+            .max()
+            .unwrap_or(0);
+        let messages_to_compact = older_messages[max_covered_end..].to_vec();
+        let needs_compaction = !messages_to_compact.is_empty();
 
         let semantic_accounting = ContextAccounting {
             summary_tokens,
@@ -492,7 +497,7 @@ impl SlidingWindow {
             messages: final_messages,
             total_tokens: accounting.assembled_tokens,
             needs_compaction,
-            messages_to_compact: older_messages,
+            messages_to_compact,
             accounting,
         })
     }
@@ -596,9 +601,34 @@ impl SlidingWindow {
             return None;
         }
 
-        // Prefer Level 2 executive summary if available
-        let raw = if let Some(l2) = summaries.iter().find(|s| s.level == 2) {
-            l2.summary_text.clone()
+        // Prefer the latest Level 2 executive summary if available, appending any
+        // newer Level 1 summaries that haven't been rolled up yet.
+        let raw = if let Some((l2_idx, l2)) = summaries
+            .iter()
+            .enumerate()
+            .rfind(|(_, s)| s.level == 2)
+        {
+            let covered_l1_idx = l2.end_message_id.as_deref().and_then(|end_id| {
+                summaries
+                    .iter()
+                    .rposition(|s| s.level == 1 && s.end_message_id.as_deref() == Some(end_id))
+            });
+            let mut block = l2.summary_text.clone();
+            for (idx, sum) in summaries.iter().enumerate() {
+                if sum.level != 1 {
+                    continue;
+                }
+                let after_l2 = idx > l2_idx
+                    || covered_l1_idx.is_some_and(|cov_idx| idx > cov_idx)
+                    || (covered_l1_idx.is_none() && sum.created_at > l2.created_at);
+                if after_l2 {
+                    if !block.is_empty() {
+                        block.push('\n');
+                    }
+                    block.push_str(&sum.summary_text);
+                }
+            }
+            block
         } else {
             // Otherwise concatenate Level 1 block summaries
             let mut block = String::new();

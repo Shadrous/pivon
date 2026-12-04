@@ -44,6 +44,10 @@ pub const ONNX_MINILM_DIMENSION: usize = 384;
 pub const ONNX_MINILM_MODEL_NAME: &str = "paraphrase-multilingual-MiniLM-L12-v2";
 /// Maximum sequence length (MiniLM-L12-v2's native context window).
 const MAX_SEQ_LEN: usize = 128;
+/// Maximum content tokens per sequence (excluding BOS `<s>` and EOS `</s>`).
+pub const MAX_CONTENT_TOKENS: usize = MAX_SEQ_LEN - 2;
+/// Canonical alias for MiniLM's content token limit.
+pub const ONNX_MINILM_MAX_CONTENT_TOKENS: usize = MAX_CONTENT_TOKENS;
 /// Small batch size keeps peak activation memory low when indexing large documents.
 const MAX_BATCH_SIZE: usize = 8;
 
@@ -72,7 +76,7 @@ pub fn is_valid_onnx_embedder_dir(dir: &Path) -> bool {
 
 struct LoadedOnnxModel {
     session: Session,
-    tokenizer: UnigramTokenizer,
+    tokenizer: Arc<UnigramTokenizer>,
     expects_token_type_ids: bool,
 }
 
@@ -85,6 +89,7 @@ pub struct OnnxMiniLmEmbedder {
     model_path: PathBuf,
     tokenizer_path: PathBuf,
     identity: EmbeddingIdentity,
+    tokenizer: Arc<OnceLock<Arc<UnigramTokenizer>>>,
     state: Arc<Mutex<Option<LoadedOnnxModel>>>,
 }
 
@@ -122,6 +127,7 @@ impl OnnxMiniLmEmbedder {
             model_path,
             tokenizer_path,
             identity,
+            tokenizer: Arc::new(OnceLock::new()),
             state: Arc::new(Mutex::new(None)),
         })
     }
@@ -130,8 +136,16 @@ impl OnnxMiniLmEmbedder {
         &self.model_dir
     }
 
-    fn load_model(model_path: &Path, tokenizer_path: &Path) -> Result<LoadedOnnxModel> {
-        let tokenizer = UnigramTokenizer::from_tokenizer_json(tokenizer_path)?;
+    fn get_or_load_tokenizer(&self) -> Result<&Arc<UnigramTokenizer>> {
+        get_or_load_cached_tokenizer(&self.tokenizer, &self.tokenizer_path)
+    }
+
+    fn load_model(
+        model_path: &Path,
+        tokenizer_path: &Path,
+        tokenizer_cache: &OnceLock<Arc<UnigramTokenizer>>,
+    ) -> Result<LoadedOnnxModel> {
+        let tokenizer = Arc::clone(get_or_load_cached_tokenizer(tokenizer_cache, tokenizer_path)?);
 
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(1, 2))
@@ -187,7 +201,13 @@ impl OnnxMiniLmEmbedder {
 
     /// Synchronously embed a slice of texts in memory-bounded micro-batches.
     pub fn embed_texts_sync(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-        embed_texts_with_state(&self.state, &self.model_path, &self.tokenizer_path, texts)
+        embed_texts_with_state(
+            &self.state,
+            &self.model_path,
+            &self.tokenizer_path,
+            &self.tokenizer,
+            texts,
+        )
     }
 
     /// Drop the loaded ONNX session to release RAM (e.g., on Sleep).
@@ -199,10 +219,25 @@ impl OnnxMiniLmEmbedder {
     }
 }
 
+fn get_or_load_cached_tokenizer<'a>(
+    cache: &'a OnceLock<Arc<UnigramTokenizer>>,
+    tokenizer_path: &Path,
+) -> Result<&'a Arc<UnigramTokenizer>> {
+    if let Some(tok) = cache.get() {
+        return Ok(tok);
+    }
+    let loaded = Arc::new(UnigramTokenizer::from_tokenizer_json(tokenizer_path)?);
+    let _ = cache.set(loaded);
+    cache
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("ONNX tokenizer cache unavailable"))
+}
+
 fn embed_texts_with_state(
     state: &Mutex<Option<LoadedOnnxModel>>,
     model_path: &Path,
     tokenizer_path: &Path,
+    tokenizer_cache: &OnceLock<Arc<UnigramTokenizer>>,
     texts: &[&str],
 ) -> Result<Vec<Vec<f32>>> {
     if texts.is_empty() {
@@ -212,7 +247,11 @@ fn embed_texts_with_state(
         .lock()
         .map_err(|_| anyhow::anyhow!("ONNX embedder mutex poisoned"))?;
     if guard.is_none() {
-        *guard = Some(OnnxMiniLmEmbedder::load_model(model_path, tokenizer_path)?);
+        *guard = Some(OnnxMiniLmEmbedder::load_model(
+            model_path,
+            tokenizer_path,
+            tokenizer_cache,
+        )?);
     }
     let loaded = guard.as_mut().expect("just initialized");
 
@@ -400,6 +439,17 @@ impl EmbeddingProvider for OnnxMiniLmEmbedder {
         ONNX_MINILM_DIMENSION
     }
 
+    fn max_content_tokens(&self) -> usize {
+        MAX_CONTENT_TOKENS
+    }
+
+    fn count_content_tokens(&self, text: &str) -> usize {
+        match self.get_or_load_tokenizer() {
+            Ok(tok) => tok.count_tokens(text, usize::MAX),
+            Err(_) => text.split_whitespace().count(),
+        }
+    }
+
     fn identity(&self) -> EmbeddingIdentity {
         self.identity.clone()
     }
@@ -431,9 +481,16 @@ impl EmbeddingProvider for OnnxMiniLmEmbedder {
         let state = Arc::clone(&self.state);
         let model_path = self.model_path.clone();
         let tokenizer_path = self.tokenizer_path.clone();
+        let tokenizer_cache = Arc::clone(&self.tokenizer);
         tokio::task::spawn_blocking(move || {
             let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
-            embed_texts_with_state(&state, &model_path, &tokenizer_path, &refs)
+            embed_texts_with_state(
+                &state,
+                &model_path,
+                &tokenizer_path,
+                &tokenizer_cache,
+                &refs,
+            )
         })
         .await
         .context("ONNX embed_documents task panicked")?

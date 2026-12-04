@@ -44,10 +44,10 @@ pub struct RuntimeConfigStatus {
     pub saved_data_dir: String,
     pub active_embedding_model_file: String,
     pub saved_embedding_model_file: String,
-    pub active_chunk_size_chars: usize,
-    pub saved_chunk_size_chars: usize,
-    pub active_chunk_overlap_chars: usize,
-    pub saved_chunk_overlap_chars: usize,
+    pub active_chunk_size_tokens: usize,
+    pub saved_chunk_size_tokens: usize,
+    pub active_chunk_overlap_tokens: usize,
+    pub saved_chunk_overlap_tokens: usize,
     pub active_internet_enabled: bool,
     pub saved_internet_enabled: bool,
     pub active_trust_weight: f64,
@@ -119,8 +119,8 @@ impl RuntimeServices {
             metadata_store.clone(),
             embedder,
             ChunkerConfig {
-                max_chunk_chars: config.chunk_size_chars,
-                overlap_chars: config.chunk_overlap_chars,
+                max_chunk_tokens: config.chunk_size_tokens,
+                overlap_tokens: config.chunk_overlap_tokens,
             },
         )?);
         Ok(Self {
@@ -505,14 +505,14 @@ fn validate_runtime_config(config: &PivonConfig) -> Result<()> {
     if config.embedding_server_port == 0 {
         bail!("embedding server port must be non-zero");
     }
-    if config.chunk_size_chars == 0 {
+    if config.chunk_size_tokens == 0 {
         bail!("chunk size must be greater than zero");
     }
-    if config.chunk_overlap_chars >= config.chunk_size_chars {
+    if config.chunk_overlap_tokens >= config.chunk_size_tokens {
         bail!(
             "chunk overlap ({}) must be smaller than chunk size ({})",
-            config.chunk_overlap_chars,
-            config.chunk_size_chars
+            config.chunk_overlap_tokens,
+            config.chunk_size_tokens
         );
     }
     Ok(())
@@ -531,8 +531,8 @@ fn owner_config_changed(left: &PivonConfig, right: &PivonConfig) -> bool {
         || left.gpu_layers != right.gpu_layers
         || left.embedding_server_port != right.embedding_server_port
         || left.embedding_model_file != right.embedding_model_file
-        || left.chunk_size_chars != right.chunk_size_chars
-        || left.chunk_overlap_chars != right.chunk_overlap_chars
+        || left.chunk_size_tokens != right.chunk_size_tokens
+        || left.chunk_overlap_tokens != right.chunk_overlap_tokens
 }
 
 fn status_for(state: &RuntimeState) -> RuntimeConfigStatus {
@@ -543,10 +543,10 @@ fn status_for(state: &RuntimeState) -> RuntimeConfigStatus {
         saved_data_dir: state.saved_config.resolve_data_dir().display().to_string(),
         active_embedding_model_file: state.active_config.embedding_model_file.clone(),
         saved_embedding_model_file: state.saved_config.embedding_model_file.clone(),
-        active_chunk_size_chars: state.active_config.chunk_size_chars,
-        saved_chunk_size_chars: state.saved_config.chunk_size_chars,
-        active_chunk_overlap_chars: state.active_config.chunk_overlap_chars,
-        saved_chunk_overlap_chars: state.saved_config.chunk_overlap_chars,
+        active_chunk_size_tokens: state.active_config.chunk_size_tokens,
+        saved_chunk_size_tokens: state.saved_config.chunk_size_tokens,
+        active_chunk_overlap_tokens: state.active_config.chunk_overlap_tokens,
+        saved_chunk_overlap_tokens: state.saved_config.chunk_overlap_tokens,
         active_internet_enabled: state.active_config.internet_enabled,
         saved_internet_enabled: state.saved_config.internet_enabled,
         active_trust_weight: state.active_config.trust_weight,
@@ -669,7 +669,7 @@ mod tests {
         let coordinator = coordinator();
         let old = coordinator.services().services.clone();
         let mut config = test_config();
-        config.chunk_overlap_chars = config.chunk_size_chars;
+        config.chunk_overlap_tokens = config.chunk_size_tokens;
 
         let error = coordinator
             .apply_config(config)
@@ -678,10 +678,10 @@ mod tests {
         assert!(Arc::ptr_eq(&old, &coordinator.services().services));
         let status = coordinator.status();
         assert!(status.replacement_pending);
-        assert_eq!(status.active_chunk_overlap_chars, 200);
+        assert_eq!(status.active_chunk_overlap_tokens, 20);
         assert_eq!(
-            status.saved_chunk_overlap_chars,
-            status.saved_chunk_size_chars
+            status.saved_chunk_overlap_tokens,
+            status.saved_chunk_size_tokens
         );
     }
 
@@ -797,18 +797,18 @@ mod tests {
         });
         admitted_rx.await.unwrap();
         let mut config = test_config();
-        config.chunk_size_chars += 128;
+        config.chunk_size_tokens += 10;
         coordinator.apply_config(config.clone()).unwrap();
         assert!(coordinator.status().replacement_pending);
         assert_ne!(
-            coordinator.services().config().chunk_size_chars,
-            config.chunk_size_chars
+            coordinator.services().config().chunk_size_tokens,
+            config.chunk_size_tokens
         );
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
         assert_eq!(
-            coordinator.services().config().chunk_size_chars,
-            config.chunk_size_chars
+            coordinator.services().config().chunk_size_tokens,
+            config.chunk_size_tokens
         );
         assert!(!coordinator.status().replacement_pending);
     }
@@ -835,7 +835,7 @@ mod tests {
         first_rx.await.unwrap();
         second_rx.await.unwrap();
         let mut config = test_config();
-        config.chunk_size_chars += 256;
+        config.chunk_size_tokens += 20;
         coordinator.apply_config(config.clone()).unwrap();
         assert!(coordinator.status().replacement_pending);
 
@@ -843,15 +843,15 @@ mod tests {
         assert!(first.await.unwrap_err().is_cancelled());
         assert!(coordinator.status().replacement_pending);
         assert_ne!(
-            coordinator.services().config().chunk_size_chars,
-            config.chunk_size_chars
+            coordinator.services().config().chunk_size_tokens,
+            config.chunk_size_tokens
         );
 
         second.abort();
         assert!(second.await.unwrap_err().is_cancelled());
         assert_eq!(
-            coordinator.services().config().chunk_size_chars,
-            config.chunk_size_chars
+            coordinator.services().config().chunk_size_tokens,
+            config.chunk_size_tokens
         );
         assert!(!coordinator.status().replacement_pending);
     }

@@ -637,7 +637,7 @@ impl MetadataStore {
         if let Some(lvl) = level {
             let mut stmt = conn.prepare(
                 "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
-                 FROM summaries WHERE session_id = ?1 AND level = ?2 ORDER BY created_at ASC",
+                 FROM summaries WHERE session_id = ?1 AND level = ?2 ORDER BY created_at ASC, rowid ASC",
             )?;
             let rows = stmt.query_map(params![session_id, lvl as i64], super::summary_from_row)?;
             for r in rows {
@@ -646,7 +646,7 @@ impl MetadataStore {
         } else {
             let mut stmt = conn.prepare(
                 "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
-                 FROM summaries WHERE session_id = ?1 ORDER BY level ASC, created_at ASC",
+                 FROM summaries WHERE session_id = ?1 ORDER BY level ASC, created_at ASC, rowid ASC",
             )?;
             let rows = stmt.query_map(params![session_id], super::summary_from_row)?;
             for r in rows {
@@ -663,7 +663,7 @@ impl MetadataStore {
 
         let mut stmt = conn.prepare(
             "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
-             FROM summaries WHERE session_id = ?1 ORDER BY level DESC, created_at DESC LIMIT 1",
+             FROM summaries WHERE session_id = ?1 ORDER BY level DESC, created_at DESC, rowid DESC LIMIT 1",
         )?;
 
         let mut rows = stmt.query(params![session_id])?;
@@ -784,5 +784,42 @@ mod tests {
                 .unwrap(),
             Some(("read_file".to_string(), "SECRET_BETA_EVIDENCE".to_string()))
         );
+    }
+
+    #[test]
+    fn summaries_with_equal_created_at_break_ties_by_rowid() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store.create_session("s1", None, "Ties").unwrap();
+
+        let mk = |id: &str, level: usize, text: &str| SummaryRecord {
+            id: id.to_string(),
+            session_id: "s1".to_string(),
+            level,
+            start_message_id: None,
+            end_message_id: None,
+            summary_text: text.to_string(),
+            token_count: 5,
+            created_at: 1000,
+            method: "llm".to_string(),
+            degraded: false,
+            failure_reason: None,
+        };
+
+        // Insert out of alphabetical order with identical created_at.
+        store.save_summary(&mk("l1-z", 1, "first l1")).unwrap();
+        store.save_summary(&mk("l1-a", 1, "second l1")).unwrap();
+        store.save_summary(&mk("l2-z", 2, "first l2")).unwrap();
+        store.save_summary(&mk("l2-a", 2, "second l2")).unwrap();
+
+        let l1s = store.get_summaries("s1", Some(1)).unwrap();
+        let l1_ids: Vec<&str> = l1s.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(l1_ids, vec!["l1-z", "l1-a"]);
+
+        let all = store.get_summaries("s1", None).unwrap();
+        let all_ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(all_ids, vec!["l1-z", "l1-a", "l2-z", "l2-a"]);
+
+        let latest = store.get_latest_summary("s1").unwrap().unwrap();
+        assert_eq!(latest.id, "l2-a");
     }
 }

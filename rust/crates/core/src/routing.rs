@@ -311,7 +311,6 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
             has_result_handles || recently_used.contains("read_result")
         } else if name == "recall_history" {
             has_compaction_summary
-                || messages.len() >= 6
                 || has_history_cues
                 || recently_used.contains("recall_history")
         } else {
@@ -695,6 +694,7 @@ mod tests {
             "search",
             "knowledge_search",
             "memory",
+            "recall_history",
             "read_skills",
             "find_skills",
             "install_skill",
@@ -766,20 +766,81 @@ mod tests {
 
     #[test]
     fn multi_turn_retains_earlier_tool_groups_for_kv_cache_stability() {
-        let turn1 = vec![ChatMessage::user(
-            "Save a note to notes/brief.md with heading Weekly Sync.",
-        )];
+        let system = ChatMessage::system("You are a helpful assistant.");
+        let user1 = ChatMessage::user("Save a note to notes/brief.md with heading Weekly Sync.");
+        let turn1 = vec![system.clone(), user1.clone()];
         let route1 = route_tools(&turn1, &all_tools());
+
+        let asst_tool_call = ChatMessage {
+            role: MessageRole::Assistant,
+            content: Some(String::new()),
+            name: None,
+            tool_call_id: None,
+            tool_calls: Some(vec![ToolCall {
+                id: "call_write_1".to_string(),
+                call_type: "function".to_string(),
+                function: FunctionCall {
+                    name: "write_file".to_string(),
+                    arguments: r#"{"path":"notes/brief.md"}"#.to_string(),
+                },
+            }]),
+            reasoning_content: None,
+            media: Default::default(),
+        };
+        let tool_result = ChatMessage::tool("Saved.", "call_write_1", "write_file");
         let turn2 = vec![
-            turn1[0].clone(),
-            ChatMessage::assistant("Saved."),
+            system,
+            user1,
+            asst_tool_call,
+            tool_result,
+            ChatMessage::assistant("Saved the note."),
             ChatMessage::user("Now add a bullet about KV cache metrics."),
         ];
+        assert_eq!(turn2.len(), 6);
         let route2 = route_tools(&turn2, &all_tools());
         assert_eq!(
             route1.tools, route2.tools,
-            "warm follow-up should retain turn-1 tool groups so KV prefix stays valid"
+            "warm follow-up should retain turn-1 tool groups without injecting recall_history at 6 messages"
         );
+        assert!(!route2.allows("recall_history"));
+    }
+
+    #[test]
+    fn recall_history_gating_ignores_message_count() {
+        let system_summary = ChatMessage::system("<conversation_summary>summary</conversation_summary>");
+        assert!(
+            route_tools(
+                &[system_summary, ChatMessage::user("Continue please.")],
+                &all_tools()
+            )
+            .allows("recall_history")
+        );
+
+        assert!(route("What did I say earlier about the build?").allows("recall_history"));
+
+        let used_recall = vec![
+            ChatMessage::user("hello"),
+            ChatMessage {
+                role: MessageRole::Assistant,
+                content: Some(String::new()),
+                name: None,
+                tool_call_id: None,
+                tool_calls: Some(vec![ToolCall {
+                    id: "call_recall_1".to_string(),
+                    call_type: "function".to_string(),
+                    function: FunctionCall {
+                        name: "recall_history".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                }]),
+                reasoning_content: None,
+                media: Default::default(),
+            },
+            ChatMessage::tool("[]", "call_recall_1", "recall_history"),
+            ChatMessage::assistant("Nothing found."),
+            ChatMessage::user("thanks"),
+        ];
+        assert!(route_tools(&used_recall, &all_tools()).allows("recall_history"));
     }
 
     #[test]
