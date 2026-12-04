@@ -28,6 +28,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// repeatedly calling `read_skills` during local-notes lookups.
 const CORE_TOOLS: &[&str] = &["search", "knowledge_search", "memory"];
 
+/// Whether `name` is part of the default core tool set offered on general turns.
+pub fn is_core_tool(name: &str) -> bool {
+    CORE_TOOLS.contains(&name)
+}
+
 struct ToolGroup {
     tools: &'static [&'static str],
     cues: &'static [&'static str],

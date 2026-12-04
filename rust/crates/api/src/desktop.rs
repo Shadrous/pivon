@@ -76,14 +76,49 @@ impl SleepToggle {
     }
 }
 
-/// Load the chat model now instead of on the first message: the app calls
-/// this at launch so the last used model is ready when the user types.
+fn prewarm_tools_schema(config: &PivonConfig) -> Option<Value> {
+    let coordinator = crate::chat::get_runtime_coordinator().ok()?;
+    let runtime = coordinator.services();
+    let mut dispatcher =
+        pivon_core::tool_dispatch::ToolDispatcher::with_policy(ToolExecutionPolicy::current());
+    dispatcher.register_all(runtime.native_tools_for_scope(None, None));
+    if dispatcher.is_empty() {
+        return None;
+    }
+    let defs = if config.tool_routing {
+        dispatcher.openai_tools_definitions_where(pivon_core::routing::is_core_tool)
+    } else {
+        dispatcher.openai_tools_definitions()
+    };
+    defs.as_array()
+        .is_some_and(|items| !items.is_empty())
+        .then_some(defs)
+}
+
+fn spawn_kv_prewarm(config: &PivonConfig) {
+    let tools = prewarm_tools_schema(config);
+    pivon_core::engine::InferenceEngine::spawn_prefix_prewarm(config.clone(), tools);
+}
+
+/// Load the chat model and ONNX MiniLM embedder now instead of on the first
+/// message: the app calls this at launch so the last used model is ready when
+/// the user types, then kicks off a cancellable background KV prefix prewarm.
 /// Does nothing when an engine is already up.
 pub async fn preload_model() -> Result<()> {
+    let onnx_config = crate::settings::get_config();
+    let onnx_task = tokio::task::spawn_blocking(move || {
+        pivon_core::minilm::preload_embedders(&onnx_config);
+    });
     let _ = crate::system::ensure_server_registered().await;
-    if crate::system::is_daemon_sleeping() {
-        crate::system::trigger_wake().await?;
-    }
+    let wake_result = if crate::system::is_daemon_sleeping() {
+        crate::system::trigger_wake().await.map(|_| ())
+    } else {
+        Ok(())
+    };
+    let _ = onnx_task.await;
+    wake_result?;
+    let current = crate::settings::get_config();
+    spawn_kv_prewarm(&current);
     Ok(())
 }
 
@@ -123,12 +158,22 @@ pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Re
 /// Load the configured chat model now, replacing a running engine that
 /// serves another one (after the user picks a model), or waking it.
 pub async fn load_model() -> Result<()> {
-    if crate::system::is_daemon_sleeping() {
-        crate::system::trigger_wake().await?;
-        return Ok(());
-    }
     let config = crate::settings::get_config();
-    pivon_core::engine::InferenceEngine::load(&config).await?;
+    let onnx_config = config.clone();
+    let onnx_task = tokio::task::spawn_blocking(move || {
+        pivon_core::minilm::preload_embedders(&onnx_config);
+    });
+    let load_result = if crate::system::is_daemon_sleeping() {
+        crate::system::trigger_wake().await.map(|_| ())
+    } else {
+        pivon_core::engine::InferenceEngine::load(&config)
+            .await
+            .map(|_| ())
+    };
+    let _ = onnx_task.await;
+    load_result?;
+    let current = crate::settings::get_config();
+    spawn_kv_prewarm(&current);
     Ok(())
 }
 
@@ -136,7 +181,16 @@ pub async fn load_model() -> Result<()> {
 /// observed state.
 pub async fn toggle_sleep() -> Result<SleepToggle> {
     let elapsed_ms = if crate::system::is_daemon_sleeping() {
-        crate::system::trigger_wake().await?
+        let onnx_config = crate::settings::get_config();
+        let onnx_task = tokio::task::spawn_blocking(move || {
+            pivon_core::minilm::preload_embedders(&onnx_config);
+        });
+        let wake_res = crate::system::trigger_wake().await;
+        let _ = onnx_task.await;
+        let elapsed = wake_res?;
+        let current = crate::settings::get_config();
+        spawn_kv_prewarm(&current);
+        elapsed
     } else {
         crate::system::trigger_sleep().await?
     };

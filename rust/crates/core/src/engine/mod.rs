@@ -11,7 +11,7 @@ pub(crate) use client::{
     inference_client, is_loopback_host, read_inference_response_body, send_inference_request,
     streaming_inference_client,
 };
-use helpers::move_environment_to_latest_user_message;
+use helpers::{apply_llama_strict_tool_schemas, move_environment_to_latest_user_message};
 pub use protocol::{
     ChatMessage, FunctionCall, MessageMedia, MessageRole, ModelRequestMetrics, ModelRequestOutcome,
     StreamChunkEvent, ToolCall, ToolEngineEvent,
@@ -146,6 +146,100 @@ impl InferenceEngine {
             config: config.clone(),
             model_name: config.model_file.clone(),
         })
+    }
+
+    /// Fire-and-forget background KV-cache prefix prewarm for local managed
+    /// engines (`llama.cpp` / `oMLX`). Sends a single 1-token completion with
+    /// the exact static grounded system prompt (and optional core tool schemas)
+    /// so the engine's KV prefix cache is already hot before the user types.
+    ///
+    /// Never runs for external APIs, never mutates conversation state, never
+    /// touches diagnostics or usage telemetry, and cancels immediately if a
+    /// real user turn or server unload starts.
+    pub fn spawn_prefix_prewarm(config: PivonConfig, tools_schema: Option<Value>) {
+        if !config.engine.kind.is_managed() {
+            return;
+        }
+        let registry = ProcessRegistry::global();
+        if registry.is_generating()
+            || registry.lifecycle_state() != crate::process::LifecycleState::Ready
+        {
+            return;
+        }
+        let cancel = registry.begin_prewarm();
+        tokio::spawn(async move {
+            Self::prewarm_prefix_with_cancel(&config, tools_schema, cancel).await;
+        });
+    }
+
+    async fn prewarm_prefix_with_cancel(
+        config: &PivonConfig,
+        mut tools_schema: Option<Value>,
+        cancel: CancellationToken,
+    ) {
+        let Ok(client) = inference_client(std::time::Duration::from_secs(60)) else {
+            return;
+        };
+        let static_system =
+            crate::config::strip_host_environment_block(&config.build_grounded_system_prompt());
+        let strict_grammars = config.engine.kind == crate::engines::EngineKind::LlamaCpp
+            && (config.engine.strict_tool_grammars
+                || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
+        if strict_grammars {
+            if let Some(ref mut defs) = tools_schema {
+                apply_llama_strict_tool_schemas(defs);
+            }
+        }
+        let messages = [ChatMessage::system(static_system)];
+        let tool_choice = tools_schema.as_ref().map(|_| "auto");
+        let req_body = ChatCompletionRequest {
+            model: &config.model_file,
+            messages: &messages,
+            extra: config.sampling_request_fields(),
+            max_tokens: 1,
+            chat_template_kwargs: config.chat_template_kwargs(),
+            stream: false,
+            stream_options: None,
+            tools: tools_schema,
+            tool_choice,
+        };
+        let url = format!(
+            "http://{}:{}/v1/chat/completions",
+            config.server_host, config.server_port
+        );
+        let started = std::time::Instant::now();
+        let req_future = send_inference_request(
+            client.post(&url).json(&req_body),
+            &config.server_host,
+        );
+        tokio::select! {
+            _ = cancel.cancelled() => {
+                tracing::debug!("Background KV prefix prewarm cancelled before completion");
+            }
+            res = req_future => {
+                match res {
+                    Ok(resp) if resp.status().is_success() => {
+                        let _ = tokio::select! {
+                            _ = cancel.cancelled() => None,
+                            bytes = resp.bytes() => Some(bytes),
+                        };
+                        info!(
+                            "Background KV prefix prewarm completed in {} ms",
+                            started.elapsed().as_millis()
+                        );
+                    }
+                    Ok(resp) => {
+                        tracing::debug!(
+                            "Background KV prefix prewarm returned HTTP {}",
+                            resp.status()
+                        );
+                    }
+                    Err(error) => {
+                        tracing::debug!("Background KV prefix prewarm skipped: {}", error);
+                    }
+                }
+            }
+        }
     }
 
     /// Construct the real inference engine against an injected local HTTP

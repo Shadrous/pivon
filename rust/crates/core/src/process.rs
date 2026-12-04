@@ -1232,6 +1232,7 @@ pub struct ProcessRegistry {
     lifecycle_state: Arc<AtomicU8>,
     lifecycle_notify: Arc<Notify>,
     last_activity_epoch_ms: Arc<AtomicI64>,
+    prewarm_cancel: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
 }
 
 static GLOBAL_PROCESS_REGISTRY: OnceLock<ProcessRegistry> = OnceLock::new();
@@ -1256,6 +1257,29 @@ impl ProcessRegistry {
             lifecycle_state: Arc::new(AtomicU8::new(LifecycleState::Unloaded.as_u8())),
             lifecycle_notify: Arc::new(Notify::new()),
             last_activity_epoch_ms: Arc::new(AtomicI64::new(now_ms)),
+            prewarm_cancel: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Register a fresh cancellation token for a background KV prefix prewarm,
+    /// cancelling any earlier in-flight prewarm first.
+    pub fn begin_prewarm(&self) -> tokio_util::sync::CancellationToken {
+        let token = tokio_util::sync::CancellationToken::new();
+        if let Ok(mut guard) = self.prewarm_cancel.lock() {
+            if let Some(prev) = guard.replace(token.clone()) {
+                prev.cancel();
+            }
+        }
+        token
+    }
+
+    /// Cancel any in-flight background KV prefix prewarm immediately (for
+    /// example when a real user turn starts or the server unloads).
+    pub fn cancel_prewarm(&self) {
+        if let Ok(mut guard) = self.prewarm_cancel.lock() {
+            if let Some(token) = guard.take() {
+                token.cancel();
+            }
         }
     }
 
@@ -1335,6 +1359,7 @@ impl ProcessRegistry {
                 inner.state.as_str()
             );
         }
+        self.cancel_prewarm();
         self.active_leases.fetch_add(1, Ordering::SeqCst);
         self.record_activity();
         Ok(InferenceLease {
@@ -1500,6 +1525,7 @@ impl ProcessRegistry {
 
     /// Atomically exclude lifecycle changes from active inference and unload.
     pub async fn unload_server(&self) -> Result<u64> {
+        self.cancel_prewarm();
         loop {
             let notified = self.lifecycle_notify.notified();
             let should_wait = {

@@ -154,6 +154,15 @@ pub fn ensure_active_router_embedder(config: &PivonConfig) -> Option<Arc<OnnxMin
     Some(embedder)
 }
 
+/// Preload the in-process ONNX MiniLM embedder(s) and Auto-thinking head
+/// ahead of the first user turn so startup absorbs session initialization.
+/// No-op when the optional ONNX model is not installed on disk.
+pub fn preload_embedders(config: &PivonConfig) {
+    let _ = ensure_active_embedder(config);
+    let _ = ensure_active_router_embedder(config);
+    crate::auto_thinking::install_from_config(config);
+}
+
 /// Install or clear the process-wide active ONNX MiniLM embedder.
 pub fn set_active_embedder(embedder: Option<Arc<OnnxMiniLmEmbedder>>) {
     if let Ok(mut guard) = active_slot().lock() {
