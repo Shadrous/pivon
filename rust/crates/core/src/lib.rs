@@ -14,6 +14,7 @@ pub mod learned_fixes;
 pub mod loop_guard;
 pub(crate) mod loopback_child;
 pub mod mcp;
+pub mod mcp_catalog;
 pub mod memory_candidates;
 pub mod minilm;
 pub mod model_info;

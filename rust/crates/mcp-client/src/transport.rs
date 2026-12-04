@@ -3,7 +3,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, Mutex};
 use tracing::{debug, info};
+use uuid::Uuid;
 
 /// Trait defining communication with an MCP server.
 #[async_trait]
@@ -25,22 +26,67 @@ pub trait McpTransport: Send + Sync {
     fn shutdown(&self) {}
 }
 
+/// OS sandbox options for curated local stdio MCP binaries.
+#[derive(Debug, Clone)]
+pub struct McpSandboxOptions {
+    pub workspace: PathBuf,
+    pub confine_tools: bool,
+    pub allow_workspace_write: bool,
+}
+
+/// RAII cleanup guard for per-process temporary sandbox files.
+struct SandboxTempGuard {
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for SandboxTempGuard {
+    fn drop(&mut self) {
+        for path in &self.paths {
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(path);
+            } else if path.exists() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
 /// Real Stdio Process Transport launching an external CLI command.
 pub struct StdioProcessTransport {
     child: Arc<std::sync::Mutex<Option<Child>>>,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
     pending_requests: Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     next_id: AtomicU64,
+    _sandbox_guard: Option<SandboxTempGuard>,
 }
 
 impl StdioProcessTransport {
     /// Spawn a child process and initialize stdio readers and writers.
     pub async fn spawn(command: &str, args: &[String], cwd: Option<&Path>) -> Result<Self> {
+        Self::spawn_with_sandbox(command, args, cwd, None).await
+    }
+
+    /// Spawn a child process inside Pivon's OS sandbox when available and
+    /// requested, falling back cleanly to direct execution when no OS sandbox
+    /// backend exists on the host.
+    pub async fn spawn_with_sandbox(
+        command: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        sandbox: Option<&McpSandboxOptions>,
+    ) -> Result<Self> {
         info!("Spawning MCP server: {} {:?}", command, args);
 
-        let mut cmd = Command::new(command);
-        cmd.args(args)
-            .stdin(Stdio::piped())
+        let (mut cmd, sandbox_guard) = match sandbox {
+            Some(opts) => build_mcp_sandbox_command(command, args, cwd, opts)?,
+            None => {
+                let mut cmd = Command::new(command);
+                cmd.args(args);
+                (cmd, None)
+            }
+        };
+
+        cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -116,8 +162,179 @@ impl StdioProcessTransport {
             stdin: Arc::new(Mutex::new(stdin)),
             pending_requests,
             next_id: AtomicU64::new(1),
+            _sandbox_guard: sandbox_guard,
         })
     }
+}
+
+fn build_mcp_sandbox_command(
+    command: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    opts: &McpSandboxOptions,
+) -> Result<(Command, Option<SandboxTempGuard>)> {
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/usr/bin/sandbox-exec").is_file() {
+            let run_id = Uuid::new_v4().simple().to_string();
+            let temp_base = std::env::temp_dir().join(format!("pivon-mcp-sb-{run_id}"));
+            let private_tmp = temp_base.join("tmp");
+            std::fs::create_dir_all(&private_tmp)
+                .with_context(|| format!("create MCP sandbox temp dir {}", private_tmp.display()))?;
+            let canonical_tmp =
+                std::fs::canonicalize(&private_tmp).unwrap_or_else(|_| private_tmp.clone());
+            let canonical_root =
+                std::fs::canonicalize(&opts.workspace).unwrap_or_else(|_| opts.workspace.clone());
+            let binary_dir = resolve_binary_dir(command);
+            let profile = build_macos_mcp_seatbelt_profile(
+                &canonical_root,
+                &canonical_tmp,
+                binary_dir.as_deref(),
+                opts,
+            );
+            let profile_path = temp_base.join("profile.sb");
+            std::fs::write(&profile_path, profile)
+                .with_context(|| format!("write MCP Seatbelt profile {}", profile_path.display()))?;
+
+            let mut cmd = Command::new("/usr/bin/sandbox-exec");
+            cmd.arg("-f")
+                .arg(&profile_path)
+                .arg(command)
+                .args(args)
+                .env("TMPDIR", &canonical_tmp);
+            let _ = cwd;
+            return Ok((
+                cmd,
+                Some(SandboxTempGuard {
+                    paths: vec![temp_base],
+                }),
+            ));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(bwrap) = find_in_path("bwrap") {
+            let canonical_root =
+                std::fs::canonicalize(&opts.workspace).unwrap_or_else(|_| opts.workspace.clone());
+            let mut cmd = Command::new(bwrap);
+            cmd.args(["--die-with-parent", "--ro-bind", "/", "/"])
+                .args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"])
+                .arg("--unshare-net");
+            if opts.allow_workspace_write {
+                cmd.arg("--bind")
+                    .arg(&canonical_root)
+                    .arg(&canonical_root);
+            }
+            if let Some(home) = dirs::home_dir() {
+                for secret_dir in [".ssh", ".aws", ".gnupg"] {
+                    let target = home.join(secret_dir);
+                    if target.exists() {
+                        cmd.arg("--tmpfs").arg(target);
+                    }
+                }
+            }
+            if let Some(dir) = cwd {
+                cmd.arg("--chdir").arg(dir);
+            }
+            cmd.arg("--").arg(command).args(args);
+            return Ok((cmd, None));
+        }
+    }
+
+    let _ = (cwd, opts);
+    let mut cmd = Command::new(command);
+    cmd.args(args);
+    Ok((cmd, None))
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_binary_dir(command: &str) -> Option<PathBuf> {
+    let path = Path::new(command);
+    if path.is_file() {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        return canonical.parent().map(Path::to_path_buf);
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(command);
+        if candidate.is_file() {
+            let canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+            return canonical.parent().map(Path::to_path_buf);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn build_macos_mcp_seatbelt_profile(
+    canonical_root: &Path,
+    canonical_tmp: &Path,
+    binary_dir: Option<&Path>,
+    opts: &McpSandboxOptions,
+) -> String {
+    let root_escaped = escape_seatbelt_string(&canonical_root.to_string_lossy());
+    let tmp_escaped = escape_seatbelt_string(&canonical_tmp.to_string_lossy());
+
+    let mut profile = String::new();
+    profile.push_str("(version 1)\n");
+    profile.push_str("(allow default)\n");
+    // Curated local stdio MCP binaries never need network access.
+    profile.push_str("(deny network*)\n");
+
+    // Deny writes everywhere except private temp, standard char devices, and
+    // (for mutating curated servers) the canonical project workspace.
+    profile.push_str("(deny file-write*)\n");
+    profile.push_str("(allow file-write*\n");
+    if opts.allow_workspace_write {
+        profile.push_str(&format!("  (subpath \"{root_escaped}\")\n"));
+    }
+    profile.push_str(&format!(
+        "  (subpath \"{tmp_escaped}\")\n  (literal \"/dev/null\")\n  (literal \"/dev/zero\")\n  (literal \"/dev/tty\")\n)\n"
+    ));
+
+    // When confined, restrict reads under $HOME to workspace, temp, and the
+    // binary's own directory (system libs outside $HOME remain readable).
+    if opts.confine_tools {
+        if let Some(home) = dirs::home_dir() {
+            let canonical_home = std::fs::canonicalize(&home).unwrap_or(home);
+            let home_escaped = escape_seatbelt_string(&canonical_home.to_string_lossy());
+            profile.push_str(&format!(
+                "(deny file-read-data (subpath \"{home_escaped}\"))\n"
+            ));
+            profile.push_str(&format!(
+                "(allow file-read-data\n  (subpath \"{root_escaped}\")\n  (subpath \"{tmp_escaped}\")\n"
+            ));
+            if let Some(bin_dir) = binary_dir {
+                let bin_escaped = escape_seatbelt_string(&bin_dir.to_string_lossy());
+                profile.push_str(&format!("  (subpath \"{bin_escaped}\")\n"));
+            }
+            profile.push_str(")\n");
+        }
+    }
+
+    // Always deny reading common secret files even inside the project folder.
+    profile.push_str(
+        "(deny file-read-data\n  (regex #\"/\\.env($|\\.)\")\n  (regex #\"/\\.ssh(/|$)\")\n  (regex #\"/\\.aws(/|$)\")\n  (regex #\"/\\.gnupg(/|$)\")\n  (regex #\"\\.pem$\")\n  (regex #\"\\.key$\")\n  (regex #\"/id_(rsa|ed25519|ecdsa|dsa)\")\n)\n",
+    );
+
+    profile
+}
+
+#[cfg(target_os = "macos")]
+fn escape_seatbelt_string(input: &str) -> String {
+    input.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(target_os = "linux")]
+fn find_in_path(binary: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(binary);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 #[async_trait]

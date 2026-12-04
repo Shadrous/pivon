@@ -149,6 +149,31 @@ impl ApiState {
         }
         self.tool_approvals.lock().unwrap().clear();
     }
+
+    pub(crate) fn config_snapshot(&self) -> PivonConfig {
+        if let Some(lock) = self.config.get() {
+            return lock.lock().unwrap().clone();
+        }
+        if std::ptr::eq(self, Self::global()) {
+            crate::settings::get_config()
+        } else {
+            PivonConfig::default()
+        }
+    }
+
+    /// Remove cached MCP tool wrappers and shut down their app-owned transports.
+    pub(crate) fn clear_cached_mcp_tools(&self) {
+        let cached = self
+            .mcp_tools
+            .lock()
+            .ok()
+            .and_then(|mut cached| cached.take());
+        if let Some(entry) = cached {
+            for tool in entry.tools {
+                tool.shutdown();
+            }
+        }
+    }
 }
 
 pub(crate) fn api_state() -> &'static ApiState {

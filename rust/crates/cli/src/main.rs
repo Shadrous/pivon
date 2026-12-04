@@ -1,3 +1,4 @@
+mod mcp;
 mod setup;
 
 #[cfg(test)]
@@ -203,13 +204,23 @@ async fn run_cli() -> Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    let mcp_command = mcp::parse_cli_mcp_command(&args)?;
+    if matches!(mcp_command, Some(mcp::CliMcpCommand::Help)) {
+        mcp::print_mcp_help();
+        return Ok(());
+    }
+    if mcp_command.is_none() && args.iter().any(|a| a == "--help" || a == "-h") {
         println!("Pivon CLI v0.5.0 - Local inference and storage with optional online tools");
         println!();
         println!("Usage:");
         println!("  pivon-cli                      # Interactive chat with default config");
         println!("  pivon-cli --config <path.toml> # Use custom configuration file");
         println!("  pivon-cli --prompt <text>      # Run single prompt and exit");
+        println!("  pivon-cli mcp list             # List curated MCP catalog entries");
+        println!("  pivon-cli mcp install <id>     # Install a curated MCP server");
+        println!("  pivon-cli mcp enable <id>      # Enable an installed curated MCP server");
+        println!("  pivon-cli mcp disable <id>     # Disable an installed curated MCP server");
+        println!("  pivon-cli mcp remove <id>      # Uninstall a curated MCP server");
         println!("  pivon-cli --help               # Show this help message");
         return Ok(());
     }
@@ -235,6 +246,11 @@ async fn run_cli() -> Result<()> {
         PivonConfig::load_or_default(&config_path)
     };
     info!("Configuration loaded from {}", config_path.display());
+
+    if let Some(command) = mcp_command {
+        pivon_api::settings::seed_config(config);
+        return mcp::execute_cli_mcp_command(command).await;
+    }
 
     validate_cli_setup_paths(&config)?;
     for warning in optional_cli_setup_warnings(&config) {

@@ -1,4 +1,4 @@
-use crate::McpClient;
+use crate::{McpClient, McpSandboxOptions, McpTrustTier};
 use anyhow::{Context, Result};
 use pivon_tools::Tool;
 use serde::{Deserialize, Serialize};
@@ -104,29 +104,56 @@ impl McpRegistry {
         let mut registry = Self::new();
 
         for (name, entry) in config.mcp_servers {
-            info!("Connecting to configured MCP server '{}'...", name);
             let cwd = entry.cwd.as_deref().or(default_cwd);
-            let connect_fut = McpClient::connect_stdio(&name, &entry.command, &entry.args, cwd);
-            match tokio::time::timeout(std::time::Duration::from_secs(3), connect_fut).await {
-                Ok(Ok(client)) => {
-                    registry.register_client(&name, Arc::new(client));
-                }
-                Ok(Err(e)) => {
-                    warn!(
-                        "Could not connect to MCP server '{}' (command: '{}'): {}. Skipping.",
-                        name, entry.command, e
-                    );
-                }
-                Err(_) => {
-                    warn!(
-                        "Connection to MCP server '{}' timed out after 3s. Skipping.",
-                        name
-                    );
-                }
-            }
+            registry
+                .connect_server_with_options(
+                    &name,
+                    &entry.command,
+                    &entry.args,
+                    cwd,
+                    McpTrustTier::UntrustedExternal,
+                    None,
+                )
+                .await;
         }
 
         Ok(registry)
+    }
+
+    /// Connect a single stdio MCP server with an explicit [`McpTrustTier`] and
+    /// optional OS sandbox configuration, logging and skipping on failure/timeout.
+    pub async fn connect_server_with_options(
+        &mut self,
+        name: &str,
+        command: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        trust_tier: McpTrustTier,
+        sandbox: Option<&McpSandboxOptions>,
+    ) -> bool {
+        info!("Connecting to configured MCP server '{}'...", name);
+        let connect_fut =
+            McpClient::connect_stdio_with_options(name, command, args, cwd, trust_tier, sandbox);
+        match tokio::time::timeout(std::time::Duration::from_secs(3), connect_fut).await {
+            Ok(Ok(client)) => {
+                self.register_client(name, Arc::new(client));
+                true
+            }
+            Ok(Err(e)) => {
+                warn!(
+                    "Could not connect to MCP server '{}' (command: '{}'): {}. Skipping.",
+                    name, command, e
+                );
+                false
+            }
+            Err(_) => {
+                warn!(
+                    "Connection to MCP server '{}' timed out after 3s. Skipping.",
+                    name
+                );
+                false
+            }
+        }
     }
 }
 

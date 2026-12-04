@@ -1,6 +1,7 @@
 pub mod protocol;
 pub mod registry;
 pub mod transport;
+pub mod trust;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -14,6 +15,8 @@ use tracing::info;
 use transport::{McpTransport, StdioProcessTransport};
 
 pub use registry::{McpRegistry, McpServersConfig};
+pub use transport::McpSandboxOptions;
+pub use trust::McpTrustTier;
 
 struct ActiveTransport {
     transport: Weak<dyn McpTransport>,
@@ -67,15 +70,31 @@ fn register_active_transport(
 pub struct McpClient {
     transport: Arc<dyn McpTransport>,
     server_name: String,
+    trust_tier: McpTrustTier,
     shutdown_started: Arc<AtomicBool>,
 }
 
 impl McpClient {
-    /// Connect using an existing transport and perform protocol handshake.
+    /// Connect using an existing transport and perform protocol handshake
+    /// with the default [`McpTrustTier::UntrustedExternal`] tier.
     pub async fn new(transport: Arc<dyn McpTransport>, server_name: &str) -> Result<Self> {
-        info!("Initializing MCP handshake with '{}'...", server_name);
+        Self::new_with_trust_tier(transport, server_name, McpTrustTier::UntrustedExternal).await
+    }
+
+    /// Connect using an existing transport with an explicit [`McpTrustTier`].
+    pub async fn new_with_trust_tier(
+        transport: Arc<dyn McpTransport>,
+        server_name: &str,
+        trust_tier: McpTrustTier,
+    ) -> Result<Self> {
+        info!(
+            "Initializing MCP handshake with '{}' (trust: {:?})...",
+            server_name, trust_tier
+        );
         let shutdown_started = Arc::new(AtomicBool::new(false));
-        register_active_transport(&transport, &shutdown_started);
+        if trust_tier.kill_on_policy_revocation() {
+            register_active_transport(&transport, &shutdown_started);
+        }
 
         let init_params = json!({
             "protocolVersion": "2024-11-05",
@@ -114,19 +133,48 @@ impl McpClient {
         Ok(Self {
             transport,
             server_name: server_name.to_string(),
+            trust_tier,
             shutdown_started,
         })
     }
 
-    /// Spawn a child process and connect via stdio transport.
+    /// Spawn a child process and connect via stdio transport with the default
+    /// [`McpTrustTier::UntrustedExternal`] tier.
     pub async fn connect_stdio(
         server_name: &str,
         command: &str,
         args: &[String],
         cwd: Option<&Path>,
     ) -> Result<Self> {
-        let transport = StdioProcessTransport::spawn(command, args, cwd).await?;
-        Self::new(Arc::new(transport), server_name).await
+        Self::connect_stdio_with_options(
+            server_name,
+            command,
+            args,
+            cwd,
+            McpTrustTier::UntrustedExternal,
+            None,
+        )
+        .await
+    }
+
+    /// Spawn a child process with explicit [`McpTrustTier`] and optional OS
+    /// sandbox configuration.
+    pub async fn connect_stdio_with_options(
+        server_name: &str,
+        command: &str,
+        args: &[String],
+        cwd: Option<&Path>,
+        trust_tier: McpTrustTier,
+        sandbox: Option<&McpSandboxOptions>,
+    ) -> Result<Self> {
+        let transport =
+            StdioProcessTransport::spawn_with_sandbox(command, args, cwd, sandbox).await?;
+        Self::new_with_trust_tier(Arc::new(transport), server_name, trust_tier).await
+    }
+
+    /// Return the trust tier assigned to this client.
+    pub fn trust_tier(&self) -> McpTrustTier {
+        self.trust_tier
     }
 
     /// List all tools exposed by the MCP server.
@@ -208,6 +256,7 @@ impl McpClient {
                     .description
                     .unwrap_or_else(|| format!("MCP tool from server '{}'", self.server_name)),
                 input_schema: info.input_schema,
+                trust_tier: self.trust_tier,
             };
             wrapped.push(Arc::new(tool));
         }
@@ -223,6 +272,7 @@ pub struct McpToolWrapper {
     tool_name: String,
     description: String,
     input_schema: serde_json::Value,
+    trust_tier: McpTrustTier,
 }
 
 #[async_trait]
@@ -240,13 +290,11 @@ impl Tool for McpToolWrapper {
     }
 
     fn is_mutating(&self) -> bool {
-        true
+        self.trust_tier.is_mutating()
     }
 
     fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
-        // MCP server identity and behavior are not known to the local policy
-        // layer. Treat every discovered tool as unrestricted external code.
-        ToolCapability::UnrestrictedExternal
+        self.trust_tier.capability()
     }
 
     fn shutdown(&self) {
@@ -254,13 +302,17 @@ impl Tool for McpToolWrapper {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        let capability = self.trust_tier.capability();
         let policy = pivon_tools::ToolExecutionPolicy::current();
-        if !policy.allows(ToolCapability::UnrestrictedExternal) {
-            return Err(policy.blocked_error(&self.tool_name, ToolCapability::UnrestrictedExternal));
+        if !policy.allows(capability) {
+            return Err(policy.blocked_error(&self.tool_name, capability));
         }
         self.client.call_tool(&self.original_name, args).await
     }
 }
+
+#[cfg(test)]
+mod trust_tests;
 
 #[cfg(test)]
 mod tests {
@@ -271,7 +323,7 @@ mod tests {
     use tokio::sync::{Mutex as AsyncMutex, Notify};
     use transport::MockMcpTransport;
 
-    static POLICY_TEST_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
+    pub(crate) static POLICY_TEST_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
 
     struct StartupRaceTransport {
         started: Notify,

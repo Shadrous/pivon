@@ -361,3 +361,55 @@ fn unified_api_backup_restore_and_vector_wipe_cover_attachments_and_workflows() 
     assert_eq!(wiped, 1);
     assert!(!index_path.exists());
 }
+
+#[test]
+fn cli_mcp_subcommand_parser_handles_flags_and_errors() {
+    use crate::mcp::{parse_cli_mcp_command, CliMcpCommand};
+
+    let to_args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli"])).unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "--prompt", "hello"])).unwrap(),
+        None
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "list"])).unwrap(),
+        Some(CliMcpCommand::List)
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&[
+            "pivon-cli",
+            "--config",
+            "/tmp/custom.toml",
+            "mcp",
+            "install",
+            "office-docs"
+        ]))
+        .unwrap(),
+        Some(CliMcpCommand::Install("office-docs".to_string()))
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "enable", "office-docs"])).unwrap(),
+        Some(CliMcpCommand::Enable("office-docs".to_string()))
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "disable", "office-docs"])).unwrap(),
+        Some(CliMcpCommand::Disable("office-docs".to_string()))
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "remove", "office-docs"])).unwrap(),
+        Some(CliMcpCommand::Remove("office-docs".to_string()))
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "--help"])).unwrap(),
+        Some(CliMcpCommand::Help)
+    );
+
+    assert!(parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "install"])).is_err());
+    assert!(parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "unknown"])).is_err());
+    assert!(parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "list", "extra"])).is_err());
+}

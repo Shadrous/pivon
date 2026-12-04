@@ -78,16 +78,7 @@ fn remove_tool_approvals_for_stream(stream_id: u64) {
 /// The cache stores trait objects rather than a registry, so revocation must
 /// explicitly invoke the lifecycle hook before the last wrapper is dropped.
 fn clear_cached_mcp_tools() {
-    let cached = crate::state::api_state()
-        .mcp_tools
-        .lock()
-        .ok()
-        .and_then(|mut cached| cached.take());
-    if let Some(entry) = cached {
-        for tool in entry.tools {
-            tool.shutdown();
-        }
-    }
+    crate::state::api_state().clear_cached_mcp_tools();
 }
 
 fn ensure_mcp_policy_hook() {

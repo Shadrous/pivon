@@ -4,6 +4,7 @@ pub mod desktop;
 pub mod engine_setup;
 pub mod export;
 pub mod handoff;
+pub mod mcp;
 pub mod memory;
 pub mod search;
 pub mod settings;
@@ -77,6 +78,9 @@ pub use handoff::{
     build_handoff_brief, build_handoff_brief_from_messages, capture_handoff_excerpt_edits,
     export_handoff_brief_to_desktop, get_message_provenance, render_handoff_markdown,
     sync_handoff_markdown_excerpts, HandoffBriefDraft, HandoffExcerpt, MessageProvenanceDetail,
+};
+pub use mcp::{
+    install_mcp, list_catalog, set_mcp_enabled, uninstall_mcp, McpCatalogItem, McpTrustTier,
 };
 pub use memory::{
     forget_memory, forget_message, list_memories, rebuild_episodic_index, remember_memory,

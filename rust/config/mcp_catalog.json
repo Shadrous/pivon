@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "office-docs",
+      "name": "Office Documents",
+      "description": "Read-only inspection of Word (.docx), Excel (.xlsx), PowerPoint (.pptx), and PDF documents inside your workspace.",
+      "binary": "pivon-mcp-office",
+      "trustTier": "curated_local_read_only",
+      "offlineSafe": true,
+      "args": ["--root", "{project_folder}", "--confine", "{confine_tools}"],
+      "distribution": {
+        "type": "first_party_binary",
+        "targets": {
+          "aarch64-apple-darwin": {
+            "url": "https://github.com/huseyinkuygun/pivon-mcps/releases/latest/download/pivon-mcp-office-aarch64-apple-darwin",
+            "sha256": ""
+          },
+          "x86_64-apple-darwin": {
+            "url": "https://github.com/huseyinkuygun/pivon-mcps/releases/latest/download/pivon-mcp-office-x86_64-apple-darwin",
+            "sha256": ""
+          },
+          "x86_64-unknown-linux-gnu": {
+            "url": "https://github.com/huseyinkuygun/pivon-mcps/releases/latest/download/pivon-mcp-office-x86_64-unknown-linux-gnu",
+            "sha256": ""
+          },
+          "aarch64-unknown-linux-gnu": {
+            "url": "https://github.com/huseyinkuygun/pivon-mcps/releases/latest/download/pivon-mcp-office-aarch64-unknown-linux-gnu",
+            "sha256": ""
+          },
+          "x86_64-pc-windows-msvc": {
+            "url": "https://github.com/huseyinkuygun/pivon-mcps/releases/latest/download/pivon-mcp-office-x86_64-pc-windows-msvc.exe",
+            "sha256": ""
+          }
+        }
+      }
+    }
+  ]
+}

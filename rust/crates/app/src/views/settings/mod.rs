@@ -3,6 +3,7 @@
 //! hands it to `api::desktop::save_settings`.
 
 mod advanced;
+mod extensions;
 mod general;
 mod model;
 mod search_data;
@@ -35,6 +36,7 @@ use std::time::Duration;
 pub enum Section {
     General,
     Workspace,
+    Extensions,
     Model,
     Resources,
     Search,
@@ -45,9 +47,10 @@ pub enum Section {
     Setup,
 }
 
-const SECTIONS: [(Section, &str); 10] = [
+const SECTIONS: [(Section, &str); 11] = [
     (Section::General, "General"),
     (Section::Workspace, "Workspace"),
+    (Section::Extensions, "Extensions"),
     (Section::Model, "Model and engine"),
     (Section::Resources, "Resources and sleep"),
     (Section::Search, "Search and sources"),
@@ -101,6 +104,10 @@ pub struct SettingsView {
     recommended_sampling: Option<(std::path::PathBuf, SamplingSettings)>,
     /// Active per-model learned tool & argument aliases (`2.3` / `2.4`).
     learned_fixes: Vec<pivon_core::learned_fixes::LearnedFix>,
+    extensions: Vec<pivon_api::mcp::McpCatalogItem>,
+    extensions_loading: bool,
+    extensions_busy: Option<String>,
+    extensions_error: Option<(Option<String>, String)>,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -188,6 +195,10 @@ impl SettingsView {
             confirm: None,
             recommended_sampling: None,
             learned_fixes: Vec::new(),
+            extensions: Vec::new(),
+            extensions_loading: false,
+            extensions_busy: None,
+            extensions_error: None,
             _poll: poll,
             _subs: subs,
         };
@@ -203,6 +214,7 @@ impl SettingsView {
         match section {
             Section::Model => self.refresh_learned_fixes(cx),
             Section::Workspace => self.app.update(cx, |s, cx| s.reload_workflows(cx)),
+            Section::Extensions => self.load_extensions(cx),
             Section::Resources => self.refresh_vram(cx),
             Section::Search => self.load_trust(cx),
             Section::Data => self.load_storage(cx),
@@ -683,6 +695,7 @@ impl Render for SettingsView {
         let content: Vec<AnyElement> = match self.section {
             Section::General => self.general(cx),
             Section::Workspace => self.workspace(cx),
+            Section::Extensions => self.extensions(cx),
             Section::Model => self.model(cx),
             Section::Resources => self.resources(cx),
             Section::Search => self.search(cx),
