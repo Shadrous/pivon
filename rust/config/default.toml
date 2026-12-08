@@ -1,9 +1,7 @@
 # Pivon Default Configuration
 # Copy this file and adjust for your setup.
 
-# Model source — can be a HuggingFace repo ID or a local directory path.
-# HuggingFace example: "owao/Nanbeige4.2-3B-GGUF"
-# Local example:       "data/models"
+# Directory containing local models.
 model_path = "data/models"
 
 # Which GGUF file to load from the model directory.
@@ -45,8 +43,7 @@ data_dir = "data"
 confine_tools = true
 
 # --- RAG & Vector Knowledge Base Settings ---
-embedding_server_port = 8081
-embedding_model_file = "embeddinggemma-2-Q8_0.gguf"
+embedding_model_file = "paraphrase-multilingual-MiniLM-L12-v2-onnx"
 chunk_size_tokens = 116
 chunk_overlap_tokens = 20
 internet_enabled = true

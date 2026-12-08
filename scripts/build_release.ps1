@@ -19,110 +19,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-
-function Assert-ReleaseVersion {
-    param([string]$Value)
-    if ($Value -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
-        throw "Version must contain exactly three numeric components (for example, 0.5.0): '$Value'"
-    }
-}
-
-function Resolve-ReleaseRelativePath {
-    param(
-        [string]$BasePath,
-        [string]$RelativePath,
-        [string]$Label
-    )
-    if ([string]::IsNullOrWhiteSpace($RelativePath)) {
-        throw "$Label must not be empty."
-    }
-    if ([System.IO.Path]::IsPathRooted($RelativePath) -or $RelativePath -match '^[A-Za-z]:') {
-        throw "$Label must be a relative path beneath the project root: '$RelativePath'"
-    }
-
-    $normalized = $RelativePath.Replace('/', '\')
-    $segments = $normalized.Split([char]'\')
-    foreach ($segment in $segments) {
-        if ([string]::IsNullOrWhiteSpace($segment) -or $segment -in @('.', '..') -or $segment -match '[:<>"|?*]') {
-            throw "$Label contains an empty, traversal, or invalid path segment: '$RelativePath'"
-        }
-    }
-
-    $combined = [System.IO.Path]::GetFullPath((Join-Path $BasePath $normalized))
-    $resolved = Resolve-ReleasePhysicalPath -Path $combined
-    Assert-ReleaseContainedPath -ChildPath $resolved -ParentPath $BasePath -Label $Label
-    return $combined
-}
-
-function Resolve-ReleasePhysicalPath {
-    param([string]$Path)
-    $fullPath = [System.IO.Path]::GetFullPath($Path)
-    $existingProbe = $fullPath
-    while (Test-Path -LiteralPath $existingProbe) {
-        $existingItem = Get-Item -LiteralPath $existingProbe -Force
-        if (($existingItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "Resolved path contains a reparse point and is not safe for release output or cleanup: '$existingProbe'"
-        }
-        $nextProbe = [System.IO.Path]::GetDirectoryName($existingProbe)
-        if ([string]::IsNullOrEmpty($nextProbe) -or $nextProbe -ceq $existingProbe) { break }
-        $existingProbe = $nextProbe
-    }
-    $probe = $fullPath
-    $tail = New-Object 'System.Collections.Generic.List[string]'
-    while (-not (Test-Path -LiteralPath $probe)) {
-        $name = [System.IO.Path]::GetFileName($probe)
-        $parent = [System.IO.Path]::GetDirectoryName($probe)
-        if ([string]::IsNullOrEmpty($name) -or [string]::IsNullOrEmpty($parent) -or $parent -ceq $probe) {
-            throw "Could not resolve a safe existing parent for '$Path'."
-        }
-        $tail.Add($name)
-        $probe = $parent
-    }
-    $resolvedParent = (Resolve-Path -LiteralPath $probe -ErrorAction Stop).ProviderPath
-    for ($index = $tail.Count - 1; $index -ge 0; $index--) {
-        $resolvedParent = Join-Path $resolvedParent $tail[$index]
-    }
-    return [System.IO.Path]::GetFullPath($resolvedParent)
-}
-
-function Assert-ReleaseContainedPath {
-    param(
-        [string]$ChildPath,
-        [string]$ParentPath,
-        [string]$Label,
-        [switch]$AllowEqual
-    )
-    $child = [System.IO.Path]::GetFullPath($ChildPath).TrimEnd('\')
-    $parent = [System.IO.Path]::GetFullPath($ParentPath).TrimEnd('\')
-    if ($AllowEqual -and [string]::Equals($child, $parent, [System.StringComparison]::OrdinalIgnoreCase)) {
-        return
-    }
-    $prefix = $parent + '\'
-    if (-not $child.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "$Label resolves outside its allowed parent. Resolved path: '$child'"
-    }
-}
-
-function Assert-NoReparsePoints {
-    param([string]$DirectoryPath, [string]$Label)
-    $entries = @(Get-ChildItem -LiteralPath $DirectoryPath -Recurse -Force)
-    foreach ($entry in $entries) {
-        if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "$Label contains a reparse point and cannot be copied safely: '$($entry.FullName)'"
-        }
-    }
-}
-
-function Assert-RequiredLeaf {
-    param([string]$Path, [string]$Label)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        throw "Required release input is missing ($Label): $Path"
-    }
-    $item = Get-Item -LiteralPath $Path -Force
-    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Required release input is a reparse point: '$Path'"
-    }
-}
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'packaging_helpers.ps1')
 
 function Copy-RequiredReleaseFile {
     param([string]$Source, [string]$DestinationDirectory, [string]$Label)
@@ -306,10 +203,8 @@ $prerequisites = @(
     'Inference model required for local chat:',
     '  Qwen3.5-4B-UD-Q4_K_XL.gguf',
     '',
-    'CPU embedding model required for RAG indexing and search:',
-    '  embeddinggemma-2-Q8_0.gguf',
-    '',
-    'Place both files in %LOCALAPPDATA%\Pivon\data\models, or select their locations in Settings > Setup.',
+    'Place the chat model in %LOCALAPPDATA%\Pivon\data\models, or select its location in Settings > Setup.',
+    'Local RAG, Auto-thinking, and semantic tool routing use the built-in ONNX MiniLM embedder (downloadable from Settings > Setup).',
     'The llama-server program and selected CUDA runtime libraries are bundled. A compatible NVIDIA display driver must be installed for GPU inference.',
     'A pinned SearXNG runtime is bundled and starts with Pivon. Search requests require internet access and use the app-managed local instance by default.',
     'Configured MCP programs are optional and are not bundled.',

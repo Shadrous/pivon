@@ -17,12 +17,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'packaging_helpers.ps1')
 
 function Assert-File {
     param([string]$Path, [string]$Label)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Required SearXNG runtime input is missing ($Label): $Path" }
-    $item = Get-Item -LiteralPath $Path -Force
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "SearXNG runtime input is a reparse point: $Path" }
+    Assert-RequiredLeaf -Path $Path -Label $Label
 }
 
 function Assert-Directory {
@@ -30,13 +29,6 @@ function Assert-Directory {
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw "Required SearXNG runtime directory is missing ($Label): $Path" }
     $item = Get-Item -LiteralPath $Path -Force
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "SearXNG runtime directory is a reparse point: $Path" }
-}
-
-function Assert-NoReparsePoints {
-    param([string]$Path, [string]$Label)
-    foreach ($item in @(Get-ChildItem -LiteralPath $Path -Force -Recurse)) {
-        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "$Label contains a reparse point: $($item.FullName)" }
-    }
 }
 
 function Get-ContainedPath {
@@ -138,106 +130,12 @@ function Get-RuntimeFiles {
 
 function Get-RuntimeInventorySha256 {
     param([object[]]$Files)
-    $canonicalLines = [System.Collections.Generic.List[string]]::new()
-    foreach ($record in $Files) {
-        $path = [string]$record.path
-        $hash = ([string]$record.sha256).ToLowerInvariant()
-        $canonicalLines.Add("$path`t$hash`n")
-    }
-    $canonicalLines.Sort([StringComparer]::Ordinal)
-    $canonicalContent = [string]::Concat($canonicalLines.ToArray())
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = $sha.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($canonicalContent))
-        return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-    }
+    return Get-SearxngRuntimeInventorySha256 -Files $Files
 }
 
 function Assert-RuntimeMatchesManifest {
     param([string]$RuntimeRoot, [object]$Lock)
-    $manifestPath = Join-Path $RuntimeRoot 'RUNTIME_MANIFEST.json'
-    Assert-File -Path $manifestPath -Label 'runtime ownership and file manifest'
-    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    if ($manifest.schemaVersion -ne 1 -or
-        $manifest.source.commit -cne $Lock.source.commit -or
-        $manifest.source.version -cne $Lock.source.version -or
-        $manifest.pythonVersion -cne $Lock.pythonVersion -or
-        $manifest.runtimeInventorySha256 -cne $Lock.runtimeInventorySha256) {
-        throw "SearXNG runtime manifest does not match the pinned source/runtime lock: $RuntimeRoot"
-    }
-
-    $records = @($manifest.files)
-    $computedInventorySha256 = Get-RuntimeInventorySha256 -Files $records
-    if ($computedInventorySha256 -cne $Lock.runtimeInventorySha256) {
-        throw 'SearXNG runtime file-list/content digest differs from the pinned lock.'
-    }
-    $expectedFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($record in $records) {
-        $relative = [string]$record.path
-        if ([string]::IsNullOrWhiteSpace($relative) -or [IO.Path]::IsPathRooted($relative) -or $relative.Contains('\') -or
-            $relative.Split('/') -contains '..' -or $record.sha256 -cnotmatch '\A[0-9a-f]{64}\z') {
-            throw "SearXNG runtime manifest contains an invalid file record: '$relative'"
-        }
-        if (-not $expectedFiles.Add($relative)) { throw "SearXNG runtime manifest repeats a file: '$relative'" }
-        $fullPath = Join-Path $RuntimeRoot ($relative.Replace('/', '\'))
-        Assert-File -Path $fullPath -Label "runtime file $relative"
-        $hash = (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($hash -cne $record.sha256) { throw "SearXNG runtime file hash differs from its manifest: '$relative'" }
-    }
-
-    $actualFiles = @(Get-ChildItem -LiteralPath $RuntimeRoot -File -Recurse | Where-Object { $_.FullName -cne $manifestPath })
-    if ($actualFiles.Count -ne $expectedFiles.Count) { throw 'SearXNG runtime has extra or missing files outside its manifest.' }
-    foreach ($file in $actualFiles) {
-        $relative = $file.FullName.Substring($RuntimeRoot.Length + 1).Replace('\', '/')
-        if (-not $expectedFiles.Contains($relative)) { throw "SearXNG runtime contains an unlisted file: '$relative'" }
-    }
-
-    $expectedDirectories = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($relative in $expectedFiles) {
-        $parent = [IO.Path]::GetDirectoryName($relative.Replace('/', '\'))
-        while (-not [string]::IsNullOrEmpty($parent)) {
-            [void]$expectedDirectories.Add($parent.Replace('\', '/'))
-            $parent = [IO.Path]::GetDirectoryName($parent)
-        }
-    }
-    $actualDirectories = @(Get-ChildItem -LiteralPath $RuntimeRoot -Directory -Recurse)
-    if ($actualDirectories.Count -ne $expectedDirectories.Count) { throw 'SearXNG runtime has extra or missing directories outside its manifest.' }
-    foreach ($directory in $actualDirectories) {
-        $relative = $directory.FullName.Substring($RuntimeRoot.Length + 1).Replace('\', '/')
-        if (-not $expectedDirectories.Contains($relative)) { throw "SearXNG runtime contains an unlisted directory: '$relative'" }
-    }
-
-    foreach ($forbidden in @('.git', '.venv', '__pycache__')) {
-        if (@(Get-ChildItem -LiteralPath $RuntimeRoot -Force -Recurse | Where-Object { $_.Name -ieq $forbidden }).Count -gt 0) {
-            throw "SearXNG runtime includes a forbidden build/cache directory: $forbidden"
-        }
-    }
-    if (@(Get-ChildItem -LiteralPath $RuntimeRoot -File -Recurse | Where-Object { $_.Extension -in @('.pyc', '.pyo') }).Count -gt 0) {
-        throw 'SearXNG runtime includes Python bytecode/cache files.'
-    }
-
-    $required = @(
-        'python/python.exe', 'python/python3.dll', 'python/python314.dll', 'python/python314._pth',
-        'python/LICENSE.txt', 'app/run_server.py', 'app/settings.yml', 'app/LICENSE-SEARXNG',
-        'app/searx/settings.yml', 'app/searx/webapp.py', 'app/site-packages/waitress/__init__.py'
-    )
-    foreach ($relative in $required) {
-        if (-not $expectedFiles.Contains($relative)) { throw "SearXNG runtime manifest is missing required file '$relative'." }
-    }
-
-    $settingsTemplate = [IO.File]::ReadAllText((Join-Path $RuntimeRoot 'app/settings.yml'))
-    $defaultSettings = [IO.File]::ReadAllText((Join-Path $RuntimeRoot 'app/searx/settings.yml'))
-    if ($settingsTemplate -notmatch '(?m)^\s*secret_key:\s*""\s*$' -or
-        $defaultSettings -notmatch '(?m)^\s*secret_key:\s*""(?:\s+#.*)?$' -or
-        $settingsTemplate -match '(?i)ultrasecretkey' -or $defaultSettings -match '(?i)ultrasecretkey') {
-        throw 'SearXNG package settings must contain empty secret placeholders, never a shared usable secret.'
-    }
-    if (@($records | Where-Object { $_.path -match '(^|/)(\.git|\.venv|__pycache__)(/|$)|\.py[co]$' }).Count -gt 0) {
-        throw 'SearXNG runtime manifest lists repository metadata or cache files.'
-    }
-    return $manifest
+    return (Assert-ValidatedSearxngRuntime -RuntimeRoot $RuntimeRoot -Lock $Lock).Manifest
 }
 
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path

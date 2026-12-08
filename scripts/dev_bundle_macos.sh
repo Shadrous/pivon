@@ -17,8 +17,9 @@ searxng_stage="$root/rust/target/debug/bin/searxng"
 if [ ! -f "$searxng_stage/RUNTIME_MANIFEST.json" ]; then
   cargo run --manifest-path "$root/rust/Cargo.toml" -p pivon-xtask -- prepare-runtimes --searxng-only
 fi
-mkdir -p "$app/Contents/MacOS/bin"
+mkdir -p "$app/Contents/MacOS/bin" "$app/Contents/MacOS/scripts"
 ln -sfn "$searxng_stage" "$app/Contents/MacOS/bin/searxng"
+ln -sfn "$root/scripts/mlx_loop_server" "$app/Contents/MacOS/scripts/mlx_loop_server"
 
 icon_png="$root/rust/crates/app/assets/app_icon.png"
 if [ -f "$icon_png" ] && command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then

@@ -1,0 +1,10 @@
+# Primary Apple Silicon MLX backend (already bundled in oMLX's Python environment)
+mlx>=0.22.0
+mlx-vlm>=0.1.0
+safetensors>=0.4.0
+transformers>=4.45.0
+fastapi>=0.115.0
+uvicorn>=0.30.0
+
+# Optional PyTorch fallback (for non-MLX environments)
+# torch>=2.3.0
