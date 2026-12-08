@@ -566,3 +566,76 @@ fn bonsai_27b_ptq1_clamps_context_and_enables_flash_attn_on_16gb_mac() {
     );
     assert_eq!(arg_after(&result, "-fa"), Some("on"));
 }
+
+#[test]
+fn real_bonsai_27b_ptq1_header_and_plan_if_present_on_disk() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(home)
+        .join("Projects/local-model-storage/gguf/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf");
+    if !path.is_file() {
+        return;
+    }
+    let info = crate::model_info::inspect_model(&path).expect("real Bonsai PTQ1_0 header parses");
+    assert_eq!(info.quantization.as_deref(), Some("PTQ1_0"));
+    assert_eq!(
+        crate::model_info::gguf_bonsai_quant(&path),
+        Some("PTQ1_0")
+    );
+    let issue = crate::engines::check_model(
+        crate::engines::ModelRole::Chat,
+        crate::engines::EngineKind::LlamaCpp,
+        crate::engines::EngineKind::LlamaCpp,
+        &path,
+    )
+    .expect("upstream llama.cpp rejects real PTQ1_0");
+    assert!(issue.resolutions.contains(&crate::engines::Resolution::SwitchEngine {
+        engine: crate::engines::EngineKind::BonsaiLlama
+    }));
+    assert_eq!(
+        crate::engines::check_model(
+            crate::engines::ModelRole::Chat,
+            crate::engines::EngineKind::BonsaiLlama,
+            crate::engines::EngineKind::LlamaCpp,
+            &path,
+        ),
+        None
+    );
+
+    let mac16 = MachineFacts {
+        gpu: Some(GpuFacts {
+            name: Some("Apple M1 Pro".into()),
+            total_mb: 10_922,
+            free_mb: 10_922,
+        }),
+        unified_memory: true,
+        ram_total_mb: Some(16_384),
+        ram_available_mb: Some(10_500),
+        physical_cores: Some(8),
+    };
+    let mut p = prefs();
+    p.budget_mb = automatic_budget_mb(&mac16).unwrap();
+    p.context = 16_384;
+    let result = plan(&info, &mac16, Some(&caps(true)), &p);
+    eprintln!(
+        "REAL BONSAI 27B PTQ1_0: arch={} layers={} kv_layers={} recurrent_mb={} trained_ctx={:?} device_total_mb={} host_input_mb={} -> strategy={:?} ctx={} device_mb={} args={:?}",
+        info.architecture,
+        info.layers,
+        info.kv_layers.len(),
+        info.recurrent_state_bytes / MB,
+        info.trained_context,
+        info.weights.device_total() / MB,
+        info.weights.host_input / MB,
+        result.strategy,
+        result.context,
+        result.device_mb,
+        result.args
+    );
+    assert_ne!(result.strategy, Strategy::TooBig);
+    assert_eq!(
+        arg_after(&result, "-c"),
+        Some(result.context.to_string().as_str())
+    );
+    assert_eq!(arg_after(&result, "-fa"), Some("on"));
+}

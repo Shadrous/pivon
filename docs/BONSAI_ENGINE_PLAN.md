@@ -1,6 +1,6 @@
 # Bonsai Ternary `llama.cpp` Engine & 27B Bonsai 2.5 Plan
 
-> **Status:** Active (in implementation).  
+> **Status:** Implemented & verified (live smoke-tested on M1 16 GB Mac with `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf`).  
 > **Goal:** Add PrismML's ternary `llama.cpp` fork (`PrismML-Eng/llama.cpp`) as a low-maintenance third managed engine (`EngineKind::BonsaiLlama`) and add SHA-256-pinned **Ternary Bonsai 2.5 27B** presets to Pivon's curated model catalog.
 
 ---
@@ -64,7 +64,11 @@ Pin exact Hugging Face commit SHA, byte size, and SHA-256 from `prism-ml/Ternary
 
 ---
 
-## 5. Verification Checklist (When Implementing)
-1. Fetch and pin exact `PrismML-Eng/llama.cpp` release tag + SHA-256s and `prism-ml/Ternary-Bonsai-2.5-27B-GGUF` commit + SHA-256s.
-2. Unit tests: `EngineKind::BonsaiLlama` serde round-trip, `PTQ1_0`/`PQ2_0` detection in `model_info.rs`, preflight rejection on upstream `LlamaCpp` with switch-engine guidance, `island.rs` chip label formatting, and `tuning.rs` context clamping on 27B headers.
-3. Live smoke test on M1 16 GB Mac (user-approved download, stored in `~/Projects/local-model-storage`): startup, `/health`, `/props`, streaming, thinking budget, and basic tool-call reliability.
+## 5. Verification Checklist & Results
+1. **Pinned artifacts:**
+   - Engine release: `PrismML-Eng/llama.cpp` tag `prism-b12335-2a9effa` (macOS arm64 Metal 13.2 MB, macOS x64 12.6 MB, Windows x64 Vulkan 28.9 MB, Windows arm64 CPU 13.5 MB, Linux x64/arm64 Vulkan), SHA-256 verified before extraction in `api/src/bonsai_install.rs`. Minimal runtime filter keeps only `llama-server`, required shared libraries/symlinks, and `LICENSE` (30 files / ~30 MB on macOS arm64, skipping 59 unused CLI tools).
+   - Model catalog (`prism-ml/Ternary-Bonsai-2.5-27B-GGUF`, commit `28a7093cc25bc151cc2b284c5570f12ce343fdcf`): `PTQ1_0` (5.99 GB, `BonsaiLlama`), `PQ2_0` (7.25 GB, `BonsaiLlama`), and `Q2_0` (7.67 GB, `LlamaCpp`).
+2. **Unit tests & lint:** `EngineKind::BonsaiLlama` serde round-trip, `PTQ1_0`/`PQ2_0` header & filename detection (`model_info.rs`), preflight rejection on upstream `LlamaCpp` with switch-engine guidance, minimal runtime filter (`bonsai_install.rs`), `island.rs` chip label formatting (`Bonsai 2.5 27B · PTQ1_0`), and 27B tuning/context clamping (`tuning.rs`, including real GGUF header inspection). Full workspace `cargo test` and `cargo clippy --all-targets -- -D warnings` pass.
+3. **Live smoke test on M1 16 GB Mac (`Ternary-Bonsai-2.5-27B-PTQ1_0.gguf`):**
+   - Header inspection & planner: `arch=qwen35`, 64 layers (16 KV + 48 recurrent, 150 MB recurrent state), 256k trained context -> planned `FullGpu`, `-c 16384`, `-fa on`, `-ctk q8_0 -ctv q8_0`, 6621 MB device footprint.
+   - Runtime: minimal extracted `llama-server` healthy in 31s on loopback with `--api-key`; `/props` verified; streaming with `thinking_budget_tokens` produced concise reasoning + exact answer (`391`); function tool-calling produced valid `get_weather({"city":"Tokyo"})` with `finish_reason: tool_calls`.
