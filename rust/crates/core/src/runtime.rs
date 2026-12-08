@@ -42,8 +42,6 @@ pub struct RuntimeConfigStatus {
     pub saved_revision: u64,
     pub active_data_dir: String,
     pub saved_data_dir: String,
-    pub active_embedding_model_file: String,
-    pub saved_embedding_model_file: String,
     pub active_chunk_size_tokens: usize,
     pub saved_chunk_size_tokens: usize,
     pub active_chunk_overlap_tokens: usize,
@@ -502,9 +500,6 @@ impl RuntimeCoordinator {
 }
 
 fn validate_runtime_config(config: &PivonConfig) -> Result<()> {
-    if config.embedding_server_port == 0 {
-        bail!("embedding server port must be non-zero");
-    }
     if config.chunk_size_tokens == 0 {
         bail!("chunk size must be greater than zero");
     }
@@ -529,7 +524,6 @@ fn owner_config_changed(left: &PivonConfig, right: &PivonConfig) -> bool {
         || left.server_host != right.server_host
         || left.server_port != right.server_port
         || left.gpu_layers != right.gpu_layers
-        || left.embedding_server_port != right.embedding_server_port
         || left.embedding_model_file != right.embedding_model_file
         || left.chunk_size_tokens != right.chunk_size_tokens
         || left.chunk_overlap_tokens != right.chunk_overlap_tokens
@@ -541,8 +535,6 @@ fn status_for(state: &RuntimeState) -> RuntimeConfigStatus {
         saved_revision: state.saved_revision,
         active_data_dir: state.active_config.resolve_data_dir().display().to_string(),
         saved_data_dir: state.saved_config.resolve_data_dir().display().to_string(),
-        active_embedding_model_file: state.active_config.embedding_model_file.clone(),
-        saved_embedding_model_file: state.saved_config.embedding_model_file.clone(),
         active_chunk_size_tokens: state.active_config.chunk_size_tokens,
         saved_chunk_size_tokens: state.saved_config.chunk_size_tokens,
         active_chunk_overlap_tokens: state.active_config.chunk_overlap_tokens,
@@ -658,10 +650,6 @@ mod tests {
             "new-nonexistent-embedding.gguf"
         );
         assert!(!coordinator.status().replacement_pending);
-        assert_eq!(
-            coordinator.status().active_embedding_model_file,
-            "new-nonexistent-embedding.gguf"
-        );
     }
 
     #[test]

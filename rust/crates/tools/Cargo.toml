@@ -9,7 +9,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
 anyhow.workspace = true
-tokio = { workspace = true, features = ["process"] }
+tokio.workspace = true
 walkdir.workspace = true
 regex.workspace = true
 dirs.workspace = true

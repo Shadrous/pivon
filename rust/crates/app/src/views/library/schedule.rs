@@ -6,7 +6,7 @@ use crate::components::*;
 use crate::runtime;
 use crate::state::{self, AppState};
 use crate::theme::*;
-use gpui::{div, prelude::*, px, Context, Div, Entity, SharedString, Window};
+use gpui::{div, prelude::*, px, App, Context, Div, Entity, SharedString, Subscription, Window};
 use pivon_api::desktop::{self, ScheduledTaskState, ScheduledTaskView};
 use pivon_memory::metadata::ScheduledTaskRunRecord;
 use std::collections::HashMap;
@@ -19,6 +19,8 @@ pub struct ScheduleView {
     expanded: Option<String>,
     history: HashMap<String, Result<Vec<ScheduledTaskRunRecord>, String>>,
     busy: Option<String>,
+    last_revision: u64,
+    _app_sub: Subscription,
 }
 
 fn time(ts: u64) -> String {
@@ -36,6 +38,14 @@ fn time(ts: u64) -> String {
 
 impl ScheduleView {
     pub fn new(app: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let initial_revision = app.read(cx).schedule_revision;
+        let _app_sub = cx.observe(&app, |view, app, cx| {
+            let rev = app.read(cx).schedule_revision;
+            if rev != view.last_revision {
+                view.last_revision = rev;
+                view.load(cx);
+            }
+        });
         let mut view = Self {
             _app: app,
             tasks: Vec::new(),
@@ -44,6 +54,8 @@ impl ScheduleView {
             expanded: None,
             history: HashMap::new(),
             busy: None,
+            last_revision: initial_revision,
+            _app_sub,
         };
         view.load(cx);
         view
@@ -344,8 +356,6 @@ impl ScheduleView {
     }
 }
 
-use gpui::App;
-
 impl Render for ScheduleView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
@@ -354,7 +364,7 @@ impl Render for ScheduleView {
                 .flex()
                 .items_end()
                 .gap(SPACE_2)
-                .child(div().flex_1().flex().flex_col().gap(SPACE_1).child(title("Schedule")).child(body_muted("Saved tasks, their recent outcomes and anything that needs a follow-up.", cx)))
+                .child(div().flex_1().flex().flex_col().gap(SPACE_1).child(title("Scheduled Tasks")).child(body_muted("Saved tasks, their recent outcomes and anything that needs a follow-up.", cx)))
                 .child(Button::icon("schedule-refresh", Icon::Refresh).subtle().disabled(self.loading).on_click(cx.listener(|v, _, _, cx| v.load(cx)))),
         );
         if let Some(error) = self.error.clone() {

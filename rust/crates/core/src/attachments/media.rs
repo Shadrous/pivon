@@ -93,6 +93,9 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
 fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
     match bytes.get(12..16)? {
         b"VP8X" => {
+            if bytes.len() < 30 {
+                return None;
+            }
             let w = le32(&[bytes[24], bytes[25], bytes[26], 0], 0)? + 1;
             let h = le32(&[bytes[27], bytes[28], bytes[29], 0], 0)? + 1;
             Some((w, h))
@@ -149,17 +152,23 @@ fn walk_boxes(bytes: &[u8], start: usize, end: usize, depth: u8, facts: &mut Med
                 else {
                     return;
                 };
-                (16, large as usize)
+                let Ok(large) = usize::try_from(large) else {
+                    return;
+                };
+                (16, large)
             }
             0 => (8, end - at),
             size => (8, size as usize),
         };
-        if size < header || at + size > end {
+        let Some(next) = at.checked_add(size) else {
+            return;
+        };
+        if size < header || next > end {
             return;
         }
         let body = at + header;
         match kind {
-            b"moov" | b"trak" if depth < 4 => walk_boxes(bytes, body, at + size, depth + 1, facts),
+            b"moov" | b"trak" if depth < 4 => walk_boxes(bytes, body, next, depth + 1, facts),
             b"mvhd" => {
                 let version = bytes.get(body).copied().unwrap_or(0);
                 let (scale, duration) = if version == 1 {
@@ -192,7 +201,7 @@ fn walk_boxes(bytes: &[u8], start: usize, end: usize, depth: u8, facts: &mut Med
             }
             _ => {}
         }
-        at += size;
+        at = next;
     }
 }
 
@@ -271,5 +280,22 @@ mod tests {
         let facts = mp4_facts(&file);
         assert_eq!(facts.duration_ms, Some(4500));
         assert_eq!((facts.width, facts.height), (Some(1280), Some(720)));
+    }
+
+    #[test]
+    fn truncated_webp_vp8x_does_not_panic() {
+        let mut bytes = b"RIFF\x00\x00\x00\x00WEBPVP8X".to_vec();
+        bytes.extend_from_slice(&[0u8; 5]); // 21 bytes total (< 30)
+        assert_eq!(webp_size(&bytes), None);
+    }
+
+    #[test]
+    fn mp4_walk_boxes_overflow_large_size_does_not_panic() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&1u32.to_be_bytes()); // size == 1 (64-bit extended)
+        bytes.extend_from_slice(b"moov");
+        bytes.extend_from_slice(&u64::MAX.to_be_bytes()); // huge size
+        let facts = mp4_facts(&bytes);
+        assert_eq!(facts, MediaFacts::default());
     }
 }

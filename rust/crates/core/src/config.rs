@@ -255,6 +255,15 @@ fn resolve_relative_path(relative: &Path, application_roots: &[PathBuf]) -> Path
         .unwrap_or_else(|| relative.to_path_buf())
 }
 
+/// Per-model Loop Head selection and reasoning depth persisted in `config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ModelLoopHeadConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_head_id: Option<String>,
+    #[serde(default)]
+    pub depth: crate::loop_heads::LoopDepth,
+}
+
 /// Top-level configuration for Pivon.
 ///
 /// Loaded from a TOML file. All fields have sensible defaults so the
@@ -313,6 +322,11 @@ pub struct PivonConfig {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sampling: std::collections::BTreeMap<String, crate::sampling::SamplingSettings>,
 
+    /// Per-model curated Loop Head selection and depth, keyed by `model_file`.
+    /// Defaults to no selection and `LoopDepth::Off`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub loop_heads: std::collections::BTreeMap<String, ModelLoopHeadConfig>,
+
     /// System prompt prepended to every conversation.
     pub system_prompt: String,
 
@@ -348,18 +362,9 @@ pub struct PivonConfig {
     #[serde(default = "default_true")]
     pub selective_verification: bool,
 
-    /// Deprecated compatibility field. Interactive mutation approval is always required.
-    #[doc = "Persisted for compatibility with existing configuration files; setting false has no effect."]
-    #[serde(default = "default_true")]
-    pub require_tool_confirmation: bool,
-
     /// Whether to run in safe mode (dry-run without mutating disk or system).
     #[serde(default = "default_false")]
     pub safe_mode: bool,
-
-    /// Port for CPU embedding server.
-    #[serde(default = "default_embedding_port")]
-    pub embedding_server_port: u16,
 
     /// Name of embedding model file on CPU.
     #[serde(default = "default_embedding_model")]
@@ -606,10 +611,6 @@ fn default_false() -> bool {
     false
 }
 
-fn default_embedding_port() -> u16 {
-    8081
-}
-
 fn default_embedding_model() -> String {
     pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()
 }
@@ -636,6 +637,7 @@ impl Default for PivonConfig {
             context_length: 16384,
             model_memory_budget_mb: None,
             sampling: std::collections::BTreeMap::new(),
+            loop_heads: std::collections::BTreeMap::new(),
             system_prompt: concat!(
                 "You are Pivon, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
                 "When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. ",
@@ -650,9 +652,7 @@ impl Default for PivonConfig {
             max_tool_turns: default_max_tool_turns(),
             tool_routing: true,
             selective_verification: true,
-            require_tool_confirmation: true,
             safe_mode: false,
-            embedding_server_port: default_embedding_port(),
             embedding_model_file: default_embedding_model(),
             separate_router_model: false,
             router_model_path: String::new(),
@@ -900,11 +900,94 @@ impl PivonConfig {
         json!({ "enable_thinking": false })
     }
 
+    /// Loop Head selection and depth for the currently active model.
+    pub fn loop_head_config(&self) -> ModelLoopHeadConfig {
+        self.loop_heads
+            .get(&self.model_file)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Update the Loop Head selection and depth for `model_file`.
+    /// Removes the entry when both `loop_head_id` is `None` and `depth` is `Off`.
+    pub fn set_loop_head_config(&mut self, model_file: &str, selection: ModelLoopHeadConfig) {
+        if selection.loop_head_id.is_none() && selection.depth == crate::loop_heads::LoopDepth::Off
+        {
+            self.loop_heads.remove(model_file);
+        } else {
+            self.loop_heads.insert(model_file.to_string(), selection);
+        }
+    }
+
+    /// Resolve and strictly verify the active curated Loop Head for the current
+    /// model, if `depth != Off` and an adapter is selected.
+    ///
+    /// Returns `Ok(None)` when `depth == Off` or no loop head is attached.
+    /// Fails closed on unsupported engines, incompatible models, or
+    /// missing/tampered local loop head files.
+    pub fn resolve_active_loop_head(
+        &self,
+    ) -> anyhow::Result<Option<(crate::loop_heads::VerifiedLoopHead, u8)>> {
+        let selection = self.loop_head_config();
+        let Some(id) = selection.loop_head_id.as_deref() else {
+            return Ok(None);
+        };
+        if selection.depth == crate::loop_heads::LoopDepth::Off {
+            return Ok(None);
+        }
+        let entry = crate::loop_heads::find_curated_loop_head(id)
+            .ok_or_else(|| crate::loop_heads::LoopHeadError::NotCurated { id: id.to_string() })?;
+        if let Some(issue) = crate::engines::check_loop_head_compatibility(
+            &self.engine,
+            &self.resolve_model_path(),
+            entry,
+            selection.depth,
+        ) {
+            return Err(crate::engines::EngineCompatibilityError(issue).into());
+        }
+        let num_loops = selection.depth.num_loops(entry.max_loops);
+        if num_loops <= 1 {
+            return Ok(None);
+        }
+        let verified = crate::loop_heads::verify_installed_loop_head(&self.resolve_data_dir(), id)?;
+        Ok(Some((verified, num_loops)))
+    }
+
+    /// Effective `num_loops` to send on interactive chat completion requests.
+    ///
+    /// Returns `1` when Loop Head is `Off` or unconfigured; returns `2..=max_loops`
+    /// when active and supported.
+    pub fn effective_num_loops(&self) -> u8 {
+        let selection = self.loop_head_config();
+        if selection.depth == crate::loop_heads::LoopDepth::Off {
+            return 1;
+        }
+        if self.engine.kind == crate::engines::EngineKind::OpenaiCompatible
+            && self.engine.external_loop_heads
+        {
+            let max_loops = selection
+                .loop_head_id
+                .as_deref()
+                .and_then(crate::loop_heads::find_curated_loop_head)
+                .map_or(4, |entry| entry.max_loops);
+            return selection.depth.num_loops(max_loops);
+        }
+        match self.resolve_active_loop_head() {
+            Ok(Some((_, n))) => n,
+            Ok(None) => 1,
+            Err(err) => {
+                tracing::warn!(
+                    "Active Loop Head verification failed; falling back to num_loops = 1: {err:#}"
+                );
+                1
+            }
+        }
+    }
+
     /// Load configuration from a TOML file.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         let content = std::fs::read_to_string(path)?;
-        let mut config: PivonConfig = toml::from_str(&content)?;
-        config.require_tool_confirmation = true;
+        let config: PivonConfig = toml::from_str(&content)?;
         info!("Loaded config from {}", path.display());
         Ok(config)
     }
@@ -1003,9 +1086,11 @@ impl PivonConfig {
         if trimmed.is_empty() {
             return None;
         }
-        let mut config = self.clone();
-        config.model_file = trimmed.to_string();
-        Some(config.resolve_model_path_at(&user_profile_root()))
+        Some(self.resolve_named_model_path_at_roots(
+            trimmed,
+            &user_profile_root(),
+            &application_root_candidates(),
+        ))
     }
 
     /// Return the distinct routing model path when `separate_router_model` is
@@ -1035,9 +1120,11 @@ impl PivonConfig {
         profile_root: &Path,
         application_roots: &[PathBuf],
     ) -> PathBuf {
-        let mut config = self.clone();
-        config.model_file = self.embedding_model_file.clone();
-        config.resolve_model_path_at_roots(profile_root, application_roots)
+        self.resolve_named_model_path_at_roots(
+            &self.embedding_model_file,
+            profile_root,
+            application_roots,
+        )
     }
 
     fn resolve_model_path_at(&self, profile_root: &Path) -> PathBuf {
@@ -1049,7 +1136,16 @@ impl PivonConfig {
         profile_root: &Path,
         application_roots: &[PathBuf],
     ) -> PathBuf {
-        let model_path = self.model_path.join(&self.model_file);
+        self.resolve_named_model_path_at_roots(&self.model_file, profile_root, application_roots)
+    }
+
+    fn resolve_named_model_path_at_roots(
+        &self,
+        model_file: &str,
+        profile_root: &Path,
+        application_roots: &[PathBuf],
+    ) -> PathBuf {
+        let model_path = self.model_path.join(model_file);
         if !model_path.is_absolute() {
             if let Ok(relative_to_data) = model_path.strip_prefix("data") {
                 let user_model = self
@@ -1277,18 +1373,17 @@ mod tests {
     }
 
     #[test]
-    fn legacy_confirmation_false_is_normalized_and_prompt_uses_current_tools() {
+    fn legacy_removed_keys_deserialize_cleanly_and_prompt_uses_current_tools() {
         let root = private_test_root("confirmation-policy");
         fs::create_dir_all(&root).unwrap();
         let path = root.join("config.toml");
-        let legacy = toml::to_string(&PivonConfig::default()).unwrap().replace(
-            "require_tool_confirmation = true",
-            "require_tool_confirmation = false",
+        let legacy = format!(
+            "{}\nrequire_tool_confirmation = false\nembedding_server_port = 8081\n",
+            toml::to_string(&PivonConfig::default()).unwrap()
         );
         fs::write(&path, legacy).unwrap();
 
         let config = PivonConfig::load(&path).unwrap();
-        assert!(config.require_tool_confirmation);
         let prompt = config.build_grounded_system_prompt();
         for current in ["`search`", "`knowledge_search`", "`memory`"] {
             assert!(prompt.contains(current), "prompt omits {current}");

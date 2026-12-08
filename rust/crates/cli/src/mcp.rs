@@ -20,8 +20,11 @@ pub(crate) fn parse_cli_mcp_command(args: &[String]) -> Result<Option<CliMcpComm
     let mut i = 1;
     while i < args.len() {
         let arg = &args[i];
-        if arg == "--config" || arg == "-c" || arg == "--prompt" || arg == "-p" {
+        if arg == "--config" || arg == "-c" || arg == "--prompt" || arg == "-p" || arg == "--loops"
+        {
             i += 2;
+        } else if arg.starts_with("--loops=") {
+            i += 1;
         } else if arg == "--help" || arg == "-h" {
             has_help_flag = true;
             i += 1;

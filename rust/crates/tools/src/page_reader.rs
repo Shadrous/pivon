@@ -312,6 +312,35 @@ pub fn insert_page_excerpts(output: &str, excerpts: &[(String, String)]) -> Stri
 
 /// Only public web pages: http(s) with a host that is not loopback, a
 /// private or link-local address, or a `.local`/`localhost` name.
+fn is_public_ipv4(address: std::net::Ipv4Addr) -> bool {
+    !(address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_broadcast()
+        || address.is_multicast()
+        || (address.octets()[0] == 100 && (64..128).contains(&address.octets()[1])))
+}
+
+fn is_public_ipv6(address: std::net::Ipv6Addr) -> bool {
+    if let Some(mapped) = address.to_ipv4_mapped() {
+        return is_public_ipv4(mapped);
+    }
+    let segments = address.segments();
+    !(address.is_loopback()
+        || address.is_unspecified()
+        || address.is_multicast()
+        || (segments[0] & 0xfe00) == 0xfc00
+        || (segments[0] & 0xffc0) == 0xfe80)
+}
+
+pub(crate) fn is_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_public_ipv4(v4),
+        std::net::IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
 pub fn is_readable_url(url: &reqwest::Url) -> bool {
     if !matches!(url.scheme(), "http" | "https") {
         return false;
@@ -325,53 +354,68 @@ pub fn is_readable_url(url: &reqwest::Url) -> bool {
                 && !host.ends_with(".internal")
                 && host.contains('.')
         }
-        Some(url::Host::Ipv4(address)) => {
-            !(address.is_loopback()
-                || address.is_private()
-                || address.is_link_local()
-                || address.is_unspecified()
-                || address.is_broadcast()
-                || address.octets()[0] == 100 && (64..128).contains(&address.octets()[1]))
-        }
-        Some(url::Host::Ipv6(address)) => {
-            let segments = address.segments();
-            !(address.is_loopback()
-                || address.is_unspecified()
-                || (segments[0] & 0xfe00) == 0xfc00
-                || (segments[0] & 0xffc0) == 0xfe80)
-        }
+        Some(url::Host::Ipv4(address)) => is_public_ipv4(address),
+        Some(url::Host::Ipv6(address)) => is_public_ipv6(address),
         None => false,
     }
 }
 
-fn page_client() -> Result<reqwest::Client> {
-    reqwest::Client::builder()
+async fn pinned_client_for_url(url: &reqwest::Url) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
         .connect_timeout(Duration::from_secs(4))
         .user_agent("Mozilla/5.0 (compatible; PivonPageReader/1.0)")
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= 5 {
-                return attempt.error("too many redirects");
-            }
-            if !is_readable_url(attempt.url()) {
-                return attempt.error("redirect to a non-public address");
-            }
-            if !crate::ToolExecutionPolicy::current().allows(crate::ToolCapability::PublicNetwork) {
-                return attempt.error("public request revoked by application policy");
-            }
-            attempt.follow()
-        }))
-        .build()
-        .map_err(Into::into)
+        .redirect(reqwest::redirect::Policy::none());
+
+    if let Some(url::Host::Domain(domain)) = url.host() {
+        let port = url.port_or_known_default().unwrap_or(80);
+        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((domain, port))
+            .await
+            .with_context(|| format!("failed to resolve host '{domain}'"))?
+            .collect();
+        if addrs.is_empty() || !addrs.iter().all(|addr| is_public_ip(addr.ip())) {
+            bail!("page host resolved to a non-public address");
+        }
+        builder = builder.resolve_to_addrs(domain, &addrs);
+    }
+
+    builder.build().map_err(Into::into)
 }
 
-/// Fetch one page's HTML: public URL only, HTML only, at most 2 MiB.
-pub async fn fetch_html(client: &reqwest::Client, url: &str) -> Result<String> {
-    let parsed = reqwest::Url::parse(url).context("invalid page URL")?;
-    if !is_readable_url(&parsed) {
-        bail!("not a public web page");
-    }
-    let mut response = crate::send_public_request(client.get(parsed), TOOL_NAME).await?;
+/// Fetch one page's HTML: public URL only, DNS-pinned, HTML only, at most 2 MiB.
+pub async fn fetch_html(url: &str) -> Result<String> {
+    const MAX_REDIRECTS: usize = 5;
+    let mut current = reqwest::Url::parse(url).context("invalid page URL")?;
+
+    let mut response = {
+        let mut hops = 0usize;
+        loop {
+            if !is_readable_url(&current) {
+                bail!("not a public web page");
+            }
+            let client = pinned_client_for_url(&current).await?;
+            let resp = crate::send_public_request(client.get(current.clone()), TOOL_NAME).await?;
+            if resp.status().is_redirection() {
+                if hops >= MAX_REDIRECTS {
+                    bail!("too many redirects");
+                }
+                let Some(location) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                else {
+                    bail!("redirect response missing Location header");
+                };
+                current = current
+                    .join(location)
+                    .context("invalid redirect location URL")?;
+                hops += 1;
+                continue;
+            }
+            break resp;
+        }
+    };
+
     if !response.status().is_success() {
         bail!("page returned HTTP {}", response.status().as_u16());
     }
@@ -406,20 +450,12 @@ pub async fn fetch_html(client: &reqwest::Client, url: &str) -> Result<String> {
 /// could be read, in the order given. Failures are skipped: the snippets
 /// are still there.
 pub async fn read_pages(urls: &[String], query: &str, limit: usize) -> Vec<(String, String)> {
-    let Ok(client) = page_client() else {
-        return Vec::new();
-    };
-    let reads = urls.iter().take(limit).map(|url| {
-        let client = client.clone();
-        async move {
-            match fetch_html(&client, url).await {
-                Ok(html) => {
-                    read_page_text(&html, query, EXCERPT_CHARS).map(|text| (url.clone(), text))
-                }
-                Err(error) => {
-                    tracing::info!("Page reader skipped a result: {error:#}");
-                    None
-                }
+    let reads = urls.iter().take(limit).map(|url| async move {
+        match fetch_html(url).await {
+            Ok(html) => read_page_text(&html, query, EXCERPT_CHARS).map(|text| (url.clone(), text)),
+            Err(error) => {
+                tracing::info!("Page reader skipped a result: {error:#}");
+                None
             }
         }
     });
@@ -510,7 +546,32 @@ mod tests {
         assert!(!ok("http://192.168.1.1/admin"));
         assert!(!ok("http://10.0.0.5/"));
         assert!(!ok("http://[::1]/"));
+        assert!(!ok("http://[::ffff:127.0.0.1]/"));
+        assert!(!ok("http://[::ffff:169.254.169.254]/latest/meta-data/"));
+        assert!(!ok("http://[::ffff:10.0.0.1]/"));
+        assert!(!ok("http://[ff02::1]/"));
+        assert!(!ok("http://224.0.0.1/"));
         assert!(!ok("http://printer.local/"));
         assert!(!ok("file:///etc/passwd"));
+    }
+
+    #[tokio::test]
+    async fn fetch_html_rejects_non_public_dns_resolution() {
+        let prev = crate::ToolExecutionPolicy::current().internet_enabled();
+        crate::ToolExecutionPolicy::current().set_internet_enabled(true);
+        let err = fetch_html("http://localhost.localdomain/")
+            .await
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        // Either DNS fails or resolves to 127.0.0.1 -> non-public; either way it must not succeed.
+        assert!(!err.is_empty());
+
+        // Direct IPv4-mapped IPv6 URL is rejected before any network I/O.
+        let mapped_err = fetch_html("http://[::ffff:127.0.0.1]/")
+            .await
+            .expect_err("IPv4-mapped IPv6 loopback must be rejected");
+        assert!(mapped_err.to_string().contains("not a public web page"));
+        crate::ToolExecutionPolicy::current().set_internet_enabled(prev);
     }
 }

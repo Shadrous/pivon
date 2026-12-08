@@ -61,13 +61,13 @@ async fn language_fixture_server() -> (String, tokio::task::JoinHandle<Vec<Strin
     (format!("http://{address}"), task)
 }
 
-fn fixture_tool(base: &str) -> WebSearchTool {
+fn fixture_tool(base: &str) -> SearchTool {
     let client = Client::builder()
         .timeout(Duration::from_secs(1))
-        .redirect(redirect_policy())
+        .redirect(crate::public_network_redirect_policy())
         .build()
         .expect("fixture client");
-    WebSearchTool {
+    SearchTool {
         client,
         trust_store: None,
         trust_weight: 0.0,
@@ -79,7 +79,7 @@ fn fixture_tool_with_trust_store(
     base: &str,
     trust_store: TrustStore,
     trust_weight: f64,
-) -> WebSearchTool {
+) -> SearchTool {
     let mut tool = fixture_tool(base);
     tool.trust_store = Some(trust_store);
     tool.trust_weight = trust_weight;
@@ -130,14 +130,49 @@ async fn execute_fixture_for_query(
 
 #[tokio::test]
 async fn test_web_search_schema() {
-    let tool = WebSearchTool::default();
-    assert_eq!(tool.name(), "web_search");
+    let tool = SearchTool::default();
+    assert_eq!(tool.name(), "search");
     let schema = tool.parameters_schema();
     assert!(schema["properties"]["query"].is_object());
     assert!(!tool
         .description()
         .to_ascii_lowercase()
         .contains("fact-check"));
+}
+
+#[test]
+fn search_parser_preserves_query_and_normalizes_optional_language() {
+    let query = "Atatürk'ün boyu kaçtı";
+    let (parsed_query, language) = SearchTool::parse(&json!({
+        "query": query,
+        "language": "tr-TR"
+    }))
+    .unwrap();
+
+    assert_eq!(parsed_query, query);
+    assert_eq!(language.as_deref(), Some("tr"));
+}
+
+#[test]
+fn search_parser_keeps_auto_default_and_rejects_invalid_language() {
+    let (_, language) = SearchTool::parse(&json!({"query": "query"})).unwrap();
+    assert_eq!(language, None);
+
+    assert!(SearchTool::parse(&json!({
+        "query": "query",
+        "language": "../tr.wikipedia.org"
+    }))
+    .is_err());
+    assert!(SearchTool::parse(&json!({
+        "query": "query",
+        "language": "tr_TR"
+    }))
+    .is_err());
+    assert!(SearchTool::parse(&json!({
+        "query": "query",
+        "effort": "deep"
+    }))
+    .is_err());
 }
 
 #[tokio::test]

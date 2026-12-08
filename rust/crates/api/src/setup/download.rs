@@ -5,7 +5,6 @@ use reqwest::Client;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -13,7 +12,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
-pub(super) const MAX_MODEL_DOWNLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+pub(super) const MAX_MODEL_DOWNLOAD_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -292,14 +291,10 @@ pub(super) fn selected_preset_path(config: &PivonConfig, preset: &ModelPreset) -
         ModelPurpose::Inference => {
             (config.model_file == preset.filename).then(|| config.resolve_model_path())
         }
-        ModelPurpose::Embedding => {
-            let path = config.resolve_embedding_model_path();
-            (path.file_name().and_then(OsStr::to_str) == Some(preset.filename)).then_some(path)
-        }
     }
 }
 
-pub(super) fn secure_model_download_client() -> Result<Client> {
+pub(crate) fn secure_model_download_client() -> Result<Client> {
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -522,7 +517,7 @@ pub(super) async fn download_or_verify_file(
     }
     let total_bytes = response.content_length();
     if total_bytes.is_some_and(|bytes| bytes > MAX_MODEL_DOWNLOAD_BYTES) {
-        bail!("The source advertised a model larger than the 5 GiB safety limit.");
+        bail!("The source advertised a model larger than the 12 GiB safety limit.");
     }
     if total_bytes.is_some_and(|bytes| bytes != preset.expected_bytes) {
         bail!("The curated model source advertised an unexpected file size.");
@@ -565,7 +560,7 @@ pub(super) async fn download_or_verify_file(
                 .checked_add(chunk_len)
                 .context("model download byte count overflow")?;
             if received > MAX_MODEL_DOWNLOAD_BYTES {
-                bail!("The model download exceeded the 5 GiB safety limit.");
+                bail!("The model download exceeded the 12 GiB safety limit.");
             }
             if cancellation.is_cancelled() {
                 bail!("model download canceled");
@@ -766,10 +761,6 @@ pub(super) fn ensure_preset_selection_unchanged(
         ModelPurpose::Inference => {
             current.model_path == baseline.model_path && current.model_file == baseline.model_file
         }
-        ModelPurpose::Embedding => {
-            current.model_path == baseline.model_path
-                && current.embedding_model_file == baseline.embedding_model_file
-        }
     };
     let expected_model_dir = configured_model_storage_dir(current);
     let target_dir = destination.parent().unwrap_or_else(|| Path::new(""));
@@ -791,9 +782,6 @@ pub(super) fn apply_selected_preset(
                 .context("model destination has no parent directory")?
                 .to_path_buf();
             config.model_file = preset.filename.to_string();
-        }
-        ModelPurpose::Embedding => {
-            config.embedding_model_file = preset.filename.to_string();
         }
     }
     Ok(())

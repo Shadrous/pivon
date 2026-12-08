@@ -256,6 +256,54 @@ fn describe_ledger_call(tool_name: &str, args: &Value) -> Option<(LedgerKind, St
     }
 }
 
+fn extract_result_handle(text: &str) -> Option<&str> {
+    let start = text.find("#r")?;
+    let rest = &text[start + 2..];
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    (digits > 0).then(|| &text[start..start + 2 + digits])
+}
+
+fn summarize_folded_tool(name: &str, content: Option<&str>) -> String {
+    let text = content.unwrap_or("");
+    let snippet: String = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .chars()
+        .take(80)
+        .collect();
+    if let Some(handle) = extract_result_handle(text) {
+        if !snippet.contains(handle) {
+            return format!("{name} ({handle}): {snippet}");
+        }
+    }
+    format!("{name}: {snippet}")
+}
+
+fn format_folded_digest(
+    read_only_calls: usize,
+    tool_summaries: &[String],
+    assistant_notes: &[String],
+) -> String {
+    let mut digest = format!(
+        "[Folded investigation: {read_only_calls} read-only tool calls — {}]",
+        tool_summaries.join(" | ")
+    );
+    if !assistant_notes.is_empty() {
+        digest.push('\n');
+        digest.push_str(&assistant_notes.join("\n"));
+    }
+    digest
+}
+
+fn merge_digest_into_reply(digest: String, reply: Option<&str>) -> String {
+    match reply.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(existing) => format!("{digest}\n\n{existing}"),
+        None => digest,
+    }
+}
+
 /// Harness-automatic context folding (`1.20`): for any *earlier* user exchange
 /// (never the latest active turn) that ran `>= 3` read-only tool calls, fold
 /// those intermediate assistant+tool messages into a single compact digest
@@ -272,11 +320,10 @@ pub fn fold_read_only_bursts(messages: &mut Vec<ChatMessage>) {
     let mut folded: Vec<ChatMessage> = Vec::with_capacity(messages.len());
     let mut i = 0;
     while i < last_user_idx {
-        // Look for a contiguous run of read-only assistant tool_calls + tool
-        // results within an older exchange.
         let run_start = i;
         let mut read_only_calls = 0usize;
         let mut tool_summaries: Vec<String> = Vec::new();
+        let mut assistant_notes: Vec<String> = Vec::new();
         while i < last_user_idx {
             let msg = &messages[i];
             if msg.role == MessageRole::Assistant {
@@ -287,6 +334,14 @@ pub fn fold_read_only_bursts(messages: &mut Vec<ChatMessage>) {
                             .all(|c| READ_ONLY_FOLD_TOOLS.contains(&c.function.name.as_str()))
                 });
                 if is_ro_call {
+                    if let Some(note) = msg
+                        .content
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        assistant_notes.push(note.to_string());
+                    }
                     read_only_calls += msg.tool_calls.as_ref().map_or(0, Vec::len);
                     i += 1;
                     continue;
@@ -300,18 +355,7 @@ pub fn fold_read_only_bursts(messages: &mut Vec<ChatMessage>) {
                     .is_some_and(|n| READ_ONLY_FOLD_TOOLS.contains(&n))
             {
                 let name = msg.name.as_deref().unwrap_or("tool");
-                let snippet: String = msg
-                    .content
-                    .as_deref()
-                    .unwrap_or("")
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .unwrap_or("")
-                    .chars()
-                    .take(80)
-                    .collect();
-                tool_summaries.push(format!("{name}: {snippet}"));
+                tool_summaries.push(summarize_folded_tool(name, msg.content.as_deref()));
                 i += 1;
                 continue;
             }
@@ -319,23 +363,118 @@ pub fn fold_read_only_bursts(messages: &mut Vec<ChatMessage>) {
         }
 
         if read_only_calls >= 3 {
-            let digest = format!(
-                "[Folded investigation: {read_only_calls} read-only tool calls — {}]",
-                tool_summaries.join(" | ")
-            );
-            folded.push(ChatMessage::assistant(digest));
-        } else {
-            if i == run_start {
-                folded.push(messages[i].clone());
+            let digest = format_folded_digest(read_only_calls, &tool_summaries, &assistant_notes);
+            if i < last_user_idx
+                && messages[i].role == MessageRole::Assistant
+                && messages[i].tool_calls.is_none()
+            {
+                let mut merged = messages[i].clone();
+                merged.content = Some(merge_digest_into_reply(digest, merged.content.as_deref()));
+                folded.push(merged);
                 i += 1;
             } else {
-                folded.extend_from_slice(&messages[run_start..i]);
+                folded.push(ChatMessage::assistant(digest));
             }
+        } else if i == run_start {
+            folded.push(messages[i].clone());
+            i += 1;
+        } else {
+            folded.extend_from_slice(&messages[run_start..i]);
         }
     }
 
     folded.extend_from_slice(&messages[last_user_idx..]);
     *messages = folded;
+}
+
+/// Fold `>= 3` read-only tool-call bursts in persisted `MessageRecord`s before
+/// window budget sizing so older turns are not evicted for unfolded tool noise.
+pub(super) fn fold_read_only_burst_records(records: &[MessageRecord]) -> Vec<MessageRecord> {
+    let Some(last_user_idx) = records.iter().rposition(|m| m.role == "user") else {
+        return records.to_vec();
+    };
+    if last_user_idx == 0 {
+        return records.to_vec();
+    }
+
+    let mut folded: Vec<MessageRecord> = Vec::with_capacity(records.len());
+    let mut i = 0;
+    while i < last_user_idx {
+        let run_start = i;
+        let mut read_only_calls = 0usize;
+        let mut tool_summaries: Vec<String> = Vec::new();
+        let mut assistant_notes: Vec<String> = Vec::new();
+        while i < last_user_idx {
+            let msg = &records[i];
+            if msg.role == "assistant" {
+                let calls = msg
+                    .tool_calls_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<Vec<ToolCall>>(raw).ok());
+                let is_ro_call = calls.as_ref().is_some_and(|calls| {
+                    !calls.is_empty()
+                        && calls
+                            .iter()
+                            .all(|c| READ_ONLY_FOLD_TOOLS.contains(&c.function.name.as_str()))
+                });
+                if is_ro_call {
+                    if let Some(note) = msg
+                        .content
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        assistant_notes.push(note.to_string());
+                    }
+                    read_only_calls += calls.as_ref().map_or(0, Vec::len);
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            if msg.role == "tool"
+                && msg
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| READ_ONLY_FOLD_TOOLS.contains(&n))
+            {
+                let name = msg.name.as_deref().unwrap_or("tool");
+                tool_summaries.push(summarize_folded_tool(name, msg.content.as_deref()));
+                i += 1;
+                continue;
+            }
+            break;
+        }
+
+        if read_only_calls >= 3 {
+            let digest = format_folded_digest(read_only_calls, &tool_summaries, &assistant_notes);
+            if i < last_user_idx
+                && records[i].role == "assistant"
+                && records[i].tool_calls_json.is_none()
+            {
+                let mut merged = records[i].clone();
+                merged.content = Some(merge_digest_into_reply(digest, merged.content.as_deref()));
+                folded.push(merged);
+                i += 1;
+            } else {
+                let mut synthetic = records[run_start].clone();
+                synthetic.content = Some(digest);
+                synthetic.tool_calls_json = None;
+                synthetic.name = None;
+                synthetic.tool_call_id = None;
+                synthetic.attachments_json = None;
+                folded.push(synthetic);
+            }
+        } else if i == run_start {
+            folded.push(records[i].clone());
+            i += 1;
+        } else {
+            folded.extend_from_slice(&records[run_start..i]);
+        }
+    }
+
+    folded.extend_from_slice(&records[last_user_idx..]);
+    folded
 }
 
 #[cfg(test)]
@@ -358,6 +497,7 @@ mod tests {
             created_at: 1,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
         }
     }
 
@@ -380,6 +520,7 @@ mod tests {
             created_at: 2,
             attachments_json: None,
             tool_outcome: outcome,
+            scrubbed: false,
         }
     }
 
@@ -575,5 +716,18 @@ mod tests {
             msgs.last().unwrap().content.as_deref(),
             Some("Follow-up question")
         );
+        // Must never emit two consecutive Assistant messages.
+        assert!(
+            !msgs
+                .windows(2)
+                .any(|w| w[0].role == MessageRole::Assistant && w[1].role == MessageRole::Assistant),
+            "consecutive assistant messages emitted: {msgs:?}"
+        );
+        // Must preserve the final assistant reply merged with the folded digest.
+        assert!(msgs.iter().any(|m| m.role == MessageRole::Assistant
+            && m.content
+                .as_deref()
+                .unwrap_or("")
+                .contains("Auth uses JWT.")));
     }
 }

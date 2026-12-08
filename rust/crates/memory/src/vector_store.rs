@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -7,10 +6,38 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Magic bytes header identifying TurboVec binary files on disk.
-const TURBOVEC_MAGIC_V1: &[u8; 6] = b"TVEC01";
-const TURBOVEC_MAGIC_V2: &[u8; 6] = b"TVEC02";
 const TURBOVEC_MAGIC_V3: &[u8; 6] = b"TVEC03";
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn read_u8(reader: &mut impl Read) -> std::io::Result<u8> {
+    let mut buf = [0u8; 1];
+    reader.read_exact(&mut buf)?;
+    Ok(buf[0])
+}
+
+fn read_u16_le(reader: &mut impl Read) -> std::io::Result<u16> {
+    let mut buf = [0u8; 2];
+    reader.read_exact(&mut buf)?;
+    Ok(u16::from_le_bytes(buf))
+}
+
+fn read_u32_le(reader: &mut impl Read) -> std::io::Result<u32> {
+    let mut buf = [0u8; 4];
+    reader.read_exact(&mut buf)?;
+    Ok(u32::from_le_bytes(buf))
+}
+
+fn read_u64_le(reader: &mut impl Read) -> std::io::Result<u64> {
+    let mut buf = [0u8; 8];
+    reader.read_exact(&mut buf)?;
+    Ok(u64::from_le_bytes(buf))
+}
+
+fn read_f32_le(reader: &mut impl Read) -> std::io::Result<f32> {
+    let mut buf = [0u8; 4];
+    reader.read_exact(&mut buf)?;
+    Ok(f32::from_le_bytes(buf))
+}
 
 #[cfg(windows)]
 fn replace_durable_file(temp_path: &Path, target_path: &Path) -> std::io::Result<()> {
@@ -74,8 +101,6 @@ fn replace_durable_file(temp_path: &Path, target_path: &Path) -> std::io::Result
 pub enum QuantizationLevel {
     /// 4-bit scalar quantization: 2 values per byte (8x compression).
     SQ4 = 4,
-    /// 2-bit scalar quantization: 4 values per byte (16x compression).
-    SQ2 = 2,
 }
 
 impl TryFrom<u8> for QuantizationLevel {
@@ -84,7 +109,6 @@ impl TryFrom<u8> for QuantizationLevel {
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
             4 => Ok(Self::SQ4),
-            2 => Ok(Self::SQ2),
             other => anyhow::bail!("Unsupported quantization level: {}", other),
         }
     }
@@ -168,69 +192,7 @@ impl QuantizedVector {
                     quant_level: level,
                 }
             }
-            QuantizationLevel::SQ2 => {
-                let scale = if range.abs() < 1e-8 { 0.0 } else { 3.0 / range };
-                let packed_len = vector.len().div_ceil(4);
-                let mut data = Vec::with_capacity(packed_len);
-
-                for chunk in vector.chunks(4) {
-                    let mut byte = 0u8;
-                    for (i, &val) in chunk.iter().enumerate() {
-                        let q = if scale == 0.0 {
-                            0u8
-                        } else {
-                            ((val - min_val) * scale).round().clamp(0.0, 3.0) as u8
-                        };
-                        byte |= (q & 0x03) << (6 - i * 2);
-                    }
-                    data.push(byte);
-                }
-
-                Self {
-                    min_val,
-                    max_val,
-                    norm,
-                    data,
-                    quant_level: level,
-                }
-            }
         }
-    }
-
-    /// Dequantize back to an approximate Vec<f32>.
-    pub fn dequantize(&self, dimension: usize) -> Vec<f32> {
-        let mut result = Vec::with_capacity(dimension);
-        let range = self.max_val - self.min_val;
-
-        match self.quant_level {
-            QuantizationLevel::SQ4 => {
-                let step = range / 15.0;
-                for &byte in &self.data {
-                    if result.len() < dimension {
-                        let q0 = (byte >> 4) & 0x0F;
-                        result.push(self.min_val + (q0 as f32) * step);
-                    }
-                    if result.len() < dimension {
-                        let q1 = byte & 0x0F;
-                        result.push(self.min_val + (q1 as f32) * step);
-                    }
-                }
-            }
-            QuantizationLevel::SQ2 => {
-                let step = range / 3.0;
-                for &byte in &self.data {
-                    for i in 0..4 {
-                        if result.len() < dimension {
-                            let shift = 6 - i * 2;
-                            let q = (byte >> shift) & 0x03;
-                            result.push(self.min_val + (q as f32) * step);
-                        }
-                    }
-                }
-            }
-        }
-
-        result
     }
 
     /// Fast asymmetric dot product between an unquantized f32 query and this quantized vector.
@@ -257,24 +219,6 @@ impl QuantizedVector {
                         let q1 = byte & 0x0F;
                         sum_q_dot += query[idx] * (q1 as f32);
                         idx += 1;
-                    }
-                }
-
-                self.min_val * query_sum + step * sum_q_dot
-            }
-            QuantizationLevel::SQ2 => {
-                let step = range / 3.0;
-                let mut sum_q_dot = 0.0f32;
-                let mut idx = 0;
-
-                for &byte in &self.data {
-                    for i in 0..4 {
-                        if idx < query.len() {
-                            let shift = 6 - i * 2;
-                            let q = (byte >> shift) & 0x03;
-                            sum_q_dot += query[idx] * (q as f32);
-                            idx += 1;
-                        }
                     }
                 }
 
@@ -453,15 +397,15 @@ impl TurboVecIndex {
 
         // 2. Metadata: quant_level (u8), dimension (u32), count (u64), generation (u64),
         // embedding identity (u16 length + UTF-8 bytes).
-        writer.write_u8(self.quant_level as u8)?;
-        writer.write_u32::<LittleEndian>(self.dimension as u32)?;
-        writer.write_u64::<LittleEndian>(self.entries.len() as u64)?;
-        writer.write_u64::<LittleEndian>(self.generation)?;
+        writer.write_all(&[self.quant_level as u8])?;
+        writer.write_all(&(self.dimension as u32).to_le_bytes())?;
+        writer.write_all(&(self.entries.len() as u64).to_le_bytes())?;
+        writer.write_all(&self.generation.to_le_bytes())?;
         let identity = self.embedding_identity.as_deref().unwrap_or("");
         let identity_bytes = identity.as_bytes();
         let identity_len = u16::try_from(identity_bytes.len())
             .context("TurboVec embedding identity exceeds the 65535-byte format limit")?;
-        writer.write_u16::<LittleEndian>(identity_len)?;
+        writer.write_all(&identity_len.to_le_bytes())?;
         writer.write_all(identity_bytes)?;
 
         // 3. Entries.
@@ -469,16 +413,16 @@ impl TurboVecIndex {
             let id_bytes = entry.id.as_bytes();
             let id_len = u16::try_from(id_bytes.len())
                 .context("TurboVec vector ID exceeds the 65535-byte format limit")?;
-            writer.write_u16::<LittleEndian>(id_len)?;
+            writer.write_all(&id_len.to_le_bytes())?;
             writer.write_all(id_bytes)?;
 
-            writer.write_f32::<LittleEndian>(entry.vector.min_val)?;
-            writer.write_f32::<LittleEndian>(entry.vector.max_val)?;
-            writer.write_f32::<LittleEndian>(entry.vector.norm)?;
+            writer.write_all(&entry.vector.min_val.to_le_bytes())?;
+            writer.write_all(&entry.vector.max_val.to_le_bytes())?;
+            writer.write_all(&entry.vector.norm.to_le_bytes())?;
 
             let data_len = u32::try_from(entry.vector.data.len())
                 .context("TurboVec vector payload exceeds the format limit")?;
-            writer.write_u32::<LittleEndian>(data_len)?;
+            writer.write_all(&data_len.to_le_bytes())?;
             writer.write_all(&entry.vector.data)?;
         }
 
@@ -540,53 +484,43 @@ impl TurboVecIndex {
         reader
             .read_exact(&mut magic)
             .context("Failed to read header magic")?;
-        let is_v2 = &magic == TURBOVEC_MAGIC_V2;
-        let is_v3 = &magic == TURBOVEC_MAGIC_V3;
-        if &magic != TURBOVEC_MAGIC_V1 && !is_v2 && !is_v3 {
+        if &magic != TURBOVEC_MAGIC_V3 {
             anyhow::bail!("Invalid TurboVec binary file header");
         }
 
         // 2. Read metadata
-        let quant_raw = reader.read_u8()?;
+        let quant_raw = read_u8(&mut reader)?;
         let quant_level = QuantizationLevel::try_from(quant_raw)?;
-        let dimension = reader.read_u32::<LittleEndian>()? as usize;
-        let count_raw = reader.read_u64::<LittleEndian>()?;
+        let dimension = read_u32_le(&mut reader)? as usize;
+        let count_raw = read_u64_le(&mut reader)?;
         let count = usize::try_from(count_raw).context("TurboVec entry count is invalid")?;
         if count > 10_000_000 {
             anyhow::bail!("TurboVec entry count is unreasonably large: {}", count);
         }
-        let generation = if is_v2 || is_v3 {
-            reader.read_u64::<LittleEndian>()?
-        } else {
-            0
-        };
-        let embedding_identity = if is_v3 {
-            let identity_len = reader.read_u16::<LittleEndian>()? as usize;
-            let mut identity_buf = vec![0u8; identity_len];
-            reader.read_exact(&mut identity_buf)?;
-            if identity_buf.is_empty() {
-                None
-            } else {
-                Some(String::from_utf8(identity_buf).context("Invalid UTF-8 embedding identity")?)
-            }
-        } else {
+        let generation = read_u64_le(&mut reader)?;
+        let identity_len = read_u16_le(&mut reader)? as usize;
+        let mut identity_buf = vec![0u8; identity_len];
+        reader.read_exact(&mut identity_buf)?;
+        let embedding_identity = if identity_buf.is_empty() {
             None
+        } else {
+            Some(String::from_utf8(identity_buf).context("Invalid UTF-8 embedding identity")?)
         };
 
         // 3. Read entries
         let mut entries = Vec::with_capacity(count);
 
         for _ in 0..count {
-            let id_len = reader.read_u16::<LittleEndian>()? as usize;
+            let id_len = read_u16_le(&mut reader)? as usize;
             let mut id_buf = vec![0u8; id_len];
             reader.read_exact(&mut id_buf)?;
             let id = String::from_utf8(id_buf).context("Invalid UTF-8 vector ID")?;
 
-            let min_val = reader.read_f32::<LittleEndian>()?;
-            let max_val = reader.read_f32::<LittleEndian>()?;
-            let norm = reader.read_f32::<LittleEndian>()?;
+            let min_val = read_f32_le(&mut reader)?;
+            let max_val = read_f32_le(&mut reader)?;
+            let norm = read_f32_le(&mut reader)?;
 
-            let data_len = reader.read_u32::<LittleEndian>()? as usize;
+            let data_len = read_u32_le(&mut reader)? as usize;
             let mut data = vec![0u8; data_len];
             reader.read_exact(&mut data)?;
 
@@ -628,29 +562,10 @@ mod tests {
         let quantized = QuantizedVector::quantize(&vec, QuantizationLevel::SQ4);
         assert_eq!(quantized.data.len(), 4); // 8 elements -> 4 bytes
 
-        let dequantized = quantized.dequantize(8);
-        assert_eq!(dequantized.len(), 8);
-
-        for (orig, deq) in vec.iter().zip(dequantized.iter()) {
-            let diff = (orig - deq).abs();
-            assert!(
-                diff <= 0.15,
-                "SQ4 error too large: orig={}, deq={}, diff={}",
-                orig,
-                deq,
-                diff
-            );
-        }
-    }
-
-    #[test]
-    fn test_turbovec_quantization_sq2_precision() {
-        let vec = vec![0.1, -0.5, 0.9, 0.0, -1.0, 1.0, 0.33, -0.77];
-        let quantized = QuantizedVector::quantize(&vec, QuantizationLevel::SQ2);
-        assert_eq!(quantized.data.len(), 2); // 8 elements -> 2 bytes
-
-        let dequantized = quantized.dequantize(8);
-        assert_eq!(dequantized.len(), 8);
+        let query_sum: f32 = vec.iter().sum();
+        let exact_self_dot: f32 = vec.iter().map(|v| v * v).sum();
+        let approx_self_dot = quantized.asymmetric_dot_product(&vec, query_sum);
+        assert!((exact_self_dot - approx_self_dot).abs() <= 0.3);
     }
 
     #[test]

@@ -75,7 +75,6 @@ pub struct SettingsView {
     draft: PivonConfig,
     saving: bool,
     save_error: Option<String>,
-    external_change: bool,
     summon: Entity<TextInput>,
     dock: Entity<TextInput>,
     system_prompt: Entity<TextInput>,
@@ -84,6 +83,7 @@ pub struct SettingsView {
     engine: Entity<EngineCard>,
     models: Vec<String>,
     model_error: Option<String>,
+    estimated_vram_mb: Option<u64>,
     vram: Option<VramSnapshot>,
     vram_error: Option<String>,
     runtime_status: Option<RuntimeConfigStatus>,
@@ -104,10 +104,23 @@ pub struct SettingsView {
     recommended_sampling: Option<(std::path::PathBuf, SamplingSettings)>,
     /// Active per-model learned tool & argument aliases (`2.3` / `2.4`).
     learned_fixes: Vec<pivon_core::learned_fixes::LearnedFix>,
+    loop_heads_overview: Option<pivon_api::loop_heads::LoopHeadsOverview>,
+    loop_head_busy_id: Option<String>,
+    loop_head_error: Option<String>,
     extensions: Vec<pivon_api::mcp::McpCatalogItem>,
     extensions_loading: bool,
     extensions_busy: Option<String>,
     extensions_error: Option<(Option<String>, String)>,
+    file_batches: Vec<pivon_memory::FileBatchRunRecord>,
+    selected_batch: Option<(
+        pivon_memory::FileBatchRunRecord,
+        Vec<pivon_memory::FileBatchStepRecord>,
+    )>,
+    batch_undo_report: Option<pivon_tools::file_batch::BatchUndoReport>,
+    batch_busy: bool,
+    batch_error: Option<String>,
+    index_rebuild_busy: bool,
+    index_rebuild_status: Option<(bool, String)>,
     _poll: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -135,7 +148,6 @@ impl SettingsView {
                 // tuning/oMLX toggles in `view.draft.engine`.
                 let latest = pivon_api::settings::get_config();
                 view.draft.engine.kind = latest.engine.kind;
-                view.draft.engine.embedding_kind = latest.engine.embedding_kind;
                 view.draft.engine.omlx_executable = latest.engine.omlx_executable.clone();
                 view.draft.model_path = latest.model_path.clone();
                 view.draft.model_file = latest.model_file.clone();
@@ -143,9 +155,15 @@ impl SettingsView {
                 view.draft.separate_router_model = latest.separate_router_model;
                 view.draft.router_model_path = latest.router_model_path.clone();
                 view.saved = latest;
-                view.app.update(cx, |s, cx| s.refresh_setup_status(cx));
+                view.app.update(cx, |s, cx| {
+                    s.refresh_setup_status(cx);
+                    s.refresh_active_loop_head(cx);
+                    s.refresh_input_modalities(cx);
+                });
                 view.scan_models(cx);
                 view.refresh_learned_fixes(cx);
+                view.refresh_loop_heads(cx);
+                view.refresh_estimated_vram(cx);
             }),
             cx.subscribe(&trust_filter, |view, _, _, cx| view.load_trust(cx)),
             cx.observe(&confirm_input, |_, _, cx| cx.notify()),
@@ -168,7 +186,6 @@ impl SettingsView {
             saved,
             saving: false,
             save_error: None,
-            external_change: false,
             summon,
             dock,
             system_prompt,
@@ -177,6 +194,7 @@ impl SettingsView {
             engine,
             models: Vec::new(),
             model_error: None,
+            estimated_vram_mb: None,
             vram: None,
             vram_error: None,
             runtime_status: None,
@@ -195,16 +213,28 @@ impl SettingsView {
             confirm: None,
             recommended_sampling: None,
             learned_fixes: Vec::new(),
+            loop_heads_overview: None,
+            loop_head_busy_id: None,
+            loop_head_error: None,
             extensions: Vec::new(),
             extensions_loading: false,
             extensions_busy: None,
             extensions_error: None,
+            file_batches: Vec::new(),
+            selected_batch: None,
+            batch_undo_report: None,
+            batch_busy: false,
+            batch_error: None,
+            index_rebuild_busy: false,
+            index_rebuild_status: None,
             _poll: poll,
             _subs: subs,
         };
         view.refresh_runtime(cx);
         view.scan_models(cx);
         view.refresh_learned_fixes(cx);
+        view.refresh_loop_heads(cx);
+        view.refresh_estimated_vram(cx);
         view
     }
 
@@ -212,12 +242,18 @@ impl SettingsView {
         self.section = section;
         self.confirm = None;
         match section {
-            Section::Model => self.refresh_learned_fixes(cx),
+            Section::Model => {
+                self.refresh_learned_fixes(cx);
+                self.refresh_loop_heads(cx);
+            }
             Section::Workspace => self.app.update(cx, |s, cx| s.reload_workflows(cx)),
             Section::Extensions => self.load_extensions(cx),
             Section::Resources => self.refresh_vram(cx),
             Section::Search => self.load_trust(cx),
-            Section::Data => self.load_storage(cx),
+            Section::Data => {
+                self.load_storage(cx);
+                self.load_file_batches(cx);
+            }
             Section::General => self.refresh_runtime(cx),
             Section::Advanced => self.load_recommended_sampling(cx),
             _ => {}
@@ -225,9 +261,30 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub fn open_file_batch(&mut self, batch_id: String, cx: &mut Context<Self>) {
+        self.select(Section::Data, cx);
+        self.inspect_file_batch(batch_id, cx);
+    }
+
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PivonConfig)) {
         change(&mut self.draft);
+        self.refresh_estimated_vram(cx);
         cx.notify();
+    }
+
+    pub(super) fn refresh_estimated_vram(&mut self, cx: &mut Context<Self>) {
+        let cfg = self.draft.clone();
+        let ctx = cfg.context_length;
+        cx.spawn(async move |this, cx| {
+            let est = runtime::blocking(move || desktop::estimated_vram_mb(&cfg, ctx)).await;
+            let _ = this.update(cx, |view, cx| {
+                if view.estimated_vram_mb != est {
+                    view.estimated_vram_mb = est;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // -- loading ------------------------------------------------------------
@@ -391,9 +448,6 @@ impl SettingsView {
                 return;
             }
         };
-        if serde_json::to_value(&latest).ok() != serde_json::to_value(&self.saved).ok() {
-            self.external_change = true;
-        }
         self.saving = true;
         self.save_error = None;
         cx.notify();
@@ -408,7 +462,6 @@ impl SettingsView {
                     Ok(()) => {
                         view.saved = candidate.clone();
                         view.draft = candidate;
-                        view.external_change = false;
                         view.app.update(cx, |s, cx| s.close_settings(cx));
                     }
                     Err(error) => {
@@ -557,50 +610,36 @@ impl SettingsView {
             }
         };
         cx.notify();
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(300))
-                .await;
-            let status = runtime::blocking(move || {
-                pivon_api::export::get_full_backup_operation_status(operation)
-            })
-            .await;
-            let done = this
-                .update(cx, |view, cx| {
-                    let done = match status {
-                        Ok(status) => {
-                            let terminal = matches!(
-                                status.phase,
-                                BackupOperationPhase::Completed
-                                    | BackupOperationPhase::Failed
-                                    | BackupOperationPhase::CommittedNeedsRefresh
-                            );
-                            if terminal && status.phase == BackupOperationPhase::Completed {
-                                if status.kind == BackupOperationKind::Validate {
-                                    view.validated_path = Some(path.clone());
-                                } else {
-                                    view.validated_path = None;
-                                    view.app.update(cx, |s, cx| s.reload_sessions(cx));
-                                    view.load_storage(cx);
-                                }
-                            }
-                            view.backup = Some(status);
-                            terminal
+        runtime::poll_until(
+            cx,
+            Duration::from_millis(300),
+            move || pivon_api::export::get_full_backup_operation_status(operation),
+            move |view, status, cx| match status {
+                Ok(status) => {
+                    let terminal = matches!(
+                        status.phase,
+                        BackupOperationPhase::Completed
+                            | BackupOperationPhase::Failed
+                            | BackupOperationPhase::CommittedNeedsRefresh
+                    );
+                    if terminal && status.phase == BackupOperationPhase::Completed {
+                        if status.kind == BackupOperationKind::Validate {
+                            view.validated_path = Some(path.clone());
+                        } else {
+                            view.validated_path = None;
+                            view.app.update(cx, |s, cx| s.reload_sessions(cx));
+                            view.load_storage(cx);
                         }
-                        Err(error) => {
-                            view.backup_error = Some(format!("{error:#}"));
-                            true
-                        }
-                    };
-                    cx.notify();
-                    done
-                })
-                .unwrap_or(true);
-            if done {
-                break;
-            }
-        })
-        .detach();
+                    }
+                    view.backup = Some(status);
+                    terminal
+                }
+                Err(error) => {
+                    view.backup_error = Some(format!("{error:#}"));
+                    true
+                }
+            },
+        );
     }
 
     fn ask(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
@@ -845,14 +884,5 @@ impl Render for SettingsView {
                         .on_click(cx.listener(|v, _, _, cx| v.save(cx))),
                     ),
             )
-    }
-}
-
-/// Short labels for the conversation-memory choice.
-fn kv_short_label(kind: desktop::KvCacheType) -> &'static str {
-    match kind {
-        desktop::KvCacheType::F16 => "Full",
-        desktop::KvCacheType::Q8_0 => "8-bit",
-        desktop::KvCacheType::Q8Q4 => "8/4-bit",
     }
 }

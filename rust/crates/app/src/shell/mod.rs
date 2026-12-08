@@ -105,7 +105,11 @@ impl Shell {
             cx.background_executor()
                 .timer(Duration::from_millis(120))
                 .await;
-            if this.update(cx, |shell, cx| shell.poll(cx)).is_err() {
+            let summon_requested = crate::runtime::blocking(instance::take_summon_request).await;
+            if this
+                .update(cx, |shell, cx| shell.poll(summon_requested, cx))
+                .is_err()
+            {
                 break;
             }
         })
@@ -122,8 +126,8 @@ impl Shell {
         }
     }
 
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        let summoned = self.summon.pressed() || instance::take_summon_request();
+    fn poll(&mut self, summon_requested: bool, cx: &mut Context<Self>) {
+        let summoned = self.summon.pressed() || summon_requested;
         if summoned {
             self.summon_window(cx);
         }
@@ -277,6 +281,7 @@ impl Shell {
         if self.presented == Some(mode) && self.window.is_some() {
             if let Some(window) = self.window {
                 let _ = window.update(cx, |_, window, _| window.refresh());
+                self.focus(window.into(), cx);
             }
             return;
         }
@@ -341,9 +346,18 @@ impl Shell {
     /// If Pivon never becomes active the window stays shown and a click
     /// focuses it.
     fn focus(&self, handle: AnyWindowHandle, cx: &mut Context<Self>) {
+        let generation = self.generation;
         cx.activate(true);
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |this, cx| {
             for _ in 0..40 {
+                let still_valid = this
+                    .read_with(cx, |shell, _| {
+                        shell.generation == generation && !shell.shape.is_rest()
+                    })
+                    .unwrap_or(false);
+                if !still_valid {
+                    return;
+                }
                 let done = handle
                     .update(cx, |_, window, _| native::focus_window(window))
                     .unwrap_or(true);

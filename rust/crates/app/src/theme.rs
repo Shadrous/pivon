@@ -135,7 +135,6 @@ pub const RADIUS_CARD: Pixels = px(22.);
 pub const RADIUS_STAGE: Pixels = px(32.);
 pub const CONTROL_SM: Pixels = px(24.);
 pub const CONTROL_MD: Pixels = px(32.);
-pub const CONTROL_LG: Pixels = px(40.);
 
 // Type ramp (WinUI): caption 12/16, body 14/20, subtitle 20/28, title 28/36.
 pub const TEXT_CAPTION: Pixels = px(12.);

@@ -90,7 +90,7 @@ fn summarize_call(name: &str, args_raw: &str) -> String {
 
 /// Pure deterministic builder from a slice of branch messages (easily unit-tested
 /// without touching global API state).
-pub fn build_handoff_brief_from_messages(
+fn build_handoff_brief_from_messages(
     session_id: &str,
     session_title: &str,
     messages: &[MessageRecord],
@@ -575,6 +575,7 @@ mod tests {
             sources_json: None,
             attachments_json: None,
             tool_outcome,
+            scrubbed: false,
             token_count: 10,
             created_at: 1_730_000_000,
         }

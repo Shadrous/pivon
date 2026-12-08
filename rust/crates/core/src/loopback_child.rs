@@ -251,6 +251,17 @@ impl LoopbackChild {
 impl Drop for LoopbackChild {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
+            #[cfg(unix)]
+            if let Some(group) = self
+                .pid
+                .take()
+                .and_then(|pid| libc::pid_t::try_from(pid).ok())
+            {
+                if group > 1 {
+                    // SAFETY: plain syscall addressing one owned process group.
+                    let _ = unsafe { libc::kill(-group, libc::SIGKILL) };
+                }
+            }
             let _ = child.start_kill();
         }
     }

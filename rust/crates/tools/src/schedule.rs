@@ -146,6 +146,97 @@ pub fn compute_next_run_at(schedule_type: &str, schedule_expr: &str) -> Result<u
     compute_next_run_at_at(schedule_type, schedule_expr, Utc::now())
 }
 
+/// Canonical request payload for creating and persisting a scheduled task.
+#[derive(Debug, Clone, Copy)]
+pub struct CreateScheduledTaskRequest<'a> {
+    pub task_type: &'a str,
+    pub schedule_type: &'a str,
+    pub schedule_expr: &'a str,
+    pub payload: &'a str,
+    pub description: &'a str,
+    pub permission_policy: Option<&'a str>,
+}
+
+/// Canonical scheduled task creation entrypoint shared by tool execution and API callers.
+pub fn create_scheduled_task(
+    store: &MetadataStore,
+    request: CreateScheduledTaskRequest<'_>,
+) -> Result<ScheduledTaskRecord> {
+    let task_type = request.task_type.trim();
+    if !matches!(task_type, "reminder" | "agent_prompt" | "system_command") {
+        bail!(
+            "Unsupported task_type '{}'. Supported: 'reminder', 'agent_prompt', 'system_command'.",
+            request.task_type
+        );
+    }
+
+    let description = if request.description.trim().is_empty() {
+        "Scheduled Task"
+    } else {
+        request.description.trim()
+    };
+
+    // A reminder's payload is its message; callers/models often leave it empty
+    // and put the message in the description.
+    let payload = if task_type == "reminder" && request.payload.trim().is_empty() {
+        description
+    } else {
+        request.payload
+    };
+
+    let permission_policy = request
+        .permission_policy
+        .unwrap_or_else(|| default_permission_policy(task_type));
+    if !matches!(
+        permission_policy,
+        "bounded_local_reads" | "exact_system_command" | "notify_only"
+    ) {
+        bail!("Unsupported scheduled permission policy '{permission_policy}'");
+    }
+    if task_type == "system_command" && permission_policy != "exact_system_command" {
+        bail!("System commands require the exact_system_command permission policy");
+    }
+    if task_type == "reminder" && permission_policy != "notify_only" {
+        bail!("Reminders require the notify_only permission policy");
+    }
+    if task_type == "agent_prompt" && permission_policy != "bounded_local_reads" {
+        bail!("Agent prompts require the bounded_local_reads permission policy");
+    }
+
+    let persisted_expr =
+        persisted_schedule_expression(request.schedule_type, request.schedule_expr);
+    let next_run_at = compute_next_run_at(request.schedule_type, &persisted_expr)?;
+    let max_runs = if request.schedule_type.eq_ignore_ascii_case("once") {
+        Some(1)
+    } else {
+        None
+    };
+
+    static TASK_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let count = TASK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let task_id = format!("task_{}_{}", Utc::now().timestamp_millis(), count);
+
+    let record = ScheduledTaskRecord {
+        id: task_id,
+        task_type: task_type.to_string(),
+        schedule_type: request.schedule_type.to_string(),
+        schedule_expr: persisted_expr,
+        next_run_at,
+        payload: payload.to_string(),
+        description: description.to_string(),
+        enabled: true,
+        created_at: Utc::now().timestamp() as u64,
+        last_run_at: None,
+        last_status: None,
+        run_count: 0,
+        max_runs,
+        permission_policy: permission_policy.to_string(),
+    };
+
+    store.add_scheduled_task(&record)?;
+    Ok(record)
+}
+
 /// Tool for scheduling autonomous OS system commands or agentic prompts.
 #[derive(Default)]
 pub struct ScheduleTaskTool {
@@ -227,84 +318,39 @@ impl Tool for ScheduleTaskTool {
         let payload = args
             .get("payload")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Missing 'payload' parameter"))?
-            .to_string();
+            .ok_or_else(|| anyhow::anyhow!("Missing 'payload' parameter"))?;
 
         let description = args
             .get("description")
             .and_then(|v| v.as_str())
-            .unwrap_or("Scheduled Task")
-            .to_string();
-        // A reminder's payload is its message; models often leave it empty
-        // and put the message in the description.
-        let payload = if task_type == "reminder" && payload.trim().is_empty() {
-            description.clone()
-        } else {
-            payload
-        };
+            .unwrap_or("Scheduled Task");
 
-        let permission_policy = args
-            .get("permission_policy")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| default_permission_policy(task_type));
-        if !matches!(
-            permission_policy,
-            "bounded_local_reads" | "exact_system_command" | "notify_only"
-        ) {
-            bail!("Unsupported scheduled permission policy '{permission_policy}'");
-        }
-        if task_type == "system_command" && permission_policy != "exact_system_command" {
-            bail!("System commands require the exact_system_command permission policy");
-        }
-        if task_type == "reminder" && permission_policy != "notify_only" {
-            bail!("Reminders require the notify_only permission policy");
-        }
-        if task_type == "agent_prompt" && permission_policy != "bounded_local_reads" {
-            bail!("Agent prompts require the bounded_local_reads permission policy");
-        }
-
-        let persisted_expr = persisted_schedule_expression(schedule_type, schedule_expr);
-        let next_run_at = compute_next_run_at(schedule_type, &persisted_expr)?;
-        let max_runs = if schedule_type == "once" {
-            Some(1)
-        } else {
-            None
-        };
-        static TASK_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let count = TASK_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let task_id = format!("task_{}_{}", chrono::Utc::now().timestamp_millis(), count);
-
-        let record = ScheduledTaskRecord {
-            id: task_id.clone(),
-            task_type: task_type.to_string(),
-            schedule_type: schedule_type.to_string(),
-            schedule_expr: persisted_expr.clone(),
-            next_run_at,
-            payload: payload.clone(),
-            description: description.clone(),
-            enabled: true,
-            created_at: chrono::Utc::now().timestamp() as u64,
-            last_run_at: None,
-            last_status: None,
-            run_count: 0,
-            max_runs,
-            permission_policy: permission_policy.to_string(),
-        };
+        let permission_policy = args.get("permission_policy").and_then(Value::as_str);
 
         let store = match &self.store {
-            Some(s) => s.clone(),
+            Some(s) => s,
             None => bail!("Scheduled-task storage is not configured for this runtime"),
         };
 
-        store.add_scheduled_task(&record)?;
+        let record = create_scheduled_task(
+            store,
+            CreateScheduledTaskRequest {
+                task_type,
+                schedule_type,
+                schedule_expr,
+                payload,
+                description,
+                permission_policy,
+            },
+        )?;
 
         let run_dt = Local
-            .timestamp_opt(next_run_at as i64, 0)
+            .timestamp_opt(record.next_run_at as i64, 0)
             .single()
             .map(|dt| dt.format("%Y-%m-%d %H:%M:%S (Local Time)").to_string())
-            .unwrap_or_else(|| format!("timestamp {}", next_run_at));
+            .unwrap_or_else(|| format!("timestamp {}", record.next_run_at));
 
-        let exec_note = match task_type {
+        let exec_note = match record.task_type.as_str() {
             "system_command" => "Direct OS execution (0 MB VRAM, no LLM wake needed)",
             "agent_prompt" => "Autonomous AI task (Daemon will wake LLM, execute tool loop & save output, then sleep)",
             _ => "System reminder / alert notification",
@@ -312,7 +358,14 @@ impl Tool for ScheduleTaskTool {
 
         Ok(format!(
             "Successfully scheduled task [{}]\n- Description: {}\n- Type: {} ({})\n- Schedule: {} ({})\n- Next Run: {}\n- Payload: {}",
-            task_id, description, task_type, exec_note, schedule_type, persisted_expr, run_dt, payload
+            record.id,
+            record.description,
+            record.task_type,
+            exec_note,
+            record.schedule_type,
+            record.schedule_expr,
+            run_dt,
+            record.payload
         ))
     }
 }
@@ -706,5 +759,82 @@ mod tests {
             .get_scheduled_task(task_id)
             .unwrap()
             .is_some_and(|task| !task.enabled));
+    }
+
+    #[test]
+    fn create_scheduled_task_validates_types_policies_and_persists_all_three_kinds() {
+        let store = MetadataStore::open_in_memory().unwrap();
+
+        assert!(create_scheduled_task(
+            &store,
+            CreateScheduledTaskRequest {
+                task_type: "invalid_kind",
+                schedule_type: "interval",
+                schedule_expr: "60",
+                payload: "echo hi",
+                description: "Invalid",
+                permission_policy: None,
+            }
+        )
+        .is_err());
+
+        assert!(create_scheduled_task(
+            &store,
+            CreateScheduledTaskRequest {
+                task_type: "system_command",
+                schedule_type: "interval",
+                schedule_expr: "60",
+                payload: "echo hi",
+                description: "Mismatched policy",
+                permission_policy: Some("notify_only"),
+            }
+        )
+        .is_err());
+
+        let reminder = create_scheduled_task(
+            &store,
+            CreateScheduledTaskRequest {
+                task_type: "reminder",
+                schedule_type: "daily",
+                schedule_expr: "09:00",
+                payload: "   ",
+                description: "Drink water",
+                permission_policy: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(reminder.payload, "Drink water");
+        assert_eq!(reminder.permission_policy, "notify_only");
+        assert!(reminder.schedule_expr.starts_with("TZ="));
+
+        let cmd = create_scheduled_task(
+            &store,
+            CreateScheduledTaskRequest {
+                task_type: "system_command",
+                schedule_type: "once",
+                schedule_expr: "2099-01-01T00:00:00Z",
+                payload: "echo ok",
+                description: "Once cmd",
+                permission_policy: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(cmd.max_runs, Some(1));
+        assert_eq!(cmd.permission_policy, "exact_system_command");
+
+        let prompt = create_scheduled_task(
+            &store,
+            CreateScheduledTaskRequest {
+                task_type: "agent_prompt",
+                schedule_type: "interval",
+                schedule_expr: "300",
+                payload: "Summarize notes",
+                description: "Prompt task",
+                permission_policy: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(prompt.permission_policy, "bounded_local_reads");
+        assert_eq!(store.list_scheduled_tasks(false).unwrap().len(), 3);
     }
 }

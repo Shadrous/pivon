@@ -55,7 +55,6 @@ pub struct EngineOptionDto {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EngineSelectionDto {
     pub kind: EngineKind,
-    pub embedding_kind: EngineKind,
     /// Full path to the chat model file (GGUF) or folder (MLX).
     pub chat_model_path: String,
     /// Full path to the RAG embedding model; empty leaves RAG unconfigured.
@@ -81,20 +80,11 @@ impl EngineSelectionDto {
     /// The selection after applying `resolution` to an issue for `issue_role`.
     /// Choosing another model leaves the selection unchanged; the caller asks
     /// for a new path.
-    pub fn apply(&self, resolution: &Resolution, issue_role: ModelRole) -> Self {
+    pub fn apply(&self, resolution: &Resolution, _issue_role: ModelRole) -> Self {
         let mut next = self.clone();
         match resolution {
-            Resolution::SwitchEngine { engine } => match issue_role {
-                ModelRole::Embedding => next.embedding_kind = *engine,
-                _ => next.kind = *engine,
-            },
-            Resolution::AddEngineForRole { engine, role } => match role {
-                ModelRole::Embedding => next.embedding_kind = *engine,
-                _ => next.kind = *engine,
-            },
-            Resolution::UseEngineForBoth { engine } => {
+            Resolution::SwitchEngine { engine } => {
                 next.kind = *engine;
-                next.embedding_kind = *engine;
             }
             Resolution::ChooseAnotherModel { .. } => {}
         }
@@ -192,7 +182,6 @@ pub fn save_engine_selection(selection: EngineSelectionDto) -> Result<EngineSave
 fn issues_for(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
     let mut settings = crate::settings::get_config().engine;
     settings.kind = selection.kind;
-    settings.embedding_kind = selection.embedding_kind;
     let chat = PathBuf::from(selection.chat_model_path.trim());
     let embedding = selection.embedding_model_path.trim();
     let embedding = (!embedding.is_empty()).then(|| PathBuf::from(embedding));
@@ -203,15 +192,6 @@ fn issues_for(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
             .collect();
     if !chat.is_absolute() && selection.kind.is_managed() {
         issues.insert(0, path_issue(selection.kind, ModelRole::Chat, &chat));
-    }
-    if let Some(embedding) = embedding.as_deref() {
-        if !embedding.is_absolute() && selection.embedding_kind.is_managed() {
-            issues.push(path_issue(
-                selection.embedding_kind,
-                ModelRole::Embedding,
-                embedding,
-            ));
-        }
     }
     if selection.separate_router_model {
         let router = selection.router_model_path.trim();
@@ -227,7 +207,7 @@ fn issues_for(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
             if !same_as_embedding && !pivon_memory::is_valid_onnx_embedder_dir(&router_path) {
                 issues.push(CompatibilityIssueDto {
                     role: ModelRole::Embedding,
-                    engine: selection.embedding_kind,
+                    engine: selection.kind,
                     model_path: router_path.display().to_string(),
                     reason: "The routing model must be a valid ONNX MiniLM folder (containing tokenizer.json and model_int8.onnx/model.onnx).".into(),
                     resolutions: vec![ResolutionDto {
@@ -259,7 +239,6 @@ fn path_issue(engine: EngineKind, role: ModelRole, path: &Path) -> Compatibility
 fn apply_selection(config: &mut PivonConfig, selection: &EngineSelectionDto) -> Result<()> {
     let chat = PathBuf::from(selection.chat_model_path.trim());
     config.engine.kind = selection.kind;
-    config.engine.embedding_kind = selection.embedding_kind;
     if selection.kind.is_managed() || !selection.chat_model_path.trim().is_empty() {
         let parent = chat
             .parent()
@@ -272,7 +251,9 @@ fn apply_selection(config: &mut PivonConfig, selection: &EngineSelectionDto) -> 
         config.model_file = name.to_string_lossy().into_owned();
     }
     let embedding = selection.embedding_model_path.trim();
-    if !embedding.is_empty() {
+    if embedding.is_empty() {
+        config.embedding_model_file.clear();
+    } else {
         let embedding = PathBuf::from(embedding);
         // A model beside the chat model is stored by name (oMLX requires one
         // models folder); anything else keeps its absolute path.
@@ -293,7 +274,6 @@ fn apply_selection(config: &mut PivonConfig, selection: &EngineSelectionDto) -> 
 fn saved_selection(config: &PivonConfig) -> EngineSelectionDto {
     EngineSelectionDto {
         kind: config.engine.kind,
-        embedding_kind: config.engine.embedding_kind,
         chat_model_path: config.resolve_model_path().display().to_string(),
         embedding_model_path: config.resolve_embedding_model_path().display().to_string(),
         separate_router_model: config.separate_router_model,
@@ -488,6 +468,15 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
     installs()
         .lock()
         .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?
+        .retain(|_, op| {
+            op.status
+                .lock()
+                .map(|s| s.phase == EngineInstallPhase::Running)
+                .unwrap_or(false)
+        });
+    installs()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?
         .insert(
             operation_id,
             InstallOperation {
@@ -546,6 +535,14 @@ pub fn cancel_engine_install(operation_id: u64) -> Result<EngineInstallStatusDto
         .with_context(|| format!("unknown engine install operation {operation_id}"))?;
     operation.cancel.cancel();
     snapshot(&operation.status)
+}
+
+pub(crate) fn cancel_active_installs() {
+    if let Ok(guard) = installs().lock() {
+        for operation in guard.values() {
+            operation.cancel.cancel();
+        }
+    }
 }
 
 fn snapshot(status: &Arc<Mutex<EngineInstallStatusDto>>) -> Result<EngineInstallStatusDto> {
@@ -661,7 +658,6 @@ mod tests {
     fn resolutions_update_the_right_role() {
         let selection = EngineSelectionDto {
             kind: EngineKind::LlamaCpp,
-            embedding_kind: EngineKind::LlamaCpp,
             chat_model_path: "chat".into(),
             embedding_model_path: "embed".into(),
             separate_router_model: false,
@@ -671,28 +667,9 @@ mod tests {
             &Resolution::SwitchEngine {
                 engine: EngineKind::Omlx,
             },
-            ModelRole::Embedding,
-        );
-        assert_eq!(switched.kind, EngineKind::LlamaCpp);
-        assert_eq!(switched.embedding_kind, EngineKind::Omlx);
-        let added = selection.apply(
-            &Resolution::AddEngineForRole {
-                engine: EngineKind::Omlx,
-                role: ModelRole::Chat,
-            },
-            ModelRole::Embedding,
-        );
-        assert_eq!(added.kind, EngineKind::Omlx);
-        let both = selection.apply(
-            &Resolution::UseEngineForBoth {
-                engine: EngineKind::Omlx,
-            },
             ModelRole::Chat,
         );
-        assert_eq!(
-            (both.kind, both.embedding_kind),
-            (EngineKind::Omlx, EngineKind::Omlx)
-        );
+        assert_eq!(switched.kind, EngineKind::Omlx);
         let same = selection.apply(
             &Resolution::ChooseAnotherModel {
                 role: ModelRole::Chat,
@@ -725,7 +702,6 @@ mod tests {
         let chat = mlx(&root, "LFM3-Omni-2B-MLX-8bit");
         let selection = EngineSelectionDto {
             kind: EngineKind::LlamaCpp,
-            embedding_kind: EngineKind::LlamaCpp,
             chat_model_path: chat.display().to_string(),
             embedding_model_path: String::new(),
             separate_router_model: false,
@@ -757,7 +733,6 @@ mod tests {
     fn relative_paths_are_rejected_before_saving() {
         let selection = EngineSelectionDto {
             kind: EngineKind::LlamaCpp,
-            embedding_kind: EngineKind::LlamaCpp,
             chat_model_path: "models/chat.gguf".to_string(),
             embedding_model_path: String::new(),
             separate_router_model: false,
@@ -775,7 +750,6 @@ mod tests {
         let mut config = PivonConfig::default();
         let selection = EngineSelectionDto {
             kind: EngineKind::Omlx,
-            embedding_kind: EngineKind::Omlx,
             chat_model_path: chat.display().to_string(),
             embedding_model_path: embedding.display().to_string(),
             separate_router_model: false,
@@ -783,7 +757,6 @@ mod tests {
         };
         apply_selection(&mut config, &selection).unwrap();
         assert_eq!(config.engine.kind, EngineKind::Omlx);
-        assert_eq!(config.engine.embedding_kind, EngineKind::Omlx);
         assert_eq!(config.model_path, root);
         assert_eq!(config.model_file, "LFM3-Omni-2B-MLX-8bit");
         assert_eq!(config.embedding_model_file, "embeddinggemma-2-oQ8e");
@@ -792,7 +765,6 @@ mod tests {
         let far = other.join("nomic.gguf");
         std::fs::write(&far, b"GGUF").unwrap();
         let selection = EngineSelectionDto {
-            embedding_kind: EngineKind::LlamaCpp,
             embedding_model_path: far.display().to_string(),
             ..selection
         };

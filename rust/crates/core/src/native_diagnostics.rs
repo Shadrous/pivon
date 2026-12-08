@@ -407,8 +407,6 @@ fn native_diagnostic_category(line: &str) -> Option<&'static str> {
         Some("CUDA_OUT_OF_MEMORY")
     } else if lower.contains("cublas_status") || lower.contains("cublas error") {
         Some("CUBLAS_ERROR")
-    } else if lower.contains("assertion") || lower.contains("device-side assert") {
-        Some("CUDA_ASSERT")
     } else if lower.contains("cuda error")
         || lower.contains("cuda failure")
         || lower.contains("cudamalloc")

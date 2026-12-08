@@ -315,9 +315,7 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
         let offered = if name == "read_result" {
             has_result_handles || recently_used.contains("read_result")
         } else if name == "recall_history" {
-            has_compaction_summary
-                || has_history_cues
-                || recently_used.contains("recall_history")
+            has_compaction_summary || has_history_cues || recently_used.contains("recall_history")
         } else {
             !known_native_tool(name)
                 || CORE_TOOLS.contains(&name.as_str())
@@ -812,14 +810,13 @@ mod tests {
 
     #[test]
     fn recall_history_gating_ignores_message_count() {
-        let system_summary = ChatMessage::system("<conversation_summary>summary</conversation_summary>");
-        assert!(
-            route_tools(
-                &[system_summary, ChatMessage::user("Continue please.")],
-                &all_tools()
-            )
-            .allows("recall_history")
-        );
+        let system_summary =
+            ChatMessage::system("<conversation_summary>summary</conversation_summary>");
+        assert!(route_tools(
+            &[system_summary, ChatMessage::user("Continue please.")],
+            &all_tools()
+        )
+        .allows("recall_history"));
 
         assert!(route("What did I say earlier about the build?").allows("recall_history"));
 

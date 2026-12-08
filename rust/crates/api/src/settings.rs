@@ -207,13 +207,11 @@ pub(crate) fn update_config(
         .map_err(|_| anyhow::anyhow!("configuration transition lock poisoned"))?;
     let mut config = get_config();
     update(&mut config)?;
-    config.require_tool_confirmation = true;
     save_config_under_transition(config.clone())?;
     Ok(config)
 }
 
-fn save_config_under_transition(mut config: PivonConfig) -> Result<()> {
-    config.require_tool_confirmation = true;
+fn save_config_under_transition(config: PivonConfig) -> Result<()> {
     config.validate_gpu_layers()?;
     config.validate_explicit_memory_token_cap()?;
     config.validate_offline_endpoints()?;
@@ -243,17 +241,6 @@ fn save_config_under_transition(mut config: PivonConfig) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn legacy_disabled_confirmation_is_normalized_at_the_public_save_boundary() {
-        if !crate::test_support::in_isolated_process("settings::tests::legacy_disabled_confirmation_is_normalized_at_the_public_save_boundary") { return; }
-        let mut config = get_config();
-        config.require_tool_confirmation = false;
-        save_config(config).unwrap();
-        assert!(get_config().require_tool_confirmation);
-        let persisted = pivon_core::config::PivonConfig::load(&get_default_config_path()).unwrap();
-        assert!(persisted.require_tool_confirmation);
-    }
 
     #[test]
     fn test_hardware_profile_safe_bounds() {

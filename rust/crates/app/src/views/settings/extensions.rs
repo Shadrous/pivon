@@ -26,7 +26,11 @@ impl SettingsView {
         .detach();
     }
 
-    fn install_extension(&mut self, id: String, cx: &mut Context<Self>) {
+    fn run_extension_op<F, Fut>(&mut self, id: String, op: F, cx: &mut Context<Self>)
+    where
+        F: FnOnce(String) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = anyhow::Result<Vec<McpCatalogItem>>> + Send + 'static,
+    {
         if self.extensions_busy.is_some() {
             return;
         }
@@ -35,17 +39,14 @@ impl SettingsView {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let id_for_run = id.clone();
-            let result = runtime::run(async move {
-                mcp::install_mcp(ApiState::global(), &id_for_run).await?;
-                mcp::list_catalog(ApiState::global())
-            })
-            .await;
+            let result = runtime::run(op(id_for_run)).await;
             let _ = this.update(cx, |view, cx| {
                 view.extensions_busy = None;
                 match result {
                     Ok(items) => {
                         view.extensions = items;
                         view.extensions_error = None;
+                        view.app.update(cx, |s, cx| s.refresh_setup_status(cx));
                     }
                     Err(err) => {
                         view.extensions_error = Some((Some(id), format!("{err:#}")));
@@ -55,68 +56,47 @@ impl SettingsView {
             });
         })
         .detach();
+    }
+
+    fn install_extension(&mut self, id: String, cx: &mut Context<Self>) {
+        self.run_extension_op(
+            id,
+            |id| async move {
+                mcp::install_mcp(ApiState::global(), &id).await?;
+                mcp::list_catalog(ApiState::global())
+            },
+            cx,
+        );
     }
 
     fn toggle_extension(&mut self, id: String, enabled: bool, cx: &mut Context<Self>) {
-        if self.extensions_busy.is_some() {
-            return;
-        }
-        self.extensions_busy = Some(id.clone());
-        self.extensions_error = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let id_for_run = id.clone();
-            let result = runtime::blocking(move || {
-                mcp::set_mcp_enabled(ApiState::global(), &id_for_run, enabled)?;
-                mcp::list_catalog(ApiState::global())
-            })
-            .await;
-            let _ = this.update(cx, |view, cx| {
-                view.extensions_busy = None;
-                match result {
-                    Ok(items) => {
-                        view.extensions = items;
-                        view.extensions_error = None;
-                    }
-                    Err(err) => {
-                        view.extensions_error = Some((Some(id), format!("{err:#}")));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_extension_op(
+            id,
+            move |id| async move {
+                tokio::task::spawn_blocking(move || {
+                    mcp::set_mcp_enabled(ApiState::global(), &id, enabled)?;
+                    mcp::list_catalog(ApiState::global())
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("task failed: {e}"))?
+            },
+            cx,
+        );
     }
 
     fn uninstall_extension(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.extensions_busy.is_some() {
-            return;
-        }
-        self.extensions_busy = Some(id.clone());
-        self.extensions_error = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let id_for_run = id.clone();
-            let result = runtime::blocking(move || {
-                mcp::uninstall_mcp(ApiState::global(), &id_for_run)?;
-                mcp::list_catalog(ApiState::global())
-            })
-            .await;
-            let _ = this.update(cx, |view, cx| {
-                view.extensions_busy = None;
-                match result {
-                    Ok(items) => {
-                        view.extensions = items;
-                        view.extensions_error = None;
-                    }
-                    Err(err) => {
-                        view.extensions_error = Some((Some(id), format!("{err:#}")));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_extension_op(
+            id,
+            |id| async move {
+                tokio::task::spawn_blocking(move || {
+                    mcp::uninstall_mcp(ApiState::global(), &id)?;
+                    mcp::list_catalog(ApiState::global())
+                })
+                .await
+                .map_err(|e| anyhow::anyhow!("task failed: {e}"))?
+            },
+            cx,
+        );
     }
 
     pub(super) fn extensions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -163,10 +143,9 @@ impl SettingsView {
     fn extension_row(&self, item: McpCatalogItem, cx: &mut Context<Self>) -> impl IntoElement {
         let busy_any = self.extensions_busy.is_some();
         let is_busy = self.extensions_busy.as_deref() == Some(item.id.as_str());
-        let item_error = self
-            .extensions_error
-            .as_ref()
-            .and_then(|(err_id, msg)| (err_id.as_deref() == Some(item.id.as_str())).then_some(msg.clone()));
+        let item_error = self.extensions_error.as_ref().and_then(|(err_id, msg)| {
+            (err_id.as_deref() == Some(item.id.as_str())).then_some(msg.clone())
+        });
 
         let mut badges = div().flex().flex_wrap().items_center().gap(SPACE_1);
         if item.installed {
@@ -201,7 +180,12 @@ impl SettingsView {
             .flex_wrap()
             .items_center()
             .gap(SPACE_2)
-            .child(div().text_size(TEXT_BODY).font_weight(FontWeight::MEDIUM).child(item.name.clone()))
+            .child(
+                div()
+                    .text_size(TEXT_BODY)
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(item.name.clone()),
+            )
             .when_some(risk_hint, |el, text| {
                 el.child(hint(
                     SharedString::from(format!("ext-hint-{}", item.id)),
@@ -237,6 +221,7 @@ impl SettingsView {
                         "",
                         item.enabled,
                     )
+                    .disabled(busy_any)
                     .on_toggle(move |on, _, cx| {
                         let id_toggle = id_toggle.clone();
                         let _ = this.update(cx, |view, cx| {

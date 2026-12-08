@@ -20,6 +20,7 @@ fn record(
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 0,
         created_at: 0,
     }
@@ -189,6 +190,7 @@ fn grounding_is_reserved_before_filling_history() {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             tool_call_id: None,
             name: None,
             token_count: 0,
@@ -242,6 +244,7 @@ fn test_sliding_window_assembly_and_budget_respect() {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 20,
             created_at: i as u64 * 100,
         });
@@ -433,11 +436,39 @@ fn summary(
 #[test]
 fn format_summary_block_selects_latest_l2_and_appends_trailing_l1() {
     let summaries = vec![
-        summary("l1-1", 1, Some("m1"), Some("m2"), "Decision: use SQLite.", 10),
-        summary("l1-2", 1, Some("m3"), Some("m4"), "Update: switched to Postgres.", 20),
-        summary("l1-3", 1, Some("m5"), Some("m6"), "Latest: added Redis cache.", 30),
+        summary(
+            "l1-1",
+            1,
+            Some("m1"),
+            Some("m2"),
+            "Decision: use SQLite.",
+            10,
+        ),
+        summary(
+            "l1-2",
+            1,
+            Some("m3"),
+            Some("m4"),
+            "Update: switched to Postgres.",
+            20,
+        ),
+        summary(
+            "l1-3",
+            1,
+            Some("m5"),
+            Some("m6"),
+            "Latest: added Redis cache.",
+            30,
+        ),
         summary("l2-1", 2, Some("m1"), Some("m2"), "Old L2: use SQLite.", 15),
-        summary("l2-2", 2, Some("m1"), Some("m4"), "New L2: switched to Postgres.", 25),
+        summary(
+            "l2-2",
+            2,
+            Some("m1"),
+            Some("m4"),
+            "New L2: switched to Postgres.",
+            25,
+        ),
     ];
 
     let formatted = SlidingWindow::format_summary_block(&summaries).unwrap();
@@ -453,9 +484,23 @@ fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
     let counter = TokenCounter::new("127.0.0.1", 9);
     let history = vec![
         record("m1", "user", &"old question ".repeat(250), None, None, None),
-        record("m2", "assistant", &"old answer ".repeat(250), None, None, None),
+        record(
+            "m2",
+            "assistant",
+            &"old answer ".repeat(250),
+            None,
+            None,
+            None,
+        ),
         record("m3", "user", &"mid question ".repeat(250), None, None, None),
-        record("m4", "assistant", &"mid answer ".repeat(250), None, None, None),
+        record(
+            "m4",
+            "assistant",
+            &"mid answer ".repeat(250),
+            None,
+            None,
+            None,
+        ),
         record("m5", "user", "latest question", None, None, None),
     ];
 
@@ -500,9 +545,30 @@ fn branch_isolation_l1_summary_on_branch_a_does_not_suppress_branch_b_compaction
     let counter = TokenCounter::new("127.0.0.1", 9);
     let branch_b = vec![
         record("m1", "user", &"shared root ".repeat(150), None, None, None),
-        record("m2", "assistant", &"shared reply ".repeat(150), None, None, None),
-        record("b1", "user", &"branch b turn ".repeat(150), None, None, None),
-        record("b2", "assistant", &"branch b reply ".repeat(150), None, None, None),
+        record(
+            "m2",
+            "assistant",
+            &"shared reply ".repeat(150),
+            None,
+            None,
+            None,
+        ),
+        record(
+            "b1",
+            "user",
+            &"branch b turn ".repeat(150),
+            None,
+            None,
+            None,
+        ),
+        record(
+            "b2",
+            "assistant",
+            &"branch b reply ".repeat(150),
+            None,
+            None,
+            None,
+        ),
         record("b3", "user", "latest on branch b", None, None, None),
     ];
     let branch_a_summary = vec![summary(

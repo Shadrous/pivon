@@ -337,6 +337,29 @@ impl TaskScheduler {
     }
 
     /// Query and execute all due tasks with VRAM conflict protection.
+    fn remove_active_run(&self, run_id: &str) -> Result<()> {
+        self.active_runs
+            .lock()
+            .map_err(|_| anyhow::anyhow!("active scheduled-run lock poisoned"))?
+            .remove(run_id);
+        Ok(())
+    }
+
+    fn is_uncertain_error(error: &anyhow::Error) -> bool {
+        cleanup_is_uncertain(error) || error.to_string().to_ascii_lowercase().contains("uncertain")
+    }
+
+    fn resolve_config(&self) -> Result<PivonConfig> {
+        match self.runtime_services.as_ref() {
+            Some(owner) => Ok(owner.services().config().clone()),
+            None => self
+                .config
+                .read()
+                .map(|c| c.clone())
+                .map_err(|_| anyhow::anyhow!("scheduler configuration lock poisoned")),
+        }
+    }
+
     pub async fn evaluate_due_tasks(&self) -> Result<usize> {
         // Claim, postpone, run and terminal-result writes all belong to one
         // admitted evaluation. Restore must wait until this future has
@@ -352,222 +375,237 @@ impl TaskScheduler {
 
         let due_count = due_tasks.len();
         info!("TaskScheduler found {} due task(s) to evaluate", due_count);
-        let mut claimed_count = 0;
 
-        for task in due_tasks {
-            let task_id = task.id.clone();
+        let outcomes = futures_util::future::join_all(
+            due_tasks
+                .into_iter()
+                .map(|task| self.evaluate_single_due_task(task, now_ts)),
+        )
+        .await;
 
-            // VRAM Pressure Guard for Agent Prompts:
-            // If the user is gaming or heavily using GPU VRAM, do not wake the model.
-            // Postpone only this instance by vram_retry_delay_secs and show tray notification.
-            if task.task_type == "agent_prompt" {
-                if let Some(ref monitor) = self.resource_monitor {
-                    if monitor.is_gaming_or_heavy_load() {
-                        let retry_delay_secs = self.vram_retry_delay_secs.load(Ordering::Relaxed);
-                        let delay_mins = retry_delay_secs / 60;
-                        let delayed_next_run = now_ts + retry_delay_secs;
-                        warn!(
-                            "VRAM pressure/gaming detected. Postponing scheduled agent task [{}] '{}' by {} mins.",
-                            task_id, task.description, delay_mins
-                        );
+        let mut claimed_count = 0usize;
+        for outcome in outcomes {
+            match outcome {
+                Ok(n) => claimed_count += n,
+                Err(error) => warn!("Scheduled task evaluation error: {error:#}"),
+            }
+        }
+        Ok(claimed_count)
+    }
 
-                        if let Err(error) = self
-                            .show_notification(
-                                "Pivon: Scheduled Task Postponed",
-                                &format!(
+    async fn evaluate_single_due_task(
+        &self,
+        task: ScheduledTaskRecord,
+        now_ts: u64,
+    ) -> Result<usize> {
+        let task_id = task.id.clone();
+
+        // VRAM Pressure Guard for Agent Prompts:
+        // If the user is gaming or heavily using GPU VRAM, do not wake the model.
+        // Postpone only this instance by vram_retry_delay_secs and show tray notification.
+        if task.task_type == "agent_prompt" {
+            if let Some(ref monitor) = self.resource_monitor {
+                if monitor.is_currently_under_heavy_load() {
+                    let retry_delay_secs = self.vram_retry_delay_secs.load(Ordering::Relaxed);
+                    let delay_mins = retry_delay_secs / 60;
+                    let delayed_next_run = now_ts + retry_delay_secs;
+                    warn!(
+                        "VRAM pressure/gaming detected. Postponing scheduled agent task [{}] '{}' by {} mins.",
+                        task_id, task.description, delay_mins
+                    );
+
+                    if let Err(error) = self
+                        .show_notification(
+                            "Pivon: Scheduled Task Postponed",
+                            &format!(
                                 "Task '{}' was delayed by {}m due to active GPU usage / gaming.",
                                 task.description, delay_mins
                             ),
-                            )
-                            .await
-                        {
-                            warn!("Scheduled-task postponement notification failed: {error:#}");
-                        }
+                        )
+                        .await
+                    {
+                        warn!("Scheduled-task postponement notification failed: {error:#}");
+                    }
 
-                        if let Some(ref journal) = self.journal {
-                            journal.record_event(
-                                JournalEventType::ScheduledTaskDelayed {
-                                    task_id: task_id.clone(),
-                                    reason: format!(
-                                        "VRAM pressure/gaming detected; postponed {}m",
-                                        delay_mins
-                                    ),
-                                },
-                                format!(
-                                    "[{}] {} -> postponed {}m",
-                                    task_id, task.description, delay_mins
+                    if let Some(ref journal) = self.journal {
+                        journal.record_event(
+                            JournalEventType::ScheduledTaskDelayed {
+                                task_id: task_id.clone(),
+                                reason: format!(
+                                    "VRAM pressure/gaming detected; postponed {}m",
+                                    delay_mins
                                 ),
-                            );
-                        }
-
-                        let _ = self.store.postpone_task(
-                            &task_id,
-                            delayed_next_run,
-                            &format!("delayed: vram pressure (retrying in {}m)", delay_mins),
+                            },
+                            format!(
+                                "[{}] {} -> postponed {}m",
+                                task_id, task.description, delay_mins
+                            ),
                         );
-
-                        claimed_count += 1;
-
-                        continue;
                     }
-                }
-            }
 
-            #[cfg(test)]
-            if let Some(barrier) = &self.claim_barrier {
-                barrier.wait().await;
-                barrier.wait().await;
-            }
-
-            let Some(run) = self
-                .store
-                .claim_scheduled_task_run(&task.id, task.next_run_at)?
-            else {
-                continue;
-            };
-            let Some(effective_task) = self.store.get_scheduled_task(&task.id)? else {
-                continue;
-            };
-
-            // Publish the per-run cancellation owner before crossing the
-            // durable effect-admission fence. A concurrent API cancellation
-            // either cancels the still-claimed row (so admission fails), or
-            // observes this token after the row becomes running.
-            let run_cancel = self.cancel_token.child_token();
-            let registration_error = match self.active_runs.lock() {
-                Ok(active_runs)
-                    if active_runs
-                        .values()
-                        .any(|(active_task_id, _)| active_task_id == &effective_task.id) =>
-                {
-                    Some("another run already owns this task's cancellation slot")
-                }
-                Ok(mut active_runs) => {
-                    active_runs.insert(
-                        run.run_id.clone(),
-                        (effective_task.id.clone(), run_cancel.clone()),
+                    let _ = self.store.postpone_task(
+                        &task_id,
+                        delayed_next_run,
+                        &format!("delayed: vram pressure (retrying in {}m)", delay_mins),
                     );
-                    None
+
+                    return Ok(1);
                 }
-                Err(_) => Some("active scheduled-run lock poisoned"),
-            };
-            if let Some(reason) = registration_error {
-                self.store.finish_scheduled_task_run(
-                    &run.run_id,
-                    "needs-attention",
-                    None,
-                    None,
-                    Some(&format!("{reason}; no effect was admitted")),
-                    None,
-                )?;
-                continue;
-            }
-
-            #[cfg(test)]
-            if let Some(barrier) = &self.admission_barrier {
-                barrier.wait().await;
-                barrier.wait().await;
-            }
-
-            let started = match self.store.mark_scheduled_task_run_started(&run.run_id) {
-                Ok(started) => started,
-                Err(error) => {
-                    self.active_runs
-                        .lock()
-                        .map_err(|_| anyhow::anyhow!("active scheduled-run lock poisoned"))?
-                        .remove(&run.run_id);
-                    return Err(error);
-                }
-            };
-            if !started {
-                self.active_runs
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("active scheduled-run lock poisoned"))?
-                    .remove(&run.run_id);
-                continue;
-            }
-            claimed_count += 1;
-
-            #[cfg(test)]
-            if let Some(barrier) = &self.execution_barrier {
-                barrier.wait().await;
-                barrier.wait().await;
-            }
-
-            info!(
-                "Executing scheduled task [{}] '{}' (type: {})",
-                effective_task.id, effective_task.description, effective_task.task_type
-            );
-
-            let execution = self
-                .execute_task_with_durable_cancellation(&run, &effective_task, run_cancel)
-                .await;
-            self.active_runs
-                .lock()
-                .map_err(|_| anyhow::anyhow!("active scheduled-run lock poisoned"))?
-                .remove(&run.run_id);
-            let run_status = execution.status;
-            let result = execution.result.as_deref();
-            let error = execution.error.as_deref();
-            let is_success = run_status == "success";
-
-            // Calculate next run if recurring (anchored to original schedule_expr)
-            let next_run_at = if !is_success
-                || effective_task.schedule_type == "once"
-                || effective_task
-                    .max_runs
-                    .is_some_and(|max_runs| effective_task.run_count.saturating_add(1) >= max_runs)
-            {
-                None
-            } else {
-                match compute_next_run_at(
-                    &effective_task.schedule_type,
-                    &effective_task.schedule_expr,
-                ) {
-                    Ok(next_ts) => Some(next_ts),
-                    Err(e) => {
-                        warn!(
-                            "Failed to calculate next run for task [{}]: {:?}",
-                            task_id, e
-                        );
-                        None
-                    }
-                }
-            };
-
-            self.store.finish_scheduled_task_run(
-                &run.run_id,
-                run_status,
-                result,
-                execution.transcript_ref.as_deref(),
-                error,
-                next_run_at,
-            )?;
-
-            let status = match (result, error) {
-                (Some(result), _) => format!("success: {result}"),
-                (_, Some(error)) => format!("{run_status}: {error}"),
-                _ => run_status.to_string(),
-            };
-
-            if let Some(ref journal) = self.journal {
-                let event = if is_success {
-                    JournalEventType::ScheduledTaskExecuted {
-                        task_id: task_id.clone(),
-                    }
-                } else {
-                    JournalEventType::ScheduledTaskFailed {
-                        task_id: task_id.clone(),
-                    }
-                };
-                journal.record_event(
-                    event,
-                    format!("[{}] {} -> {}", task_id, task.description, status),
-                );
             }
         }
 
-        Ok(claimed_count)
+        #[cfg(test)]
+        if let Some(barrier) = &self.claim_barrier {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+
+        let Some(run) = self
+            .store
+            .claim_scheduled_task_run(&task.id, task.next_run_at)?
+        else {
+            return Ok(0);
+        };
+        let Some(effective_task) = self.store.get_scheduled_task(&task.id)? else {
+            let _ = self.store.finish_scheduled_task_run(
+                &run.run_id,
+                "cancelled",
+                None,
+                None,
+                Some("scheduled task was deleted before execution started"),
+                None,
+            );
+            return Ok(0);
+        };
+
+        // Publish the per-run cancellation owner before crossing the
+        // durable effect-admission fence. A concurrent API cancellation
+        // either cancels the still-claimed row (so admission fails), or
+        // observes this token after the row becomes running.
+        let run_cancel = self.cancel_token.child_token();
+        let registration_error = match self.active_runs.lock() {
+            Ok(active_runs)
+                if active_runs
+                    .values()
+                    .any(|(active_task_id, _)| active_task_id == &effective_task.id) =>
+            {
+                Some("another run already owns this task's cancellation slot")
+            }
+            Ok(mut active_runs) => {
+                active_runs.insert(
+                    run.run_id.clone(),
+                    (effective_task.id.clone(), run_cancel.clone()),
+                );
+                None
+            }
+            Err(_) => Some("active scheduled-run lock poisoned"),
+        };
+        if let Some(reason) = registration_error {
+            self.store.finish_scheduled_task_run(
+                &run.run_id,
+                "needs-attention",
+                None,
+                None,
+                Some(&format!("{reason}; no effect was admitted")),
+                None,
+            )?;
+            return Ok(0);
+        }
+
+        #[cfg(test)]
+        if let Some(barrier) = &self.admission_barrier {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+
+        let started = match self.store.mark_scheduled_task_run_started(&run.run_id) {
+            Ok(started) => started,
+            Err(error) => {
+                self.remove_active_run(&run.run_id)?;
+                return Err(error);
+            }
+        };
+        if !started {
+            self.remove_active_run(&run.run_id)?;
+            return Ok(0);
+        }
+
+        #[cfg(test)]
+        if let Some(barrier) = &self.execution_barrier {
+            barrier.wait().await;
+            barrier.wait().await;
+        }
+
+        info!(
+            "Executing scheduled task [{}] '{}' (type: {})",
+            effective_task.id, effective_task.description, effective_task.task_type
+        );
+
+        let execution = self
+            .execute_task_with_durable_cancellation(&run, &effective_task, run_cancel)
+            .await;
+        self.remove_active_run(&run.run_id)?;
+        let run_status = execution.status;
+        let result = execution.result.as_deref();
+        let error = execution.error.as_deref();
+        let is_success = run_status == "success";
+
+        // Calculate next run if recurring (anchored to original schedule_expr).
+        // Transient failures on recurring schedules keep the schedule alive by
+        // advancing to the next occurrence instead of permanently disabling it.
+        let next_run_at = if run_status == "cancelled"
+            || effective_task.schedule_type == "once"
+            || effective_task
+                .max_runs
+                .is_some_and(|max_runs| effective_task.run_count.saturating_add(1) >= max_runs)
+        {
+            None
+        } else {
+            match compute_next_run_at(&effective_task.schedule_type, &effective_task.schedule_expr)
+            {
+                Ok(next_ts) => Some(next_ts),
+                Err(e) => {
+                    warn!(
+                        "Failed to calculate next run for task [{}]: {:?}",
+                        task_id, e
+                    );
+                    None
+                }
+            }
+        };
+
+        self.store.finish_scheduled_task_run(
+            &run.run_id,
+            run_status,
+            result,
+            execution.transcript_ref.as_deref(),
+            error,
+            next_run_at,
+        )?;
+
+        let status = match (result, error) {
+            (Some(result), _) => format!("success: {result}"),
+            (_, Some(error)) => format!("{run_status}: {error}"),
+            _ => run_status.to_string(),
+        };
+
+        if let Some(ref journal) = self.journal {
+            let event = if is_success {
+                JournalEventType::ScheduledTaskExecuted {
+                    task_id: task_id.clone(),
+                }
+            } else {
+                JournalEventType::ScheduledTaskFailed {
+                    task_id: task_id.clone(),
+                }
+            };
+            journal.record_event(
+                event,
+                format!("[{}] {} -> {}", task_id, task.description, status),
+            );
+        }
+
+        Ok(1)
     }
 
     async fn wait_for_durable_cancellation(&self, run: &ScheduledTaskRunRecord) -> Result<()> {
@@ -694,15 +732,10 @@ impl TaskScheduler {
                         "Reminder submitted for display: {}",
                         task.payload
                     )),
-                    Err(error)
-                        if cleanup_is_uncertain(&error)
-                            || error.to_string().to_ascii_lowercase().contains("uncertain") =>
-                    {
-                        ScheduledExecution::review(
-                            format!("notification submission cleanup is uncertain: {error:#}"),
-                            None,
-                        )
-                    }
+                    Err(error) if Self::is_uncertain_error(&error) => ScheduledExecution::review(
+                        format!("notification submission cleanup is uncertain: {error:#}"),
+                        None,
+                    ),
                     Err(error) => ScheduledExecution::failed(
                         format!("notification submission failed: {error:#}"),
                         None,
@@ -714,9 +747,7 @@ impl TaskScheduler {
     }
 
     fn execution_error(error: anyhow::Error, transcript_ref: Option<String>) -> ScheduledExecution {
-        if cleanup_is_uncertain(&error)
-            || error.to_string().to_ascii_lowercase().contains("uncertain")
-        {
+        if Self::is_uncertain_error(&error) {
             ScheduledExecution::review(format!("{error:#}"), transcript_ref)
         } else {
             ScheduledExecution::attention(format!("{error:#}"), transcript_ref)
@@ -737,9 +768,7 @@ impl TaskScheduler {
             }
             None => {}
         }
-        if cleanup_is_uncertain(&error)
-            || error.to_string().to_ascii_lowercase().contains("uncertain")
-        {
+        if Self::is_uncertain_error(&error) {
             ScheduledExecution::review(
                 format!("cancellation cleanup is uncertain: {error:#}"),
                 transcript_ref,
@@ -769,14 +798,7 @@ impl TaskScheduler {
         command_str: &str,
         cancel_token: &CancellationToken,
     ) -> Result<pivon_tools::ToolExecutionResult> {
-        let config = match self.runtime_services.as_ref() {
-            Some(owner) => owner.services().config().clone(),
-            None => self
-                .config
-                .read()
-                .map(|c| c.clone())
-                .map_err(|_| anyhow::anyhow!("scheduler configuration lock poisoned"))?,
-        };
+        let config = self.resolve_config()?;
         let shell_tool = pivon_tools::ShellExecTool::with_policy(config.effective_path_policy());
         let policy = ToolExecutionPolicy::current();
         let required_capability = pivon_tools::Tool::capability(&shell_tool, &json!({}));
@@ -802,19 +824,11 @@ impl TaskScheduler {
         description: &str,
         cancel_token: CancellationToken,
     ) -> ScheduledExecution {
-        let runtime_lease = self.runtime_services.as_ref().map(|owner| owner.services());
-        let config = match runtime_lease.as_ref() {
-            Some(runtime) => runtime.config().clone(),
-            None => match self.config.read() {
-                Ok(config) => config.clone(),
-                Err(_) => {
-                    return ScheduledExecution::attention(
-                        "scheduler configuration lock poisoned",
-                        None,
-                    )
-                }
-            },
+        let config = match self.resolve_config() {
+            Ok(config) => config,
+            Err(error) => return ScheduledExecution::attention(format!("{error:#}"), None),
         };
+        let runtime_lease = self.runtime_services.as_ref().map(|owner| owner.services());
         let context_manager = match &self.runtime_services {
             Some(runtime) => ContextManager::new_with_runtime(self.store.clone(), runtime.clone()),
             None => ContextManager::new(self.store.clone(), &config),
@@ -834,11 +848,7 @@ impl TaskScheduler {
             return Self::execution_error(error, transcript_ref);
         }
 
-        let mut scheduled_config = config.clone();
-        // Scheduled prompts never inherit an interactive confirmation bypass:
-        // every mutating or external tool must be rejected by the bounded policy
-        // below, even when the foreground setting is permissive.
-        scheduled_config.require_tool_confirmation = true;
+        let scheduled_config = config.clone();
         let was_sleeping = self
             .sleep_controller
             .as_ref()
@@ -973,10 +983,11 @@ impl TaskScheduler {
                 return Ok(());
             };
             if ProcessRegistry::global().active_lease_count() != 0 {
-                anyhow::bail!(
-                    "scheduled task cannot restore sleep while {} inference lease(s) remain active",
+                info!(
+                    "TaskScheduler deferring post-task sleep because {} foreground inference lease(s) remain active.",
                     ProcessRegistry::global().active_lease_count()
                 );
+                return Ok(());
             }
             info!("TaskScheduler restoring the previously unloaded inference lifecycle...");
             controller.sleep().await.map(|_| ())

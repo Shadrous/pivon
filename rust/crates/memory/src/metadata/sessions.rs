@@ -273,11 +273,12 @@ impl MetadataStore {
 
     /// Add a message node to the session message tree.
     pub fn add_session_message(&self, message: &MessageRecord) -> Result<()> {
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
+        let tx = conn.transaction()?;
 
-        conn.execute(
-            "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        tx.execute(
+            "INSERT INTO messages (id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome, scrubbed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 &message.id,
                 &message.session_id,
@@ -292,16 +293,18 @@ impl MetadataStore {
                 message.created_at as i64,
                 &message.attachments_json,
                 message.tool_outcome.map(super::ToolOutcomeStatus::as_db_str),
+                message.scrubbed as i64,
             ],
         )?;
 
         // Touch session updated_at
         let now = Self::now_secs();
-        conn.execute(
+        tx.execute(
             "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
             params![now as i64, &message.session_id],
         )?;
 
+        tx.commit()?;
         Ok(())
     }
 
@@ -332,7 +335,7 @@ impl MetadataStore {
         let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome
+            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome, COALESCE(scrubbed, 0)
              FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
 
@@ -473,9 +476,13 @@ impl MetadataStore {
         };
 
         let mut branch = Vec::new();
+        let mut visited = std::collections::HashSet::new();
         let mut curr_id = Some(leaf_id);
 
         while let Some(id) = curr_id {
+            if !visited.insert(id.clone()) {
+                anyhow::bail!("Cycle detected in session message lineage at '{id}'");
+            }
             if let Some(msg) = map.get(&id) {
                 branch.push(msg.clone());
                 curr_id = msg.parent_message_id.clone();
@@ -507,11 +514,15 @@ impl MetadataStore {
         fn build_subtree(
             parent_id: Option<String>,
             by_parent: &std::collections::HashMap<Option<String>, Vec<MessageRecord>>,
+            visited: &mut std::collections::HashSet<String>,
         ) -> Vec<SessionTreeNode> {
             let mut nodes = Vec::new();
             if let Some(children) = by_parent.get(&parent_id) {
                 for child in children {
-                    let child_tree = build_subtree(Some(child.id.clone()), by_parent);
+                    if !visited.insert(child.id.clone()) {
+                        continue;
+                    }
+                    let child_tree = build_subtree(Some(child.id.clone()), by_parent, visited);
                     nodes.push(SessionTreeNode {
                         message: child.clone(),
                         children: child_tree,
@@ -521,7 +532,8 @@ impl MetadataStore {
             nodes
         }
 
-        Ok(build_subtree(None, &by_parent))
+        let mut visited = std::collections::HashSet::new();
+        Ok(build_subtree(None, &by_parent, &mut visited))
     }
 
     // ==========================================
@@ -632,46 +644,18 @@ impl MetadataStore {
         level: Option<usize>,
     ) -> Result<Vec<SummaryRecord>> {
         let conn = self.conn()?;
-
-        let mut results = Vec::new();
-        if let Some(lvl) = level {
-            let mut stmt = conn.prepare(
-                "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
-                 FROM summaries WHERE session_id = ?1 AND level = ?2 ORDER BY created_at ASC, rowid ASC",
-            )?;
-            let rows = stmt.query_map(params![session_id, lvl as i64], super::summary_from_row)?;
-            for r in rows {
-                results.push(r?);
-            }
-        } else {
-            let mut stmt = conn.prepare(
-                "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
-                 FROM summaries WHERE session_id = ?1 ORDER BY level ASC, created_at ASC, rowid ASC",
-            )?;
-            let rows = stmt.query_map(params![session_id], super::summary_from_row)?;
-            for r in rows {
-                results.push(r?);
-            }
-        }
-
-        Ok(results)
-    }
-
-    /// Retrieve the highest-level or most recent summary for a session.
-    pub fn get_latest_summary(&self, session_id: &str) -> Result<Option<SummaryRecord>> {
-        let conn = self.conn()?;
-
         let mut stmt = conn.prepare(
             "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason
-             FROM summaries WHERE session_id = ?1 ORDER BY level DESC, created_at DESC, rowid DESC LIMIT 1",
+             FROM summaries
+             WHERE session_id = ?1 AND (?2 IS NULL OR level = ?2)
+             ORDER BY level ASC, created_at ASC, rowid ASC",
         )?;
-
-        let mut rows = stmt.query(params![session_id])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some(super::summary_from_row(row)?))
-        } else {
-            Ok(None)
-        }
+        let rows = stmt.query_map(
+            params![session_id, level.map(|lvl| lvl as i64)],
+            super::summary_from_row,
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 }
 
@@ -700,6 +684,7 @@ mod tests {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 8,
             created_at,
         }
@@ -818,8 +803,5 @@ mod tests {
         let all = store.get_summaries("s1", None).unwrap();
         let all_ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(all_ids, vec!["l1-z", "l1-a", "l2-z", "l2-a"]);
-
-        let latest = store.get_latest_summary("s1").unwrap().unwrap();
-        assert_eq!(latest.id, "l2-a");
     }
 }

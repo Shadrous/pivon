@@ -150,6 +150,20 @@ impl Root {
                         .update(cx, |s, cx| s.attach_bytes("pasted image".into(), bytes, cx));
                 }
             }),
+            cx.subscribe(&dialog_input, |root, input, event, cx| match event {
+                InputEvent::Submit => {
+                    let modal = root.state.read(cx).modal.clone();
+                    if let Some(crate::state::Modal::RenameSession { session_id }) = modal {
+                        let title = input.read(cx).text().trim().to_string();
+                        if !title.is_empty() {
+                            root.state
+                                .update(cx, |s, cx| s.rename_session(session_id, title, cx));
+                        }
+                    }
+                }
+                InputEvent::Escape => root.state.update(cx, |s, cx| s.escape(cx)),
+                _ => {}
+            }),
         ];
         Self {
             state,
@@ -225,6 +239,15 @@ impl Root {
         if mode == Mode::Settings && self.settings.is_none() {
             let app_state = self.state.clone();
             self.settings = Some(cx.new(|cx| settings::SettingsView::new(app_state, window, cx)));
+        }
+        if mode == Mode::Settings {
+            if let (Some(settings), Some(batch_id)) = (
+                self.settings.as_ref(),
+                self.state
+                    .update(cx, |s, _| s.pending_settings_batch.take()),
+            ) {
+                settings.update(cx, |v, cx| v.open_file_batch(batch_id, cx));
+            }
         }
         if first_run && self.setup.is_none() {
             let app_state = self.state.clone();

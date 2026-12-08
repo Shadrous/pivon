@@ -36,14 +36,11 @@ fn recall_history_parameters_schema() -> Value {
 }
 
 pub fn recall_history_tool_schema() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "recall_history",
-            "description": "Search earlier turns of the current conversation branch (including compacted history) by keywords, exact identifiers, or meaning. Returns source-backed excerpts with turn numbers and message IDs; higher turn numbers are newer and supersede earlier statements.",
-            "parameters": recall_history_parameters_schema()
-        }
-    })
+    crate::tool_schema_json(
+        "recall_history",
+        "Search earlier turns of the current conversation branch (including compacted history) by keywords, exact identifiers, or meaning. Returns source-backed excerpts with turn numbers and message IDs; higher turn numbers are newer and supersede earlier statements.",
+        recall_history_parameters_schema(),
+    )
 }
 
 pub struct RecallHistoryTool {
@@ -218,6 +215,7 @@ mod tests {
                 tool_outcome: None,
                 token_count: 10,
                 created_at: 1_700_000_000,
+                scrubbed: false,
             })
             .unwrap();
     }

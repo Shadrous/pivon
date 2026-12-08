@@ -59,6 +59,7 @@ fn register_active_transport(
         .get_or_init(|| Mutex::new(Vec::new()))
         .lock()
     {
+        transports.retain(|entry| entry.transport.strong_count() > 0);
         transports.push(ActiveTransport {
             transport: Arc::downgrade(transport),
             shutdown_started: Arc::downgrade(shutdown_started),
@@ -136,25 +137,6 @@ impl McpClient {
             trust_tier,
             shutdown_started,
         })
-    }
-
-    /// Spawn a child process and connect via stdio transport with the default
-    /// [`McpTrustTier::UntrustedExternal`] tier.
-    pub async fn connect_stdio(
-        server_name: &str,
-        command: &str,
-        args: &[String],
-        cwd: Option<&Path>,
-    ) -> Result<Self> {
-        Self::connect_stdio_with_options(
-            server_name,
-            command,
-            args,
-            cwd,
-            McpTrustTier::UntrustedExternal,
-            None,
-        )
-        .await
     }
 
     /// Spawn a child process with explicit [`McpTrustTier`] and optional OS
@@ -508,5 +490,25 @@ mod tests {
         assert_eq!(tools[0].execute(json!({})).await.unwrap(), "online again");
 
         policy.set_internet_enabled(previous_policy);
+    }
+
+    #[test]
+    fn active_transports_prunes_dead_entries() {
+        let ephemeral: Arc<dyn McpTransport> = Arc::new(MockMcpTransport::new());
+        let flag1 = Arc::new(AtomicBool::new(false));
+        register_active_transport(&ephemeral, &flag1);
+        drop(ephemeral);
+
+        let live: Arc<dyn McpTransport> = Arc::new(MockMcpTransport::new());
+        let flag2 = Arc::new(AtomicBool::new(false));
+        register_active_transport(&live, &flag2);
+
+        let transports = ACTIVE_TRANSPORTS.get().unwrap().lock().unwrap();
+        assert!(
+            transports
+                .iter()
+                .all(|entry| entry.transport.strong_count() > 0),
+            "dead Weak entries should be pruned on registration"
+        );
     }
 }

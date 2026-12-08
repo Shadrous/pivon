@@ -67,8 +67,7 @@ async fn mcp_tools_from(config: &PivonConfig, path: &Path) -> anyhow::Result<Vec
         );
     }
 
-    let curated_connected =
-        connect_curated_mcp_servers(config, &workspace, &mut registry).await?;
+    let curated_connected = connect_curated_mcp_servers(config, &workspace, &mut registry).await?;
 
     if !config.internet_enabled && has_user_servers && curated_connected == 0 {
         anyhow::bail!(
@@ -101,7 +100,10 @@ async fn connect_curated_mcp_servers(
             continue;
         }
         let Some(entry) = catalog.iter().find(|e| e.id == id) else {
-            warn!("Installed curated MCP '{}' is not in embedded catalog; skipping.", id);
+            warn!(
+                "Installed curated MCP '{}' is not in embedded catalog; skipping.",
+                id
+            );
             continue;
         };
         if !config.internet_enabled && (!entry.offline_safe || !entry.trust_tier.allowed_offline())

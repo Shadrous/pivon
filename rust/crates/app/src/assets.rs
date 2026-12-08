@@ -6,16 +6,12 @@ use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
-    Grip,
-    GripVertical,
     Send,
     Stop,
     Thinking,
     Globe,
     ChevronDown,
     ChevronUp,
-    ChevronLeft,
-    ChevronRight,
     Chat,
     Book,
     Memory,
@@ -48,16 +44,12 @@ pub enum Icon {
 impl Icon {
     pub fn path(self) -> SharedString {
         SharedString::new_static(match self {
-            Icon::Grip => "icons/grip.svg",
-            Icon::GripVertical => "icons/grip-vertical.svg",
             Icon::Send => "icons/send.svg",
             Icon::Stop => "icons/stop.svg",
             Icon::Thinking => "icons/thinking.svg",
             Icon::Globe => "icons/globe.svg",
             Icon::ChevronDown => "icons/chevron-down.svg",
             Icon::ChevronUp => "icons/chevron-up.svg",
-            Icon::ChevronLeft => "icons/chevron-left.svg",
-            Icon::ChevronRight => "icons/chevron-right.svg",
             Icon::Chat => "icons/chat.svg",
             Icon::Book => "icons/book.svg",
             Icon::Memory => "icons/memory.svg",
@@ -97,12 +89,6 @@ fn glyph(body: &str) -> String {
 
 fn source(path: &str) -> Option<String> {
     let body = match path {
-        "icons/grip.svg" => {
-            r#"<g fill="black" stroke="none"><circle cx="6" cy="4" r="1"/><circle cx="10" cy="4" r="1"/><circle cx="6" cy="8" r="1"/><circle cx="10" cy="8" r="1"/><circle cx="6" cy="12" r="1"/><circle cx="10" cy="12" r="1"/></g>"#
-        }
-        "icons/grip-vertical.svg" => {
-            r#"<g fill="black" stroke="none"><circle cx="4" cy="6" r="1"/><circle cx="8" cy="6" r="1"/><circle cx="12" cy="6" r="1"/><circle cx="4" cy="10" r="1"/><circle cx="8" cy="10" r="1"/><circle cx="12" cy="10" r="1"/></g>"#
-        }
         "icons/send.svg" | "icons/arrow-up.svg" => r#"<path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/>"#,
         "icons/arrow-down.svg" => r#"<path d="M8 3v10M3.5 8.5 8 13l4.5-4.5"/>"#,
         "icons/stop.svg" => r#"<rect x="4" y="4" width="8" height="8" rx="1.5" fill="black"/>"#,
@@ -114,8 +100,6 @@ fn source(path: &str) -> Option<String> {
         }
         "icons/chevron-down.svg" => r#"<path d="m4 6 4 4 4-4"/>"#,
         "icons/chevron-up.svg" => r#"<path d="m4 10 4-4 4 4"/>"#,
-        "icons/chevron-left.svg" => r#"<path d="m10 4-4 4 4 4"/>"#,
-        "icons/chevron-right.svg" => r#"<path d="m6 4 4 4-4 4"/>"#,
         "icons/chat.svg" => {
             r#"<path d="M3 4.5A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5v5A1.5 1.5 0 0 1 11.5 11H7l-3 2.5V11h.5"/>"#
         }
@@ -187,16 +171,12 @@ impl AssetSource for Assets {
 }
 
 const ICONS: &[Icon] = &[
-    Icon::Grip,
-    Icon::GripVertical,
     Icon::Send,
     Icon::Stop,
     Icon::Thinking,
     Icon::Globe,
     Icon::ChevronDown,
     Icon::ChevronUp,
-    Icon::ChevronLeft,
-    Icon::ChevronRight,
     Icon::Chat,
     Icon::Book,
     Icon::Memory,

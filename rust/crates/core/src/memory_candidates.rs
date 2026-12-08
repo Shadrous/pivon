@@ -377,8 +377,8 @@ async fn call_local_inference(
 ) -> Result<String> {
     let client = crate::engine::inference_client(INFERENCE_TIMEOUT)?;
     let url = format!(
-        "http://{}:{}/v1/chat/completions",
-        config.server_host, config.server_port
+        "http://{}/v1/chat/completions",
+        crate::engine::format_host_port(&config.server_host, config.server_port)
     );
     let request = json!({
         "model": config.model_file,
@@ -389,6 +389,7 @@ async fn call_local_inference(
         "temperature": 0.0,
         "max_tokens": MAX_RESPONSE_TOKENS,
         "chat_template_kwargs": config.internal_task_template_kwargs(),
+        "num_loops": 1,
         "response_format": {
             "type": "json_schema",
             "json_schema": {"name": "memory_candidates", "strict": true, "schema": candidate_schema()},
@@ -398,6 +399,7 @@ async fn call_local_inference(
     let response = crate::engine::send_inference_request(
         client.post(&url).json(&request),
         &config.server_host,
+        config.engine.kind,
     )
     .await?;
     let status = response.status();
@@ -674,6 +676,7 @@ mod tests {
                 sources_json: None,
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 1,
                 created_at: 1,
             })

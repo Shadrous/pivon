@@ -1,6 +1,10 @@
 use super::*;
 use pivon_memory::{MemoryProvenance, MemoryScope, MemoryUpdate, NewMemory};
 
+fn fastrand() -> u32 {
+    uuid::Uuid::new_v4().as_u128() as u32
+}
+
 #[test]
 fn source_evidence_survives_reopen_and_branch_without_crossing_invocations() {
     let root = std::env::temp_dir().join(format!(
@@ -531,6 +535,7 @@ fn test_legacy_disconnected_roots_remain_in_context() {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 8,
             created_at: 1,
         })
@@ -549,6 +554,7 @@ fn test_legacy_disconnected_roots_remain_in_context() {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 8,
             created_at: 2,
         })
@@ -835,4 +841,57 @@ fn restore_reset_clears_process_local_session_memory_and_accounting() {
     let stats = manager.get_context_stats().unwrap();
     assert_eq!(stats.injected_memory_chunks, 0);
     assert_eq!(stats.assembled_tokens, 0);
+}
+
+#[test]
+fn branch_from_message_is_collision_free_and_indexes_episodic() {
+    let root = std::env::temp_dir().join(format!(
+        "pivon-branch-unique-{}-{}",
+        std::process::id(),
+        fastrand()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let store = MetadataStore::open(&root.join("meta.db")).unwrap();
+    let config = PivonConfig::default();
+    let mut manager = ContextManager::new(store, &config);
+    let session = manager.create_session(Some("Root"), None).unwrap();
+    let u1 = manager
+        .record_user_message("UniqueAlphaToken in root conversation")
+        .unwrap();
+
+    let b1 = manager
+        .branch_from_message(&u1.id, Some("Branch 1"))
+        .unwrap();
+    manager
+        .set_active_leaf(&session.id, Some(u1.id.clone()))
+        .unwrap();
+    let b2 = manager
+        .branch_from_message(&u1.id, Some("Branch 2"))
+        .unwrap();
+    assert_ne!(
+        b1.id, b2.id,
+        "two branches in the same second must not collide"
+    );
+
+    let hits = manager
+        .metadata_store
+        .search_episodic_history(&b2.id, None, "UniqueAlphaToken", None, 5)
+        .unwrap();
+    assert!(
+        !hits.is_empty(),
+        "forked ancestral messages must be indexed into episodic_turns"
+    );
+
+    let updated_cfg = PivonConfig {
+        project_folder: Some(root.join("updated-workspace")),
+        ..PivonConfig::default()
+    };
+    manager.update_system_prompt(&updated_cfg);
+    let env = (manager.environment_provider)();
+    assert!(
+        env.workspace.contains("updated-workspace"),
+        "environment_provider must update after update_system_prompt: {}",
+        env.workspace
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -8,8 +8,8 @@ pub use download::{
     start_model_download, ModelDownloadPhase, ModelDownloadStatusDto,
 };
 pub use probe::{
-    get_setup_status, save_inference_runtime_path, DependencyState, DependencyStatusDto,
-    SetupStatusDto,
+    apply_setup_options, get_setup_status, save_inference_runtime_path, DependencyState,
+    DependencyStatusDto, SetupApplyOptions, SetupLoopHeadDto, SetupStatusDto,
 };
 
 #[cfg(test)]

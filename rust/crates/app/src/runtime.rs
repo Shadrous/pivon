@@ -42,6 +42,38 @@ where
     async move { rx.await.expect("blocking task dropped") }
 }
 
+/// Poll a blocking status check on `interval` until `on_status` returns `true`
+/// (terminal) or the owning entity is dropped.
+pub fn poll_until<T, S, F, H>(
+    cx: &mut gpui::Context<T>,
+    interval: std::time::Duration,
+    fetch: F,
+    mut on_status: H,
+) where
+    T: 'static,
+    S: Send + 'static,
+    F: Fn() -> S + Send + Sync + 'static,
+    H: FnMut(&mut T, S, &mut gpui::Context<T>) -> bool + 'static,
+{
+    let fetch = std::sync::Arc::new(fetch);
+    cx.spawn(async move |this, cx| loop {
+        cx.background_executor().timer(interval).await;
+        let f = std::sync::Arc::clone(&fetch);
+        let status = blocking(move || f()).await;
+        let done = this
+            .update(cx, |view, cx| {
+                let done = on_status(view, status, cx);
+                cx.notify();
+                done
+            })
+            .unwrap_or(true);
+        if done {
+            break;
+        }
+    })
+    .detach();
+}
+
 /// Stop the managed services (model server, embedder, search, daemon) when
 /// the process is told to end from outside: Ctrl-C in a terminal or a
 /// terminate signal. Without this the model server outlives the app and the

@@ -255,14 +255,12 @@ impl SlidingWindow {
         }
 
         // 2. Attach Level 2 or latest Level 1 Hierarchical Summaries
-        let summary_text = match (
-            Self::format_summary_block(summaries),
-            super::ledger::build_session_ledger(branch_messages),
-        ) {
-            (Some(summary), Some(ledger)) => Some(format!("{ledger}\n\n{summary}")),
-            (Some(summary), None) => Some(summary),
-            (None, _) => None,
-        };
+        let summary_text = Self::format_summary_block(summaries).map(|summary| {
+            match super::ledger::build_session_ledger(branch_messages) {
+                Some(ledger) => format!("{ledger}\n\n{summary}"),
+                None => summary,
+            }
+        });
         if let Some(ref sum_content) = summary_text {
             combined_system_text.push_str("\n\n<conversation_summary>\n");
             combined_system_text.push_str(sum_content);
@@ -277,8 +275,13 @@ impl SlidingWindow {
         let injected_tokens = injected_memory.token_count(token_counter);
         let tool_schema_tokens = token_counter.estimate_tools(tools_schema);
 
-        let history_units = Self::history_units(branch_messages);
-        let latest_user_index = branch_messages
+        // Fold >=3 read-only tool-call bursts in older exchanges *before*
+        // history_units / budget selection so older turns are not evicted for
+        // unfolded tool noise.
+        let folded_records = super::ledger::fold_read_only_burst_records(branch_messages);
+        let working_messages = &folded_records;
+        let history_units = Self::history_units(working_messages);
+        let latest_user_index = working_messages
             .iter()
             .rposition(|message| message.role == "user");
         let mandatory_unit = latest_user_index.and_then(|message_index| {
@@ -289,7 +292,7 @@ impl SlidingWindow {
         let unit_tokens = |unit: HistoryUnit, keep_media: bool| {
             Self::unit_tokens(
                 unit,
-                branch_messages,
+                working_messages,
                 token_counter,
                 model_input,
                 keep_media,
@@ -416,10 +419,11 @@ impl SlidingWindow {
             if !selected_units[unit_index] {
                 continue;
             }
-            for (message_index, message) in branch_messages[unit.start..unit.end].iter().enumerate()
+            for (message_index, message) in
+                working_messages[unit.start..unit.end].iter().enumerate()
             {
                 let absolute_index = unit.start + message_index;
-                let is_recent = branch_messages.len().saturating_sub(1) - absolute_index < 4;
+                let is_recent = working_messages.len().saturating_sub(1) - absolute_index < 4;
                 final_messages.push(Self::convert_record_to_chat_message(
                     message,
                     is_recent,
@@ -428,10 +432,6 @@ impl SlidingWindow {
                 ));
             }
         }
-        // Harness-automatic read-only context folding (1.20): collapse older
-        // >=3 read-only investigation bursts while keeping SQLite raw history
-        // intact for expandable UI inspection.
-        super::ledger::fold_read_only_bursts(&mut final_messages);
 
         // 5. Check if older turns outside the window need background compaction
         let first_selected_index = history_units
@@ -440,6 +440,10 @@ impl SlidingWindow {
             .filter(|(index, _)| selected_units[*index])
             .map(|(_, unit)| unit.start)
             .min()
+            .and_then(|folded_idx| {
+                let first_id = &working_messages[folded_idx].id;
+                branch_messages.iter().position(|msg| &msg.id == first_id)
+            })
             .unwrap_or(branch_messages.len());
         let older_messages = &branch_messages[..first_selected_index];
         let max_covered_end = summaries
@@ -603,41 +607,38 @@ impl SlidingWindow {
 
         // Prefer the latest Level 2 executive summary if available, appending any
         // newer Level 1 summaries that haven't been rolled up yet.
-        let raw = if let Some((l2_idx, l2)) = summaries
-            .iter()
-            .enumerate()
-            .rfind(|(_, s)| s.level == 2)
-        {
-            let covered_l1_idx = l2.end_message_id.as_deref().and_then(|end_id| {
-                summaries
-                    .iter()
-                    .rposition(|s| s.level == 1 && s.end_message_id.as_deref() == Some(end_id))
-            });
-            let mut block = l2.summary_text.clone();
-            for (idx, sum) in summaries.iter().enumerate() {
-                if sum.level != 1 {
-                    continue;
-                }
-                let after_l2 = idx > l2_idx
-                    || covered_l1_idx.is_some_and(|cov_idx| idx > cov_idx)
-                    || (covered_l1_idx.is_none() && sum.created_at > l2.created_at);
-                if after_l2 {
-                    if !block.is_empty() {
-                        block.push('\n');
+        let raw =
+            if let Some((l2_idx, l2)) = summaries.iter().enumerate().rfind(|(_, s)| s.level == 2) {
+                let covered_l1_idx = l2.end_message_id.as_deref().and_then(|end_id| {
+                    summaries
+                        .iter()
+                        .rposition(|s| s.level == 1 && s.end_message_id.as_deref() == Some(end_id))
+                });
+                let mut block = l2.summary_text.clone();
+                for (idx, sum) in summaries.iter().enumerate() {
+                    if sum.level != 1 {
+                        continue;
                     }
-                    block.push_str(&sum.summary_text);
+                    let after_l2 = idx > l2_idx
+                        || covered_l1_idx.is_some_and(|cov_idx| idx > cov_idx)
+                        || (covered_l1_idx.is_none() && sum.created_at > l2.created_at);
+                    if after_l2 {
+                        if !block.is_empty() {
+                            block.push('\n');
+                        }
+                        block.push_str(&sum.summary_text);
+                    }
                 }
-            }
-            block
-        } else {
-            // Otherwise concatenate Level 1 block summaries
-            let mut block = String::new();
-            for sum in summaries.iter().filter(|s| s.level == 1) {
-                block.push_str(&sum.summary_text);
-                block.push('\n');
-            }
-            block
-        };
+                block
+            } else {
+                // Otherwise concatenate Level 1 block summaries
+                let mut block = String::new();
+                for sum in summaries.iter().filter(|s| s.level == 1) {
+                    block.push_str(&sum.summary_text);
+                    block.push('\n');
+                }
+                block
+            };
 
         let trimmed = raw.trim();
         if trimmed.is_empty() {

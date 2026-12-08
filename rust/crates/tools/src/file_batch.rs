@@ -306,6 +306,7 @@ fn move_no_clobber(src: &Path, dst: &Path) -> Result<()> {
 }
 
 /// Test-only / diagnostic interruption points for crash-recovery testing.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrashPoint {
     /// Stop cleanly after `n` steps have been committed as `applied`.
@@ -381,6 +382,27 @@ pub fn execute_batch(
     store: &MetadataStore,
     session_id: Option<String>,
     preview: &BatchPreview,
+) -> Result<BatchExecutionReport> {
+    execute_batch_inner(store, session_id, preview, None)
+}
+
+#[cfg(test)]
+fn execute_batch_with_crash(
+    store: &MetadataStore,
+    session_id: Option<String>,
+    preview: &BatchPreview,
+    crash_point: Option<CrashPoint>,
+) -> Result<BatchExecutionReport> {
+    execute_batch_inner(store, session_id, preview, Some(crash_point).flatten())
+}
+
+#[cfg(not(test))]
+type CrashPoint = ();
+
+fn execute_batch_inner(
+    store: &MetadataStore,
+    session_id: Option<String>,
+    preview: &BatchPreview,
     crash_point: Option<CrashPoint>,
 ) -> Result<BatchExecutionReport> {
     let batch_id = format!("batch_{}", uuid::Uuid::new_v4());
@@ -420,6 +442,7 @@ pub fn execute_batch(
     let mut applied = 0usize;
     let mut skipped_collisions = 0usize;
     let mut failed = 0usize;
+    #[cfg_attr(not(test), allow(unused_mut))]
     let mut interrupted = false;
 
     for step in &preview.steps {
@@ -427,11 +450,14 @@ pub fn execute_batch(
             skipped_collisions += 1;
             continue;
         }
+        #[cfg(test)]
         if matches!(crash_point, Some(CrashPoint::AfterApplied(limit)) if applied >= limit) {
             // Simulate a sudden crash between steps without writing a final receipt.
             interrupted = true;
             break;
         }
+        #[cfg(not(test))]
+        let _ = crash_point;
 
         let src_hash = sha256_file(&step.src_path)?;
         store.update_file_batch_step(
@@ -452,6 +478,7 @@ pub fn execute_batch(
 
         match op_res {
             Ok(()) => {
+                #[cfg(test)]
                 if matches!(crash_point, Some(CrashPoint::AfterFsBeforeCommit(idx)) if idx == step.step_index)
                 {
                     // Simulate process exit AFTER the filesystem move/copy
@@ -658,14 +685,11 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
 
 /// Pure OpenAI-compatible schema for `file_batch` (used by GUI schema inspection).
 pub fn file_batch_tool_schema() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "file_batch",
-            "description": FILE_BATCH_DESCRIPTION,
-            "parameters": file_batch_parameters_schema()
-        }
-    })
+    crate::tool_schema_json(
+        "file_batch",
+        FILE_BATCH_DESCRIPTION,
+        file_batch_parameters_schema(),
+    )
 }
 
 const FILE_BATCH_DESCRIPTION: &str = "Copy, move, or rename one or more files safely with collision detection and a reversible undo receipt. Use on_collision='rename' to preserve existing files without overwriting.";
@@ -772,7 +796,7 @@ impl Tool for FileBatchTool {
                 plan_batch(&ops, self.path_policy.as_deref(), on_collision)?
             }
         };
-        let report = execute_batch(&self.store, None, &preview, None)?;
+        let report = execute_batch(&self.store, None, &preview)?;
 
         let mut lines = vec![format!(
             "Batch {} ({}): {} applied, {} skipped, {} failed.",
@@ -835,7 +859,7 @@ mod tests {
         let batch_id = {
             let store = MetadataStore::open(&db_path).unwrap();
             let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
-            let report = execute_batch(
+            let report = execute_batch_with_crash(
                 &store,
                 Some("s1".into()),
                 &preview,
@@ -919,7 +943,7 @@ mod tests {
         fs::write(root.join("archive/budget.txt"), "Approved: $48,500").unwrap();
 
         // Execution must refuse to clobber and preserve $48,500 byte-for-byte.
-        let report = execute_batch(&store, None, &preview, None).unwrap();
+        let report = execute_batch(&store, None, &preview).unwrap();
         assert_eq!(report.applied, 0);
         assert_eq!(report.failed, 1);
         assert_eq!(
@@ -947,7 +971,7 @@ mod tests {
         }];
 
         let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Rename).unwrap();
-        let report = execute_batch(&store, None, &preview, None).unwrap();
+        let report = execute_batch(&store, None, &preview).unwrap();
         assert_eq!(report.applied, 1);
         assert_eq!(
             fs::read_to_string(root.join("archive/budget_2026.txt")).unwrap(),
@@ -994,7 +1018,7 @@ mod tests {
         let batch_id = {
             let store = MetadataStore::open(&db_path).unwrap();
             let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
-            let report = execute_batch(
+            let report = execute_batch_with_crash(
                 &store,
                 Some("s1".into()),
                 &preview,
@@ -1033,7 +1057,7 @@ mod tests {
         // Now repeat with an EXTERNAL EDIT to the `in_progress` file before undo.
         let batch_id_edited = {
             let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
-            let report = execute_batch(
+            let report = execute_batch_with_crash(
                 &reopened,
                 Some("s1".into()),
                 &preview,
@@ -1128,7 +1152,7 @@ mod tests {
         let batch_id = {
             let store = MetadataStore::open(&db_path).unwrap();
             let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
-            let report = execute_batch(
+            let report = execute_batch_with_crash(
                 &store,
                 None,
                 &preview,

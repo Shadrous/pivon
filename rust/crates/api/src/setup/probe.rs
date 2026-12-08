@@ -48,6 +48,37 @@ pub struct DependencyStatusDto {
     pub detail: Option<String>,
 }
 
+/// Curated Loop Head compatibility summary for the currently selected model and
+/// engine during first-run Setup.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupLoopHeadDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub model_file: String,
+    pub weights_size_bytes: u64,
+    pub recommended_loops: u8,
+    pub max_loops: u8,
+    pub recommended_depth_label: String,
+    pub installed: bool,
+    pub verified: bool,
+    pub attached: bool,
+    /// Default toggle state: `true` when compatible and already installed &
+    /// verified, `false` when it must be downloaded first.
+    pub default_enabled: bool,
+    pub internet_enabled: bool,
+}
+
+/// Optional choices applied during first-run Setup.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupApplyOptions {
+    /// Whether to attach (and download/verify if missing) a compatible curated
+    /// Loop Head for the selected model and engine.
+    pub enable_loop_head: bool,
+}
+
 /// Current setup status, with file installation separated from live service
 /// readiness. Reading this DTO never starts an inference, embedding, search,
 /// or MCP process.
@@ -65,6 +96,10 @@ pub struct SetupStatusDto {
     pub searxng: DependencyStatusDto,
     pub mcp_config: DependencyStatusDto,
     pub mcp_programs: Vec<DependencyStatusDto>,
+    /// Present only when the selected model and engine have a compatible
+    /// curated Loop Head.
+    #[serde(default)]
+    pub curated_loop_head: Option<SetupLoopHeadDto>,
 }
 
 /// Read current setup status without initializing runtime services or starting
@@ -72,6 +107,105 @@ pub struct SetupStatusDto {
 pub async fn get_setup_status() -> Result<SetupStatusDto> {
     let config = crate::settings::get_config();
     get_setup_status_for(&config).await
+}
+
+/// Return the compatible curated Loop Head for `config`'s selected model and
+/// engine, or `None` when unsupported or incompatible.
+pub(super) fn compatible_loop_head_for_setup(config: &PivonConfig) -> Option<SetupLoopHeadDto> {
+    let overview = crate::loop_heads::loop_heads_overview(config);
+    if !overview.engine_supported {
+        return None;
+    }
+    let item = overview
+        .items
+        .into_iter()
+        .find(|item| item.compatible_with_model && item.compatibility_issue.is_none())?;
+    let recommended_depth = pivon_core::loop_heads::LoopDepth::from_num_loops(
+        item.entry.recommended_loops,
+        item.entry.max_loops,
+    );
+    let attached = overview.selection.loop_head_id.as_deref() == Some(item.entry.id.as_str())
+        && overview.selection.depth.is_active(item.entry.max_loops);
+    Some(SetupLoopHeadDto {
+        id: item.entry.id,
+        name: item.entry.name,
+        description: item.entry.description,
+        model_file: overview.model_file,
+        weights_size_bytes: item.entry.weights_size_bytes,
+        recommended_loops: item.entry.recommended_loops,
+        max_loops: item.entry.max_loops,
+        recommended_depth_label: recommended_depth.label(item.entry.max_loops),
+        installed: item.installed,
+        verified: item.verified,
+        attached,
+        default_enabled: item.verified,
+        internet_enabled: overview.internet_enabled,
+    })
+}
+
+pub(super) async fn apply_setup_loop_head_with<D, DFut, P, PFut>(
+    config: &PivonConfig,
+    enable_loop_head: bool,
+    download_and_verify: D,
+    persist_selection: P,
+) -> Result<Option<pivon_core::config::ModelLoopHeadConfig>>
+where
+    D: FnOnce(String) -> DFut,
+    DFut: std::future::Future<Output = Result<()>>,
+    P: FnOnce(String, Option<String>, pivon_core::loop_heads::LoopDepth) -> PFut,
+    PFut: std::future::Future<Output = Result<()>>,
+{
+    let Some(candidate) = compatible_loop_head_for_setup(config) else {
+        return Ok(None);
+    };
+    if enable_loop_head {
+        if !candidate.verified {
+            download_and_verify(candidate.id.clone()).await?;
+        }
+        let depth = pivon_core::loop_heads::LoopDepth::from_num_loops(
+            candidate.recommended_loops,
+            candidate.max_loops,
+        );
+        persist_selection(candidate.model_file, Some(candidate.id.clone()), depth).await?;
+        return Ok(Some(pivon_core::config::ModelLoopHeadConfig {
+            loop_head_id: Some(candidate.id),
+            depth,
+        }));
+    }
+    if candidate.attached {
+        persist_selection(
+            candidate.model_file,
+            None,
+            pivon_core::loop_heads::LoopDepth::Off,
+        )
+        .await?;
+        return Ok(Some(pivon_core::config::ModelLoopHeadConfig {
+            loop_head_id: None,
+            depth: pivon_core::loop_heads::LoopDepth::Off,
+        }));
+    }
+    Ok(None)
+}
+
+/// Apply optional first-run Setup choices (currently the optional curated Loop
+/// Head toggle). No-ops cleanly when the selected model or engine has no
+/// compatible curated Loop Head.
+pub async fn apply_setup_options(options: SetupApplyOptions) -> Result<SetupStatusDto> {
+    let config = crate::settings::get_config();
+    apply_setup_loop_head_with(
+        &config,
+        options.enable_loop_head,
+        |id| async move {
+            crate::loop_heads::download_curated_loop_head(&id).await?;
+            Ok(())
+        },
+        |model_file, loop_head_id, depth| async move {
+            crate::loop_heads::set_model_loop_head(&model_file, loop_head_id, depth).await?;
+            Ok(())
+        },
+    )
+    .await?;
+    get_setup_status().await
 }
 
 /// Validate and persist the llama-server path, preserving every other setting.
@@ -93,61 +227,7 @@ pub(super) async fn get_setup_status_for(config: &PivonConfig) -> Result<SetupSt
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("could not create bounded setup status client")?;
-
-    let inference_model_path = config.resolve_model_path();
-    if config.engine.kind != EngineKind::LlamaCpp
-        || config.engine.embedding_kind != EngineKind::LlamaCpp
-    {
-        return engine_setup_status_for(config, &client).await;
-    }
-    let inference_model = gguf_status(
-        "inference_model",
-        "Inference model file",
-        &inference_model_path,
-        false,
-    );
-    let runtime_path = config.resolve_server_path();
-    let runtime_file = file_status(
-        "inference_runtime",
-        "llama-server executable",
-        &runtime_path,
-        false,
-        None,
-    );
-    let runtime_available = runtime_file.installed == Some(true);
-
-    let host = loopback_authority(&config.server_host);
-    let inference_probe = if let Some(host) = host.as_deref() {
-        let url = format!("http://{host}:{}", config.server_port);
-        probe_llama_server(&client, &url, &inference_model_path).await
-    } else {
-        RuntimeProbe::unknown(if config.internet_enabled {
-            format!(
-                "Setup status only probes loopback inference endpoints; '{}' was not contacted.",
-                config.server_host
-            )
-        } else {
-            format!(
-                "Offline mode blocks the configured non-loopback inference endpoint '{}'.",
-                config.server_host
-            )
-        })
-    };
-    let inference_runtime = runtime_status(runtime_file, inference_probe.clone());
-    let inference_model = apply_model_probe(inference_model, &inference_probe);
-
-    let inference_file_ready = inference_model.ready == Some(true);
-    let endpoint_compatible = inference_probe.running != Some(true) || inference_probe.ready;
-    let local_chat_ready = inference_file_ready && runtime_available && endpoint_compatible;
-
-    Ok(finish_setup_status(
-        config,
-        config.engine.kind,
-        local_chat_ready,
-        inference_runtime,
-        inference_model,
-    )
-    .await)
+    engine_setup_status_for(config, &client).await
 }
 
 async fn finish_setup_status(
@@ -198,8 +278,12 @@ async fn finish_setup_status(
         };
 
     let offline_mode = !config.internet_enabled;
-    let searxng = managed_searxng_dependency(crate::searxng::status().await, offline_mode);
+    let searxng = managed_searxng_dependency(
+        pivon_core::searxng::get_managed_searxng_status().await,
+        offline_mode,
+    );
     let (mcp_config, mcp_programs) = inspect_mcp(config, offline_mode);
+    let curated_loop_head = compatible_loop_head_for_setup(config);
 
     SetupStatusDto {
         engine_kind,
@@ -212,6 +296,7 @@ async fn finish_setup_status(
         searxng,
         mcp_config,
         mcp_programs,
+        curated_loop_head,
     }
 }
 
@@ -223,7 +308,6 @@ pub(super) async fn engine_setup_status_for(
 ) -> Result<SetupStatusDto> {
     use pivon_core::engines::{check_model, find_omlx_executable, EngineKind, ModelRole};
     let engine = config.engine.kind;
-    let embedding_engine = config.engine.embedding_kind;
     let chat_path = config.resolve_model_path();
     let host = loopback_authority(&config.server_host);
     let base_url = host
@@ -273,10 +357,14 @@ pub(super) async fn engine_setup_status_for(
     };
 
     // Chat model
-    let chat_issue = check_model(ModelRole::Chat, engine, embedding_engine, &chat_path);
+    let chat_issue = check_model(ModelRole::Chat, engine, EngineKind::LlamaCpp, &chat_path);
     let mut inference_model = model_selection_status(
         "inference_model",
-        "Chat model",
+        if engine == EngineKind::LlamaCpp {
+            "Inference model file"
+        } else {
+            "Chat model"
+        },
         &chat_path,
         false,
         chat_issue.as_ref().map(ToString::to_string),
@@ -286,9 +374,27 @@ pub(super) async fn engine_setup_status_for(
     // Live probe of the chat server (never starts it).
     let mut chat_running = None;
     if let Some(base_url) = &base_url {
-        let expected = (engine != EngineKind::LlamaCpp).then(|| config.model_file.clone());
-        let probe = probe_engine_server(client, base_url, engine, expected.as_deref()).await;
+        let expected = match engine {
+            EngineKind::LlamaCpp => Some(ExpectedModel::Path(&chat_path)),
+            EngineKind::Omlx => Some(ExpectedModel::Id(&config.model_file)),
+            EngineKind::OpenaiCompatible => None,
+        };
+        let probe = probe_engine_server(client, base_url, engine, expected).await;
         chat_running = probe.running;
+        inference_runtime = runtime_status(inference_runtime, probe.clone());
+        inference_model = apply_model_probe(inference_model, &probe);
+    } else if engine == EngineKind::LlamaCpp {
+        let probe = RuntimeProbe::unknown(if config.internet_enabled {
+            format!(
+                "Setup status only probes loopback inference endpoints; '{}' was not contacted.",
+                config.server_host
+            )
+        } else {
+            format!(
+                "Offline mode blocks the configured non-loopback inference endpoint '{}'.",
+                config.server_host
+            )
+        });
         inference_runtime = runtime_status(inference_runtime, probe.clone());
         inference_model = apply_model_probe(inference_model, &probe);
     }
@@ -366,14 +472,19 @@ pub(super) fn model_selection_status(
     })
 }
 
+pub(super) enum ExpectedModel<'a> {
+    Id(&'a str),
+    Path(&'a Path),
+}
+
 /// Probe a running engine without starting it. llama.cpp keeps the
 /// path-identity check; other engines are matched by model ID, with the
 /// managed API key for engines Pivon starts.
-async fn probe_engine_server(
+pub(super) async fn probe_engine_server(
     client: &Client,
     base_url: &str,
     engine: pivon_core::engines::EngineKind,
-    expected_model_id: Option<&str>,
+    expected_model: Option<ExpectedModel<'_>>,
 ) -> RuntimeProbe {
     let request = |path: &str| {
         let builder = client.get(format!("{base_url}{path}"));
@@ -383,23 +494,48 @@ async fn probe_engine_server(
             builder
         }
     };
-    let healthy = matches!(
-        request(engine.health_path()).send().await,
-        Ok(response) if response.status().is_success()
-    );
-    if !healthy {
-        return RuntimeProbe {
-            running: Some(false),
-            ready: false,
-            state: DependencyState::Stopped,
-            detail: Some(format!(
-                "{} is not running; it starts when chat needs it.",
-                engine.display_name()
-            )),
-            model_match: None,
-        };
-    }
-    let Some(expected) = expected_model_id else {
+    match request(engine.health_path()).send().await {
+        Ok(response) if response.status().is_success() => {}
+        Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Starting,
+                detail: Some("The loopback server is starting or still loading a model.".into()),
+                model_match: None,
+            };
+        }
+        Ok(response) => {
+            return RuntimeProbe::unknown(format!(
+                "Loopback endpoint returned HTTP {} for {}; no model was loaded.",
+                response.status(),
+                engine.health_path()
+            ));
+        }
+        Err(error) if error.is_connect() => {
+            return RuntimeProbe {
+                running: Some(false),
+                ready: false,
+                state: DependencyState::Stopped,
+                detail: Some(format!(
+                    "{} is not running; it starts when chat needs it.",
+                    engine.display_name()
+                )),
+                model_match: None,
+            };
+        }
+        Err(error) if error.is_timeout() => {
+            return RuntimeProbe::unknown(format!(
+                "The loopback server health endpoint did not respond before the setup probe timed out: {error}"
+            ));
+        }
+        Err(error) => {
+            return RuntimeProbe::unknown(format!(
+                "Could not confirm the loopback server health endpoint: {error}"
+            ));
+        }
+    };
+    let Some(expected) = expected_model else {
         return RuntimeProbe {
             running: Some(true),
             ready: true,
@@ -427,31 +563,98 @@ async fn probe_engine_server(
                 running: Some(true),
                 ready: false,
                 state: DependencyState::Failed,
-                detail: Some(format!("/v1/models failed: {error}")),
+                detail: Some(format!(
+                    "The health endpoint responded, but /v1/models failed: {error}"
+                )),
                 model_match: Some(false),
             }
         }
     };
-    let matches = read_bounded_body(&mut response, MODEL_RESPONSE_LIMIT)
-        .await
-        .ok()
-        .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
-        .and_then(|value| value.get("data").and_then(|data| data.as_array()).cloned())
-        .is_some_and(|models| {
-            models
-                .iter()
-                .any(|model| model.get("id").and_then(|id| id.as_str()) == Some(expected))
-        });
-    RuntimeProbe {
-        running: Some(true),
-        ready: matches,
-        state: if matches {
-            DependencyState::Ready
-        } else {
-            DependencyState::Failed
-        },
-        detail: (!matches).then(|| format!("The running server does not list model '{expected}'.")),
-        model_match: Some(matches),
+    let body = match read_bounded_body(&mut response, MODEL_RESPONSE_LIMIT).await {
+        Ok(body) => body,
+        Err(error) => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Failed,
+                detail: Some(format!(
+                    "Could not read a bounded /v1/models response: {error}"
+                )),
+                model_match: Some(false),
+            };
+        }
+    };
+    let value: serde_json::Value = match serde_json::from_slice(&body) {
+        Ok(value) => value,
+        Err(error) => {
+            return RuntimeProbe {
+                running: Some(true),
+                ready: false,
+                state: DependencyState::Failed,
+                detail: Some(format!("/v1/models returned invalid JSON: {error}")),
+                model_match: Some(false),
+            };
+        }
+    };
+    let models = value.get("data").and_then(serde_json::Value::as_array);
+    match expected {
+        ExpectedModel::Id(expected_id) => {
+            let matches = models.is_some_and(|models| {
+                models
+                    .iter()
+                    .any(|model| model.get("id").and_then(|id| id.as_str()) == Some(expected_id))
+            });
+            RuntimeProbe {
+                running: Some(true),
+                ready: matches,
+                state: if matches {
+                    DependencyState::Ready
+                } else {
+                    DependencyState::Failed
+                },
+                detail: (!matches)
+                    .then(|| format!("The running server does not list model '{expected_id}'.")),
+                model_match: Some(matches),
+            }
+        }
+        ExpectedModel::Path(expected_path) => {
+            let matching: Vec<&str> = models
+                .into_iter()
+                .flatten()
+                .filter_map(|model| model.get("id").and_then(serde_json::Value::as_str))
+                .filter(|id| model_id_matches(id, expected_path))
+                .collect();
+            if matching.len() == 1 {
+                RuntimeProbe {
+                    running: Some(true),
+                    ready: true,
+                    state: DependencyState::Ready,
+                    detail: Some(format!(
+                        "Loopback health and configured model identity confirmed ({}).",
+                        matching[0]
+                    )),
+                    model_match: Some(true),
+                }
+            } else {
+                let reason = if models.is_none() {
+                    "The server responded, but /v1/models did not contain a model list.".to_string()
+                } else if matching.is_empty() {
+                    format!(
+                        "The server is running, but /v1/models does not identify the configured model '{}'.",
+                        expected_path.display()
+                    )
+                } else {
+                    "The server returned multiple entries matching the configured model, so its identity is ambiguous.".to_string()
+                };
+                RuntimeProbe {
+                    running: Some(true),
+                    ready: false,
+                    state: DependencyState::Failed,
+                    detail: Some(reason),
+                    model_match: Some(false),
+                }
+            }
+        }
     }
 }
 
@@ -521,153 +724,6 @@ impl RuntimeProbe {
             state: DependencyState::Unknown,
             detail: Some(detail),
             model_match: None,
-        }
-    }
-}
-
-pub(super) async fn probe_llama_server(
-    client: &Client,
-    base_url: &str,
-    expected_model: &Path,
-) -> RuntimeProbe {
-    let health = match client
-        .get(format!("{base_url}/health"))
-        .bearer_auth(pivon_core::process::managed_engine_api_key())
-        .send()
-        .await
-    {
-        Ok(response) if response.status().is_success() => response,
-        Ok(response) if response.status() == StatusCode::SERVICE_UNAVAILABLE => {
-            return RuntimeProbe {
-                running: Some(true),
-                ready: false,
-                state: DependencyState::Starting,
-                detail: Some("The loopback server is starting or still loading a model.".into()),
-                model_match: None,
-            };
-        }
-        Ok(response) => {
-            return RuntimeProbe::unknown(format!(
-                "Loopback endpoint returned HTTP {} for /health; no model was loaded.",
-                response.status()
-            ));
-        }
-        Err(error) if error.is_connect() => {
-            return RuntimeProbe {
-                running: Some(false),
-                ready: false,
-                state: DependencyState::Stopped,
-                detail: Some(
-                    "No llama-server health endpoint is listening; it starts when needed.".into(),
-                ),
-                model_match: None,
-            };
-        }
-        Err(error) if error.is_timeout() => {
-            return RuntimeProbe::unknown(format!(
-                "The loopback server health endpoint did not respond before the setup probe timed out: {error}"
-            ));
-        }
-        Err(error) => {
-            return RuntimeProbe::unknown(format!(
-                "Could not confirm the loopback server health endpoint: {error}"
-            ));
-        }
-    };
-    drop(health);
-
-    let mut response = match client
-        .get(format!("{base_url}/v1/models"))
-        .bearer_auth(pivon_core::process::managed_engine_api_key())
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(error) => {
-            return RuntimeProbe {
-                running: Some(true),
-                ready: false,
-                state: DependencyState::Failed,
-                detail: Some(format!(
-                    "The health endpoint responded, but /v1/models failed: {error}"
-                )),
-                model_match: Some(false),
-            };
-        }
-    };
-    if !response.status().is_success() {
-        return RuntimeProbe {
-            running: Some(true),
-            ready: false,
-            state: DependencyState::Failed,
-            detail: Some(format!(
-                "The health endpoint responded, but /v1/models returned HTTP {}.",
-                response.status()
-            )),
-            model_match: Some(false),
-        };
-    }
-    let body = match read_bounded_body(&mut response, MODEL_RESPONSE_LIMIT).await {
-        Ok(body) => body,
-        Err(error) => {
-            return RuntimeProbe {
-                running: Some(true),
-                ready: false,
-                state: DependencyState::Failed,
-                detail: Some(format!(
-                    "Could not read a bounded /v1/models response: {error}"
-                )),
-                model_match: Some(false),
-            };
-        }
-    };
-    let value: serde_json::Value = match serde_json::from_slice(&body) {
-        Ok(value) => value,
-        Err(error) => {
-            return RuntimeProbe {
-                running: Some(true),
-                ready: false,
-                state: DependencyState::Failed,
-                detail: Some(format!("/v1/models returned invalid JSON: {error}")),
-                model_match: Some(false),
-            };
-        }
-    };
-    let models = value.get("data").and_then(serde_json::Value::as_array);
-    let matching: Vec<&str> = models
-        .into_iter()
-        .flatten()
-        .filter_map(|model| model.get("id").and_then(serde_json::Value::as_str))
-        .filter(|id| model_id_matches(id, expected_model))
-        .collect();
-    if matching.len() == 1 {
-        RuntimeProbe {
-            running: Some(true),
-            ready: true,
-            state: DependencyState::Ready,
-            detail: Some(format!(
-                "Loopback health and configured model identity confirmed ({}).",
-                matching[0]
-            )),
-            model_match: Some(true),
-        }
-    } else {
-        let reason = if models.is_none() {
-            "The server responded, but /v1/models did not contain a model list.".to_string()
-        } else if matching.is_empty() {
-            format!(
-                "The server is running, but /v1/models does not identify the configured model '{}'.",
-                expected_model.display()
-            )
-        } else {
-            "The server returned multiple entries matching the configured model, so its identity is ambiguous.".to_string()
-        };
-        RuntimeProbe {
-            running: Some(true),
-            ready: false,
-            state: DependencyState::Failed,
-            detail: Some(reason),
-            model_match: Some(false),
         }
     }
 }

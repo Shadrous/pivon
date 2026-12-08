@@ -215,7 +215,9 @@ impl SkillCatalog {
         // that was actually discovered and do not manufacture verification or
         // permission claims for missing manifest fields.
         for skill in pivon_tools::skills::discover_skills(None) {
-            if seen.insert(skill_identity(&skill.path)) {
+            let install_path = skill.path.parent().map(PathBuf::from);
+            let identity_path = install_path.as_deref().unwrap_or(&skill.path);
+            if seen.insert(skill_identity(identity_path)) {
                 let source_declared = skill.source.is_some();
                 let can_update = skill
                     .source
@@ -223,7 +225,6 @@ impl SkillCatalog {
                     .is_some_and(SkillSource::supports_updates);
                 let source = skill.source.clone();
                 let (risk_level, _) = SkillManifest::assess_risk(&[], &[]);
-                let install_path = skill.path.parent().map(PathBuf::from);
                 manifests.push(SkillManifest {
                     name: skill.name,
                     version: skill.version.unwrap_or_default(),

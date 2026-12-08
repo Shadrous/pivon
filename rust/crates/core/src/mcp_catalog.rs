@@ -160,12 +160,14 @@ pub(crate) async fn install_entry_inner(
 
         let target_triple = current_target_triple();
         let target = match &entry.distribution {
-            McpDistribution::FirstPartyBinary { targets } => targets.get(target_triple).with_context(|| {
-                format!(
-                    "Curated MCP '{}' has no binary distribution for target '{}'",
-                    entry.id, target_triple
-                )
-            })?,
+            McpDistribution::FirstPartyBinary { targets } => {
+                targets.get(target_triple).with_context(|| {
+                    format!(
+                        "Curated MCP '{}' has no binary distribution for target '{}'",
+                        entry.id, target_triple
+                    )
+                })?
+            }
         };
 
         if !is_valid_sha256_hex(&target.sha256) {
@@ -179,11 +181,13 @@ pub(crate) async fn install_entry_inner(
         let client = reqwest::Client::builder()
             .build()
             .context("Failed to build HTTP client for MCP download")?;
-        let response =
-            pivon_tools::send_public_request(client.get(&target.url), &entry.id).await?;
-        let response = response
-            .error_for_status()
-            .with_context(|| format!("Failed to download curated MCP '{}' from {}", entry.id, target.url))?;
+        let response = pivon_tools::send_public_request(client.get(&target.url), &entry.id).await?;
+        let response = response.error_for_status().with_context(|| {
+            format!(
+                "Failed to download curated MCP '{}' from {}",
+                entry.id, target.url
+            )
+        })?;
         let bytes = pivon_tools::read_public_response_body(response, &entry.id).await?;
         let actual_sha256 = sha256_bytes(&bytes);
         if !actual_sha256.eq_ignore_ascii_case(&target.sha256) {
@@ -372,8 +376,13 @@ fn save_installed_state(config: &PivonConfig, state: &InstalledMcpState) -> Resu
     let tmp_path = path.with_extension("json.tmp");
     std::fs::write(&tmp_path, json)
         .with_context(|| format!("Failed to write '{}'", tmp_path.display()))?;
-    std::fs::rename(&tmp_path, &path)
-        .with_context(|| format!("Failed to rename '{}' to '{}'", tmp_path.display(), path.display()))?;
+    std::fs::rename(&tmp_path, &path).with_context(|| {
+        format!(
+            "Failed to rename '{}' to '{}'",
+            tmp_path.display(),
+            path.display()
+        )
+    })?;
     Ok(())
 }
 

@@ -73,6 +73,7 @@ impl SettingsView {
                         let _ = this.update(cx, |v, cx| {
                             v.edit(cx, |c| c.model_file = value);
                             v.refresh_learned_fixes(cx);
+                            v.refresh_loop_heads(cx);
                         });
                     })
                     .child(icon(
@@ -110,7 +111,8 @@ impl SettingsView {
                     ));
                 } else {
                     let label = |n: usize| format!("{}K", n / 1024);
-                    let estimate = desktop::estimated_vram_mb(&d, d.context_length)
+                    let estimate = self
+                        .estimated_vram_mb
                         .map(|mb| {
                             let pool = if hw.unified_memory {
                                 "shared memory the graphics chip can use"
@@ -181,7 +183,7 @@ impl SettingsView {
                     "kv-cache",
                     desktop::KvCacheType::ALL
                         .into_iter()
-                        .map(|kind| (kind, SharedString::from(kv_short_label(kind))))
+                        .map(|kind| (kind, SharedString::from(kind.label())))
                         .collect(),
                     &d.engine.kv_cache,
                     move |value, _, cx| {
@@ -246,6 +248,7 @@ impl SettingsView {
             ));
         }
         out.push(any(tuning));
+        out.push(any(self.curated_loop_head_card(&d, cx)));
 
         // Per-model learned tool & argument aliases (`2.3` / `2.4`).
         let fixes = self.learned_fixes.clone();
@@ -287,51 +290,328 @@ impl SettingsView {
         out
     }
 
-    pub(super) fn refresh_learned_fixes(&mut self, cx: &mut Context<Self>) {
-        let model = self.draft.model_file.clone();
+    fn curated_loop_head_card(
+        &self,
+        d: &pivon_core::config::PivonConfig,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        use pivon_api::loop_heads::{LoopDepth, ModelLoopHeadConfig};
+
+        let mut section = card(cx).child(strong("Curated Loop Head")).child(caption(
+            "Optional latent-reasoning adapter verified by SHA-256 against the curated allowlist.",
+            cx,
+        ));
+
+        let Some(overview) = &self.loop_heads_overview else {
+            return section.child(caption("Checking curated Loop Heads…", cx));
+        };
+
+        if let Some(msg) = &overview.engine_message {
+            section = section.child(callout(Tone::Caution, cx).child(body_muted(msg.clone(), cx)));
+        }
+
+        if let Some(err) = &self.loop_head_error {
+            section = section.child(self.error_text(err.clone(), cx));
+        }
+
+        let current_selection = d.loop_head_config();
+        let selected_id = current_selection.loop_head_id.as_deref();
+        let model_file = d.model_file.clone();
+
+        if overview.items.is_empty() {
+            return section.child(body_muted("No curated Loop Heads are registered.", cx));
+        }
+
+        for item in &overview.items {
+            let id = item.entry.id.clone();
+            let is_attached = selected_id == Some(id.as_str());
+            let busy = self.loop_head_busy_id.as_deref() == Some(id.as_str());
+
+            let status_badge = if item.verified {
+                badge(Tone::Accent, "Verified", cx)
+            } else if item.installed {
+                badge(Tone::Critical, "Verification failed", cx)
+            } else {
+                let mb = item.entry.weights_size_bytes.div_ceil(1024 * 1024);
+                badge(Tone::Neutral, format!("Not installed · {mb} MB"), cx)
+            };
+
+            let mut actions = div().flex().items_center().gap(SPACE_2);
+            if !item.verified {
+                let label = if busy {
+                    "Installing…"
+                } else if item.installed {
+                    "Reinstall"
+                } else {
+                    "Install"
+                };
+                let install_id = id.clone();
+                actions = actions.child(
+                    Button::new(SharedString::from(format!("loop-install-{id}")), label)
+                        .small()
+                        .disabled(busy || !overview.internet_enabled)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.download_loop_head(install_id.clone(), cx);
+                        })),
+                );
+            } else {
+                let attach_id = id.clone();
+                let mf = model_file.clone();
+                let engine_supported =
+                    overview.engine_supported && item.compatibility_issue.is_none();
+                if is_attached {
+                    actions = actions.child(
+                        Button::new(SharedString::from(format!("loop-detach-{id}")), "Detach")
+                            .small()
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let mf = mf.clone();
+                                view.edit(cx, move |c| {
+                                    c.set_loop_head_config(
+                                        &mf,
+                                        ModelLoopHeadConfig {
+                                            loop_head_id: None,
+                                            depth: LoopDepth::Off,
+                                        },
+                                    );
+                                });
+                            })),
+                    );
+                } else {
+                    actions = actions.child(
+                        Button::new(SharedString::from(format!("loop-attach-{id}")), "Attach")
+                            .small()
+                            .disabled(!engine_supported)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let mf = mf.clone();
+                                let attach_id = attach_id.clone();
+                                view.edit(cx, move |c| {
+                                    c.set_loop_head_config(
+                                        &mf,
+                                        ModelLoopHeadConfig {
+                                            loop_head_id: Some(attach_id),
+                                            depth: LoopDepth::Balanced,
+                                        },
+                                    );
+                                });
+                            })),
+                    );
+                }
+                let remove_id = id.clone();
+                actions = actions.child(
+                    Button::new(SharedString::from(format!("loop-remove-{id}")), "Remove")
+                        .subtle()
+                        .small()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.remove_loop_head(remove_id.clone(), cx);
+                        })),
+                );
+            }
+
+            let mut badges = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(SPACE_2)
+                .child(status_badge);
+            if item.compatible_with_model {
+                badges = badges.child(badge(Tone::Accent, "Compatible", cx));
+            }
+
+            section = section.child(divider(cx)).child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(SPACE_2)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_2)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(div().text_size(TEXT_BODY).child(item.entry.name.clone()))
+                                    .child(caption(
+                                        format!(
+                                            "{} · layers {}–{} · max {}×",
+                                            item.entry.model_family,
+                                            item.entry.loop_start,
+                                            item.entry.loop_end,
+                                            item.entry.max_loops
+                                        ),
+                                        cx,
+                                    )),
+                            )
+                            .child(actions),
+                    )
+                    .child(badges)
+                    .when_some(item.error.clone(), |el, err| {
+                        el.child(self.error_text(err, cx))
+                    })
+                    .when(
+                        !item.verified && !overview.internet_enabled,
+                        |el| {
+                            el.child(caption(
+                                "Enable internet access in General or the composer to download this curated Loop Head.",
+                                cx,
+                            ))
+                        },
+                    )
+                    .when(is_attached && item.verified, |el| {
+                        if let Some(issue) = &item.compatibility_issue {
+                            el.child(caption(issue.clone(), cx))
+                        } else {
+                            let mf = model_file.clone();
+                            let depth_id = id.clone();
+                            let this = cx.entity().downgrade();
+                            let mut options = vec![(LoopDepth::Off, SharedString::from("Off"))];
+                            if item.entry.max_loops >= 2 {
+                                options.push((LoopDepth::Balanced, SharedString::from("2×")));
+                            }
+                            if item.entry.max_loops >= 4 {
+                                options.push((LoopDepth::Deep, SharedString::from("4×")));
+                            }
+                            el.child(setting_row(
+                                "Loop depth",
+                                Some("Latent loop passes per token (2× recommended).".into()),
+                                segmented(
+                                    SharedString::from(format!("loop-depth-{id}")),
+                                    options,
+                                    &current_selection.depth,
+                                    move |depth, _, cx| {
+                                        let mf = mf.clone();
+                                        let depth_id = depth_id.clone();
+                                        let _ = this.update(cx, |v, cx| {
+                                            v.edit(cx, move |c| {
+                                                c.set_loop_head_config(
+                                                    &mf,
+                                                    ModelLoopHeadConfig {
+                                                        loop_head_id: Some(depth_id),
+                                                        depth,
+                                                    },
+                                                );
+                                            });
+                                        });
+                                    },
+                                    cx,
+                                ),
+                                cx,
+                            ))
+                        }
+                    }),
+            );
+        }
+
+        section
+    }
+
+    pub(super) fn refresh_loop_heads(&mut self, cx: &mut Context<Self>) {
+        let config = self.draft.clone();
         cx.spawn(async move |this, cx| {
-            let fixes = runtime::blocking(move || {
-                pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default()
-            })
-            .await;
+            let overview =
+                runtime::blocking(move || pivon_api::loop_heads::loop_heads_overview(&config))
+                    .await;
             let _ = this.update(cx, |view, cx| {
-                view.learned_fixes = fixes;
+                view.loop_heads_overview = Some(overview);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn download_loop_head(&mut self, id: String, cx: &mut Context<Self>) {
+        self.loop_head_busy_id = Some(id.clone());
+        self.loop_head_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = runtime::run(async move {
+                pivon_api::loop_heads::download_curated_loop_head(&id).await
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.loop_head_busy_id = None;
+                if let Err(err) = result {
+                    view.loop_head_error = Some(format!("{err:#}"));
+                }
+                view.refresh_loop_heads(cx);
+                view.app.update(cx, |s, cx| s.refresh_active_loop_head(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn remove_loop_head(&mut self, id: String, cx: &mut Context<Self>) {
+        self.loop_head_busy_id = Some(id.clone());
+        self.loop_head_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result =
+                runtime::run(
+                    async move { pivon_api::loop_heads::remove_curated_loop_head(&id).await },
+                )
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.loop_head_busy_id = None;
+                match result {
+                    Ok(saved) => {
+                        view.draft.loop_heads = saved.loop_heads.clone();
+                        view.saved.loop_heads = saved.loop_heads;
+                    }
+                    Err(err) => {
+                        view.loop_head_error = Some(format!("{err:#}"));
+                    }
+                }
+                view.refresh_loop_heads(cx);
+                view.app.update(cx, |s, cx| s.refresh_active_loop_head(cx));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn run_learned_fix_op<F>(&mut self, op: F, cx: &mut Context<Self>)
+    where
+        F: FnOnce(&str) -> anyhow::Result<()> + Send + 'static,
+    {
+        let model = self.draft.model_file.clone();
+        cx.spawn(async move |this, cx| {
+            let result = runtime::blocking(move || {
+                op(&model)?;
+                pivon_api::learned_fixes::list_learned_fixes(Some(&model))
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| match result {
+                Ok(fixes) => {
+                    view.learned_fixes = fixes;
+                    cx.notify();
+                }
+                Err(error) => state::notify_error(cx, format!("Learned fixes: {error:#}")),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn refresh_learned_fixes(&mut self, cx: &mut Context<Self>) {
+        self.run_learned_fix_op(|_| Ok(()), cx);
     }
 
     fn remove_learned_fix(&mut self, id: String, cx: &mut Context<Self>) {
-        let model = self.draft.model_file.clone();
-        cx.spawn(async move |this, cx| {
-            let fixes = runtime::blocking(move || {
-                let _ = pivon_api::learned_fixes::delete_learned_fix(&id);
-                pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default()
-            })
-            .await;
-            let _ = this.update(cx, |view, cx| {
-                view.learned_fixes = fixes;
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_learned_fix_op(
+            move |_| pivon_api::learned_fixes::delete_learned_fix(&id).map(|_| ()),
+            cx,
+        );
     }
 
     fn reset_learned_fixes(&mut self, cx: &mut Context<Self>) {
-        let model = self.draft.model_file.clone();
-        cx.spawn(async move |this, cx| {
-            let fixes = runtime::blocking(move || {
-                let _ = pivon_api::learned_fixes::reset_learned_fixes(Some(&model));
-                pivon_api::learned_fixes::list_learned_fixes(Some(&model)).unwrap_or_default()
-            })
-            .await;
-            let _ = this.update(cx, |view, cx| {
-                view.learned_fixes = fixes;
-                cx.notify();
-            });
-        })
-        .detach();
+        self.run_learned_fix_op(
+            |model| pivon_api::learned_fixes::reset_learned_fixes(Some(model)).map(|_| ()),
+            cx,
+        );
     }
 
     pub(super) fn resources(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {

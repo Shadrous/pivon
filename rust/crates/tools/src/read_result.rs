@@ -81,14 +81,11 @@ fn read_result_parameters_schema() -> Value {
 }
 
 pub fn read_result_tool_schema() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "read_result",
-            "description": "Read exact lines or search inside a previously stored tool output handle (like #r3f2a1c8b).",
-            "parameters": read_result_parameters_schema()
-        }
-    })
+    crate::tool_schema_json(
+        "read_result",
+        "Read exact lines or search inside a previously stored tool output handle (like #r3f2a1c8b).",
+        read_result_parameters_schema(),
+    )
 }
 
 pub struct ReadResultTool {
@@ -244,6 +241,7 @@ mod tests {
             created_at: 1,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
         }
     }
 

@@ -13,8 +13,18 @@ use walkdir::WalkDir;
 
 pub const PROVENANCE_FILE_NAME: &str = ".pivon-source.json";
 
-fn redirect_policy() -> reqwest::redirect::Policy {
-    crate::public_network_redirect_policy()
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn default_http_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent("Pivon-AI-Agent/0.2.0")
+        .timeout(timeout)
+        .redirect(crate::public_network_redirect_policy())
+        .build()
+        .unwrap_or_default()
 }
 
 /// Frontmatter metadata parsed from SKILL.md.
@@ -152,33 +162,17 @@ fn find_stored_skill(skills: &[StoredSkill], skill_name: &str) -> Option<StoredS
         .cloned()
 }
 
-/// Discovered online skill repository or package.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OnlineSkillResult {
-    pub name: String,
-    pub repo: String,
-    pub description: String,
-    pub url: String,
-    pub install_command: String,
-    pub stars: Option<u64>,
-}
-
-/// Helper function to discover all SKILL.md files in ~/.agents/skills/ and workspace .agents/skills.
-pub fn discover_skills(custom_paths: Option<&[PathBuf]>) -> Vec<DiscoveredSkill> {
+fn skill_search_dirs(custom_paths: Option<&[PathBuf]>) -> Vec<PathBuf> {
     let mut search_dirs = Vec::new();
-
     if let Some(paths) = custom_paths {
         search_dirs.extend_from_slice(paths);
     } else {
-        // 1. Primary: ~/.agents/skills/
         if let Some(home) = dirs::home_dir() {
             let primary = home.join(".agents").join("skills");
             if primary.exists() {
                 search_dirs.push(primary);
             }
         }
-
-        // 2. Workspace fallback: .agents/skills or .skills
         let ws_primary = PathBuf::from(".agents").join("skills");
         if ws_primary.exists() {
             search_dirs.push(ws_primary);
@@ -188,7 +182,12 @@ pub fn discover_skills(custom_paths: Option<&[PathBuf]>) -> Vec<DiscoveredSkill>
             search_dirs.push(ws_fallback);
         }
     }
+    search_dirs
+}
 
+/// Helper function to discover all SKILL.md files in ~/.agents/skills/ and workspace .agents/skills.
+pub fn discover_skills(custom_paths: Option<&[PathBuf]>) -> Vec<DiscoveredSkill> {
+    let search_dirs = skill_search_dirs(custom_paths);
     let mut skills = Vec::new();
 
     for dir in search_dirs {
@@ -263,23 +262,6 @@ fn read_skill_metadata(path: &Path) -> std::io::Result<SkillMetadata> {
     }
 
     Ok(serde_yaml::from_str(&yaml).unwrap_or_default())
-}
-
-/// Parse YAML frontmatter and body from a SKILL.md file.
-pub fn parse_skill_content(content: &str) -> (SkillMetadata, String) {
-    let trimmed = content.trim_start();
-    if let Some(after_first) = trimmed.strip_prefix("---") {
-        if let Some(end_idx) = after_first.find("---") {
-            let yaml_str = &after_first[..end_idx];
-            let body = after_first[end_idx..]
-                .strip_prefix("---")
-                .unwrap_or_default();
-            let meta: SkillMetadata = serde_yaml::from_str(yaml_str).unwrap_or_default();
-            return (meta, body.trim().to_string());
-        }
-    }
-
-    (SkillMetadata::default(), content.to_string())
 }
 
 /// Read installer provenance without making discovery depend on shared state.
@@ -391,17 +373,14 @@ impl Tool for SkillFinderTool {
 
             output.push_str("### 🌐 Online Skills Market & Repositories:\n");
 
-            let mut online_results: Vec<OnlineSkillResult> = Vec::new();
+            let mut seen_repos: Vec<String> = Vec::new();
+            let mut online_markdown = String::new();
 
             // Live GitHub API Search
-            let client = self.client.clone().unwrap_or_else(|| {
-                reqwest::Client::builder()
-                    .user_agent("Pivon-AI-Agent/0.2.0")
-                    .timeout(Duration::from_secs(8))
-                    .redirect(redirect_policy())
-                    .build()
-                    .unwrap_or_default()
-            });
+            let client = self
+                .client
+                .clone()
+                .unwrap_or_else(|| default_http_client(Duration::from_secs(8)));
 
             let github_url = format!(
                 "https://api.github.com/search/repositories?q={}+skill+in:name,description,topics&sort=stars&order=desc&per_page=6",
@@ -422,23 +401,24 @@ impl Tool for SkillFinderTool {
                                 serde_json::from_slice::<GitHubSearchResponse>(&body)
                             {
                                 for item in search_data.items {
-                                    if !online_results
+                                    if !seen_repos
                                         .iter()
-                                        .any(|r| r.repo.eq_ignore_ascii_case(&item.full_name))
+                                        .any(|r| r.eq_ignore_ascii_case(&item.full_name))
                                     {
-                                        online_results.push(OnlineSkillResult {
-                                            name: item.full_name.clone(),
-                                            repo: item.full_name.clone(),
-                                            description: item.description.unwrap_or_else(|| {
-                                                "No description provided.".to_string()
-                                            }),
-                                            url: item.html_url,
-                                            install_command: format!(
-                                                "npx skills add {} --yes",
-                                                item.full_name
-                                            ),
-                                            stars: Some(item.stargazers_count),
+                                        seen_repos.push(item.full_name.clone());
+                                        let description = item.description.unwrap_or_else(|| {
+                                            "No description provided.".to_string()
                                         });
+                                        let stars_str = format!(" (⭐ {})", item.stargazers_count);
+                                        online_markdown.push_str(&format!(
+                                            "- **[{}]({})**{}\n  {}\n  *Install via:* `npx skills add {} --yes`\n  *Or call `install_skill` with `repo_or_url: \"{}\"`*\n\n",
+                                            item.full_name,
+                                            item.html_url,
+                                            stars_str,
+                                            description.trim(),
+                                            item.full_name,
+                                            item.full_name
+                                        ));
                                     }
                                 }
                             }
@@ -448,22 +428,13 @@ impl Tool for SkillFinderTool {
                 Err(_) => {}
             }
 
-            if online_results.is_empty() {
+            if online_markdown.is_empty() {
                 output.push_str(&format!(
                     "No online skill packages specifically matched '{}'.\n",
                     query
                 ));
             } else {
-                for skill in online_results {
-                    let stars_str = skill
-                        .stars
-                        .map(|s| format!(" (⭐ {})", s))
-                        .unwrap_or_default();
-                    output.push_str(&format!(
-                        "- **[{}]({})**{}\n  {}\n  *Install via:* `{}`\n  *Or call `install_skill` with `repo: \"{}\"`*\n\n",
-                        skill.name, skill.url, stars_str, skill.description.trim(), skill.install_command, skill.repo
-                    ));
-                }
+                output.push_str(&online_markdown);
             }
         }
 
@@ -514,17 +485,54 @@ impl Tool for SkillsReaderTool {
         };
 
         if let Some(skill_name) = skill_name_opt {
-            // 1. Direct path check
+            let allowed_roots: Vec<PathBuf> = skill_search_dirs(self.search_dirs.as_deref())
+                .into_iter()
+                .filter_map(|dir| fs::canonicalize(dir).ok())
+                .collect();
+            let validate_skill_file = |path: &Path| -> anyhow::Result<PathBuf> {
+                let canonical = fs::canonicalize(path).with_context(|| {
+                    format!("Skill file '{}' is not accessible", path.display())
+                })?;
+                if !canonical.is_file() {
+                    anyhow::bail!("Access denied: '{}' is not a file", path.display());
+                }
+                let is_skill_md = canonical
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
+                let within_allowed_root = allowed_roots
+                    .iter()
+                    .any(|root| canonical.starts_with(root) && canonical != *root);
+                if !is_skill_md
+                    || !within_allowed_root
+                    || crate::path_policy::is_secret_path(&canonical)
+                {
+                    anyhow::bail!(
+                        "Access denied: '{}' is not an allowed SKILL.md inside managed skill storage.",
+                        skill_name
+                    );
+                }
+                Ok(canonical)
+            };
+
+            // 1. Direct path check — strictly confined to canonical SKILL.md
+            //    inside managed skill roots and never secret/host files.
             let direct_path = Path::new(skill_name);
-            if direct_path.exists() && direct_path.is_file() {
-                let content = fs::read_to_string(direct_path)?;
+            if direct_path.is_absolute()
+                || skill_name.contains('/')
+                || skill_name.contains('\\')
+                || direct_path.exists()
+            {
+                let canonical = validate_skill_file(direct_path)?;
+                let content = fs::read_to_string(&canonical)?;
                 return Ok(content);
             }
 
             // 2. Lookup in the harness-owned registry (exact, directory,
             // prefix, or substring match).
             if let Some(skill) = find_stored_skill(&skills, skill_name) {
-                let content = fs::read_to_string(&skill.location)?;
+                let canonical = validate_skill_file(&skill.location)?;
+                let content = fs::read_to_string(&canonical)?;
                 Ok(format!(
                     "# Skill: {}\nSource: {}\n\n{}",
                     skill.name,
@@ -667,8 +675,7 @@ impl SkillInstallTool {
                 }
                 SkillSource::Local { .. } => {}
             }
-            validate_declared_resources(&stage, &metadata)?;
-            validate_resource_links(&body, &stage, single_file_source)?;
+            validate_staged_resources(&stage, &resource_paths, single_file_source)?;
             fs::write(
                 stage.join(PROVENANCE_FILE_NAME),
                 serde_json::to_vec_pretty(&request)?,
@@ -698,13 +705,12 @@ impl SkillInstallTool {
                 if !canonical_target.starts_with(&base) || canonical_target == base {
                     anyhow::bail!("skill destination escapes its configured root");
                 }
-                if read_skill_provenance(&target).is_none() {
+                let Some(previous) = read_skill_provenance(&target) else {
                     anyhow::bail!(
                         "skill destination collision: '{}' is occupied by an untracked install",
                         target.display()
                     );
-                }
-                let previous = read_skill_provenance(&target).expect("checked above");
+                };
                 if previous.source != request.source {
                     anyhow::bail!(
                         "skill destination collision: existing source identity does not match the requested update"
@@ -778,10 +784,6 @@ pub fn remove_installed_skill(path: &Path) -> anyhow::Result<bool> {
 }
 
 fn validate_skill_name(name: &str) -> anyhow::Result<()> {
-    let reserved = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
     let path = Path::new(name);
     let device_stem = name.split('.').next().unwrap_or_default();
     if name.trim().is_empty()
@@ -791,7 +793,7 @@ fn validate_skill_name(name: &str) -> anyhow::Result<()> {
         || name == "."
         || name == ".."
         || name.contains("..")
-        || reserved
+        || WINDOWS_RESERVED_NAMES
             .iter()
             .any(|value| device_stem.eq_ignore_ascii_case(value))
     {
@@ -874,27 +876,6 @@ fn validate_skill_body(body: &str) -> anyhow::Result<SkillMetadata> {
     serde_yaml::from_str(&yaml).context("SKILL.md frontmatter is invalid YAML")
 }
 
-fn validate_declared_resources(stage: &Path, metadata: &SkillMetadata) -> anyhow::Result<()> {
-    for resource in &metadata.resources {
-        let relative = Path::new(resource);
-        if relative.is_absolute()
-            || relative
-                .components()
-                .any(|component| matches!(component, std::path::Component::ParentDir))
-        {
-            anyhow::bail!("skill resource path escapes the staged package: '{resource}'");
-        }
-        let path = stage.join(relative);
-        if !path.exists() {
-            anyhow::bail!("skill resource is missing from the staged package: '{resource}'");
-        }
-        if fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            anyhow::bail!("skill resource is a symlink/reparse point: '{resource}'");
-        }
-    }
-    Ok(())
-}
-
 fn collect_resource_paths(body: &str, metadata: &SkillMetadata) -> anyhow::Result<Vec<String>> {
     let mut resources = Vec::new();
     for resource in &metadata.resources {
@@ -929,22 +910,12 @@ fn add_resource_path(resources: &mut Vec<String>, resource: &str) -> anyhow::Res
     Ok(())
 }
 
-fn validate_resource_links(
-    body: &str,
+fn validate_staged_resources(
     stage: &Path,
+    resources: &[String],
     single_file_source: bool,
 ) -> anyhow::Result<()> {
-    for link in body.split("](").skip(1) {
-        let target = link.split(')').next().unwrap_or_default().trim();
-        if target.is_empty()
-            || target.starts_with('#')
-            || target.starts_with("http://")
-            || target.starts_with("https://")
-            || target.starts_with("mailto:")
-        {
-            continue;
-        }
-        let relative = target.split('#').next().unwrap_or_default();
+    for relative in resources {
         let path = stage.join(relative);
         if !path.exists() {
             let label = if single_file_source {
@@ -952,10 +923,10 @@ fn validate_resource_links(
             } else {
                 "skill resource"
             };
-            anyhow::bail!("{label} is missing from the staged package: '{target}'");
+            anyhow::bail!("{label} is missing from the staged package: '{relative}'");
         }
         if fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            anyhow::bail!("skill resource is a symlink/reparse point: '{target}'");
+            anyhow::bail!("skill resource is a symlink/reparse point: '{relative}'");
         }
     }
     Ok(())
@@ -990,13 +961,9 @@ fn validate_relative_package_path(path: &str, label: &str) -> anyhow::Result<()>
             || component
                 .chars()
                 .any(|character| matches!(character, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-            || [
-                "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-                "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8",
-                "LPT9",
-            ]
-            .iter()
-            .any(|reserved| device_stem.eq_ignore_ascii_case(reserved))
+            || WINDOWS_RESERVED_NAMES
+                .iter()
+                .any(|reserved| device_stem.eq_ignore_ascii_case(reserved))
         {
             anyhow::bail!("{label} contains an unsafe path component: '{path}'");
         }
@@ -1057,14 +1024,10 @@ async fn download_remote_file_inner(
     destination: &Path,
     budget: &mut DownloadBudget,
 ) -> anyhow::Result<()> {
-    let client = installer.client.clone().unwrap_or_else(|| {
-        reqwest::Client::builder()
-            .user_agent("Pivon-AI-Agent/0.2.0")
-            .timeout(DOWNLOAD_TIMEOUT)
-            .redirect(redirect_policy())
-            .build()
-            .unwrap_or_default()
-    });
+    let client = installer
+        .client
+        .clone()
+        .unwrap_or_else(|| default_http_client(DOWNLOAD_TIMEOUT));
     let response = crate::send_public_request(client.get(url), installer.name()).await?;
     if !response.status().is_success() {
         anyhow::bail!("failed to download skill package resource '{}'", url);
@@ -1073,6 +1036,9 @@ async fn download_remote_file_inner(
         .with_context(|| format!("skill package URL is invalid: '{url}'"))?;
     if is_loopback_url(&initial_url) && !is_loopback_url(response.url()) {
         anyhow::bail!("loopback skill package URL redirected to a public host");
+    }
+    if !is_loopback_url(&initial_url) && !crate::page_reader::is_readable_url(response.url()) {
+        anyhow::bail!("public skill package URL redirected to a non-public host");
     }
     if let Some(length) = response.content_length() {
         if length > MAX_SKILL_FILE_BYTES as u64
@@ -1157,10 +1123,21 @@ impl Tool for SkillInstallTool {
             .and_then(|kind| kind.as_str())
             == Some("local")
         {
-            ToolCapability::LocalOnly
-        } else {
-            ToolCapability::PublicNetwork
+            return ToolCapability::LocalOnly;
         }
+        if let Some(repo_or_url) = args
+            .get("repo_or_url")
+            .or_else(|| args.get("repo"))
+            .and_then(|value| value.as_str())
+        {
+            if !repo_or_url.starts_with("http://")
+                && !repo_or_url.starts_with("https://")
+                && Path::new(repo_or_url).exists()
+            {
+                return ToolCapability::LocalOnly;
+            }
+        }
+        ToolCapability::PublicNetwork
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
@@ -1177,6 +1154,7 @@ impl Tool for SkillInstallTool {
         }
         let repo_or_url = args
             .get("repo_or_url")
+            .or_else(|| args.get("repo"))
             .and_then(|value| value.as_str())
             .ok_or_else(|| anyhow::anyhow!("Missing 'repo_or_url' parameter"))?;
         let source_path = PathBuf::from(repo_or_url);

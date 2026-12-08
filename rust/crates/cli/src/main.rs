@@ -9,7 +9,6 @@ use pivon_api::chat::StreamEvent;
 use pivon_core::config::PivonConfig;
 use pivon_core::context::{ContextManager, InjectedChunk};
 use pivon_core::thinking::ThinkingMode;
-use pivon_core::tool_dispatch::ToolDispatcher;
 use pivon_memory::metadata::restore::{BackupValidation, RestoreImportReport};
 use pivon_memory::{MemoryFilter, MetadataStore};
 use pivon_tools::Tool;
@@ -23,10 +22,38 @@ use tracing::info;
 struct CliState {
     config: PivonConfig,
     config_path: PathBuf,
+    explicit_config: bool,
     runtime_coordinator: Arc<pivon_core::RuntimeCoordinator>,
     metadata_store: MetadataStore,
     context_manager: &'static Mutex<ContextManager>,
-    dispatcher: ToolDispatcher,
+}
+
+fn parse_cli_loops_arg(args: &[String]) -> Result<Option<u8>> {
+    let mut parsed = None;
+    let mut i = 1;
+    while i < args.len() {
+        let raw = if args[i] == "--loops" {
+            let val = args
+                .get(i + 1)
+                .context("--loops requires a value between 1 and 4")?;
+            i += 2;
+            val.as_str()
+        } else if let Some(val) = args[i].strip_prefix("--loops=") {
+            i += 1;
+            val
+        } else {
+            i += 1;
+            continue;
+        };
+        let n: u8 = raw
+            .parse()
+            .with_context(|| format!("invalid --loops value '{raw}'; expected 1..=4"))?;
+        if !(1..=4).contains(&n) {
+            anyhow::bail!("--loops must be between 1 and 4 (got {n})");
+        }
+        parsed = Some(n);
+    }
+    Ok(parsed)
 }
 
 fn parse_cli_restore_path(raw: &str) -> Result<PathBuf> {
@@ -128,71 +155,111 @@ async fn execute_cli_turn(prompt: &str, context_manager: &Mutex<ContextManager>)
     print!("\x1b[32m🤖 Thinking...\x1b[0m ");
     io::stdout().flush()?;
 
-    match pivon_api::chat::send_message_stream(prompt.to_string(), None, |event| match event {
-        StreamEvent::ToolApprovalRequired {
-            request_id,
-            tool_name,
-            arguments,
-        } => {
-            tokio::task::spawn_blocking(move || {
-                let approved = prompt_cli_approval(&tool_name, &arguments);
-                let _ = pivon_api::chat::approve_tool(request_id, approved);
-            });
-        }
-        StreamEvent::ToolStarted {
-            tool_name,
-            arguments,
-            ..
-        } => {
-            println!(
-                "\n\x1b[33m🔧 [Tool Request] \x1b[1m{}\x1b[0m\x1b[33m({})\x1b[0m",
-                tool_name, arguments
-            );
-        }
-        StreamEvent::ToolFinished {
-            tool_name,
-            output,
-            success,
-            ..
-        } => {
-            if success {
-                println!(
-                    "\x1b[32m📋 [Tool Result - {}] ({} chars)\x1b[0m",
-                    tool_name,
-                    output.len()
-                );
-            } else {
-                println!("\x1b[31m❌ [Tool Error - {}]\x1b[0m\n{}", tool_name, output);
+    let stream_error = Arc::new(Mutex::new(None::<String>));
+    let stream_error_cb = Arc::clone(&stream_error);
+
+    let res =
+        pivon_api::chat::send_message_stream(prompt.to_string(), None, move |event| match event {
+            StreamEvent::ToolApprovalRequired {
+                request_id,
+                tool_name,
+                arguments,
+            } => {
+                tokio::task::spawn_blocking(move || {
+                    let approved = prompt_cli_approval(&tool_name, &arguments);
+                    let _ = pivon_api::chat::approve_tool(request_id, approved);
+                });
             }
-        }
-        StreamEvent::Completed { .. }
-        | StreamEvent::Token { .. }
-        | StreamEvent::ThoughtDelta { .. }
-        | StreamEvent::Retract { .. }
-        | StreamEvent::ContextUpdate { .. }
-        | StreamEvent::ModelRequest { .. }
-        | StreamEvent::Cancelled
-        | StreamEvent::Error { .. } => {}
-    })
-    .await
-    {
+            StreamEvent::ToolStarted {
+                tool_name,
+                arguments,
+                ..
+            } => {
+                println!(
+                    "\n\x1b[33m🔧 [Tool Request] \x1b[1m{}\x1b[0m\x1b[33m({})\x1b[0m",
+                    tool_name, arguments
+                );
+            }
+            StreamEvent::ToolFinished {
+                tool_name,
+                output,
+                success,
+                ..
+            } => {
+                if success {
+                    println!(
+                        "\x1b[32m📋 [Tool Result - {}] ({} chars)\x1b[0m",
+                        tool_name,
+                        output.len()
+                    );
+                } else {
+                    println!("\x1b[31m❌ [Tool Error - {}]\x1b[0m\n{}", tool_name, output);
+                }
+            }
+            StreamEvent::Error { message } => {
+                if let Ok(mut guard) = stream_error_cb.lock() {
+                    *guard = Some(message);
+                }
+            }
+            StreamEvent::Completed { .. }
+            | StreamEvent::Token { .. }
+            | StreamEvent::ThoughtDelta { .. }
+            | StreamEvent::Retract { .. }
+            | StreamEvent::ContextUpdate { .. }
+            | StreamEvent::ModelRequest { .. }
+            | StreamEvent::Cancelled => {}
+        })
+        .await;
+
+    match res {
         Ok(full_response) => {
+            if let Some(err_msg) = stream_error.lock().ok().and_then(|mut g| g.take()) {
+                println!("\n\x1b[31m❌ Error: {}\x1b[0m\n", err_msg);
+                anyhow::bail!("{err_msg}");
+            }
             println!("\n\x1b[32m🤖\x1b[0m {}\n", full_response);
             if let Ok(mgr) = context_manager.lock() {
                 mgr.clear_ephemeral_knowledge();
             }
+            Ok(())
         }
-        Err(e) => println!("\n\x1b[31m❌ Error: {}\x1b[0m\n", e),
+        Err(e) => {
+            println!("\n\x1b[31m❌ Error: {}\x1b[0m\n", e);
+            Err(e)
+        }
     }
-    Ok(())
+}
+
+fn spawn_cli_signal_handler() {
+    tokio::spawn(async {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut sigterm = signal(SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        s.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        let _ = pivon_api::desktop::shutdown_for_signal().await;
+        std::process::exit(130);
+    });
 }
 
 /// Pivon CLI — interactive terminal chat with multi-turn tool calling & persistent session trees.
 #[tokio::main]
 async fn main() -> Result<()> {
-    let result = run_cli().await;
-    let _ = pivon_api::desktop::shutdown_for_quit().await;
-    result
+    run_cli().await
 }
 
 async fn run_cli() -> Result<()> {
@@ -216,6 +283,7 @@ async fn run_cli() -> Result<()> {
         println!("  pivon-cli                      # Interactive chat with default config");
         println!("  pivon-cli --config <path.toml> # Use custom configuration file");
         println!("  pivon-cli --prompt <text>      # Run single prompt and exit");
+        println!("  pivon-cli --loops <1..4>       # Set curated Loop Head depth (1 = Off)");
         println!("  pivon-cli mcp list             # List curated MCP catalog entries");
         println!("  pivon-cli mcp install <id>     # Install a curated MCP server");
         println!("  pivon-cli mcp enable <id>      # Enable an installed curated MCP server");
@@ -227,20 +295,32 @@ async fn run_cli() -> Result<()> {
 
     let (config_path, explicit_config) =
         cli_config_path(&args, pivon_core::config::ensure_user_config_file)?;
+    let loops_arg = parse_cli_loops_arg(&args)?;
     let mut single_prompt: Option<String> = None;
-    let mut i = 1;
-    while i < args.len() {
-        if (args[i] == "--config" || args[i] == "-c") && i + 1 < args.len() {
-            i += 2;
-        } else if (args[i] == "--prompt" || args[i] == "-p") && i + 1 < args.len() {
-            single_prompt = Some(args[i + 1].clone());
-            i += 2;
-        } else {
-            i += 1;
+    if mcp_command.is_none() {
+        let mut i = 1;
+        while i < args.len() {
+            let arg = &args[i];
+            if arg == "--config" || arg == "-c" {
+                i += 2;
+            } else if arg == "--prompt" || arg == "-p" {
+                let prompt = args
+                    .get(i + 1)
+                    .filter(|s| !s.is_empty())
+                    .with_context(|| format!("{arg} requires a prompt string"))?;
+                single_prompt = Some(prompt.clone());
+                i += 2;
+            } else if arg == "--loops" {
+                i += 2;
+            } else if arg.starts_with("--loops=") {
+                i += 1;
+            } else {
+                anyhow::bail!("unknown argument '{arg}'. Run `pivon-cli --help` for usage.");
+            }
         }
     }
 
-    let config = if explicit_config {
+    let mut config = if explicit_config {
         PivonConfig::load(&config_path)?
     } else {
         PivonConfig::load_or_default(&config_path)
@@ -257,7 +337,13 @@ async fn run_cli() -> Result<()> {
         eprintln!("Setup: {warning}");
     }
 
+    if let Some(num_loops) = loops_arg {
+        pivon_api::loop_heads::resolve_cli_loop_depth(&mut config, num_loops)?;
+    }
     pivon_api::settings::seed_config(config.clone());
+
+    spawn_cli_signal_handler();
+
     let runtime_coordinator = pivon_api::chat::runtime_coordinator()?;
     let metadata_store = runtime_coordinator.services().metadata_store();
     let context_manager = pivon_api::chat::context_manager()?;
@@ -267,14 +353,9 @@ async fn run_cli() -> Result<()> {
         .ensure_active_session()?;
 
     pivon_tools::page_reader::set_enabled(config.search_page_reading);
-    let mut dispatcher = ToolDispatcher::with_policy(pivon_tools::ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime_coordinator.services().native_tools());
-    match pivon_core::mcp::configured_mcp_tools(&config).await {
-        Ok(tools) => dispatcher.register_external(tools),
-        Err(error) => eprintln!("MCP tools unavailable: {}", error),
-    }
+    let tool_count = runtime_coordinator.services().native_tools().len();
 
-    print_banner(&config, &active_session, dispatcher.len());
+    print_banner(&config, &active_session, tool_count);
 
     println!("⏳ Loading model... (this may take a moment)");
     if let Err(e) = pivon_api::desktop::load_model().await {
@@ -284,6 +365,7 @@ async fn run_cli() -> Result<()> {
             config.resolve_model_path().display()
         );
         eprintln!("\n❌ {message}");
+        let _ = pivon_api::desktop::shutdown_for_quit().await;
         return Err(anyhow::anyhow!(message));
     }
     println!("✅ Model and tools loaded successfully!\n");
@@ -293,16 +375,22 @@ async fn run_cli() -> Result<()> {
     }
 
     if let Some(prompt) = single_prompt {
-        return execute_cli_turn(&prompt, context_manager).await;
+        let turn_res = execute_cli_turn(&prompt, context_manager).await;
+        let _ = pivon_api::desktop::shutdown_for_quit().await;
+        return turn_res;
+    }
+
+    if let Err(error) = pivon_api::system::apply_daemon_config(&config) {
+        tracing::warn!("Background daemon unavailable in CLI: {error:#}");
     }
 
     let mut state = CliState {
         config,
         config_path,
+        explicit_config,
         runtime_coordinator,
         metadata_store,
         context_manager,
-        dispatcher,
     };
 
     loop {
@@ -325,8 +413,11 @@ async fn run_cli() -> Result<()> {
         if handle_cli_command(input, &mut state).await? {
             continue;
         }
-        execute_cli_turn(input, state.context_manager).await?;
+        if let Err(e) = execute_cli_turn(input, state.context_manager).await {
+            tracing::debug!("CLI turn failed: {e:#}");
+        }
     }
+    let _ = pivon_api::desktop::shutdown_for_quit().await;
     Ok(())
 }
 
@@ -356,10 +447,9 @@ fn print_banner(
         format!("{} loaded", tool_count)
     );
     println!("║  Commands: /session, /rag, /index, /tools, /skills,      ║");
-    println!("║  /model, /thinking, /system, /trust, /tasks, /memory   ║");
-    println!("║  /storage, /export, /backup, /restore <file>          ║");
-    println!("║  /restore validate <file>                             ║");
-    println!("║  /debuglog, /clear, /safe                              ║");
+    println!("║  /model, /thinking, /system, /trust, /tasks, /batches,   ║");
+    println!("║  /memory, /storage, /export, /backup, /restore <file>    ║");
+    println!("║  /restore validate <file>, /debuglog, /clear, /safe      ║");
     println!("╚══════════════════════════════════════════════════════════╝\n");
 }
 
@@ -526,7 +616,10 @@ fn handle_session_command(input: &str, state: &CliState) -> Result<bool> {
                 println!("  - Injected RAG Chunks: {}", stats.injected_memory_chunks);
                 println!("  - Consolidated Summaries: {}", stats.summary_count);
                 println!("  - Model: {}", state.config.model_file);
-                println!("  - Tools Loaded: {}", state.dispatcher.len());
+                println!(
+                    "  - Tools Loaded: {}",
+                    state.runtime_coordinator.services().native_tools().len()
+                );
                 println!("  - Safe Mode: {}\n", state.config.safe_mode);
             }
             Err(e) => println!("❌ Failed to get stats: {}\n", e),
@@ -622,14 +715,41 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
                 );
             } else {
                 let prev = state.config.clone();
-                state.config.model_file = model_file.to_string();
-                save_cli_config(&state.config_path, &state.config)?;
-                match pivon_api::desktop::switch_model(&prev, &state.config).await {
-                    Ok(updated) => {
-                        state.config = updated;
-                        println!("✅ Selected and loaded '{}'.\n", state.config.model_file);
+                let mut requested = prev.clone();
+                requested.model_file = model_file.to_string();
+                if state.explicit_config {
+                    save_cli_config(&state.config_path, &requested)?;
+                    let _ = pivon_core::process::ProcessRegistry::global()
+                        .unload_server()
+                        .await;
+                    pivon_api::chat::update_runtime_config(&requested)?;
+                    match pivon_api::desktop::load_model().await {
+                        Ok(()) => {
+                            state.config = requested;
+                            println!("✅ Selected and loaded '{}'.\n", state.config.model_file);
+                        }
+                        Err(e) => {
+                            save_cli_config(&state.config_path, &prev)?;
+                            pivon_api::chat::update_runtime_config(&prev)?;
+                            let _ = pivon_api::desktop::load_model().await;
+                            state.config = prev;
+                            println!(
+                                "⚠️  Model load failed, rolled back to '{}': {}\n",
+                                state.config.model_file, e
+                            );
+                        }
                     }
-                    Err(e) => println!("⚠️  Selection saved, but model load failed: {}\n", e),
+                } else {
+                    match pivon_api::desktop::switch_model(&prev, &requested).await {
+                        Ok(updated) => {
+                            state.config = updated;
+                            println!("✅ Selected and loaded '{}'.\n", state.config.model_file);
+                        }
+                        Err(e) => {
+                            state.config = prev;
+                            println!("⚠️  Model switch failed: {}\n", e);
+                        }
+                    }
                 }
             }
         } else {
@@ -701,9 +821,9 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
             );
         } else if args == "vram" {
             match live_vram_snapshot() {
-                Ok((total, used, free, llama, external, utilization)) => println!(
+                Ok(snap) => println!(
                     "\n🎮 Live VRAM: {} MB used / {} MB total ({} MB free)\n  llama-server: {:?} MB\n  External processes: {:?} MB\n  GPU utilization: {:?}\n",
-                    used, total, free, llama, external, utilization
+                    snap.used_mb, snap.total_mb, snap.free_mb, snap.llama_server_used_mb, snap.external_used_mb, snap.gpu_utilization_pct
                 ),
                 Err(e) => println!("⚠️  Live VRAM telemetry unavailable: {}\n", e),
             }
@@ -750,6 +870,7 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
         }
     } else if input == "/safe" {
         state.config.safe_mode = !state.config.safe_mode;
+        save_cli_config(&state.config_path, &state.config)?;
         pivon_api::chat::update_runtime_config(&state.config)?;
         println!(
             "🛡️  Safe mode: {}. Interactive mutations always require approval.\n",
@@ -763,23 +884,22 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
 
 async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<bool> {
     if input == "/tools" {
-        println!("\n🛠️  Registered Tools ({}):", state.dispatcher.len());
-        for tool_name in state.dispatcher.list_tools() {
-            if let Some(t) = state.dispatcher.get(&tool_name) {
-                let mut_tag = if t.name() == "memory" {
-                    " [approval depends on action]"
-                } else if t.is_mutating() {
-                    " [mutating/protected]"
-                } else {
-                    ""
-                };
-                println!(
-                    "  - \x1b[1m{}\x1b[0m{}: {}",
-                    t.name(),
-                    mut_tag,
-                    t.description()
-                );
-            }
+        let tools = state.runtime_coordinator.services().native_tools();
+        println!("\n🛠️  Registered Native Tools ({}):", tools.len());
+        for t in tools {
+            let mut_tag = if t.name() == "memory" {
+                " [approval depends on action]"
+            } else if t.is_mutating() {
+                " [mutating/protected]"
+            } else {
+                ""
+            };
+            println!(
+                "  - \x1b[1m{}\x1b[0m{}: {}",
+                t.name(),
+                mut_tag,
+                t.description()
+            );
         }
         println!();
     } else if input.starts_with("/skills") {
@@ -819,15 +939,17 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
             return Ok(true);
         }
         println!("🔍 Searching RAG index for '{}'...", query_arg);
-        match state
-            .dispatcher
-            .dispatch(
-                "knowledge_search",
-                serde_json::json!({ "query": query_arg, "top_k": 3 }),
-            )
-            .await
-        {
-            Ok(out) => {
+        match pivon_api::search::search_knowledge_base(query_arg.to_string(), 3).await {
+            Ok(results) => {
+                let out = if results.is_empty() {
+                    "No matching documents found.".to_string()
+                } else {
+                    results
+                        .iter()
+                        .map(|r| format!("[{:.2}] {}: {}", r.score, r.doc_path, r.content))
+                        .collect::<Vec<_>>()
+                        .join("\n\n")
+                };
                 println!("\x1b[36m{}\x1b[0m\n", out);
                 state
                     .context_manager
@@ -846,30 +968,137 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
         }
     } else if let Some(args) = input.strip_prefix("/tasks") {
         let args = args.trim();
-        if let Some(task_id) = args.strip_prefix("cancel ") {
-            match state
-                .dispatcher
-                .dispatch(
-                    "cancel_scheduled_task",
-                    serde_json::json!({ "task_id": task_id.trim() }),
-                )
-                .await
-            {
-                Ok(out) => println!("\x1b[32m{}\x1b[0m\n", out),
+        if args.is_empty() || args == "list" {
+            match pivon_api::desktop::list_scheduled_tasks(false) {
+                Ok(tasks) => {
+                    println!("\n⏰ \x1b[1mScheduled Tasks ({}):\x1b[0m", tasks.len());
+                    if tasks.is_empty() {
+                        println!("  (No scheduled tasks)");
+                    } else {
+                        for task in tasks {
+                            let state_label = match task.state() {
+                                pivon_api::desktop::ScheduledTaskState::Enabled => "enabled",
+                                pivon_api::desktop::ScheduledTaskState::Paused => "paused",
+                                pivon_api::desktop::ScheduledTaskState::Cancelled => "cancelled",
+                                pivon_api::desktop::ScheduledTaskState::CancellationRequested => {
+                                    "cancelling"
+                                }
+                                pivon_api::desktop::ScheduledTaskState::Removed => "removed",
+                                pivon_api::desktop::ScheduledTaskState::NeedsAttention => {
+                                    "needs attention"
+                                }
+                                pivon_api::desktop::ScheduledTaskState::Completed => "completed",
+                            };
+                            println!(
+                                "  - \x1b[36m{}\x1b[0m [{}] {} ({}) | next={} | last={}",
+                                task.task.id,
+                                state_label,
+                                task.task.task_type,
+                                task.schedule_label(),
+                                task.task.next_run_at,
+                                task.task.last_status.as_deref().unwrap_or("never"),
+                            );
+                            println!("    {}", task.task.description);
+                        }
+                    }
+                    println!();
+                }
+                Err(e) => println!("\x1b[31m❌ Failed to list tasks: {}\x1b[0m\n", e),
+            }
+        } else if let Some(task_id) = args.strip_prefix("runs ") {
+            let task_id = task_id.trim();
+            match pivon_api::desktop::list_scheduled_task_runs(task_id) {
+                Ok(runs) => {
+                    println!("\n📜 \x1b[1mRuns for {} ({}):\x1b[0m", task_id, runs.len());
+                    for run in runs {
+                        println!(
+                            "  - {} | status={} | started={:?} | finished={:?} | error={:?}",
+                            run.run_id, run.status, run.started_at, run.finished_at, run.error
+                        );
+                    }
+                    println!();
+                }
+                Err(e) => println!("\x1b[31m❌ Failed to list task runs: {}\x1b[0m\n", e),
+            }
+        } else if let Some(task_id) = args.strip_prefix("pause ") {
+            match pivon_api::system::set_scheduled_task_enabled(task_id.trim(), false) {
+                Ok(true) => println!("⏸️  Paused task '{}'.\n", task_id.trim()),
+                Ok(false) => println!("ℹ️  Task '{}' not found.\n", task_id.trim()),
+                Err(e) => println!("\x1b[31m❌ Failed to pause task: {}\x1b[0m\n", e),
+            }
+        } else if let Some(task_id) = args.strip_prefix("resume ") {
+            match pivon_api::system::set_scheduled_task_enabled(task_id.trim(), true) {
+                Ok(true) => println!("▶️  Resumed task '{}'.\n", task_id.trim()),
+                Ok(false) => println!("ℹ️  Task '{}' not found.\n", task_id.trim()),
+                Err(e) => println!("\x1b[31m❌ Failed to resume task: {}\x1b[0m\n", e),
+            }
+        } else if let Some(task_id) = args.strip_prefix("cancel ") {
+            match pivon_api::system::cancel_scheduled_task(task_id.trim()) {
+                Ok(true) => println!("\x1b[32m✅ Cancelled task '{}'.\x1b[0m\n", task_id.trim()),
+                Ok(false) => println!("ℹ️  Task '{}' not found.\n", task_id.trim()),
                 Err(e) => println!("\x1b[31m❌ Failed to cancel task: {}\x1b[0m\n", e),
             }
         } else {
-            match state
-                .dispatcher
-                .dispatch(
-                    "list_scheduled_tasks",
-                    serde_json::json!({ "enabled_only": true }),
-                )
-                .await
-            {
-                Ok(out) => println!("\n{}\n", out),
-                Err(e) => println!("\x1b[31m❌ Failed to list tasks: {}\x1b[0m\n", e),
+            println!("Usage: /tasks [list] | /tasks runs <id> | /tasks pause <id> | /tasks resume <id> | /tasks cancel <id>\n");
+        }
+    } else if let Some(args) = input.strip_prefix("/batches") {
+        let args = args.trim();
+        if args.is_empty() || args == "list" {
+            match pivon_api::export::list_file_batches(20) {
+                Ok(batches) => {
+                    println!("\n📦 \x1b[1mFile Batches ({}):\x1b[0m", batches.len());
+                    if batches.is_empty() {
+                        println!("  (No recorded file batches)");
+                    } else {
+                        for batch in batches {
+                            println!(
+                                "  - \x1b[36m{}\x1b[0m [{}] created={}",
+                                batch.batch_id, batch.status, batch.created_at
+                            );
+                        }
+                    }
+                    println!();
+                }
+                Err(e) => println!("\x1b[31m❌ Failed to list file batches: {}\x1b[0m\n", e),
             }
+        } else if let Some(batch_id) = args.strip_prefix("show ") {
+            let batch_id = batch_id.trim();
+            match pivon_api::export::get_file_batch(batch_id) {
+                Ok(Some((run, steps))) => {
+                    let applied = steps.iter().filter(|s| s.status == "applied").count();
+                    let remaining = steps.len().saturating_sub(applied);
+                    println!(
+                        "\n📦 \x1b[1mBatch {}\x1b[0m [{}] ({} completed, {} remaining):",
+                        run.batch_id, run.status, applied, remaining
+                    );
+                    for step in steps {
+                        println!(
+                            "  #{} [{}] {}: {} -> {}",
+                            step.step_index,
+                            step.status,
+                            step.op_kind,
+                            step.src_path,
+                            step.dst_path
+                        );
+                    }
+                    println!();
+                }
+                Ok(None) => println!("ℹ️  File batch '{}' not found.\n", batch_id),
+                Err(e) => println!("\x1b[31m❌ Failed to inspect file batch: {}\x1b[0m\n", e),
+            }
+        } else if let Some(batch_id) = args.strip_prefix("undo ") {
+            let batch_id = batch_id.trim();
+            match pivon_api::export::undo_file_batch(batch_id) {
+                Ok(report) => println!(
+                    "✅ Batch '{}' undo complete: reverted={}, preserved_external_edits={}\n",
+                    batch_id,
+                    report.reverted,
+                    report.preserved_external_edits.len()
+                ),
+                Err(e) => println!("\x1b[31m❌ Failed to undo file batch: {}\x1b[0m\n", e),
+            }
+        } else {
+            println!("Usage: /batches [list] | /batches show <id> | /batches undo <id>\n");
         }
     } else if input == "/memory" || input.starts_with("/memory ") {
         let args = input.strip_prefix("/memory").unwrap_or("").trim();
@@ -883,12 +1112,20 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
             } else {
                 serde_json::from_str::<MemoryFilter>(payload).map_err(Into::into)
             };
-            match filter.and_then(|f| state.metadata_store.list_memories(f)) {
+            match filter.and_then(pivon_api::memory::list_memories) {
                 Ok(memories) => match serde_json::to_string_pretty(&memories) {
                     Ok(json) => println!("\n{json}\n"),
                     Err(error) => println!("❌ Failed to serialize memories: {error}\n"),
                 },
                 Err(error) => println!("❌ Failed to list memories: {error}\n"),
+            }
+            return Ok(true);
+        }
+        if command == "rebuild" {
+            let session_id = (!payload.is_empty()).then(|| payload.to_string());
+            match pivon_api::memory::rebuild_episodic_index(session_id) {
+                Ok(count) => println!("✅ Rebuilt episodic index ({count} turns).\n"),
+                Err(error) => println!("\x1b[31m❌ Episodic rebuild failed: {error}\x1b[0m\n"),
             }
             return Ok(true);
         }
@@ -900,7 +1137,7 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
         };
         let Some((action, failure_message)) = operation else {
             println!(
-                "Usage: /memory list [filter JSON] | /memory remember <JSON> | /memory update <JSON> | /memory forget <JSON>\n\
+                "Usage: /memory list [filter JSON] | /memory rebuild [session_id] | /memory remember <JSON> | /memory update <JSON> | /memory forget <JSON>\n\
                  Mutations require an explicit scope. Example: /memory remember {{\"key\":\"style\",\"text\":\"Use concise answers\",\"scope\":{{\"kind\":\"global\"}}}}\n"
             );
             return Ok(true);
@@ -912,8 +1149,9 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
         let tool_args = serde_json::from_str::<Value>(payload)
             .map_err(anyhow::Error::from)
             .and_then(|args| cli_memory_action_args(action, args));
+        let memory_tool = pivon_tools::MemoryTool::new(state.metadata_store.clone());
         match tool_args {
-            Ok(tool_args) => match state.dispatcher.dispatch("memory", tool_args).await {
+            Ok(tool_args) => match memory_tool.execute(tool_args).await {
                 Ok(output) => println!("\n{}\n", output),
                 Err(error) => println!("\x1b[31m❌ {}: {}\x1b[0m\n", failure_message, error),
             },
@@ -931,7 +1169,7 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
 fn handle_storage_and_backup_command(input: &str, state: &CliState) -> Result<bool> {
     if let Some(args) = input.strip_prefix("/trust") {
         let args = args.trim();
-        let store = pivon_memory::TrustStore::open_default()?;
+        let store = pivon_memory::TrustStore::from_metadata_store(&state.metadata_store)?;
         if args.is_empty() || args == "list" || args.starts_with("list ") {
             let search = args
                 .strip_prefix("list ")

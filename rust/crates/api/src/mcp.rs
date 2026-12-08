@@ -190,7 +190,10 @@ mod tests {
         let state = ApiState::with_config(config.clone());
 
         let initial = list_catalog(&state).unwrap();
-        let office = initial.iter().find(|item| item.id == "office-docs").unwrap();
+        let office = initial
+            .iter()
+            .find(|item| item.id == "office-docs")
+            .unwrap();
         assert!(!office.installed);
         assert!(!office.enabled);
         assert!(office.offline_safe);

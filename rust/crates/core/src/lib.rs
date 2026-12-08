@@ -12,6 +12,7 @@ pub mod honesty;
 pub mod journal;
 pub mod learned_fixes;
 pub mod loop_guard;
+pub mod loop_heads;
 pub(crate) mod loopback_child;
 pub mod mcp;
 pub mod mcp_catalog;

@@ -567,6 +567,7 @@ mod tests {
                 sources_json: None,
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 1,
                 created_at: 2,
             })

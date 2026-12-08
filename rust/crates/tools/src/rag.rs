@@ -5,13 +5,17 @@ use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Tool for querying the local RAG vector knowledge base.
+/// Tool for querying the local indexed knowledge base.
 #[derive(Default)]
-pub struct RagSearchTool {
+pub struct KnowledgeSearchTool {
     pipeline: Option<Arc<RagPipeline>>,
 }
 
-impl RagSearchTool {
+impl KnowledgeSearchTool {
+    pub fn unconfigured() -> Self {
+        Self::default()
+    }
+
     pub fn new(pipeline: Arc<RagPipeline>) -> Self {
         Self {
             pipeline: Some(pipeline),
@@ -20,13 +24,13 @@ impl RagSearchTool {
 }
 
 #[async_trait]
-impl Tool for RagSearchTool {
+impl Tool for KnowledgeSearchTool {
     fn name(&self) -> &str {
-        "rag_search"
+        "knowledge_search"
     }
 
     fn description(&self) -> &str {
-        "Search indexed project knowledge base, codebase, and documentation using semantic vector similarity."
+        "Search locally indexed project knowledge, code and documentation. If the index is missing or empty, ask the user to index the intended folder in the app."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -70,8 +74,7 @@ impl Tool for RagSearchTool {
 
         if results.is_empty() {
             return Ok(format!(
-                "No relevant indexed documents found for query: '{}'",
-                query
+                "No relevant indexed documents found for query: '{query}'. The local index may be empty; ask the user to index the intended folder in the app."
             ));
         }
 
@@ -196,7 +199,7 @@ mod tests {
             Arc::new(RagPipeline::new(None, None, embedder, ChunkerConfig::default()).unwrap());
 
         let index_tool = IndexFolderTool::new(pipeline.clone());
-        let search_tool = RagSearchTool::new(pipeline.clone());
+        let search_tool = KnowledgeSearchTool::new(pipeline.clone());
 
         // 1. Run index tool
         let index_res = index_tool

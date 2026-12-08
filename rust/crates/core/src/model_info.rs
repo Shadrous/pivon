@@ -861,7 +861,8 @@ fn inspect_mlx(path: &Path) -> Result<ModelInfo, ModelInfoError> {
         .map(|bits| format!("{bits}-bit"));
     let heads = number("num_attention_heads");
     let kv_heads = number("num_key_value_heads").or(heads);
-    let head_dim = number("head_dim").or_else(|| Some(number("hidden_size")? / heads?));
+    let head_dim =
+        number("head_dim").or_else(|| Some(number("hidden_size")? / heads.filter(|&h| h > 0)?));
     let window = number("sliding_window").map(|w| w as u32);
     let shared = number("num_kv_shared_layers")
         .unwrap_or(0)

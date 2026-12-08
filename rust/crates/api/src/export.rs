@@ -543,11 +543,6 @@ pub fn export_full_backup_to_file_detailed(
     })
 }
 
-/// Export full SQLite backup to a specified file or default timestamped file in Desktop/data.
-pub fn export_full_backup_to_file(dest_path: Option<&Path>) -> Result<PathBuf> {
-    export_full_backup_to_file_detailed(dest_path).map(|summary| summary.path)
-}
-
 /// Validate a selected portable backup without changing the active profile.
 pub fn validate_full_backup_file(path: &Path) -> Result<BackupValidation> {
     let operation = begin_backup_operation(BackupOperationKind::Validate)?;
@@ -908,7 +903,9 @@ mod tests {
     fn full_backup_api_writes_the_versioned_snapshot_to_the_requested_path() {
         let destination = TemporaryBackup::new();
 
-        let exported = export_full_backup_to_file(Some(&destination.0)).unwrap();
+        let exported = export_full_backup_to_file_detailed(Some(&destination.0))
+            .unwrap()
+            .path;
 
         assert_eq!(exported, destination.0);
         let json = fs::read_to_string(&exported).unwrap();
@@ -1062,6 +1059,109 @@ mod tests {
         assert_eq!(
             get_full_backup_operation_status(third_id).unwrap().phase,
             BackupOperationPhase::CommittedNeedsRefresh
+        );
+    }
+
+    #[test]
+    fn interrupted_five_file_batch_discovery_inspection_and_safe_undo() {
+        const TEST_NAME: &str =
+            "export::tests::interrupted_five_file_batch_discovery_inspection_and_safe_undo";
+        if !crate::test_support::in_isolated_process_without_inherited_data_root(TEST_NAME) {
+            return;
+        }
+
+        let runtime = crate::chat::get_runtime_coordinator().unwrap();
+        let private_root = PathBuf::from(&runtime.status().active_data_dir);
+        let work_dir = private_root.join("batch-work");
+        let src_dir = work_dir.join("src");
+        let dst_dir = work_dir.join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+
+        let mut step_records = Vec::new();
+        let batch_id = "batch_interrupted_five_moves";
+        let now = 1_730_000_000_u64;
+        for i in 0..5 {
+            let src = src_dir.join(format!("file_{i}.txt"));
+            let dst = dst_dir.join(format!("file_{i}.txt"));
+            let content = format!("original-content-{i}");
+            let hash = {
+                use sha2::{Digest, Sha256};
+                format!("{:x}", Sha256::digest(content.as_bytes()))
+            };
+            if i < 2 {
+                // First 2 moves completed before interruption.
+                fs::write(&dst, content.as_bytes()).unwrap();
+                step_records.push(pivon_memory::FileBatchStepRecord {
+                    batch_id: batch_id.to_string(),
+                    step_index: i,
+                    op_kind: "move".to_string(),
+                    src_path: src.display().to_string(),
+                    dst_path: dst.display().to_string(),
+                    status: "applied".to_string(),
+                    src_sha256: Some(hash.clone()),
+                    dst_sha256_after: Some(hash),
+                    error: None,
+                    updated_at: now,
+                });
+            } else {
+                // Remaining 3 moves never ran.
+                fs::write(&src, content.as_bytes()).unwrap();
+                step_records.push(pivon_memory::FileBatchStepRecord {
+                    batch_id: batch_id.to_string(),
+                    step_index: i,
+                    op_kind: "move".to_string(),
+                    src_path: src.display().to_string(),
+                    dst_path: dst.display().to_string(),
+                    status: "pending".to_string(),
+                    src_sha256: Some(hash),
+                    dst_sha256_after: None,
+                    error: None,
+                    updated_at: now,
+                });
+            }
+        }
+
+        let store = get_metadata_store().unwrap();
+        store
+            .create_file_batch(
+                &pivon_memory::FileBatchRunRecord {
+                    batch_id: batch_id.to_string(),
+                    session_id: None,
+                    status: "in_progress".to_string(),
+                    created_at: now,
+                    updated_at: now,
+                },
+                &step_records,
+            )
+            .unwrap();
+
+        // Externally edit moved file #0 after interruption.
+        let edited_bytes = b"externally-edited-bytes-\x00\x01\xff";
+        fs::write(dst_dir.join("file_0.txt"), edited_bytes).unwrap();
+
+        // Discover without knowing the ID via pivon_api::export::list_file_batches.
+        let batches = list_file_batches(10).unwrap();
+        assert_eq!(batches.len(), 1);
+        let discovered_id = batches[0].batch_id.clone();
+        assert_eq!(batches[0].status, "in_progress");
+
+        // Inspect via get_file_batch: 2 completed, 3 unexecuted.
+        let (run, steps) = get_file_batch(&discovered_id).unwrap().unwrap();
+        assert_eq!(run.batch_id, discovered_id);
+        assert_eq!(steps.iter().filter(|s| s.status == "applied").count(), 2);
+        assert_eq!(steps.iter().filter(|s| s.status == "pending").count(), 3);
+
+        // Undo via undo_file_batch: external edit preserved byte-for-byte, move #1 reverted.
+        let report = undo_file_batch(&discovered_id).unwrap();
+        assert_eq!(report.reverted, 1);
+        assert_eq!(report.preserved_external_edits.len(), 1);
+        assert_eq!(fs::read(dst_dir.join("file_0.txt")).unwrap(), edited_bytes);
+        assert!(!src_dir.join("file_0.txt").exists());
+        assert!(!dst_dir.join("file_1.txt").exists());
+        assert_eq!(
+            fs::read_to_string(src_dir.join("file_1.txt")).unwrap(),
+            "original-content-1"
         );
     }
 }

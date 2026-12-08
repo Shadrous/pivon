@@ -3,24 +3,9 @@ use super::{
     VectorPublicationState,
 };
 use anyhow::{Context, Result};
-use rusqlite::{params, Transaction};
+use rusqlite::{params, Transaction, TransactionBehavior};
 
 impl MetadataStore {
-    /// Retrieve the stored SHA-256 hash for a document by path.
-    pub fn get_document_hash(&self, path: &str) -> Result<Option<String>> {
-        let conn = self.conn()?;
-
-        let mut stmt = conn.prepare("SELECT sha256_hash FROM documents WHERE path = ?1")?;
-        let mut rows = stmt.query(params![path])?;
-
-        if let Some(row) = rows.next()? {
-            let hash: String = row.get(0)?;
-            Ok(Some(hash))
-        } else {
-            Ok(None)
-        }
-    }
-
     /// Retrieve the durable document record for a normalized source path.
     pub fn get_document(&self, path: &str) -> Result<Option<DocumentMetadata>> {
         let conn = self.conn()?;
@@ -88,7 +73,7 @@ impl MetadataStore {
     /// Mark metadata as awaiting vector publication in its own transaction.
     pub fn mark_vector_dirty(&self) -> Result<()> {
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::mark_vector_dirty_transaction(&tx)?;
         tx.commit()?;
         Ok(())
@@ -97,7 +82,7 @@ impl MetadataStore {
     /// Commit the generation marker after the vector file has been replaced.
     pub fn commit_vector_generation(&self, generation: u64) -> Result<()> {
         let mut conn = self.conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE vector_index_state
              SET generation = ?1, pending_generation = NULL, dirty = 0
@@ -162,7 +147,7 @@ impl MetadataStore {
     ) -> Result<Vec<String>> {
         let mut conn = self.conn()?;
 
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = Self::now_secs();
 
         // 1. Delete existing document if present (cascades to chunks)
@@ -217,7 +202,7 @@ impl MetadataStore {
     pub fn delete_document_by_path(&self, path: &str) -> Result<Vec<String>> {
         let mut conn = self.conn()?;
 
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let mut chunk_ids = Vec::new();
         {
@@ -268,17 +253,6 @@ impl MetadataStore {
         } else {
             Ok(None)
         }
-    }
-
-    /// Retrieve multiple chunks by their IDs preserving order.
-    pub fn get_chunks_by_ids(&self, chunk_ids: &[String]) -> Result<Vec<ChunkMetadata>> {
-        let mut results = Vec::with_capacity(chunk_ids.len());
-        for id in chunk_ids {
-            if let Some(chunk) = self.get_chunk(id)? {
-                results.push(chunk);
-            }
-        }
-        Ok(results)
     }
 
     /// Total count of indexed documents.

@@ -329,7 +329,6 @@ async fn gui_tool_stream_diagnostics_precede_send_and_exclude_private_content() 
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -444,7 +443,6 @@ async fn reused_or_missing_model_ids_are_normalized_before_envelopes_and_results
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -556,7 +554,6 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
     let config = PivonConfig::default();
     let engine = InferenceEngine {
         client: reqwest::Client::new(),
-        model_name: config.model_file.clone(),
         config,
     };
     let mut clock = std::collections::VecDeque::from([
@@ -649,7 +646,6 @@ fn environment_is_an_app_only_exchange_one_exchange_back() {
     let config = PivonConfig::default();
     let engine = InferenceEngine {
         client: reqwest::Client::new(),
-        model_name: config.model_file.clone(),
         config,
     };
     let environment = |time: &str| crate::config::HostEnvironment {
@@ -902,7 +898,6 @@ async fn repeated_failures_get_a_note_then_an_answer_with_a_visible_notice() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -996,7 +991,6 @@ async fn answer_citing_sources_without_a_search_is_retried_with_one() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -1070,7 +1064,6 @@ async fn habitual_markers_without_earlier_citations_are_not_retried() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -1107,7 +1100,6 @@ async fn reasoning_rides_on_later_tool_turns_of_the_same_request_only() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -1159,7 +1151,6 @@ async fn markup_only_draft_is_retried_for_a_plain_answer() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -1198,7 +1189,6 @@ async fn forced_answer_written_as_a_tool_call_gets_one_turn_without_tools() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -1251,7 +1241,6 @@ async fn a_stream_that_breaks_off_is_an_error_not_an_empty_answer() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -1308,7 +1297,6 @@ fn stop_test_engine(port: u16, label: &str) -> InferenceEngine {
         ..PivonConfig::default()
     };
     InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     }
@@ -1629,7 +1617,6 @@ async fn cancellation_during_concurrent_tools_drains_tasks_and_persists_outcomes
         max_tool_turns: 2,
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        require_tool_confirmation: true,
         model_path: std::env::temp_dir().join("pivon-c05-model-root"),
         model_file: "c05-fixture.gguf".to_string(),
         server_path: std::env::temp_dir().join("pivon-c05-server.exe"),
@@ -1661,7 +1648,6 @@ async fn cancellation_during_concurrent_tools_drains_tasks_and_persists_outcomes
 
     let cancellation = CancellationToken::new();
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -1740,11 +1726,7 @@ fn isolated_remote_engine(port: u16) -> InferenceEngine {
         .build()
         .unwrap();
 
-    InferenceEngine {
-        model_name: config.model_file.clone(),
-        client,
-        config,
-    }
+    InferenceEngine { client, config }
 }
 
 #[test]
@@ -1918,11 +1900,28 @@ fn test_chat_completion_request_payload_contains_tools() {
         stream_options: None,
         tools: Some(schema),
         tool_choice: Some("auto"),
+        num_loops: None,
     };
 
     let serialized = serde_json::to_string(&req).expect("Failed to serialize request");
     assert!(serialized.contains("\"search\""));
     assert!(serialized.contains("\"knowledge_search\""));
+    assert!(!serialized.contains("num_loops"));
+
+    let req_looped = ChatCompletionRequest {
+        model: "LFM3-1.7B-MLX-8bit",
+        messages: &messages,
+        extra: serde_json::Map::new(),
+        max_tokens: 4096,
+        chat_template_kwargs: serde_json::json!({ "enable_thinking": false }),
+        stream: true,
+        stream_options: None,
+        tools: None,
+        tool_choice: None,
+        num_loops: Some(2),
+    };
+    let looped_json: serde_json::Value = serde_json::to_value(&req_looped).unwrap();
+    assert_eq!(looped_json["num_loops"], 2);
     assert!(serialized.contains("\"memory\""));
     assert!(!serialized.contains("get_current_time"));
     assert!(serialized.contains("\"tool_choice\":\"auto\""));
@@ -2020,7 +2019,6 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
     let initial_accounting = assembled.accounting.clone();
     let mut messages = assembled.messages;
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config: config.clone(),
     };
@@ -2116,7 +2114,6 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
     let mut small_config = config;
     small_config.server_port = small_port;
     let small_engine = InferenceEngine {
-        model_name: small_config.model_file.clone(),
         client: reqwest::Client::new(),
         config: small_config,
     };
@@ -2220,7 +2217,6 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
     };
     let mut messages = initial.messages;
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config: config.clone(),
     };
@@ -2401,7 +2397,6 @@ async fn request_boundary_returns_capacity_error_before_sending_overflow() {
     };
 
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -2510,7 +2505,6 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
         let initial_accounting = assembled.accounting.clone();
         let mut messages = assembled.messages;
         let engine = InferenceEngine {
-            model_name: config.model_file.clone(),
             client: reqwest::Client::new(),
             config: config.clone(),
         };
@@ -2654,7 +2648,6 @@ async fn assistant_tool_event_failure_stops_before_tool_results_or_next_turn() {
     };
 
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -2728,7 +2721,6 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
         server_host: "127.0.0.1".to_string(),
         server_port: port,
         // A legacy persisted false setting must not bypass interactive approval.
-        require_tool_confirmation: false,
         safe_mode: false,
         model_path: root.join("models"),
         model_file: "private-fixture.gguf".to_string(),
@@ -2737,7 +2729,6 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
     };
 
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -2833,7 +2824,6 @@ async fn memory_loop_fixture(
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -3001,7 +2991,6 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
             max_tool_turns: 2,
             server_host: "127.0.0.1".to_string(),
             server_port: port,
-            require_tool_confirmation: false,
             safe_mode: false,
             model_path: root.join("models"),
             model_file: "private-fixture.gguf".to_string(),
@@ -3009,7 +2998,6 @@ async fn denied_file_shell_and_mcp_mutations_never_reach_dispatch() {
             ..PivonConfig::default()
         };
         let engine = InferenceEngine {
-            model_name: config.model_file.clone(),
             client: reqwest::Client::new(),
             config,
         };
@@ -3096,7 +3084,6 @@ async fn approved_file_and_shell_mutations_execute_requested_effects() {
             max_tool_turns: 2,
             server_host: "127.0.0.1".to_string(),
             server_port: port,
-            require_tool_confirmation: false,
             safe_mode: false,
             model_path: root.join("models"),
             model_file: "private-fixture.gguf".to_string(),
@@ -3104,7 +3091,6 @@ async fn approved_file_and_shell_mutations_execute_requested_effects() {
             ..PivonConfig::default()
         };
         let engine = InferenceEngine {
-            model_name: config.model_file.clone(),
             client: reqwest::Client::new(),
             config,
         };
@@ -3258,7 +3244,6 @@ async fn cancellation_interrupts_stalled_http_stream() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -3303,14 +3288,12 @@ async fn cancellation_during_approval_persists_rejected_tool_result() {
     let config = PivonConfig {
         server_host: "127.0.0.1".to_string(),
         server_port: port,
-        require_tool_confirmation: true,
         model_path: std::env::temp_dir().join("pivon-c05-approval-model-root"),
         model_file: "c05-approval-fixture.gguf".to_string(),
         server_path: std::env::temp_dir().join("pivon-c05-approval-server.exe"),
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -3420,11 +3403,7 @@ async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
         )
         .build()
         .unwrap();
-    let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
-        client,
-        config,
-    };
+    let engine = InferenceEngine { client, config };
 
     let task = tokio::spawn(async move { engine.chat(&[ChatMessage::user("redirect")]).await });
     ready_rx
@@ -3605,7 +3584,6 @@ async fn outbound_search_guard_blocks_before_dispatch_across_local_sources_and_a
             ..PivonConfig::default()
         };
         let engine = InferenceEngine {
-            model_name: config.model_file.clone(),
             client: reqwest::Client::new(),
             config,
         };
@@ -3721,7 +3699,6 @@ async fn model_request_metrics_count_dispatched_failures_and_cancellations() {
         ..PivonConfig::default()
     };
     let engine = InferenceEngine {
-        model_name: config.model_file.clone(),
         client: reqwest::Client::new(),
         config,
     };
@@ -3773,7 +3750,6 @@ async fn model_request_metrics_count_dispatched_failures_and_cancellations() {
         ..PivonConfig::default()
     };
     let engine_cancel = InferenceEngine {
-        model_name: config_cancel.model_file.clone(),
         client: reqwest::Client::new(),
         config: config_cancel,
     };
@@ -3799,4 +3775,293 @@ async fn model_request_metrics_count_dispatched_failures_and_cancellations() {
     assert!(cancel_err.is_err());
     assert_eq!(recorded_cancel.len(), 1);
     assert_eq!(recorded_cancel[0].outcome, ModelRequestOutcome::Cancelled);
+}
+
+#[tokio::test]
+async fn send_inference_request_omits_managed_key_for_external_loopback() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut headers = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap();
+            headers.push(String::from_utf8_lossy(&buf[..n]).to_string());
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        }
+        headers
+    });
+
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+    send_inference_request(
+        client.post(&url).body("{}"),
+        "127.0.0.1",
+        crate::engines::EngineKind::OpenaiCompatible,
+    )
+    .await
+    .unwrap();
+    send_inference_request(
+        client.post(&url).body("{}"),
+        "127.0.0.1",
+        crate::engines::EngineKind::LlamaCpp,
+    )
+    .await
+    .unwrap();
+
+    let headers = server.await.unwrap();
+    assert!(
+        !headers[0].to_ascii_lowercase().contains("authorization:"),
+        "external loopback request must not include managed bearer key: {}",
+        headers[0]
+    );
+    assert!(
+        headers[1]
+            .to_ascii_lowercase()
+            .contains("authorization: bearer"),
+        "managed loopback request must include bearer key: {}",
+        headers[1]
+    );
+}
+
+#[test]
+fn embedded_tool_call_one_byte_quote_does_not_panic() {
+    struct EchoTool;
+    #[async_trait::async_trait]
+    impl pivon_tools::Tool for EchoTool {
+        fn name(&self) -> &str {
+            "echo"
+        }
+        fn description(&self) -> &str {
+            "echo"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        async fn execute(&self, _args: Value) -> Result<String> {
+            Ok("ok".into())
+        }
+    }
+
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(EchoTool));
+    assert!(try_extract_embedded_tool_call("echo(\")", &dispatcher).is_none());
+    assert!(try_extract_embedded_tool_call("echo(')", &dispatcher).is_none());
+    let extracted = try_extract_embedded_tool_call("echo(query=\")", &dispatcher);
+    assert!(extracted.is_some());
+}
+
+#[test]
+fn accumulate_partial_tool_calls_caps_index_and_handles_none() {
+    let mut partials = Vec::new();
+    super::turn_loop::accumulate_partial_tool_calls(
+        &mut partials,
+        vec![super::protocol::ChatStreamToolCall {
+            index: Some(usize::MAX),
+            id: Some("bad".into()),
+            call_type: Some("function".into()),
+            function: None,
+        }],
+    );
+    assert!(partials.is_empty(), "out-of-bounds index must be ignored");
+
+    super::turn_loop::accumulate_partial_tool_calls(
+        &mut partials,
+        vec![super::protocol::ChatStreamToolCall {
+            index: None,
+            id: Some("c1".into()),
+            call_type: Some("function".into()),
+            function: Some(super::protocol::ChatStreamFunctionCall {
+                name: Some("echo".into()),
+                arguments: Some("{\"a\":".into()),
+            }),
+        }],
+    );
+    super::turn_loop::accumulate_partial_tool_calls(
+        &mut partials,
+        vec![super::protocol::ChatStreamToolCall {
+            index: None,
+            id: None,
+            call_type: None,
+            function: Some(super::protocol::ChatStreamFunctionCall {
+                name: None,
+                arguments: Some("1}".into()),
+            }),
+        }],
+    );
+    assert_eq!(partials.len(), 1);
+    assert_eq!(partials[0].name, "echo");
+    assert_eq!(partials[0].arguments, "{\"a\":1}");
+}
+
+#[tokio::test]
+async fn chat_background_refuses_to_wake_sleeping_managed_server() {
+    let mut config = PivonConfig::default();
+    config.engine.kind = crate::engines::EngineKind::LlamaCpp;
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config,
+    };
+    let sleeping_registry = ProcessRegistry::new();
+    let err = engine
+        .chat_background_in(vec![ChatMessage::user("ping")], &sleeping_registry)
+        .await
+        .expect_err("must not auto-wake a non-ready managed server");
+    assert!(
+        err.to_string().contains("not ready for background chat"),
+        "unexpected error: {err}"
+    );
+}
+
+#[tokio::test]
+async fn cancelled_second_approval_skips_spawning_approved_first_tool() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingMutatingTool(Arc<AtomicUsize>);
+    #[async_trait::async_trait]
+    impl pivon_tools::Tool for CountingMutatingTool {
+        fn name(&self) -> &str {
+            "counting_mut"
+        }
+        fn description(&self) -> &str {
+            "counting mutating tool"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn mutation_for_args(&self, _args: &Value) -> Result<bool> {
+            Ok(true)
+        }
+        async fn execute(&self, _args: Value) -> Result<String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok("executed".into())
+        }
+    }
+
+    let exec_count = Arc::new(AtomicUsize::new(0));
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(CountingMutatingTool(exec_count.clone())));
+
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[",
+        "{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"counting_mut\",\"arguments\":\"{}\"}},",
+        "{\"index\":1,\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"counting_mut\",\"arguments\":\"{}\"}}",
+        "]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf).await;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+            sse.len(),
+            sse
+        );
+        let _ = stream.write_all(resp.as_bytes()).await;
+    });
+
+    let config = PivonConfig {
+        server_host: "127.0.0.1".to_string(),
+        server_port: port,
+        disable_thinking: true,
+        ..PivonConfig::default()
+    };
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config,
+    };
+    let cancel = CancellationToken::new();
+    let cancel_clone = cancel.clone();
+    let mut messages = vec![ChatMessage::user("run two mutating tools")];
+    let res = engine
+        .execute_turn(
+            TurnRequest {
+                messages: &mut messages,
+                dispatcher: &dispatcher,
+                initial_accounting: None,
+                cancel_token: Some(cancel),
+            },
+            TurnHooks::new(
+                move |id, _, _| {
+                    let cancel_inner = cancel_clone.clone();
+                    async move {
+                        if id == "c1" {
+                            true
+                        } else {
+                            cancel_inner.cancel();
+                            false
+                        }
+                    }
+                },
+                |_| Ok(()),
+            ),
+        )
+        .await;
+    assert!(res.is_err(), "cancelled turn must return error");
+    assert_eq!(
+        exec_count.load(Ordering::SeqCst),
+        0,
+        "approved first tool must not spawn after second approval was cancelled"
+    );
+}
+
+#[tokio::test]
+async fn tool_call_markup_strip_emits_retract_and_streams_unfinished_answer() {
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"<tool_call>{\\\"name\\\":\\\"echo\\\"}\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"</tool_call>\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let config = PivonConfig {
+        server_host: "127.0.0.1".to_string(),
+        server_port: port,
+        disable_thinking: true,
+        ..PivonConfig::default()
+    };
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config,
+    };
+    let mut messages = vec![ChatMessage::user("hi")];
+    let mut chunks = Vec::new();
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &ToolDispatcher::new()),
+            TurnHooks::new(|_, _, _| async { true }, |_| Ok(())).with_on_chunk(|c| chunks.push(c)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, UNFINISHED_ANSWER);
+    assert!(chunks
+        .iter()
+        .any(|c| matches!(c, StreamChunkEvent::Retract(_))));
+    assert!(chunks
+        .iter()
+        .any(|c| matches!(c, StreamChunkEvent::Content(t) if t == UNFINISHED_ANSWER)));
 }

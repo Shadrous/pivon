@@ -207,14 +207,14 @@ fn model_preset_selection_fails_if_model_storage_changes_during_download() {
 }
 
 #[tokio::test]
-async fn curated_model_download_verifies_atomically_and_selects_embedding_path() {
+async fn curated_model_download_verifies_atomically_and_selects_model_path() {
     let root = test_root("curated-download");
     let body = b"GGUF private fixture payload".to_vec();
     let digest = Box::leak(format!("{:x}", Sha256::digest(&body)).into_boxed_str());
     let preset = ModelPreset {
         id: "private-fixture",
         label: "Private fixture",
-        purpose: ModelPurpose::Embedding,
+        purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Recommended,
         summary: "fixture",
@@ -255,13 +255,13 @@ async fn curated_model_download_verifies_atomically_and_selects_embedding_path()
         .ends_with(".part")));
 
     let mut config = PivonConfig {
-        embedding_model_file: "previous-embedding.gguf".into(),
+        model_file: "previous-model.gguf".into(),
         model_path: root.clone(),
         ..PivonConfig::default()
     };
     apply_selected_preset(&mut config, &preset, &installed).unwrap();
-    assert_eq!(config.embedding_model_file, preset.filename);
-    assert_eq!(config.resolve_embedding_model_path(), installed);
+    assert_eq!(config.model_file, preset.filename);
+    assert_eq!(config.resolve_model_path(), installed);
 
     let second_status = download_status(&preset);
     let reused = download_or_verify_with_client(
@@ -289,7 +289,7 @@ async fn offline_allows_verified_existing_preset_but_blocks_a_missing_preset() {
     let preset = ModelPreset {
         id: "private-fixture-offline",
         label: "Private fixture offline",
-        purpose: ModelPurpose::Embedding,
+        purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Recommended,
         summary: "fixture",
@@ -366,7 +366,7 @@ async fn checksum_failure_removes_only_the_partial_and_existing_destination_is_p
     let preset = ModelPreset {
         id: "private-fixture-bad-hash",
         label: "Private fixture bad hash",
-        purpose: ModelPurpose::Embedding,
+        purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Recommended,
         summary: "fixture",
@@ -431,7 +431,7 @@ async fn canceling_a_private_http_transfer_closes_and_removes_its_partial_file()
     let preset = ModelPreset {
         id: "private-fixture-cancel",
         label: "Private fixture cancellation",
-        purpose: ModelPurpose::Embedding,
+        purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Recommended,
         summary: "fixture",
@@ -500,7 +500,7 @@ async fn revoking_network_policy_during_a_stalled_transfer_removes_the_partial()
     let preset = ModelPreset {
         id: "private-fixture-policy-revocation",
         label: "Private fixture policy revocation",
-        purpose: ModelPurpose::Embedding,
+        purpose: ModelPurpose::Inference,
         engine: EngineKind::LlamaCpp,
         tier: ModelTier::Recommended,
         summary: "fixture",
@@ -652,7 +652,13 @@ async fn loopback_runtime_readiness_requires_the_configured_model_identity() {
 
     let (url, server) = fixture_llama_server(&expected_model.to_string_lossy()).await;
     let client = Client::builder().timeout(PROBE_TIMEOUT).build().unwrap();
-    let ready = probe_llama_server(&client, &url, &expected_model).await;
+    let ready = probe_engine_server(
+        &client,
+        &url,
+        EngineKind::LlamaCpp,
+        Some(ExpectedModel::Path(&expected_model)),
+    )
+    .await;
     assert_eq!(ready.running, Some(true));
     assert!(ready.ready);
     assert_eq!(ready.state, DependencyState::Ready);
@@ -660,7 +666,13 @@ async fn loopback_runtime_readiness_requires_the_configured_model_identity() {
 
     let wrong_directory_model = root.join("other-models").join("chat.gguf");
     let (url, server) = fixture_llama_server(&wrong_directory_model.to_string_lossy()).await;
-    let mismatched = probe_llama_server(&client, &url, &expected_model).await;
+    let mismatched = probe_engine_server(
+        &client,
+        &url,
+        EngineKind::LlamaCpp,
+        Some(ExpectedModel::Path(&expected_model)),
+    )
+    .await;
     assert_eq!(mismatched.running, Some(true));
     assert!(!mismatched.ready);
     assert_eq!(mismatched.model_match, Some(false));
@@ -895,5 +907,138 @@ async fn folder_preset_resumes_from_verified_files_and_selects_after_the_last() 
             .unwrap_err();
     assert!(error.to_string().contains("does not match"));
     assert_eq!(fs::read(folder.join("config.json")).unwrap(), b"tampered");
+    fs::remove_dir_all(root).unwrap();
+}
+
+fn write_mlx_fixture(dir: &Path, model_type: &str, hidden_size: u32, layers: u32) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("config.json"),
+        serde_json::json!({
+            "model_type": model_type,
+            "hidden_size": hidden_size,
+            "num_hidden_layers": layers,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(dir.join("model.safetensors"), b"fixture").unwrap();
+}
+
+#[tokio::test]
+async fn setup_loop_head_is_none_for_llamacpp_or_incompatible_model() {
+    let root = test_root("loop-head-incompatible");
+    let models_dir = root.join("models");
+    let lfm3_mlx = models_dir.join("LFM3-1.7B-4bit");
+    write_mlx_fixture(&lfm3_mlx, "lfm3", 2048, 24);
+    let qwen_mlx = models_dir.join("Qwen3.5-4B-4bit");
+    write_mlx_fixture(&qwen_mlx, "qwen3_5", 2560, 32);
+
+    // LlamaCpp never surfaces curated Loop Heads in Setup.
+    let mut llama_cfg = PivonConfig {
+        data_dir: root.join("data"),
+        model_path: models_dir.clone(),
+        model_file: "LFM3-1.7B-4bit".to_string(),
+        ..PivonConfig::default()
+    };
+    llama_cfg.engine.kind = EngineKind::LlamaCpp;
+    assert!(compatible_loop_head_for_setup(&llama_cfg).is_none());
+
+    let applied = apply_setup_loop_head_with(
+        &llama_cfg,
+        true,
+        |_| async { bail!("download must not run for unsupported engine") },
+        |_, _, _| async { bail!("persist must not run for unsupported engine") },
+    )
+    .await
+    .unwrap();
+    assert!(applied.is_none());
+
+    // Incompatible model family on oMLX also stays uncluttered.
+    let mut qwen_cfg = llama_cfg;
+    qwen_cfg.engine.kind = EngineKind::Omlx;
+    qwen_cfg.model_file = "Qwen3.5-4B-4bit".to_string();
+    assert!(compatible_loop_head_for_setup(&qwen_cfg).is_none());
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn setup_loop_head_surfaces_compatible_lfm3_mlx_and_applies_options() {
+    if !EngineKind::Omlx.available_on_this_platform() {
+        return;
+    }
+
+    let root = test_root("loop-head-omlx");
+    let models_dir = root.join("models");
+    let lfm3_mlx = models_dir.join("LFM3-1.7B-4bit");
+    write_mlx_fixture(&lfm3_mlx, "lfm3", 2048, 24);
+
+    let mut cfg = PivonConfig {
+        data_dir: root.join("data"),
+        model_path: models_dir,
+        model_file: "LFM3-1.7B-4bit".to_string(),
+        ..PivonConfig::default()
+    };
+    cfg.engine.kind = EngineKind::Omlx;
+
+    let dto = compatible_loop_head_for_setup(&cfg).expect("LFM3-1.7B MLX on oMLX should match");
+    assert_eq!(dto.id, "lfm3-1.7b-loophead-preview");
+    assert_eq!(dto.recommended_loops, 2);
+    assert_eq!(dto.recommended_depth_label, "2×");
+    assert!(!dto.installed);
+    assert!(!dto.verified);
+    assert!(!dto.default_enabled);
+
+    // Opting out when not installed/attached is a clean no-op.
+    let skipped = apply_setup_loop_head_with(
+        &cfg,
+        false,
+        |_| async { bail!("download must not run when opted out") },
+        |_, _, _| async { bail!("persist must not run when opted out") },
+    )
+    .await
+    .unwrap();
+    assert!(skipped.is_none());
+
+    // Opting in downloads/verifies and persists Balanced (2x) depth.
+    let downloaded_id = Arc::new(Mutex::new(None));
+    let persisted = Arc::new(Mutex::new(None));
+    let dl_ref = Arc::clone(&downloaded_id);
+    let persist_ref = Arc::clone(&persisted);
+    let applied = apply_setup_loop_head_with(
+        &cfg,
+        true,
+        move |id| async move {
+            *dl_ref.lock().unwrap() = Some(id);
+            Ok(())
+        },
+        move |model_file, loop_head_id, depth| async move {
+            *persist_ref.lock().unwrap() = Some((model_file, loop_head_id, depth));
+            Ok(())
+        },
+    )
+    .await
+    .unwrap()
+    .expect("opting in should persist ModelLoopHeadConfig");
+
+    assert_eq!(
+        downloaded_id.lock().unwrap().as_deref(),
+        Some("lfm3-1.7b-loophead-preview")
+    );
+    assert_eq!(
+        persisted.lock().unwrap().as_ref(),
+        Some(&(
+            "LFM3-1.7B-4bit".to_string(),
+            Some("lfm3-1.7b-loophead-preview".to_string()),
+            pivon_core::loop_heads::LoopDepth::Balanced
+        ))
+    );
+    assert_eq!(
+        applied.loop_head_id.as_deref(),
+        Some("lfm3-1.7b-loophead-preview")
+    );
+    assert_eq!(applied.depth, pivon_core::loop_heads::LoopDepth::Balanced);
+
     fs::remove_dir_all(root).unwrap();
 }

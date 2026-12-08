@@ -14,23 +14,23 @@ fn with_configured_memory_store<T>(
 
 /// List explicit memories from the configured application database.
 pub fn list_memories(filter: MemoryFilter) -> Result<Vec<MemoryRecord>> {
-    with_configured_memory_store(|store| list_from_store(store, filter))
+    with_configured_memory_store(|store| store.list_memories(filter))
 }
 
 /// Persist one user-requested memory in the configured application database.
 pub fn remember_memory(input: NewMemory) -> Result<MemoryRecord> {
-    with_configured_memory_store(|store| remember_in_store(store, input))
+    with_configured_memory_store(|store| store.remember_memory(input))
 }
 
 /// Replace a memory's current key/text while retaining its ID and revision trail.
 pub fn update_memory(id: String, update: MemoryUpdate) -> Result<MemoryRecord> {
-    with_configured_memory_store(|store| update_in_store(store, &id, update))
+    with_configured_memory_store(|store| store.update_memory(&id, update))
 }
 
 /// Erase a memory's key/text from the configured application database.
 pub fn forget_memory(id: String, scope: MemoryScope) -> Result<bool> {
     with_configured_memory_store(|store| {
-        let forgotten = forget_in_store(store, &id, scope)?;
+        let forgotten = store.forget_memory(&id, scope)?;
         if forgotten {
             if let Err(error) = crate::attachments::remove_unreferenced(store) {
                 tracing::warn!(
@@ -115,22 +115,6 @@ pub fn list_recent_memory_candidate_attempts(
     pivon_core::memory_candidates::recent_conversation_memory_attempts()
 }
 
-fn list_from_store(store: &MetadataStore, filter: MemoryFilter) -> Result<Vec<MemoryRecord>> {
-    store.list_memories(filter)
-}
-
-fn remember_in_store(store: &MetadataStore, input: NewMemory) -> Result<MemoryRecord> {
-    store.remember_memory(input)
-}
-
-fn update_in_store(store: &MetadataStore, id: &str, update: MemoryUpdate) -> Result<MemoryRecord> {
-    store.update_memory(id, update)
-}
-
-fn forget_in_store(store: &MetadataStore, id: &str, scope: MemoryScope) -> Result<bool> {
-    store.forget_memory(id, scope)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,44 +123,43 @@ mod tests {
     #[test]
     fn management_routes_share_scoped_store_semantics() {
         let store = MetadataStore::open_in_memory().unwrap();
-        let created = remember_in_store(
-            &store,
-            NewMemory {
+        let created = store
+            .remember_memory(NewMemory {
                 key: "answer_style".into(),
                 text: "Use concise explanations".into(),
                 scope: MemoryScope::Global,
                 source_session_id: None,
                 source_message_id: None,
                 provenance: MemoryProvenance::ExplicitUser,
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         assert_eq!(
-            list_from_store(
-                &store,
-                MemoryFilter {
+            store
+                .list_memories(MemoryFilter {
                     scope: Some(MemoryScope::Global),
                     ..MemoryFilter::default()
-                }
-            )
-            .unwrap()[0]
+                })
+                .unwrap()[0]
                 .id,
             created.id
         );
-        let updated = update_in_store(
-            &store,
-            &created.id,
-            MemoryUpdate {
-                scope: MemoryScope::Global,
-                key: "answer_style".into(),
-                text: "Use concise, direct explanations".into(),
-            },
-        )
-        .unwrap();
+        let updated = store
+            .update_memory(
+                &created.id,
+                MemoryUpdate {
+                    scope: MemoryScope::Global,
+                    key: "answer_style".into(),
+                    text: "Use concise, direct explanations".into(),
+                },
+            )
+            .unwrap();
         assert_eq!(updated.id, created.id);
         assert_eq!(updated.revision, 2);
-        assert!(forget_in_store(&store, &created.id, MemoryScope::Global).unwrap());
-        assert!(list_from_store(&store, MemoryFilter::default())
+        assert!(store
+            .forget_memory(&created.id, MemoryScope::Global)
+            .unwrap());
+        assert!(store
+            .list_memories(MemoryFilter::default())
             .unwrap()
             .is_empty());
     }
@@ -248,6 +231,158 @@ mod tests {
         assert_eq!(
             reopened.list_memory_revisions(&created.id).unwrap().len(),
             3
+        );
+    }
+
+    #[test]
+    fn rebuild_episodic_index_restores_retained_turns_and_excludes_forgotten_turns_and_tools() {
+        const TEST_NAME: &str =
+            "memory::tests::rebuild_episodic_index_restores_retained_turns_and_excludes_forgotten_turns_and_tools";
+        if !crate::test_support::in_isolated_process_without_inherited_data_root(TEST_NAME) {
+            return;
+        }
+
+        let runtime = crate::chat::get_runtime_services().unwrap();
+        let store = runtime.metadata_store();
+        store.create_session("s1", None, "Rebuild Session").unwrap();
+
+        let make_msg = |id: &str,
+                        parent: Option<&str>,
+                        role: &str,
+                        content: Option<&str>,
+                        name: Option<&str>,
+                        tool_call_id: Option<&str>,
+                        tool_calls_json: Option<&str>,
+                        tool_outcome: Option<pivon_memory::ToolOutcomeStatus>,
+                        ts: u64| pivon_memory::MessageRecord {
+            id: id.to_string(),
+            session_id: "s1".to_string(),
+            parent_message_id: parent.map(str::to_string),
+            role: role.to_string(),
+            content: content.map(str::to_string),
+            name: name.map(str::to_string),
+            tool_call_id: tool_call_id.map(str::to_string),
+            tool_calls_json: tool_calls_json.map(str::to_string),
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome,
+            scrubbed: false,
+            token_count: 10,
+            created_at: ts,
+        };
+
+        store
+            .add_session_message(&make_msg(
+                "retain_u1",
+                None,
+                "user",
+                Some("Deployment checklist uses canary_alpha_42"),
+                None,
+                None,
+                None,
+                None,
+                1_700_000_001,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&make_msg(
+                "retain_a1",
+                Some("retain_u1"),
+                "assistant",
+                None,
+                None,
+                None,
+                Some(r#"[{"id":"call_1","type":"function","function":{"name":"write_file","arguments":"{}"}}]"#),
+                None,
+                1_700_000_002,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&make_msg(
+                "retain_t1",
+                Some("retain_a1"),
+                "tool",
+                Some("canary_alpha_42 verified ok"),
+                Some("write_file"),
+                Some("call_1"),
+                None,
+                Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess),
+                1_700_000_003,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&make_msg(
+                "forget_u1",
+                Some("retain_t1"),
+                "user",
+                Some("Secret token is forgotten_omega_99"),
+                None,
+                None,
+                None,
+                None,
+                1_700_000_004,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&make_msg(
+                "forget_a1",
+                Some("forget_u1"),
+                "assistant",
+                None,
+                None,
+                None,
+                Some(r#"[{"id":"call_2","type":"function","function":{"name":"write_file","arguments":"{}"}}]"#),
+                None,
+                1_700_000_005,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&make_msg(
+                "forget_t1",
+                Some("forget_a1"),
+                "tool",
+                Some("forgotten_omega_99 tool output"),
+                Some("write_file"),
+                Some("call_2"),
+                None,
+                Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess),
+                1_700_000_006,
+            ))
+            .unwrap();
+
+        assert!(forget_message("forget_u1".to_string()).unwrap());
+        assert!(forget_message("forget_a1".to_string()).unwrap());
+
+        let rebuilt = rebuild_episodic_index(None).unwrap();
+        assert!(rebuilt >= 2);
+
+        let retained_hits = store
+            .search_episodic_history_excluding(
+                "s1",
+                Some("retain_t1"),
+                "canary_alpha_42",
+                None,
+                10,
+                None,
+            )
+            .unwrap();
+        assert!(retained_hits
+            .iter()
+            .any(|hit| hit.excerpt.contains("canary_alpha_42")));
+
+        let forgotten_hits = store
+            .search_episodic_history_excluding(
+                "s1",
+                Some("retain_t1"),
+                "forgotten_omega_99",
+                None,
+                10,
+                None,
+            )
+            .unwrap();
+        assert!(
+            forgotten_hits.is_empty(),
+            "forgotten turns and paired tool outputs must remain absent after rebuild"
         );
     }
 }

@@ -5,7 +5,7 @@ use crate::components::input::{InputEvent, TextInput};
 use crate::components::*;
 use crate::state::AppState;
 use crate::theme::*;
-use gpui::{div, prelude::*, Context, Div, Entity, SharedString, Subscription, Window};
+use gpui::{div, prelude::*, App, Context, Div, Entity, SharedString, Subscription, Window};
 use pivon_api::skills::{SkillManifest, SkillSourcePhase};
 use pivon_tools::skills::SkillSource;
 
@@ -253,8 +253,6 @@ impl SkillsView {
             )
     }
 }
-
-use gpui::App;
 
 impl Render for SkillsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

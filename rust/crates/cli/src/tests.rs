@@ -1,4 +1,5 @@
 use super::*;
+use pivon_core::tool_dispatch::ToolDispatcher;
 use std::fs;
 
 #[test]
@@ -295,6 +296,7 @@ fn unified_api_backup_restore_and_vector_wipe_cover_attachments_and_workflows() 
             sources_json: None,
             attachments_json: Some(attachments_json),
             tool_outcome: None,
+            scrubbed: false,
             token_count: 10,
             created_at: 100,
         })
@@ -412,4 +414,46 @@ fn cli_mcp_subcommand_parser_handles_flags_and_errors() {
     assert!(parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "install"])).is_err());
     assert!(parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "unknown"])).is_err());
     assert!(parse_cli_mcp_command(&to_args(&["pivon-cli", "mcp", "list", "extra"])).is_err());
+}
+
+#[test]
+fn cli_loops_argument_accepts_1_to_4_and_rejects_invalid_values() {
+    let to_args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert_eq!(parse_cli_loops_arg(&to_args(&["pivon-cli"])).unwrap(), None);
+    assert_eq!(
+        parse_cli_loops_arg(&to_args(&["pivon-cli", "--loops", "2"])).unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        parse_cli_loops_arg(&to_args(&["pivon-cli", "--loops=4", "--prompt", "hi"])).unwrap(),
+        Some(4)
+    );
+    assert!(parse_cli_loops_arg(&to_args(&["pivon-cli", "--loops"])).is_err());
+    assert!(parse_cli_loops_arg(&to_args(&["pivon-cli", "--loops", "0"])).is_err());
+    assert!(parse_cli_loops_arg(&to_args(&["pivon-cli", "--loops", "5"])).is_err());
+    assert!(parse_cli_loops_arg(&to_args(&["pivon-cli", "--loops", "abc"])).is_err());
+}
+
+#[test]
+fn truncate_str_handles_multibyte_utf8_without_panicking() {
+    let text = "ığüşöçİĞÜŞÖÇ".repeat(5);
+    let truncated = truncate_str(&text, 40);
+    assert!(truncated.ends_with("..."));
+    assert_eq!(truncated.chars().count(), 40);
+    let exact = truncate_str("🤖🚀✨", 3);
+    assert_eq!(exact, "🤖🚀✨");
+}
+
+#[test]
+fn cli_mcp_skips_loops_flag() {
+    use crate::mcp::{parse_cli_mcp_command, CliMcpCommand};
+    let to_args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "--loops", "2", "mcp", "list"])).unwrap(),
+        Some(CliMcpCommand::List)
+    );
+    assert_eq!(
+        parse_cli_mcp_command(&to_args(&["pivon-cli", "--loops=4", "mcp", "list"])).unwrap(),
+        Some(CliMcpCommand::List)
+    );
 }

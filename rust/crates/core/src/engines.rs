@@ -84,6 +84,20 @@ impl EngineKind {
             EngineKind::OpenaiCompatible => "/v1/models",
         }
     }
+
+    /// Whether this engine supports curated Loop Heads (`num_loops > 1`).
+    ///
+    /// - `Omlx`: supported transparently on Apple Silicon via `scripts/mlx_loop_server/server.py`.
+    /// - `OpenaiCompatible`: supported when the external server advertises loop capability
+    ///   or the user opts in (`external_loop_heads`).
+    /// - `LlamaCpp`: explicitly `false` (fail closed; never silently drop `num_loops`).
+    pub fn supports_loop_heads(self, external_opted_in: bool) -> bool {
+        match self {
+            EngineKind::Omlx => self.available_on_this_platform(),
+            EngineKind::OpenaiCompatible => external_opted_in,
+            EngineKind::LlamaCpp => false,
+        }
+    }
 }
 
 impl fmt::Display for EngineKind {
@@ -120,9 +134,6 @@ fn default_omlx_paged_ssd_cache_max_gb() -> u32 {
 pub struct EngineSettings {
     /// Engine that serves the chat model.
     pub kind: EngineKind,
-    /// Engine that serves the embedding model. Embeddings currently run on a
-    /// managed CPU llama.cpp server; other engines arrive with phase 2.
-    pub embedding_kind: EngineKind,
     /// Optional explicit `omlx` executable. When unset, `PATH` and the
     /// Homebrew prefix are searched.
     pub omlx_executable: Option<PathBuf>,
@@ -135,10 +146,6 @@ pub struct EngineSettings {
     /// Speculative decoding mode written to `<base_path>/model_settings.json`.
     #[serde(default)]
     pub omlx_speculative_mode: OmlxSpeculativeMode,
-    /// Overrides for embedding models whose family is not recognized.
-    pub embedding_dimension: Option<usize>,
-    pub embedding_query_prefix: Option<String>,
-    pub embedding_document_prefix: Option<String>,
     /// How llama.cpp stores conversation memory (KV cache).
     pub kv_cache: crate::tuning::KvCacheType,
     /// Use a multi-token-prediction companion (`mtp-*.gguf`) beside the chat
@@ -159,25 +166,26 @@ pub struct EngineSettings {
     /// the user says so.
     #[serde(skip_serializing_if = "crate::attachments::InputModalities::is_none")]
     pub external_modalities: crate::attachments::InputModalities,
+    /// Whether an external OpenAI-compatible server supports `num_loops`
+    /// (advertised by the server or opted in by the user).
+    #[serde(default)]
+    pub external_loop_heads: bool,
 }
 
 impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             kind: EngineKind::LlamaCpp,
-            embedding_kind: EngineKind::LlamaCpp,
             omlx_executable: None,
             omlx_paged_ssd_cache: default_omlx_paged_ssd_cache(),
             omlx_paged_ssd_cache_max_gb: default_omlx_paged_ssd_cache_max_gb(),
             omlx_speculative_mode: OmlxSpeculativeMode::Off,
-            embedding_dimension: None,
-            embedding_query_prefix: None,
-            embedding_document_prefix: None,
             kv_cache: crate::tuning::KvCacheType::default(),
             speculative: false,
             strict_tool_grammars: false,
             parallel_slots: None,
             external_modalities: crate::attachments::InputModalities::default(),
+            external_loop_heads: false,
         }
     }
 }
@@ -296,28 +304,16 @@ pub fn detect_model_format(path: &Path) -> Result<ModelFormat, ModelFormatError>
 pub enum Resolution {
     /// Use `engine` for this role instead (installing it first if needed).
     SwitchEngine { engine: EngineKind },
-    /// Keep the current engine for the other role and run `engine` alongside
-    /// it for this role.
-    AddEngineForRole { engine: EngineKind, role: ModelRole },
     /// Pick a different model for this role.
     ChooseAnotherModel { role: ModelRole },
-    /// Serve both chat and embeddings from `engine`.
-    UseEngineForBoth { engine: EngineKind },
 }
 
 impl Resolution {
     pub fn describe(&self) -> String {
         match self {
             Resolution::SwitchEngine { engine } => format!("switch to {engine}"),
-            Resolution::AddEngineForRole { engine, role } => format!(
-                "run {engine} alongside for the {} model",
-                role.display_name()
-            ),
             Resolution::ChooseAnotherModel { role } => {
                 format!("choose a different {} model", role.display_name())
-            }
-            Resolution::UseEngineForBoth { engine } => {
-                format!("use {engine} for both chat and embeddings")
             }
         }
     }
@@ -371,7 +367,7 @@ impl std::error::Error for EngineCompatibilityError {}
 pub fn check_model(
     role: ModelRole,
     engine: EngineKind,
-    other_role_engine: EngineKind,
+    _other_role_engine: EngineKind,
     model_path: &Path,
 ) -> Option<CompatibilityIssue> {
     let model_name = model_path
@@ -425,14 +421,6 @@ pub fn check_model(
             continue;
         }
         resolutions.push(Resolution::SwitchEngine { engine: candidate });
-        if engine == other_role_engine {
-            // Both roles share `engine` today; switching only this role means
-            // running a second engine. Offer that explicitly.
-            resolutions.push(Resolution::AddEngineForRole {
-                engine: candidate,
-                role,
-            });
-        }
     }
     resolutions.push(Resolution::ChooseAnotherModel { role });
 
@@ -451,60 +439,6 @@ pub fn check_model(
     })
 }
 
-/// oMLX and external servers serve embeddings from the same server as chat.
-/// That requires the chat role to use the same engine, and for oMLX the
-/// embedding folder must sit in the chat model's folder (one `--model-dir`).
-pub fn check_embedding_sharing(
-    settings: &EngineSettings,
-    chat_model: &Path,
-    embedding_model: &Path,
-) -> Option<CompatibilityIssue> {
-    let engine = settings.embedding_kind;
-    if engine == EngineKind::LlamaCpp {
-        return None;
-    }
-    let issue = |reason: String, resolutions: Vec<Resolution>| CompatibilityIssue {
-        role: ModelRole::Embedding,
-        engine,
-        model_path: embedding_model.to_path_buf(),
-        format: detect_model_format(embedding_model).ok(),
-        reason,
-        resolutions,
-    };
-    if settings.kind != engine {
-        return Some(issue(
-            format!(
-                "{engine} embeddings run on the same {engine} server as chat, but chat uses {}.",
-                settings.kind
-            ),
-            vec![
-                Resolution::UseEngineForBoth { engine },
-                Resolution::SwitchEngine {
-                    engine: EngineKind::LlamaCpp,
-                },
-                Resolution::ChooseAnotherModel {
-                    role: ModelRole::Embedding,
-                },
-            ],
-        ));
-    }
-    if engine == EngineKind::Omlx && chat_model.parent() != embedding_model.parent() {
-        let folder = chat_model
-            .parent()
-            .map(|parent| parent.display().to_string())
-            .unwrap_or_default();
-        return Some(issue(
-            format!(
-                "oMLX serves one models folder; put the embedding model in {folder} next to the chat model."
-            ),
-            vec![Resolution::ChooseAnotherModel {
-                role: ModelRole::Embedding,
-            }],
-        ));
-    }
-    None
-}
-
 /// Check the chat and embedding selections separately.
 pub fn check_selection(
     settings: &EngineSettings,
@@ -515,7 +449,7 @@ pub fn check_selection(
     if let Some(issue) = check_model(
         ModelRole::Chat,
         settings.kind,
-        settings.embedding_kind,
+        EngineKind::LlamaCpp,
         chat_model,
     ) {
         issues.push(issue);
@@ -523,16 +457,106 @@ pub fn check_selection(
     if let Some(embedding_model) = embedding_model {
         if let Some(issue) = check_model(
             ModelRole::Embedding,
-            settings.embedding_kind,
+            EngineKind::LlamaCpp,
             settings.kind,
             embedding_model,
-        )
-        .or_else(|| check_embedding_sharing(settings, chat_model, embedding_model))
-        {
+        ) {
             issues.push(issue);
         }
     }
     issues
+}
+
+/// Verify that the selected engine and chat model can run a curated Loop Head
+/// at `depth`. Fails closed with a structured [`CompatibilityIssue`] whenever
+/// `depth != Off` and the engine or model cannot honor `num_loops`.
+pub fn check_loop_head_compatibility(
+    settings: &EngineSettings,
+    model_path: &Path,
+    entry: &crate::loop_heads::CuratedLoopHead,
+    depth: crate::loop_heads::LoopDepth,
+) -> Option<CompatibilityIssue> {
+    if !depth.is_active(entry.max_loops) {
+        return None;
+    }
+    let engine = settings.kind;
+    if !engine.supports_loop_heads(settings.external_loop_heads) {
+        let mut resolutions = Vec::new();
+        if EngineKind::Omlx.available_on_this_platform() && engine != EngineKind::Omlx {
+            resolutions.push(Resolution::SwitchEngine {
+                engine: EngineKind::Omlx,
+            });
+        }
+        let reason = match engine {
+            EngineKind::LlamaCpp => format!(
+                "{engine} does not support curated Loop Heads yet; switch to oMLX (Apple Silicon) or set Loop Depth to Off."
+            ),
+            EngineKind::Omlx => format!(
+                "{engine} is not available on this computer, so Loop Head '{}' cannot run.",
+                entry.name
+            ),
+            EngineKind::OpenaiCompatible => format!(
+                "External OpenAI-compatible server has not advertised or opted into Loop Head support for '{}'.",
+                entry.name
+            ),
+        };
+        return Some(CompatibilityIssue {
+            role: ModelRole::Chat,
+            engine,
+            model_path: model_path.to_path_buf(),
+            format: detect_model_format(model_path).ok(),
+            reason,
+            resolutions,
+        });
+    }
+
+    if engine == EngineKind::Omlx {
+        match detect_model_format(model_path) {
+            Ok(ModelFormat::Mlx) => {}
+            other => {
+                return Some(CompatibilityIssue {
+                    role: ModelRole::Chat,
+                    engine,
+                    model_path: model_path.to_path_buf(),
+                    format: other.ok(),
+                    reason: format!(
+                        "Loop Head '{}' requires an MLX model directory when running on oMLX.",
+                        entry.name
+                    ),
+                    resolutions: vec![Resolution::ChooseAnotherModel {
+                        role: ModelRole::Chat,
+                    }],
+                });
+            }
+        }
+        if let Ok(info) = crate::model_info::inspect_model_cached(model_path) {
+            if !entry.is_compatible_with(
+                &info.architecture,
+                info.embedding_length,
+                Some(info.layers),
+            ) {
+                return Some(CompatibilityIssue {
+                    role: ModelRole::Chat,
+                    engine,
+                    model_path: model_path.to_path_buf(),
+                    format: Some(info.format),
+                    reason: format!(
+                        "Loop Head '{}' (architecture '{}', hidden_size {}) is not compatible with model '{}' (architecture '{}').",
+                        entry.name,
+                        entry.architecture,
+                        entry.hidden_size,
+                        info.name.as_deref().unwrap_or("unknown"),
+                        info.architecture
+                    ),
+                    resolutions: vec![Resolution::ChooseAnotherModel {
+                        role: ModelRole::Chat,
+                    }],
+                });
+            }
+        }
+    }
+
+    None
 }
 
 /// Locate the `omlx` executable: explicit setting, then `PATH`, then the
@@ -647,64 +671,16 @@ mod tests {
         assert_eq!(issue.resolutions.last(), Some(&expected_last));
         if EngineKind::Omlx.available_on_this_platform() {
             assert_eq!(
-                issue.resolutions[..2],
-                [
+                issue.resolutions,
+                vec![
                     Resolution::SwitchEngine {
                         engine: EngineKind::Omlx
                     },
-                    Resolution::AddEngineForRole {
-                        engine: EngineKind::Omlx,
-                        role: ModelRole::Chat
-                    },
+                    expected_last,
                 ]
             );
         } else {
             assert_eq!(issue.resolutions, vec![expected_last]);
-        }
-    }
-
-    #[test]
-    fn chat_and_embedding_are_checked_separately() {
-        let models = TempModels::new("roles");
-        let chat = models.mlx("chat-mlx");
-        let embedding = models.gguf("nomic.gguf");
-        let settings = EngineSettings {
-            kind: EngineKind::Omlx,
-            embedding_kind: EngineKind::LlamaCpp,
-            ..EngineSettings::default()
-        };
-
-        let issues = check_selection(&settings, &chat, Some(&embedding));
-        if EngineKind::Omlx.available_on_this_platform() {
-            assert!(issues.is_empty(), "{issues:?}");
-        } else {
-            assert_eq!(issues.len(), 1);
-            assert_eq!(issues[0].reason, "oMLX is not available on this computer.");
-        }
-
-        // A GGUF embedding model on oMLX is flagged on its own; the chat
-        // selection is untouched.
-        let both_omlx = EngineSettings {
-            embedding_kind: EngineKind::Omlx,
-            ..settings.clone()
-        };
-        let issues = check_selection(&both_omlx, &chat, Some(&embedding));
-        let embedding_issue = issues
-            .iter()
-            .find(|issue| issue.role == ModelRole::Embedding)
-            .expect("embedding issue");
-        if EngineKind::Omlx.available_on_this_platform() {
-            assert_eq!(issues.len(), 1);
-            assert_eq!(
-                embedding_issue.reason,
-                "nomic.gguf is a GGUF embedding model; oMLX can't run it."
-            );
-            assert!(embedding_issue
-                .resolutions
-                .contains(&Resolution::AddEngineForRole {
-                    engine: EngineKind::LlamaCpp,
-                    role: ModelRole::Embedding,
-                }));
         }
     }
 
@@ -742,56 +718,13 @@ mod tests {
     }
 
     #[test]
-    fn shared_embeddings_require_the_same_engine_and_models_folder() {
-        let models = TempModels::new("sharing");
-        let chat = models.mlx("LFM3-Omni-2B-MLX-8bit");
-        let embedding = models.mlx("embeddinggemma-2-oQ8e");
-
-        let mixed = EngineSettings {
-            kind: EngineKind::LlamaCpp,
-            embedding_kind: EngineKind::Omlx,
-            ..EngineSettings::default()
-        };
-        let issue = check_embedding_sharing(&mixed, &chat, &embedding).expect("mixed engines");
-        assert_eq!(
-            issue.reason,
-            "oMLX embeddings run on the same oMLX server as chat, but chat uses llama.cpp."
-        );
-        assert_eq!(
-            issue.resolutions[0],
-            Resolution::UseEngineForBoth {
-                engine: EngineKind::Omlx
-            }
-        );
-
-        let both = EngineSettings {
-            kind: EngineKind::Omlx,
-            embedding_kind: EngineKind::Omlx,
-            ..EngineSettings::default()
-        };
-        assert_eq!(check_embedding_sharing(&both, &chat, &embedding), None);
-
-        let elsewhere = TempModels::new("sharing-other");
-        let far = elsewhere.mlx("embeddinggemma-2-oQ8e");
-        let issue = check_embedding_sharing(&both, &chat, &far).expect("different folder");
-        assert!(
-            issue.reason.starts_with("oMLX serves one models folder"),
-            "{}",
-            issue.reason
-        );
-
-        assert_eq!(
-            check_embedding_sharing(&EngineSettings::default(), &chat, &far),
-            None
-        );
-    }
-
-    #[test]
     fn engine_settings_default_preserves_existing_llama_profiles() {
         let parsed: EngineSettings = toml::from_str("").unwrap();
         assert_eq!(parsed, EngineSettings::default());
-        let parsed: EngineSettings = toml::from_str("kind = \"omlx\"").unwrap();
+        let parsed: EngineSettings = toml::from_str(
+            "kind = \"omlx\"\nembedding_kind = \"omlx\"\nembedding_dimension = 768\n",
+        )
+        .unwrap();
         assert_eq!(parsed.kind, EngineKind::Omlx);
-        assert_eq!(parsed.embedding_kind, EngineKind::LlamaCpp);
     }
 }

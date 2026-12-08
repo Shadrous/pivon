@@ -135,13 +135,6 @@ impl HierarchicalSummarizer {
         }
     }
 
-    pub async fn summarize_session(&self, level1_summaries: &[SummaryRecord]) -> Result<String> {
-        Ok(self
-            .summarize_session_with_provenance(level1_summaries)
-            .await?
-            .text)
-    }
-
     async fn summarize_session_with_provenance(
         &self,
         level1_summaries: &[SummaryRecord],
@@ -198,6 +191,7 @@ impl HierarchicalSummarizer {
         let (
             server_host,
             server_port,
+            engine_kind,
             model_name,
             context_length,
             max_tokens,
@@ -208,6 +202,7 @@ impl HierarchicalSummarizer {
                 (
                     lease.config().server_host.clone(),
                     lease.config().server_port,
+                    lease.config().engine.kind,
                     lease.config().model_file.clone(),
                     lease.config().context_length,
                     lease.config().max_tokens,
@@ -218,6 +213,7 @@ impl HierarchicalSummarizer {
                 (
                     self.fallback_server_host.clone(),
                     self.fallback_server_port,
+                    crate::engines::EngineKind::LlamaCpp,
                     self.fallback_model_name.clone(),
                     16_384,
                     4_096,
@@ -260,7 +256,10 @@ impl HierarchicalSummarizer {
             .unwrap_or(crate::engine::inference_client(Duration::from_secs(15))?);
         #[cfg(not(test))]
         let client = crate::engine::inference_client(Duration::from_secs(15))?;
-        let url = format!("http://{}:{}/v1/chat/completions", server_host, server_port);
+        let url = format!(
+            "http://{}/v1/chat/completions",
+            crate::engine::format_host_port(&server_host, server_port)
+        );
         let req = serde_json::json!({
             "model": model_name,
             "messages": [
@@ -270,11 +269,15 @@ impl HierarchicalSummarizer {
             "temperature": 0.2,
             "max_tokens": max_tokens,
             "chat_template_kwargs": chat_template_kwargs,
+            "num_loops": 1,
             "stream": false
         });
-        let resp =
-            crate::engine::send_inference_request(client.post(&url).json(&req), &server_host)
-                .await?;
+        let resp = crate::engine::send_inference_request(
+            client.post(&url).json(&req),
+            &server_host,
+            engine_kind,
+        )
+        .await?;
         let status = resp.status();
         let body = crate::engine::read_inference_response_body(resp, &server_host).await?;
         if !status.is_success() {

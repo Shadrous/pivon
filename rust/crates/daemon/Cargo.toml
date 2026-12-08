@@ -8,20 +8,15 @@ license.workspace = true
 pivon-core = { path = "../core" }
 pivon-memory = { path = "../memory" }
 pivon-tools = { path = "../tools" }
-dirs.workspace = true
-tokio = { workspace = true, features = ["process"] }
+tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+futures-util.workspace = true
 tracing.workspace = true
 chrono.workspace = true
 reqwest.workspace = true
-nvml-wrapper = { workspace = true, optional = true }
-
-[features]
-default = ["nvml"]
-nvml = ["dep:nvml-wrapper"]
 
 [dev-dependencies]
 pivon-core = { path = "../core", features = ["test-helpers"] }

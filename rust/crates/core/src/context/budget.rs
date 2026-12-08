@@ -7,12 +7,8 @@ pub struct ContextBudget {
     pub total_context: usize,
     /// Reserved token headroom for model generation (e.g. 4096).
     pub generation_reserve: usize,
-    /// Maximum token budget allocated for hierarchical summaries (Level 1 & Level 2).
-    pub summary_reserve: usize,
     /// Hard upper bound for persistent confirmed-memory injection tokens.
     pub explicit_memory_token_cap: usize,
-    /// Ratio of working window utilization at which background compaction is triggered.
-    pub compaction_threshold_ratio: f32,
 }
 
 impl Default for ContextBudget {
@@ -42,15 +38,10 @@ impl ContextBudget {
             max_generation_tokens.min(total_context / 3)
         };
 
-        // Summary reserve is ~12-15% of context, capped at 2048
-        let sum_reserve = (total_context * 12 / 100).clamp(256, 2048);
-
         Self {
             total_context,
             generation_reserve: gen_reserve,
-            summary_reserve: sum_reserve,
             explicit_memory_token_cap: 512,
-            compaction_threshold_ratio: 0.75,
         }
     }
 
@@ -82,33 +73,6 @@ impl ContextBudget {
             + injected_tokens;
         self.total_context.saturating_sub(overhead)
     }
-
-    /// Calculate the threshold token count at which compaction / background summarization should trigger.
-    pub fn compaction_threshold(
-        &self,
-        system_tokens: usize,
-        tool_tokens: usize,
-        summary_tokens: usize,
-        injected_tokens: usize,
-    ) -> usize {
-        let budget =
-            self.working_window_budget(system_tokens, tool_tokens, summary_tokens, injected_tokens);
-        (budget as f32 * self.compaction_threshold_ratio) as usize
-    }
-
-    /// Check if the active conversation branch requires compaction/summarization.
-    pub fn needs_compaction(
-        &self,
-        current_branch_tokens: usize,
-        system_tokens: usize,
-        tool_tokens: usize,
-        summary_tokens: usize,
-        injected_tokens: usize,
-    ) -> bool {
-        let threshold =
-            self.compaction_threshold(system_tokens, tool_tokens, summary_tokens, injected_tokens);
-        current_branch_tokens >= threshold
-    }
 }
 
 #[cfg(test)]
@@ -120,7 +84,6 @@ mod tests {
         let budget = ContextBudget::new(16384, 4096);
         assert_eq!(budget.total_context, 16384);
         assert_eq!(budget.generation_reserve, 4096);
-        assert_eq!(budget.summary_reserve, 1966);
         assert_eq!(budget.explicit_memory_token_cap, 512);
 
         // System = 200, Tools = 300, Summary = 400, Injected = 500
@@ -128,13 +91,6 @@ mod tests {
         // Working window = 16384 - 5496 = 10888
         let window = budget.working_window_budget(200, 300, 400, 500);
         assert_eq!(window, 10888);
-
-        // Compaction threshold = 10888 * 0.75 = 8166
-        let threshold = budget.compaction_threshold(200, 300, 400, 500);
-        assert_eq!(threshold, 8166);
-
-        assert!(!budget.needs_compaction(8000, 200, 300, 400, 500));
-        assert!(budget.needs_compaction(8200, 200, 300, 400, 500));
     }
 
     #[test]
@@ -142,6 +98,5 @@ mod tests {
         let budget = ContextBudget::new(32768, 4096);
         assert_eq!(budget.total_context, 32768);
         assert_eq!(budget.generation_reserve, 4096);
-        assert_eq!(budget.summary_reserve, 2048); // Clamped at 2048
     }
 }

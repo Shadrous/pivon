@@ -73,7 +73,14 @@ impl MemoryTool {
             .and_then(Value::as_str)
             .context("memory action must be one of list, remember, update or forget")?;
         let allowed = match action {
-            "list" => &["action", "scope", "state", "include_forgotten"][..],
+            "list" => &[
+                "action",
+                "scope",
+                "project_root",
+                "session_id",
+                "state",
+                "include_forgotten",
+            ][..],
             "remember" => &[
                 "action",
                 "key",
@@ -123,6 +130,7 @@ impl MemoryTool {
                     Some(_) => anyhow::bail!("'include_forgotten' must be a boolean"),
                 };
                 Ok(MemoryAction::List {
+                    scope: read_scope(&object)?,
                     state,
                     include_forgotten,
                 })
@@ -257,6 +265,7 @@ const MAX_LISTED_FOR_ID: usize = 10;
 
 enum MemoryAction {
     List {
+        scope: MemoryScope,
         state: Option<MemoryState>,
         include_forgotten: bool,
     },
@@ -311,11 +320,12 @@ impl Tool for MemoryTool {
         };
         match action {
             MemoryAction::List {
+                scope,
                 state,
                 include_forgotten,
             } => {
                 let memories = self.store.list_memories(MemoryFilter {
-                    scope: Some(MemoryScope::Global),
+                    scope: Some(scope),
                     state,
                     include_forgotten,
                 })?;
@@ -689,5 +699,74 @@ mod tests {
             .list_memories(MemoryFilter::default())
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn list_honors_project_and_session_scopes() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("sess-1", None, "Test Session")
+            .unwrap();
+        let tool = MemoryTool::new(store);
+        let project_dir =
+            std::env::temp_dir().join(format!("pivon-mem-proj-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let project_root = project_dir.to_string_lossy().to_string();
+
+        tool.execute(json!({
+            "action": "remember",
+            "key": "global_pref",
+            "text": "Global note",
+            "scope": "global"
+        }))
+        .await
+        .unwrap();
+        tool.execute(json!({
+            "action": "remember",
+            "key": "proj_pref",
+            "text": "Project note",
+            "scope": "project",
+            "project_root": &project_root
+        }))
+        .await
+        .unwrap();
+        tool.execute(json!({
+            "action": "remember",
+            "key": "sess_pref",
+            "text": "Session note",
+            "scope": "session",
+            "session_id": "sess-1"
+        }))
+        .await
+        .unwrap();
+
+        let project_list: Value = serde_json::from_str(
+            &tool
+                .execute(json!({
+                    "action": "list",
+                    "scope": "project",
+                    "project_root": &project_root
+                }))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(project_list.as_array().unwrap().len(), 1);
+        assert_eq!(project_list[0]["key"], "proj_pref");
+        let _ = std::fs::remove_dir_all(&project_dir);
+
+        let session_list: Value = serde_json::from_str(
+            &tool
+                .execute(json!({
+                    "action": "list",
+                    "scope": "session",
+                    "session_id": "sess-1"
+                }))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(session_list.as_array().unwrap().len(), 1);
+        assert_eq!(session_list[0]["key"], "sess_pref");
     }
 }

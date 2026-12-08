@@ -1158,7 +1158,10 @@ fn token_bounded_chunker_handles_multilingual_paragraphs_and_preserves_tail_fact
 
     // Long multi-paragraph English + Turkish document with facts at start, middle, and end.
     let mut lines = Vec::new();
-    lines.push("EN-START-FACT: The aurora observatory operates on a 42-minute telemetry cycle.".to_string());
+    lines.push(
+        "EN-START-FACT: The aurora observatory operates on a 42-minute telemetry cycle."
+            .to_string(),
+    );
     for i in 0..25 {
         lines.push(format!(
             "Paragraph line {i}: Local desktop assistants index personal notes into compact vector passages without external cloud calls."
@@ -1170,7 +1173,10 @@ fn token_bounded_chunker_handles_multilingual_paragraphs_and_preserves_tail_fact
             "Türkçe paragraf satırı {i}: Uzun cümleler ve eklemeli kelimeler anlam bütünlüğü korunarak cümle sınırlarından bölünür."
         ));
     }
-    lines.push("TAIL-FACT: Emergency coolant valve B7 closes automatically at 91 degrees Celsius.".to_string());
+    lines.push(
+        "TAIL-FACT: Emergency coolant valve B7 closes automatically at 91 degrees Celsius."
+            .to_string(),
+    );
     let doc = lines.join("\n");
 
     let chunks = pipeline.chunk_document("multilingual.md", &doc);
@@ -1190,7 +1196,11 @@ fn token_bounded_chunker_handles_multilingual_paragraphs_and_preserves_tail_fact
         assert!(chunk.end_line <= lines.len());
     }
 
-    let joined: String = chunks.iter().map(|c| c.content.as_str()).collect::<Vec<_>>().join("\n");
+    let joined: String = chunks
+        .iter()
+        .map(|c| c.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(joined.contains("EN-START-FACT"));
     assert!(joined.contains("TR-MIDDLE-FACT"));
     assert!(joined.contains("TAIL-FACT"));
@@ -1202,7 +1212,10 @@ fn token_bounded_chunker_handles_multilingual_paragraphs_and_preserves_tail_fact
             .split_whitespace()
             .any(|word| prev_words.contains(word))
     });
-    assert!(has_overlap, "expected token overlap between consecutive chunks");
+    assert!(
+        has_overlap,
+        "expected token overlap between consecutive chunks"
+    );
 }
 
 #[test]
@@ -1217,11 +1230,19 @@ fn token_bounded_chunker_splits_single_long_line_en_tr_and_oversized_word() {
     .unwrap();
 
     let single_line_en = (0..30)
-        .map(|i| format!("Sentence {i} explains how token-bounded chunking avoids silent MiniLM truncation."))
+        .map(|i| {
+            format!(
+                "Sentence {i} explains how token-bounded chunking avoids silent MiniLM truncation."
+            )
+        })
         .collect::<Vec<_>>()
         .join(" ");
     let single_line_tr = (0..30)
-        .map(|i| format!("Cümle {i} Türkçe eklemeli sözcüklerin belirlenen sınır içinde kalmasını doğrular!"))
+        .map(|i| {
+            format!(
+                "Cümle {i} Türkçe eklemeli sözcüklerin belirlenen sınır içinde kalmasını doğrular!"
+            )
+        })
         .collect::<Vec<_>>()
         .join(" ");
     let oversized_word = "abcdefghij".repeat(80); // 800 chars, ~200 subword tokens in SubwordTestEmbedder
@@ -1242,7 +1263,9 @@ fn token_bounded_chunker_splits_single_long_line_en_tr_and_oversized_word() {
         assert!(chunk.start_line >= 1 && chunk.end_line <= 3);
     }
 
-    assert!(chunks.iter().any(|c| c.content.contains("FINAL_TAIL_TOKEN")));
+    assert!(chunks
+        .iter()
+        .any(|c| c.content.contains("FINAL_TAIL_TOKEN")));
 }
 
 #[test]

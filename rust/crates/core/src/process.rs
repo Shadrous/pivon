@@ -36,10 +36,15 @@ struct ServerConfigIdentity {
     speculative: bool,
     parallel_slots: Option<u32>,
     budget_mb: Option<u64>,
+    loop_head_id: Option<String>,
+    loop_head_active: bool,
 }
 
 impl ServerConfigIdentity {
     fn from_config(config: &PivonConfig) -> Self {
+        let loop_cfg = config.loop_head_config();
+        let loop_head_active =
+            loop_cfg.loop_head_id.is_some() && loop_cfg.depth != crate::loop_heads::LoopDepth::Off;
         Self {
             engine: config.engine.kind,
             model_path: config.resolve_model_path(),
@@ -56,6 +61,8 @@ impl ServerConfigIdentity {
             speculative: config.engine.speculative,
             parallel_slots: config.engine.parallel_slots,
             budget_mb: config.model_memory_budget_mb,
+            loop_head_id: loop_cfg.loop_head_id,
+            loop_head_active,
         }
     }
 }
@@ -105,6 +112,14 @@ impl EngineLaunch {
                 Ok(launch)
             }
             EngineKind::Omlx => {
+                if let Some((verified_head, _num_loops)) = config.resolve_active_loop_head()? {
+                    return Self::mlx_loop_server(
+                        config,
+                        model_path,
+                        &verified_head.dir,
+                        managed_engine_api_key(),
+                    );
+                }
                 let program = crate::engines::find_omlx_executable(
                     config.engine.omlx_executable.as_deref(),
                 )
@@ -220,6 +235,103 @@ impl EngineLaunch {
             env: vec![("HF_HUB_OFFLINE".to_string(), "1".to_string())],
             secret_values: vec![api_key.to_string()],
         }
+    }
+
+    /// Transparent MLX Loop Head runner (`scripts/mlx_loop_server/server.py`)
+    /// spawned on loopback with the same private per-profile API key.
+    fn mlx_loop_server(
+        config: &PivonConfig,
+        model_path: &std::path::Path,
+        loop_head_dir: &std::path::Path,
+        api_key: &str,
+    ) -> Result<Self> {
+        let script = resolve_mlx_loop_server_script(config)?;
+        let script_dir = script.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let python = resolve_mlx_loop_python(config.engine.omlx_executable.as_deref(), script_dir);
+        let args: Vec<std::ffi::OsString> = vec![
+            script.as_os_str().to_owned(),
+            "--host".into(),
+            config.server_host.clone().into(),
+            "--port".into(),
+            config.server_port.to_string().into(),
+            "--model".into(),
+            model_path.as_os_str().to_owned(),
+            "--loop-head-dir".into(),
+            loop_head_dir.as_os_str().to_owned(),
+            "--api-key".into(),
+            api_key.into(),
+        ];
+        Ok(Self {
+            program: python,
+            args,
+            env: vec![("HF_HUB_OFFLINE".to_string(), "1".to_string())],
+            secret_values: vec![api_key.to_string()],
+        })
+    }
+}
+
+fn resolve_mlx_loop_server_script(config: &PivonConfig) -> Result<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("PIVON_MLX_LOOP_SERVER") {
+        let path = std::path::PathBuf::from(explicit.trim());
+        if path.is_file() {
+            return Ok(path);
+        }
+        anyhow::bail!("PIVON_MLX_LOOP_SERVER does not exist at {}", path.display());
+    }
+    let resolved = config.resolve_path(std::path::Path::new("scripts/mlx_loop_server/server.py"));
+    if resolved.is_file() {
+        return Ok(resolved);
+    }
+    anyhow::bail!("MLX loop server script not found at {}", resolved.display())
+}
+
+fn resolve_mlx_loop_python(
+    omlx_executable: Option<&std::path::Path>,
+    script_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    if let Ok(explicit) = std::env::var("PIVON_MLX_LOOP_PYTHON") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    let venv_python = script_dir.join(".venv").join("bin").join("python3");
+    if venv_python.is_file() {
+        return venv_python;
+    }
+    if let Some(omlx_path) = crate::engines::find_omlx_executable(omlx_executable) {
+        if let Some(shebang_python) = read_python_shebang(&omlx_path) {
+            return shebang_python;
+        }
+        let resolved = std::fs::canonicalize(&omlx_path).unwrap_or(omlx_path);
+        if let Some(bin_dir) = resolved.parent() {
+            let sibling = bin_dir.join("python3");
+            if sibling.is_file() {
+                return sibling;
+            }
+        }
+    }
+    std::path::PathBuf::from("python3")
+}
+
+fn read_python_shebang(script: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::io::{BufRead, BufReader};
+    let file = std::fs::File::open(script).ok()?;
+    let mut reader = BufReader::new(file);
+    let mut first_line = String::new();
+    reader.read_line(&mut first_line).ok()?;
+    let rest = first_line.strip_prefix("#!")?.trim();
+    let interp = rest.split_whitespace().next()?;
+    let path = std::path::PathBuf::from(interp);
+    if path.is_file()
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("python"))
+    {
+        Some(path)
+    } else {
+        None
     }
 }
 
@@ -423,11 +535,12 @@ impl LlamaServerProcess {
         if let Some(issue) = crate::engines::check_model(
             ModelRole::Chat,
             engine,
-            config.engine.embedding_kind,
+            EngineKind::LlamaCpp,
             &model_full_path,
         ) {
             return Err(anyhow::Error::new(EngineCompatibilityError(issue)));
         }
+        let _ = config.resolve_active_loop_head()?;
 
         // llama.cpp settings come from the tuning planner: model facts from
         // the file header, machine facts and the binary's own flag list.
@@ -886,27 +999,47 @@ async fn process_name(pid: u32) -> Result<Option<String>> {
 }
 
 #[cfg(windows)]
-async fn process_executable_path(pid: u32) -> Result<Option<std::path::PathBuf>> {
-    let filter = format!("ProcessId = {pid}");
+async fn process_executable_and_command_line(
+    pid: u32,
+) -> Result<Option<(std::path::PathBuf, String)>> {
     let output = tokio::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
             &format!(
-                "(Get-CimInstance Win32_Process -Filter '{}' -ErrorAction SilentlyContinue).ExecutablePath",
-                filter
+                "Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}' -ErrorAction SilentlyContinue | Select-Object ExecutablePath,CommandLine | ConvertTo-Json -Compress"
             ),
         ])
         .creation_flags(0x08000000)
         .output()
         .await
-        .context("failed to inspect llama-server executable path")?;
+        .context("failed to inspect llama-server process metadata")?;
     if !output.status.success() {
         return Ok(None);
     }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok((!path.is_empty()).then(|| path.into()))
+    let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+        Ok(value) => value,
+        Err(_) => return Ok(None),
+    };
+    let exe = parsed
+        .get("ExecutablePath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cmd = parsed
+        .get("CommandLine")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (exe, cmd) {
+        (Some(exe), Some(cmd)) => Ok(Some((exe.into(), cmd.to_string()))),
+        _ => Ok(None),
+    }
 }
 
 async fn terminate_adopted_process(pid: u32) -> Result<()> {
@@ -973,7 +1106,11 @@ async fn process_matches_identity(pid: u32, identity: &ServerConfigIdentity) -> 
         if !name.eq_ignore_ascii_case(expected_name) {
             return false;
         }
-        let Some(actual_path) = process_executable_path(pid).await.ok().flatten() else {
+        let Some((actual_path, command_line)) = process_executable_and_command_line(pid)
+            .await
+            .ok()
+            .flatten()
+        else {
             return false;
         };
         let expected_path = std::fs::canonicalize(&identity.server_path)
@@ -982,9 +1119,6 @@ async fn process_matches_identity(pid: u32, identity: &ServerConfigIdentity) -> 
         if actual_path != expected_path {
             return false;
         }
-        let Some(command_line) = process_command_line(pid).await.ok().flatten() else {
-            return false;
-        };
         command_line_matches_identity(&command_line, identity)
     }
 
@@ -993,30 +1127,6 @@ async fn process_matches_identity(pid: u32, identity: &ServerConfigIdentity) -> 
         let _ = identity;
         process_exists(pid).await.unwrap_or(false)
     }
-}
-
-#[cfg(windows)]
-async fn process_command_line(pid: u32) -> Result<Option<String>> {
-    let filter = format!("ProcessId = {pid}");
-    let output = tokio::process::Command::new("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            &format!(
-                "(Get-CimInstance Win32_Process -Filter '{}' -ErrorAction SilentlyContinue).CommandLine",
-                filter
-            ),
-        ])
-        .creation_flags(0x08000000)
-        .output()
-        .await
-        .context("failed to inspect llama-server command line")?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let command_line = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok((!command_line.is_empty()).then_some(command_line))
 }
 
 #[cfg(windows)]
@@ -1087,9 +1197,8 @@ async fn is_healthy(client: &reqwest::Client, config: &PivonConfig) -> bool {
         return false;
     }
     let mut request = client.get(format!(
-        "http://{}:{}{}",
-        config.server_host,
-        config.server_port,
+        "http://{}{}",
+        crate::engine::format_host_port(&config.server_host, config.server_port),
         config.engine.kind.health_path()
     ));
     if config.engine.kind.is_managed() && crate::engine::is_loopback_host(&config.server_host) {
@@ -1425,6 +1534,11 @@ impl ProcessRegistry {
                 let healthy = is_healthy(client, config).await;
                 let registered = self.has_live_process().await;
                 if healthy && registered {
+                    return Ok(0);
+                }
+                if registered && self.active_lease_count() > 0 {
+                    // An active inference lease is in flight; do not tear down
+                    // the live server on a transient /health timeout.
                     return Ok(0);
                 }
 
@@ -2401,7 +2515,6 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[cfg(windows)]
     #[test]
     fn test_parse_listening_pid_only_matches_requested_port() {
         let netstat = concat!(
@@ -2416,9 +2529,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn test_endpoint_port_supports_ipv4_and_ipv6_listeners() {
-        assert_eq!(endpoint_port("127.0.0.1:8080"), Some(8080));
-        assert_eq!(endpoint_port("[::]:8080"), Some(8080));
-        assert_eq!(endpoint_port("127.0.0.1:invalid"), None);
+        let ipv4 = "  TCP    127.0.0.1:8080       0.0.0.0:0       LISTENING       1234\n";
+        let ipv6 = "  TCP    [::]:8080            [::]:0          LISTENING       5678\n";
+        let invalid = "  TCP    127.0.0.1:invalid    0.0.0.0:0       LISTENING       9999\n";
+        assert_eq!(parse_listening_pid(ipv4, 8080), Some(1234));
+        assert_eq!(parse_listening_pid(ipv6, 8080), Some(5678));
+        assert_eq!(parse_listening_pid(invalid, 8080), None);
     }
 
     #[tokio::test]

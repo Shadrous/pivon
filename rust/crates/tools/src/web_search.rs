@@ -16,12 +16,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tracing::info;
 
-fn redirect_policy() -> reqwest::redirect::Policy {
-    crate::public_network_redirect_policy()
-}
-
 /// Validate an optional ISO 639-1/2/3 language code (with optional region) for SearXNG.
-pub(crate) fn validate_search_language(value: Option<&str>) -> Result<Option<String>> {
+fn validate_search_language(value: Option<&str>) -> Result<Option<String>> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -59,20 +55,21 @@ struct RankedFinding {
     evidence: SourceEvidence,
 }
 
-/// Native web search tool powered by SearXNG with structured source evidence.
-pub struct WebSearchTool {
+/// One model-facing web search tool backed by SearXNG, source trust scoring,
+/// and local page reading.
+pub struct SearchTool {
     client: Client,
     trust_store: Option<TrustStore>,
     searxng_endpoint: String,
     trust_weight: f64,
 }
 
-impl Default for WebSearchTool {
+impl Default for SearchTool {
     fn default() -> Self {
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
             .user_agent("Pivon/1.0 (local-ai-assistant)")
-            .redirect(redirect_policy())
+            .redirect(crate::public_network_redirect_policy())
             .build()
             .unwrap_or_default();
         Self {
@@ -84,22 +81,7 @@ impl Default for WebSearchTool {
     }
 }
 
-impl WebSearchTool {
-    pub fn new(client: Client, trust_store: Option<TrustStore>) -> Self {
-        Self {
-            client,
-            trust_store,
-            ..Self::default()
-        }
-    }
-
-    pub fn with_trust_store(trust_store: TrustStore) -> Self {
-        Self {
-            trust_store: Some(trust_store),
-            ..Self::default()
-        }
-    }
-
+impl SearchTool {
     pub fn with_trust_store_and_weight(trust_store: TrustStore, trust_weight: f64) -> Self {
         Self {
             trust_store: Some(trust_store),
@@ -113,6 +95,29 @@ impl WebSearchTool {
             trust_weight: trust_weight.clamp(0.0, 1.0),
             ..Self::default()
         }
+    }
+
+    fn parse(args: &Value) -> Result<(String, Option<String>)> {
+        let object = args
+            .as_object()
+            .context("search arguments must be a JSON object")?;
+        for field in object.keys() {
+            if !matches!(field.as_str(), "query" | "language") {
+                anyhow::bail!("unknown search parameter '{field}'");
+            }
+        }
+        let query = object
+            .get("query")
+            .and_then(Value::as_str)
+            .filter(|query| !query.trim().is_empty())
+            .context("search query must be a non-empty string")?
+            .to_owned();
+        let language_value = object
+            .get("language")
+            .map(|value| value.as_str().context("search language must be a string"))
+            .transpose()?;
+        let language = validate_search_language(language_value)?;
+        Ok((query, language))
     }
 
     fn parse_searxng_candidates(&self, body: &[u8], query: &str) -> Result<Vec<RawSearchResult>> {
@@ -241,25 +246,24 @@ impl WebSearchTool {
 }
 
 #[async_trait]
-impl Tool for WebSearchTool {
+impl Tool for SearchTool {
     fn name(&self) -> &str {
-        "web_search"
+        "search"
     }
 
     fn description(&self) -> &str {
-        "Search the web for current facts, documentation, and external information via SearXNG. Treat provider failures as incomplete coverage; a more specific query does not repair provider connectivity."
+        "Search the web via SearXNG. If results are thin, call again with a refined query. Optionally set language to an ISO 639 code or locale such as 'tr' or 'tr-TR'; when omitted, SearXNG chooses automatically."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Concise search terms for the web lookup."
-                }
+                "query": {"type": "string", "description": "Question or search terms."},
+                "language": {"type": "string", "description": "Optional language code or locale (for example 'tr', 'en', or 'tr-TR'). When omitted, SearXNG chooses automatically. The query text is always sent unchanged."}
             },
-            "required": ["query"]
+            "required": ["query"],
+            "additionalProperties": false
         })
     }
 
@@ -276,11 +280,28 @@ impl Tool for WebSearchTool {
     }
 
     async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
-        self.execute_result_with_language(args, None).await
+        let (query, language) = Self::parse(&args)?;
+        let mut result = self
+            .execute_result_with_language(json!({"query": query}), language.as_deref())
+            .await?;
+        if crate::page_reader::enabled() && !result.sources.is_empty() {
+            let urls: Vec<String> = result
+                .sources
+                .iter()
+                .map(|source| source.url.clone())
+                .collect();
+            let excerpts =
+                crate::page_reader::read_pages(&urls, &query, crate::page_reader::QUICK_PAGES)
+                    .await;
+            if !excerpts.is_empty() {
+                result.output = crate::page_reader::insert_page_excerpts(&result.output, &excerpts);
+            }
+        }
+        Ok(result)
     }
 }
 
-impl WebSearchTool {
+impl SearchTool {
     pub(crate) async fn execute_result_with_language(
         &self,
         args: Value,
@@ -294,7 +315,7 @@ impl WebSearchTool {
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Missing 'query' argument in web_search call"))?;
+            .ok_or_else(|| anyhow::anyhow!("Missing 'query' argument in search call"))?;
 
         if query.trim().is_empty() {
             bail!("Query cannot be empty.");

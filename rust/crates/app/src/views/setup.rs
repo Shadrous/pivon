@@ -16,7 +16,8 @@ use gpui::{
 use pivon_api::desktop::{self, FitClass, KvCacheType, TuningOverview};
 use pivon_api::setup::{
     self as setup_api, DependencyState, DependencyStatusDto, ModelDownloadPhase,
-    ModelDownloadStatusDto, ModelPresetDto, ModelPurpose, ModelTier, SetupStatusDto,
+    ModelDownloadStatusDto, ModelPresetDto, ModelPurpose, ModelTier, SetupApplyOptions,
+    SetupStatusDto,
 };
 use pivon_core::engines::EngineKind;
 use std::time::Duration;
@@ -166,6 +167,10 @@ pub struct SetupView {
     synced_paths: bool,
     show_glossary: bool,
     tuning: Option<TuningOverview>,
+    loop_head_key: Option<(String, String, bool, bool)>,
+    loop_head_enabled: Option<bool>,
+    loop_head_busy: bool,
+    loop_head_error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -190,10 +195,11 @@ impl SetupView {
                 view.app.update(cx, |s, cx| s.refresh_setup_status(cx));
             }),
             cx.observe(&app, |view, app, cx| {
-                if !view.synced_paths {
-                    if let Some(status) = app.read(cx).setup_status.clone() {
+                if let Some(status) = app.read(cx).setup_status.clone() {
+                    if !view.synced_paths {
                         view.sync_paths(&status, cx);
                     }
+                    view.sync_loop_head(&status);
                 }
                 cx.notify();
             }),
@@ -212,10 +218,15 @@ impl SetupView {
             synced_paths: false,
             show_glossary: true,
             tuning: None,
+            loop_head_key: None,
+            loop_head_enabled: None,
+            loop_head_busy: false,
+            loop_head_error: None,
             _subs: subs,
         };
         if let Some(status) = view.app.read(cx).setup_status.clone() {
             view.sync_paths(&status, cx);
+            view.sync_loop_head(&status);
         }
         view.load_presets(cx);
         view.load_tuning(cx);
@@ -398,6 +409,59 @@ impl SetupView {
         self.synced_paths = true;
     }
 
+    fn sync_loop_head(&mut self, status: &SetupStatusDto) {
+        if let Some(lh) = &status.curated_loop_head {
+            let key = (
+                lh.id.clone(),
+                lh.model_file.clone(),
+                lh.verified,
+                lh.attached,
+            );
+            if self.loop_head_key.as_ref() != Some(&key) {
+                self.loop_head_key = Some(key);
+                self.loop_head_enabled = Some(lh.attached || lh.default_enabled);
+                self.loop_head_error = None;
+            }
+        } else {
+            self.loop_head_key = None;
+            self.loop_head_enabled = None;
+            self.loop_head_error = None;
+        }
+    }
+
+    fn apply_loop_head(&mut self, enable: bool, cx: &mut Context<Self>) {
+        if self.loop_head_busy {
+            return;
+        }
+        self.loop_head_busy = true;
+        self.loop_head_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = runtime::run(setup_api::apply_setup_options(SetupApplyOptions {
+                enable_loop_head: enable,
+            }))
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.loop_head_busy = false;
+                match result {
+                    Ok(updated) => {
+                        view.sync_loop_head(&updated);
+                        view.app.update(cx, |s, cx| {
+                            s.setup_status = Some(updated);
+                            s.refresh_setup_status(cx);
+                            s.refresh_active_loop_head(cx);
+                        });
+                    }
+                    Err(error) => {
+                        view.loop_head_error = Some(format!("{error:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.synced_paths = false;
         self.load_tuning(cx);
@@ -506,41 +570,28 @@ impl SetupView {
             Ok(status) => {
                 let id = status.operation_id;
                 self.download = Some(status);
-                cx.spawn(async move |this, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(400))
-                        .await;
-                    let status =
-                        runtime::blocking(move || setup_api::get_model_download_status(id)).await;
-                    let done = this
-                        .update(cx, |view, cx| {
-                            let done = match status {
-                                Ok(status) => {
-                                    let done = terminal(status.phase);
-                                    if status.phase == ModelDownloadPhase::Completed {
-                                        view.engine.update(cx, |card, cx| card.reload(cx));
-                                        view.refresh(cx);
-                                        view.load_presets(cx);
-                                    }
-                                    view.download = Some(status);
-                                    done
-                                }
-                                Err(error) => {
-                                    view.download_error = Some(format!(
-                                        "Could not check download progress: {error:#}"
-                                    ));
-                                    true
-                                }
-                            };
-                            cx.notify();
+                runtime::poll_until(
+                    cx,
+                    Duration::from_millis(400),
+                    move || setup_api::get_model_download_status(id),
+                    |view, status, cx| match status {
+                        Ok(status) => {
+                            let done = terminal(status.phase);
+                            if status.phase == ModelDownloadPhase::Completed {
+                                view.engine.update(cx, |card, cx| card.reload(cx));
+                                view.refresh(cx);
+                                view.load_presets(cx);
+                            }
+                            view.download = Some(status);
                             done
-                        })
-                        .unwrap_or(true);
-                    if done {
-                        break;
-                    }
-                })
-                .detach();
+                        }
+                        Err(error) => {
+                            view.download_error =
+                                Some(format!("Could not check download progress: {error:#}"));
+                            true
+                        }
+                    },
+                );
             }
             Err(error) => {
                 self.download_error = Some(format!("Could not start the download: {error:#}"))
@@ -683,6 +734,117 @@ impl SetupView {
             );
         }
         el
+    }
+
+    fn loop_head_card(
+        &self,
+        status: Option<&SetupStatusDto>,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let lh = status?.curated_loop_head.as_ref()?;
+        let theme = *cx.theme();
+        let enabled = self
+            .loop_head_enabled
+            .unwrap_or(lh.attached || lh.default_enabled);
+        let size_mb = format!("{:.1} MB", lh.weights_size_bytes as f64 / 1_000_000.0);
+        let (status_tone, status_label) = if lh.attached && lh.verified {
+            (
+                Tone::Success,
+                format!("Enabled · {}", lh.recommended_depth_label),
+            )
+        } else if lh.verified {
+            (Tone::Success, "Installed".to_string())
+        } else {
+            (Tone::Neutral, format!("Will download · {size_mb}"))
+        };
+        let verified = lh.verified;
+        let needs_apply = enabled != lh.attached || (enabled && !verified);
+        let blocked_offline = enabled && !verified && !lh.internet_enabled;
+        let apply_label = if self.loop_head_busy {
+            "Applying…"
+        } else if enabled && !verified {
+            "Download & enable"
+        } else if enabled {
+            "Enable (2×)"
+        } else {
+            "Disable"
+        };
+
+        let this = cx.entity().downgrade();
+        let mut el = card(cx)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .child(strong("Curated Loop Head"))
+                    .child(badge(
+                        Tone::Accent,
+                        format!("Recommended {}", lh.recommended_depth_label),
+                        cx,
+                    ))
+                    .child(badge(status_tone, status_label, cx))
+                    .child(div().flex_1())
+                    .child(
+                        Switch::new("setup-loop-head-toggle", "", enabled).on_toggle(
+                            move |next, _, cx| {
+                                let _ = this.update(cx, |v, cx| {
+                                    if v.loop_head_busy {
+                                        return;
+                                    }
+                                    v.loop_head_enabled = Some(next);
+                                    v.loop_head_error = None;
+                                    if verified {
+                                        v.apply_loop_head(next, cx);
+                                    } else {
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        ),
+                    ),
+            )
+            .child(div().text_size(TEXT_BODY).child(lh.name.clone()))
+            .child(caption(
+                format!(
+                    "{} · {} · Recommended {} depth",
+                    lh.description, size_mb, lh.recommended_depth_label
+                ),
+                cx,
+            ));
+
+        if !verified && !lh.internet_enabled {
+            el = el.child(caption(
+                "Enable internet access to download this curated Loop Head.",
+                cx,
+            ));
+        }
+
+        if needs_apply {
+            el = el.child(
+                div().flex().justify_end().child(
+                    Button::new("setup-loop-head-apply", apply_label)
+                        .small()
+                        .when(enabled, |b| b.accent())
+                        .disabled(self.loop_head_busy || blocked_offline)
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.apply_loop_head(enabled, cx);
+                        })),
+                ),
+            );
+        }
+
+        if let Some(err) = &self.loop_head_error {
+            el = el.child(
+                div()
+                    .text_size(TEXT_CAPTION)
+                    .text_color(theme.critical)
+                    .child(err.clone()),
+            );
+        }
+
+        Some(el)
     }
 
     fn runtime_card(&self, status: Option<&SetupStatusDto>, cx: &mut Context<Self>) -> Div {
@@ -996,6 +1158,9 @@ impl Render for SetupView {
                 cx,
             ))
             .child(self.recommendations(status.as_ref(), cx))
+            .when_some(self.loop_head_card(status.as_ref(), cx), |el, card| {
+                el.child(card)
+            })
             .child(step(
                 3,
                 "See how it will run",

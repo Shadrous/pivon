@@ -408,7 +408,7 @@ impl MetadataStore {
             }
         }
         tx.commit()?;
-        truncate_wal(&conn)?;
+        super::schema::truncate_wal(&conn)?;
         Ok(true)
     }
 
@@ -612,18 +612,6 @@ fn conversion_error(column: usize, error: anyhow::Error) -> rusqlite::Error {
             error.to_string(),
         )),
     )
-}
-
-fn truncate_wal(conn: &Connection) -> Result<()> {
-    let (busy, _log_frames, _checkpointed_frames): (i64, i64, i64) = conn
-        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .context("memory is forgotten, but SQLite WAL cleanup could not be confirmed")?;
-    if busy != 0 {
-        bail!("memory is forgotten, but SQLite WAL cleanup is busy and needs retrying");
-    }
-    Ok(())
 }
 
 fn unix_time() -> Result<u64> {

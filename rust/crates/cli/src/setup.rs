@@ -12,11 +12,7 @@ pub(crate) fn print_session_tree(nodes: &[SessionTreeNode], indent: &str) {
 
         let preview = node.message.content.as_deref().unwrap_or("[tool/call]");
         let first_line = preview.lines().next().unwrap_or("").trim();
-        let short_preview = if first_line.len() > 40 {
-            format!("{}...", &first_line[..37])
-        } else {
-            first_line.to_string()
-        };
+        let short_preview = truncate_str(first_line, 40);
 
         let role_color = match node.message.role.as_str() {
             "user" => "\x1b[36m",
@@ -36,12 +32,14 @@ pub(crate) fn print_session_tree(nodes: &[SessionTreeNode], indent: &str) {
     }
 }
 
-/// Truncate a string to fit a display width, adding "..." if needed.
+/// Truncate a string to fit a display width (in Unicode scalar values), adding "..." if needed.
 pub(crate) fn truncate_str(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
+    if s.chars().count() <= max_len {
         s.to_string()
     } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
+        let take = max_len.saturating_sub(3);
+        let prefix: String = s.chars().take(take).collect();
+        format!("{prefix}...")
     }
 }
 
@@ -101,7 +99,7 @@ pub(crate) fn validate_cli_setup_paths(config: &PivonConfig) -> Result<()> {
                 if let Some(issue) = pivon_core::engines::check_model(
                     ModelRole::Chat,
                     EngineKind::LlamaCpp,
-                    config.engine.embedding_kind,
+                    EngineKind::LlamaCpp,
                     &model_path,
                 ) {
                     return Err(anyhow::Error::new(EngineCompatibilityError(issue)));
@@ -120,7 +118,7 @@ pub(crate) fn validate_cli_setup_paths(config: &PivonConfig) -> Result<()> {
             if let Some(issue) = pivon_core::engines::check_model(
                 ModelRole::Chat,
                 config.engine.kind,
-                config.engine.embedding_kind,
+                EngineKind::LlamaCpp,
                 &config.resolve_model_path(),
             ) {
                 return Err(anyhow::Error::new(EngineCompatibilityError(issue)));
@@ -161,33 +159,15 @@ pub(crate) fn validate_cli_setup_paths(config: &PivonConfig) -> Result<()> {
 }
 
 pub(crate) fn optional_cli_setup_warnings(config: &PivonConfig) -> Vec<String> {
-    use pivon_core::engines::{check_embedding_sharing, check_model, EngineKind, ModelRole};
     let mut warnings = Vec::new();
-    let embedding_path = config.resolve_embedding_model_path();
-    if config.engine.embedding_kind != EngineKind::LlamaCpp {
-        let issue = check_model(
-            ModelRole::Embedding,
-            config.engine.embedding_kind,
-            config.engine.kind,
-            &embedding_path,
-        )
-        .or_else(|| {
-            check_embedding_sharing(
-                &config.engine,
-                &config.resolve_model_path(),
-                &embedding_path,
-            )
-        });
-        if let Some(issue) = issue {
-            warnings.push(format!(
-                "RAG is unavailable: {issue} Local chat remains available."
-            ));
-        }
-    } else if !embedding_path.is_file() {
-        warnings.push(format!(
-            "RAG is unavailable because the optional ONNX MiniLM embedding model is missing at '{}'. Download it in Setup. Local chat remains available.",
-            embedding_path.display()
-        ));
+    if matches!(
+        pivon_core::runtime::resolve_embedding_backend(config),
+        pivon_core::runtime::EmbeddingBackendSelection::Missing
+    ) {
+        warnings.push(
+            "RAG is unavailable because the optional ONNX MiniLM embedding model is missing. Download it in Setup. Local chat remains available."
+                .to_string(),
+        );
     }
     if !config.internet_enabled {
         warnings.push(
@@ -223,53 +203,17 @@ pub(crate) fn cli_config_path(
     }
 }
 
-type LiveVramSnapshot = (u64, u64, u64, Option<u64>, Option<u64>, Option<u32>);
-
-pub(crate) fn live_vram_snapshot() -> Result<LiveVramSnapshot> {
-    let nvml = nvml_wrapper::Nvml::init()
-        .map_err(|error| anyhow::anyhow!("NVML initialization failed: {}", error))?;
-    let device = nvml
-        .device_by_index(0)
-        .map_err(|error| anyhow::anyhow!("GPU 0 is unavailable: {}", error))?;
-    let memory = device
-        .memory_info()
-        .map_err(|error| anyhow::anyhow!("GPU memory query failed: {}", error))?;
-    let total = memory.total / (1024 * 1024);
-    let used = memory.used / (1024 * 1024);
-    let free = memory.free / (1024 * 1024);
-    let llama = pivon_core::ProcessRegistry::global()
+pub(crate) fn live_vram_snapshot() -> Result<pivon_core::hardware::VramSnapshot> {
+    let server_pid = pivon_core::ProcessRegistry::global()
         .get_server_process()
         .try_lock()
         .ok()
-        .and_then(|process| process.as_ref().and_then(|server| server.pid()))
-        .and_then(|pid| {
-            device
-                .running_compute_processes()
-                .ok()
-                .into_iter()
-                .flatten()
-                .chain(
-                    device
-                        .running_graphics_processes()
-                        .ok()
-                        .into_iter()
-                        .flatten(),
-                )
-                .find(|process| process.pid == pid)
-                .and_then(|process| match process.used_gpu_memory {
-                    nvml_wrapper::enums::device::UsedGpuMemory::Used(bytes) => {
-                        Some(bytes / (1024 * 1024))
-                    }
-                    nvml_wrapper::enums::device::UsedGpuMemory::Unavailable => None,
-                })
-        });
-    let external = llama.map(|own| used.saturating_sub(own));
-    let utilization = device.utilization_rates().ok().map(|rates| rates.gpu);
-    Ok((total, used, free, llama, external, utilization))
+        .and_then(|process| process.as_ref().and_then(|server| server.pid()));
+    pivon_core::hardware::poll_gpu_vram_snapshot(server_pid)
 }
 
 pub(crate) fn cli_autostart_enabled() -> bool {
-    pivon_core::windows::is_autostart_enabled()
+    pivon_api::system::is_autostart_enabled()
 }
 
 pub(crate) fn cli_autostart_minimized() -> bool {
@@ -277,5 +221,5 @@ pub(crate) fn cli_autostart_minimized() -> bool {
 }
 
 pub(crate) fn set_cli_autostart(enabled: bool, minimized: bool) -> Result<()> {
-    pivon_core::windows::set_autostart_registry(enabled, minimized)
+    pivon_api::system::set_autostart(enabled, minimized)
 }

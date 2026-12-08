@@ -4,12 +4,11 @@ mod protocol;
 mod stream_parser;
 mod turn_loop;
 
-pub use crate::process::LlamaServerProcess;
 use crate::process::ProcessRegistry;
 pub use client::INFERENCE_TIMEOUT;
 pub(crate) use client::{
-    inference_client, is_loopback_host, read_inference_response_body, send_inference_request,
-    streaming_inference_client,
+    format_host_port, inference_client, is_loopback_host, read_inference_response_body,
+    send_inference_request, streaming_inference_client,
 };
 use helpers::{apply_llama_strict_tool_schemas, move_environment_to_latest_user_message};
 pub use protocol::{
@@ -121,11 +120,24 @@ impl<F, E, C, A, P> TurnHooks<F, E, C, A, P> {
     }
 }
 
+pub(super) fn maybe_apply_strict_tool_schemas(
+    config: &PivonConfig,
+    tools_schema: &mut Option<Value>,
+) {
+    let strict_grammars = config.engine.kind == crate::engines::EngineKind::LlamaCpp
+        && (config.engine.strict_tool_grammars
+            || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
+    if strict_grammars {
+        if let Some(ref mut defs) = tools_schema {
+            apply_llama_strict_tool_schemas(defs);
+        }
+    }
+}
+
 /// The core inference engine, managing llama-server and streaming completions.
 pub struct InferenceEngine {
     client: reqwest::Client,
     config: PivonConfig,
-    model_name: String,
 }
 
 impl InferenceEngine {
@@ -144,7 +156,6 @@ impl InferenceEngine {
         Ok(Self {
             client,
             config: config.clone(),
-            model_name: config.model_file.clone(),
         })
     }
 
@@ -182,16 +193,13 @@ impl InferenceEngine {
         };
         let static_system =
             crate::config::strip_host_environment_block(&config.build_grounded_system_prompt());
-        let strict_grammars = config.engine.kind == crate::engines::EngineKind::LlamaCpp
-            && (config.engine.strict_tool_grammars
-                || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
-        if strict_grammars {
-            if let Some(ref mut defs) = tools_schema {
-                apply_llama_strict_tool_schemas(defs);
-            }
-        }
+        maybe_apply_strict_tool_schemas(config, &mut tools_schema);
         let messages = [ChatMessage::system(static_system)];
         let tool_choice = tools_schema.as_ref().map(|_| "auto");
+        let num_loops = match config.effective_num_loops() {
+            n if n > 1 => Some(n),
+            _ => None,
+        };
         let req_body = ChatCompletionRequest {
             model: &config.model_file,
             messages: &messages,
@@ -202,15 +210,17 @@ impl InferenceEngine {
             stream_options: None,
             tools: tools_schema,
             tool_choice,
+            num_loops,
         };
         let url = format!(
-            "http://{}:{}/v1/chat/completions",
-            config.server_host, config.server_port
+            "http://{}/v1/chat/completions",
+            format_host_port(&config.server_host, config.server_port)
         );
         let started = std::time::Instant::now();
         let req_future = send_inference_request(
             client.post(&url).json(&req_body),
             &config.server_host,
+            config.engine.kind,
         );
         tokio::select! {
             _ = cancel.cancelled() => {
@@ -254,38 +264,7 @@ impl InferenceEngine {
         Ok(Self {
             client: streaming_inference_client()?,
             config: config.clone(),
-            model_name: config.model_file.clone(),
         })
-    }
-
-    /// Display name of the loaded model.
-    pub fn model_name(&self) -> &str {
-        &self.model_name
-    }
-
-    /// Apply the CLI/GUI safe-mode choice to subsequent interactive tool calls.
-    pub fn set_safe_mode(&mut self, enabled: bool) {
-        self.config.safe_mode = enabled;
-    }
-
-    /// Check if the engine is loaded and active.
-    pub fn is_loaded(&self) -> bool {
-        ProcessRegistry::global().lifecycle_state() == crate::process::LifecycleState::Ready
-    }
-
-    /// Unload the model and terminate llama-server, freeing 100% of GPU VRAM.
-    pub fn unload(&mut self) {
-        let registry = ProcessRegistry::global();
-        tokio::spawn(async move {
-            let _ = registry.unload_server().await;
-        });
-    }
-
-    /// Unload the model and wait until the managed process has exited.
-    /// Frontends use this before a reload or an explicit offload so a new
-    /// model never races the previous llama-server instance.
-    pub async fn unload_async(&mut self) -> Result<u64> {
-        ProcessRegistry::global().unload_server().await
     }
 
     /// Prepare chat messages, ensuring grounded environment context, tool guidance, and thinking suppression.
@@ -333,25 +312,69 @@ impl InferenceEngine {
 
     /// Send a single-shot chat completion request.
     pub async fn chat(&self, messages: &[ChatMessage]) -> Result<String> {
+        self.chat_with_options(messages, false).await
+    }
+
+    /// Send a single-shot background maintenance completion request (e.g. Dreamer Pass 3).
+    ///
+    /// Never resets inactivity (`record_activity`), never wakes a sleeping managed server,
+    /// forces thinking off, and disables Loop Head (`num_loops: None`).
+    pub async fn chat_background(&self, messages: Vec<ChatMessage>) -> Result<String> {
+        self.chat_background_in(messages, ProcessRegistry::global())
+            .await
+    }
+
+    pub(super) async fn chat_background_in(
+        &self,
+        messages: Vec<ChatMessage>,
+        registry: &ProcessRegistry,
+    ) -> Result<String> {
+        if self.config.engine.kind.is_managed()
+            && registry.lifecycle_state() != crate::process::LifecycleState::Ready
+        {
+            anyhow::bail!("managed inference server is not ready for background chat");
+        }
+        self.chat_with_options(&messages, true).await
+    }
+
+    async fn chat_with_options(
+        &self,
+        messages: &[ChatMessage],
+        background: bool,
+    ) -> Result<String> {
         self.config.validate_offline_endpoints()?;
         let _guard = GenerationGuard::new().await?;
         let url = format!(
-            "http://{}:{}/v1/chat/completions",
-            self.config.server_host, self.config.server_port
+            "http://{}/v1/chat/completions",
+            format_host_port(&self.config.server_host, self.config.server_port)
         );
 
         let prepared_messages = self.prepare_messages(messages);
+        let chat_template_kwargs = if background {
+            self.config.internal_task_template_kwargs()
+        } else {
+            self.config.chat_template_kwargs()
+        };
+        let num_loops = if background {
+            None
+        } else {
+            match self.config.effective_num_loops() {
+                n if n > 1 => Some(n),
+                _ => None,
+            }
+        };
 
         let req_body = ChatCompletionRequest {
             model: &self.config.model_file,
             messages: &prepared_messages,
             extra: self.config.generation_request_fields(),
             max_tokens: self.config.effective_max_tokens(),
-            chat_template_kwargs: self.config.chat_template_kwargs(),
+            chat_template_kwargs,
             stream: false,
             stream_options: None,
             tools: None,
             tool_choice: None,
+            num_loops,
         };
 
         let diagnostic = runtime_diagnostic()?;
@@ -359,13 +382,14 @@ impl InferenceEngine {
             diagnostic.as_deref(),
             &req_body,
             self.config.context_length,
-            !self.config.disable_thinking,
+            !background && !self.config.disable_thinking,
             1,
         )?;
 
         let resp = match send_inference_request(
             self.client.post(&url).json(&req_body),
             &self.config.server_host,
+            self.config.engine.kind,
         )
         .await
         {
@@ -421,11 +445,13 @@ impl InferenceEngine {
             .and_then(|c| c.message.content)
             .unwrap_or_default();
 
-        if self.config.disable_thinking {
+        if background || self.config.disable_thinking {
             content = strip_thought_tags(&content);
         }
 
-        ProcessRegistry::global().record_activity();
+        if !background {
+            ProcessRegistry::global().record_activity();
+        }
         if let Some(diagnostic) = &diagnostic {
             diagnostic.record_phase(DiagnosticPhase::RequestComplete)?;
         }

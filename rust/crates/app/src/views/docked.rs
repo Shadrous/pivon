@@ -14,7 +14,7 @@ const RAIL: [(Section, Icon, &str); 5] = [
     (Section::Knowledge, Icon::Book, "Knowledge"),
     (Section::Memory, Icon::Memory, "Memory"),
     (Section::Skills, Icon::Skills, "Skills"),
-    (Section::Schedule, Icon::Clock, "Schedule"),
+    (Section::Schedule, Icon::Clock, "Scheduled Tasks"),
 ];
 
 /// Window chrome: a draggable title strip above `content`.
@@ -122,7 +122,8 @@ impl Root {
                     .child(
                         div()
                             .text_size(px(10.))
-                            .whitespace_nowrap()
+                            .line_height(px(12.))
+                            .text_center()
                             .text_color(if active {
                                 theme.accent
                             } else {
@@ -189,7 +190,6 @@ impl Root {
             let rename = self.state.clone();
             let delete = self.state.clone();
             let dialog = self.dialog_input.clone();
-            let dialog2 = self.dialog_input.clone();
             let sid = session.id.clone();
             let title = session.title.clone();
             let parent = session
@@ -201,7 +201,6 @@ impl Root {
             list = list.child(
                 div()
                     .id(id("session", &session.id))
-                    .group("session")
                     .flex()
                     .items_center()
                     .gap(SPACE_2)
@@ -265,9 +264,7 @@ impl Root {
                             Button::icon(id("delete", &sid2), Icon::Trash)
                                 .subtle()
                                 .small()
-                                .on_click(move |_, window, cx| {
-                                    dialog2.update(cx, |i, cx| i.clear(cx));
-                                    dialog2.read(cx).focus(window);
+                                .on_click(move |_, _, cx| {
                                     delete.update(cx, |s, cx| {
                                         s.modal = Some(Modal::DeleteSession {
                                             session_id: sid2.clone(),
@@ -381,7 +378,13 @@ impl Root {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let section = self.state.read(cx).section;
+        let state = self.state.read(cx);
+        let section = state.section;
+        let interrupted_batch = if !state.interrupted_batch_dismissed {
+            state.interrupted_batch.clone()
+        } else {
+            None
+        };
         let main = if section == Section::Chat {
             any(div()
                 .flex()
@@ -392,6 +395,47 @@ impl Root {
         } else {
             self.library.view(section)
         };
+        let theme = *cx.theme();
+        let banner = interrupted_batch.map(|batch| {
+            let batch_id = batch.batch_id.clone();
+            let open_state = self.state.clone();
+            let dismiss_state = self.state.clone();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(SPACE_2)
+                .px(SPACE_4)
+                .py(SPACE_2)
+                .border_b_1()
+                .border_color(theme.stroke)
+                .bg(theme.surface_raised)
+                .child(icon(Icon::Warning, theme.caution, px(16.)))
+                .child(div().flex_1().child(caption(
+                    format!(
+                        "Interrupted file batch ({}) — inspect or safely undo changes in Settings > Data and backup.",
+                        batch.batch_id
+                    ),
+                    cx,
+                )))
+                .child(
+                    Button::new("inspect-interrupted-batch", "Inspect in Settings")
+                        .small()
+                        .on_click(move |_, _, cx| {
+                            open_state.update(cx, |s, cx| {
+                                s.open_batch_in_settings(batch_id.clone(), cx);
+                            });
+                        }),
+                )
+                .child(
+                    Button::icon("dismiss-interrupted-batch", Icon::Close)
+                        .subtle()
+                        .small()
+                        .on_click(move |_, _, cx| {
+                            dismiss_state.update(cx, |s, cx| s.dismiss_interrupted_batch(cx));
+                        }),
+                )
+        });
         let body = div().flex().flex_1().min_h_0().child(self.rail(cx)).child(
             div()
                 .flex()
@@ -399,6 +443,7 @@ impl Root {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
+                .when_some(banner, |el, banner| el.child(banner))
                 .child(main),
         );
         frame(any(body), self, cx)

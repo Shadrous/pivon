@@ -1345,3 +1345,181 @@ async fn scheduled_prompts_never_initialize_mcp_transports() {
     registry.unload_server().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn scheduler_heavy_load_check_is_independent_from_watchdog_debounce_and_postpones_on_poll_one(
+) {
+    let store = MetadataStore::open_in_memory().unwrap();
+    let monitor = Arc::new(ResourceMonitor::new(1000, Some(2000)));
+    monitor
+        .set_mock_snapshot(Some(crate::resource::VramSnapshot {
+            total_mb: 8192,
+            used_mb: 7000,
+            free_mb: 1192,
+            external_used_mb: Some(6500),
+            llama_server_used_mb: Some(500),
+            gpu_utilization_pct: Some(95),
+            sampled_at_unix_ms: 1,
+        }))
+        .await;
+    // Watchdog debounce counter starts at 0 (never pre-warmed).
+    assert_eq!(monitor.consecutive_heavy_polls(), 0);
+
+    struct NoopNotificationFactory;
+    impl crate::windows::NotificationChildFactory for NoopNotificationFactory {
+        fn spawn(
+            &self,
+            _title: &str,
+            _message: &str,
+        ) -> std::io::Result<Box<dyn crate::windows::NotificationChild>> {
+            Err(std::io::Error::other("noop"))
+        }
+    }
+
+    let scheduler = TaskScheduler::new(Some(store.clone()), None, Some(monitor.clone()), None)
+        .unwrap()
+        .with_notification_factory(Arc::new(NoopNotificationFactory));
+
+    let now_ts = Local::now().timestamp() as u64;
+    let task = ScheduledTaskRecord {
+        id: "h25_agent".to_string(),
+        task_type: "agent_prompt".to_string(),
+        schedule_type: "interval".to_string(),
+        schedule_expr: "300".to_string(),
+        next_run_at: now_ts - 5,
+        payload: "Summarize".to_string(),
+        description: "H25 test".to_string(),
+        enabled: true,
+        created_at: now_ts - 60,
+        last_run_at: None,
+        last_status: None,
+        run_count: 0,
+        max_runs: None,
+        permission_policy: "bounded_local_reads".to_string(),
+    };
+    store.add_scheduled_task(&task).unwrap();
+
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+    // Postponed immediately on first check without mutating monitor's debounce counter.
+    assert_eq!(monitor.consecutive_heavy_polls(), 0);
+    let updated = store.get_scheduled_task("h25_agent").unwrap().unwrap();
+    assert!(updated.next_run_at >= now_ts + 850);
+}
+
+#[tokio::test]
+async fn recurring_task_keeps_next_run_on_transient_failure_and_all_three_types_persist_across_restart(
+) {
+    let _lock = s03_test_lock().await;
+    let _lifecycle_guard = crate::test_fixtures::global_lifecycle_guard().await;
+    let registry = ProcessRegistry::global();
+    registry.mark_ready_for_test().await;
+
+    let (root, path) = scheduled_test_db("all-three-types");
+    let (port, fixture) = agent_http_fixture(Vec::new()).await;
+    let store = MetadataStore::open(&path).unwrap();
+    let mut config = scheduled_config(false);
+    config.server_port = port;
+    config.data_dir = root.clone();
+
+    let now_ts = Local::now().timestamp() as u64;
+    let recurring_failing = ScheduledTaskRecord {
+        id: "recurring_fail".to_string(),
+        task_type: "reminder".to_string(),
+        schedule_type: "interval".to_string(),
+        schedule_expr: "120".to_string(),
+        next_run_at: now_ts - 10,
+        payload: "Hydrate".to_string(),
+        description: "Recurring reminder".to_string(),
+        enabled: true,
+        created_at: now_ts - 100,
+        last_run_at: None,
+        last_status: None,
+        run_count: 0,
+        max_runs: None,
+        permission_policy: "notify_only".to_string(),
+    };
+    let once_cmd = ScheduledTaskRecord {
+        id: "once_cmd".to_string(),
+        task_type: "system_command".to_string(),
+        schedule_type: "once".to_string(),
+        schedule_expr: "2099-01-01T00:00:00Z".to_string(),
+        next_run_at: now_ts - 10,
+        payload: "echo durable-ok".to_string(),
+        description: "System cmd".to_string(),
+        enabled: true,
+        created_at: now_ts - 100,
+        last_run_at: None,
+        last_status: None,
+        run_count: 0,
+        max_runs: Some(1),
+        permission_policy: "exact_system_command".to_string(),
+    };
+    let mut once_agent = scheduled_agent_task("once_agent");
+    once_agent.next_run_at = now_ts - 10;
+
+    store.add_scheduled_task(&recurring_failing).unwrap();
+    store.add_scheduled_task(&once_cmd).unwrap();
+    store.add_scheduled_task(&once_agent).unwrap();
+
+    // Failing notification factory simulates a transient reminder failure.
+    struct FailingNotificationFactory;
+    impl crate::windows::NotificationChildFactory for FailingNotificationFactory {
+        fn spawn(
+            &self,
+            _title: &str,
+            _message: &str,
+        ) -> std::io::Result<Box<dyn crate::windows::NotificationChild>> {
+            Err(std::io::Error::other("transient notification daemon error"))
+        }
+    }
+
+    let scheduler = TaskScheduler::new_with_config(Some(store.clone()), None, None, None, &config)
+        .unwrap()
+        .with_http_fixture()
+        .with_notification_factory(Arc::new(FailingNotificationFactory));
+
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 3);
+
+    drop(scheduler);
+    drop(store);
+    fixture.await.unwrap();
+    registry.unload_server().await.unwrap();
+
+    // Reopen from disk to verify durable persistence across restart.
+    let reopened = MetadataStore::open(&path).unwrap();
+    let rec = reopened
+        .get_scheduled_task("recurring_fail")
+        .unwrap()
+        .unwrap();
+    assert!(
+        rec.enabled && rec.next_run_at > now_ts,
+        "recurring task must remain enabled with future next_run_at after transient failure"
+    );
+    assert_eq!(
+        reopened
+            .get_latest_scheduled_task_run("recurring_fail")
+            .unwrap()
+            .unwrap()
+            .status,
+        "failed"
+    );
+    assert_eq!(
+        reopened
+            .get_latest_scheduled_task_run("once_cmd")
+            .unwrap()
+            .unwrap()
+            .status,
+        "success"
+    );
+    assert_eq!(
+        reopened
+            .get_latest_scheduled_task_run("once_agent")
+            .unwrap()
+            .unwrap()
+            .status,
+        "success"
+    );
+
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -217,10 +217,7 @@ impl SettingsView {
         text: impl Into<SharedString>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        div()
-            .text_size(TEXT_CAPTION)
-            .text_color(cx.theme().critical)
-            .child(text.into())
+        error_text(text, cx)
     }
 
     // -- sections -----------------------------------------------------------

@@ -253,7 +253,10 @@ pub async fn confirm_server_modalities(
     if already || !has_projector {
         return;
     }
-    let url = format!("http://{}:{}/props", config.server_host, config.server_port);
+    let url = format!(
+        "http://{}/props",
+        crate::engine::format_host_port(&config.server_host, config.server_port)
+    );
     let mut request = client.get(url).timeout(std::time::Duration::from_secs(3));
     if crate::engine::is_loopback_host(&config.server_host) {
         request = request.bearer_auth(crate::process::managed_engine_api_key());

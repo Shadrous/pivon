@@ -14,20 +14,11 @@ pub enum Access {
 #[derive(Debug, Clone)]
 pub struct PathPolicy {
     root: PathBuf,
-    extra_read_roots: Vec<PathBuf>,
 }
 
 impl PathPolicy {
     pub fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            extra_read_roots: Vec::new(),
-        }
-    }
-
-    pub fn with_extra_read_roots(mut self, extra_read_roots: Vec<PathBuf>) -> Self {
-        self.extra_read_roots = extra_read_roots;
-        self
+        Self { root }
     }
 
     pub fn root(&self) -> &Path {
@@ -59,7 +50,7 @@ impl PathPolicy {
     /// - Relative paths are resolved against `self.root` (never process cwd).
     /// - Symlinks and `..` traversals are canonicalized before checking containment.
     /// - Secret files (`.env*`, `.ssh`, private keys, keychains) are always denied.
-    pub fn resolve(&self, raw: &str, access: Access) -> Result<PathBuf> {
+    pub fn resolve(&self, raw: &str, _access: Access) -> Result<PathBuf> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             bail!("Path cannot be empty.");
@@ -87,15 +78,7 @@ impl PathPolicy {
         let resolved = canonicalize_best_effort(&candidate)?;
 
         // Check containment before leaking whether a secret or file exists outside root.
-        let allowed = is_within_root(&resolved, &canonical_root)
-            || (access == Access::Read
-                && self.extra_read_roots.iter().any(|extra| {
-                    fs::canonicalize(extra)
-                        .map(|canon| is_within_root(&resolved, &canon))
-                        .unwrap_or(false)
-                }));
-
-        if !allowed {
+        if !is_within_root(&resolved, &canonical_root) {
             bail!(
                 "Access denied: '{}' is outside the allowed project folder '{}'. \
                  Use a path inside the project folder, or if the task genuinely requires \
@@ -126,13 +109,7 @@ impl PathPolicy {
         let Ok(canonical) = fs::canonicalize(path) else {
             return false;
         };
-        let within = is_within_root(&canonical, &canonical_root)
-            || self.extra_read_roots.iter().any(|extra| {
-                fs::canonicalize(extra)
-                    .map(|canon| is_within_root(&canonical, &canon))
-                    .unwrap_or(false)
-            });
-        within && !is_secret_path(&canonical)
+        is_within_root(&canonical, &canonical_root) && !is_secret_path(&canonical)
     }
 }
 
@@ -188,9 +165,22 @@ fn is_forbidden_device_or_unc_path(raw: &str) -> bool {
 }
 
 /// Canonicalize `path` if it exists; otherwise canonicalize the nearest existing
-/// ancestor and lexically normalize the remaining components without allowing
-/// `..` to escape above that ancestor.
+/// ancestor (following dangling symlinks via `symlink_metadata` + `read_link`)
+/// and lexically normalize the remaining components without allowing `..` to
+/// escape above that ancestor.
 fn canonicalize_best_effort(path: &Path) -> Result<PathBuf> {
+    canonicalize_best_effort_depth(path, 0)
+}
+
+fn canonicalize_best_effort_depth(path: &Path, depth: u8) -> Result<PathBuf> {
+    const MAX_SYMLINK_DEPTH: u8 = 32;
+    if depth > MAX_SYMLINK_DEPTH {
+        bail!(
+            "Too many levels of symbolic links while resolving '{}'.",
+            path.display()
+        );
+    }
+
     if path.exists() {
         return fs::canonicalize(path)
             .map_err(|e| anyhow::anyhow!("Failed to canonicalize '{}': {}", path.display(), e));
@@ -198,18 +188,44 @@ fn canonicalize_best_effort(path: &Path) -> Result<PathBuf> {
 
     let mut current = path.to_path_buf();
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut hit_symlink = false;
 
-    while !current.exists() {
-        let Some(file_name) = current.file_name() else {
-            break;
-        };
-        tail.push(file_name.to_os_string());
-        if !current.pop() {
-            break;
+    loop {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                hit_symlink = meta.file_type().is_symlink();
+                break;
+            }
+            Err(_) => {
+                let Some(file_name) = current.file_name() else {
+                    break;
+                };
+                tail.push(file_name.to_os_string());
+                if !current.pop() {
+                    break;
+                }
+            }
         }
     }
 
-    let base = if current.exists() {
+    let base = if hit_symlink {
+        let target = fs::read_link(&current).map_err(|e| {
+            anyhow::anyhow!(
+                "Failed to read symbolic link '{}': {}",
+                current.display(),
+                e
+            )
+        })?;
+        let resolved_target = if target.is_relative() {
+            current
+                .parent()
+                .map(|parent| parent.join(&target))
+                .unwrap_or(target)
+        } else {
+            target
+        };
+        canonicalize_best_effort_depth(&resolved_target, depth + 1)?
+    } else if current.exists() {
         fs::canonicalize(&current).map_err(|e| {
             anyhow::anyhow!(
                 "Failed to canonicalize ancestor '{}': {}",
@@ -370,6 +386,38 @@ mod tests {
             .resolve("escape.txt", Access::Read)
             .expect_err("symlink pointing outside root must be rejected");
         assert!(err
+            .to_string()
+            .contains("outside the allowed project folder"));
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocks_dangling_symlink_write_escape_outside_root() {
+        let root = temp_dir("dangling-root");
+        let outside = temp_dir("dangling-outside");
+        let outside_new_file = outside.join("new_file.txt");
+
+        let dangling_file = root.join("dangling_link.txt");
+        std::os::unix::fs::symlink(&outside_new_file, &dangling_file).unwrap();
+
+        let dangling_dir = root.join("dangling_dir");
+        std::os::unix::fs::symlink(outside.join("nonexistent_dir"), &dangling_dir).unwrap();
+
+        let policy = PathPolicy::new(root.clone());
+        let file_err = policy
+            .resolve("dangling_link.txt", Access::Write)
+            .expect_err("dangling symlink pointing outside root must be rejected");
+        assert!(file_err
+            .to_string()
+            .contains("outside the allowed project folder"));
+
+        let nested_err = policy
+            .resolve("dangling_dir/child.txt", Access::Write)
+            .expect_err("path through dangling dir symlink outside root must be rejected");
+        assert!(nested_err
             .to_string()
             .contains("outside the allowed project folder"));
 

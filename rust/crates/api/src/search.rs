@@ -17,13 +17,6 @@ pub async fn index_folder(path: String) -> Result<IngestionStats> {
         .await
 }
 
-/// Look up the trust score and tier for a given domain or URL.
-pub fn get_domain_trust(domain: String) -> Result<TrustRecord> {
-    let runtime = crate::chat::get_runtime_services()?;
-    let store = TrustStore::from_metadata_store_for_domain_preferences(&runtime.metadata_store())?;
-    store.get_domain_trust(&domain)
-}
-
 /// Return only explicitly user-set domain preferences, without synthesizing neutral or curated entries.
 pub fn get_domain_preferences() -> Result<Vec<DomainPreference>> {
     let runtime = crate::chat::get_runtime_services()?;
@@ -39,13 +32,6 @@ pub fn set_domain_preference(
     let runtime = crate::chat::get_runtime_services()?;
     let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
     store.set_domain_preference(&domain, preference)
-}
-
-/// Record a rating feedback for a domain, updating the score via Bayesian smoothing.
-pub fn record_domain_rating(domain: String, rating: f64) -> Result<TrustRecord> {
-    let runtime = crate::chat::get_runtime_services()?;
-    let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
-    store.record_rating(&domain, rating)
 }
 
 /// Explicitly set or override a domain's trust score.
@@ -150,13 +136,9 @@ mod tests {
                 .trust_score,
             8.0
         );
-        record_domain_rating("review-fixture.invalid".into(), 9.0).unwrap();
-        assert_eq!(
-            get_domain_trust("review-fixture.invalid".into()).unwrap(),
-            active_store
-                .get_domain_trust("review-fixture.invalid")
-                .unwrap()
-        );
+        active_store
+            .record_rating("review-fixture.invalid", 9.0)
+            .unwrap();
         assert!(list_trusted_domains(10, 0, Some("review-fixture".into()))
             .unwrap()
             .iter()
@@ -170,10 +152,6 @@ mod tests {
 
     #[test]
     fn test_trust_api_crud() {
-        let store_res = get_domain_trust("doc.rust-lang.org".to_string());
-        let record = store_res.unwrap_or_else(|error| panic!("trust lookup failed: {error:#}"));
-        assert_eq!(record.trust_score, 10.0);
-
         let list_res = list_trusted_domains(10, 0, None);
         let list = list_res.unwrap_or_else(|error| panic!("trust listing failed: {error:#}"));
         assert!(!list.is_empty());

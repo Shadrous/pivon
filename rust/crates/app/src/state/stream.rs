@@ -231,18 +231,16 @@ impl SessionStream {
 /// Human-facing tool labels with a safe fallback for MCP tools.
 pub fn friendly_tool_name(id: &str) -> String {
     let known = match id.trim() {
-        "web_search" | "deep_search" | "search" => Some("Web search"),
+        "web_search" | "search" => Some("Web search"),
         "read_file" => Some("Read file"),
         "write_file" => Some("Write file"),
         "shell_exec" => Some("Run command"),
         "ripgrep_search" => Some("Search files"),
         "rag_search" => Some("Search memory"),
-        "index_folder" => Some("Index files"),
         "read_skills" => Some("Read skill"),
         "find_skills" => Some("Find skills"),
         "install_skill" => Some("Install skill"),
         "get_current_time" => Some("Check time"),
-        "rate_source_trust" => Some("Rate source"),
         "memory" => Some("Manage memory"),
         "knowledge_search" => Some("Search knowledge"),
         "hardware_diagnostics" => Some("Hardware status"),

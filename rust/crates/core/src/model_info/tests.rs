@@ -394,3 +394,23 @@ fn quantization_label_recognizes_low_bit_and_ternary_formats() {
         Some("IQ2_XXS")
     );
 }
+
+#[test]
+fn inspect_mlx_zero_attention_heads_does_not_panic() {
+    let dir = std::env::temp_dir().join(format!("pivon-mlx-zero-heads-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.json"),
+        r#"{
+            "model_type": "qwen2",
+            "num_hidden_layers": 12,
+            "hidden_size": 1024,
+            "num_attention_heads": 0,
+            "max_position_embeddings": 8192
+        }"#,
+    )
+    .unwrap();
+    let info = inspect_mlx(&dir).expect("inspect_mlx must not panic on 0 heads");
+    assert_eq!(info.layers, 12);
+    let _ = std::fs::remove_dir_all(&dir);
+}

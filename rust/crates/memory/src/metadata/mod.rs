@@ -18,12 +18,11 @@ pub mod episodic;
 mod file_batches;
 mod maintenance;
 mod scheduler;
-mod schema;
+pub(crate) mod schema;
 mod sessions;
 
 pub use admission::ProfileMaintenanceGuard;
-#[allow(unused_imports)]
-use admission::{profile_admission_paths, scheduled_task_run_from_row, ProfileAdmissionLock};
+use admission::{scheduled_task_run_from_row, ProfileAdmissionLock};
 pub use episodic::EpisodicHit;
 pub use file_batches::{FileBatchRunRecord, FileBatchStepRecord};
 use maintenance::{escape_like_pattern, reject_pending_conversation_candidates};
@@ -154,6 +153,8 @@ pub struct MessageRecord {
     /// Structured durable outcome for `role = "tool"` messages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_outcome: Option<ToolOutcomeStatus>,
+    #[serde(default)]
+    pub scrubbed: bool,
     pub token_count: usize,
     pub created_at: u64,
 }
@@ -363,12 +364,6 @@ impl MetadataStore {
         Ok(store)
     }
 
-    /// Open default database at `data/db/pivon.db`.
-    pub fn open_default() -> Result<Self> {
-        let default_path = std::path::PathBuf::from("data/db/pivon.db");
-        Self::open(&default_path)
-    }
-
     /// Open an in-memory SQLite database (used for testing).
     pub fn open_in_memory() -> Result<Self> {
         let conn =
@@ -476,6 +471,7 @@ pub(super) fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sess
 
 pub(super) fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRecord> {
     let outcome_raw: Option<String> = row.get(12)?;
+    let scrubbed_raw: i64 = row.get(13)?;
     Ok(MessageRecord {
         id: row.get(0)?,
         session_id: row.get(1)?,
@@ -490,6 +486,7 @@ pub(super) fn message_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Mess
         created_at: row.get::<_, i64>(10)? as u64,
         attachments_json: row.get(11)?,
         tool_outcome: ToolOutcomeStatus::from_db_str(outcome_raw.as_deref()),
+        scrubbed: scrubbed_raw != 0,
     })
 }
 

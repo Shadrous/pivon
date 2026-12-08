@@ -6,7 +6,7 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveText, SharedString, StyledText, UnderlineStyle,
 };
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
 #[derive(Default)]
@@ -109,7 +109,7 @@ fn parse(source: &str) -> Vec<Block> {
             }
             Event::Start(Tag::BlockQuote(_)) => in_quote += 1,
             Event::End(TagEnd::BlockQuote(_)) => in_quote = in_quote.saturating_sub(1),
-            Event::Start(Tag::CodeBlock(kind)) => {
+            Event::Start(Tag::CodeBlock(_)) => {
                 flush(
                     &mut current,
                     &mut blocks,
@@ -118,7 +118,6 @@ fn parse(source: &str) -> Vec<Block> {
                     &mut pending_marker,
                     lists.len(),
                 );
-                let _ = matches!(kind, CodeBlockKind::Fenced(_));
                 code = Some(String::new());
             }
             Event::End(TagEnd::CodeBlock) => {

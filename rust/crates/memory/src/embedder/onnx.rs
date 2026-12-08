@@ -145,7 +145,10 @@ impl OnnxMiniLmEmbedder {
         tokenizer_path: &Path,
         tokenizer_cache: &OnceLock<Arc<UnigramTokenizer>>,
     ) -> Result<LoadedOnnxModel> {
-        let tokenizer = Arc::clone(get_or_load_cached_tokenizer(tokenizer_cache, tokenizer_path)?);
+        let tokenizer = Arc::clone(get_or_load_cached_tokenizer(
+            tokenizer_cache,
+            tokenizer_path,
+        )?);
 
         let threads = std::thread::available_parallelism()
             .map(|n| n.get().clamp(1, 2))

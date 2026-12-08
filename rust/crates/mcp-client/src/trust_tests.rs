@@ -36,7 +36,11 @@ impl McpTransport for CountingTransport {
         }
     }
 
-    async fn notify(&self, _method: &str, _params: Option<serde_json::Value>) -> anyhow::Result<()> {
+    async fn notify(
+        &self,
+        _method: &str,
+        _params: Option<serde_json::Value>,
+    ) -> anyhow::Result<()> {
         Ok(())
     }
 
@@ -155,10 +159,8 @@ async fn curated_local_tools_work_offline_and_survive_policy_revocation() {
 
 #[tokio::test]
 async fn curated_sandbox_spawns_and_cleans_up_cleanly() {
-    let workspace = std::env::temp_dir().join(format!(
-        "pivon-mcp-sb-ws-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let workspace =
+        std::env::temp_dir().join(format!("pivon-mcp-sb-ws-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&workspace).unwrap();
 
     let sandbox = McpSandboxOptions {

@@ -423,6 +423,7 @@ pub(crate) fn scrub_message_in_tx(
     tx.execute(
         "UPDATE messages
          SET content = NULL,
+             name = NULL,
              tool_calls_json = NULL,
              sources_json = NULL,
              attachments_json = NULL,
@@ -433,11 +434,25 @@ pub(crate) fn scrub_message_in_tx(
     )?;
 
     // 1b. Scrub any `role = 'tool'` messages paired with tool calls from this
-    //     forgotten assistant turn so their payloads never leak.
+    //     forgotten assistant turn so their payloads never leak, and collect
+    //     their message_ids so their episodic index rows are also deleted.
+    let mut scrubbed_ids = vec![message_id.to_string()];
     for call_id in &linked_tool_call_ids {
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM messages
+                 WHERE session_id = ?1 AND role = 'tool' AND tool_call_id = ?2",
+            )?;
+            let ids =
+                stmt.query_map(params![session_id, call_id], |row| row.get::<_, String>(0))?;
+            for id in ids {
+                scrubbed_ids.push(id?);
+            }
+        }
         tx.execute(
             "UPDATE messages
              SET content = NULL,
+                 name = NULL,
                  sources_json = NULL,
                  attachments_json = NULL,
                  tool_outcome = NULL,
@@ -538,15 +553,18 @@ pub(crate) fn scrub_message_in_tx(
         }
     }
 
-    // 2. Permanently delete from episodic vector table and FTS5 lexical index.
-    tx.execute(
-        "DELETE FROM episodic_turns WHERE message_id = ?1",
-        params![message_id],
-    )?;
-    tx.execute(
-        "DELETE FROM episodic_turns_fts WHERE message_id = ?1",
-        params![message_id],
-    )?;
+    // 2. Permanently delete from episodic vector table and FTS5 lexical index
+    //    (including all scrubbed paired tool messages).
+    for scrubbed_id in &scrubbed_ids {
+        tx.execute(
+            "DELETE FROM episodic_turns WHERE message_id = ?1",
+            params![scrubbed_id],
+        )?;
+        tx.execute(
+            "DELETE FROM episodic_turns_fts WHERE message_id = ?1",
+            params![scrubbed_id],
+        )?;
+    }
 
     // 3. Delete derived compaction summaries for this session so forgotten content
     //    can never resurface via <conversation_summary>.
@@ -614,9 +632,21 @@ fn upsert_episodic_turn_tx(
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT(message_id) DO UPDATE SET
             content = excluded.content,
-            embedding = COALESCE(excluded.embedding, episodic_turns.embedding),
-            embedding_dim = COALESCE(excluded.embedding_dim, episodic_turns.embedding_dim),
-            embedding_model = COALESCE(excluded.embedding_model, episodic_turns.embedding_model)",
+            embedding = CASE
+                WHEN excluded.embedding IS NOT NULL THEN excluded.embedding
+                WHEN episodic_turns.content = excluded.content THEN episodic_turns.embedding
+                ELSE NULL
+            END,
+            embedding_dim = CASE
+                WHEN excluded.embedding IS NOT NULL THEN excluded.embedding_dim
+                WHEN episodic_turns.content = excluded.content THEN episodic_turns.embedding_dim
+                ELSE NULL
+            END,
+            embedding_model = CASE
+                WHEN excluded.embedding IS NOT NULL THEN excluded.embedding_model
+                WHEN episodic_turns.content = excluded.content THEN episodic_turns.embedding_model
+                ELSE NULL
+            END",
         params![
             turn.message_id,
             turn.session_id,
@@ -706,106 +736,96 @@ impl MetadataStore {
     where
         F: FnMut(&str) -> Option<(Vec<f32>, String)>,
     {
-        let rows: Vec<(String, String, Option<String>, String, String, i64)> = {
+        type RebuildRow = (
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            String,
+            i64,
+        );
+        let rows: Vec<RebuildRow> = {
             let conn = self.conn()?;
-            let mut out = Vec::new();
-            if let Some(sid) = session_id {
-                let mut stmt = conn.prepare(
-                    "SELECT id, session_id, parent_message_id, role, content, created_at
-                     FROM messages
-                     WHERE session_id = ?1
-                       AND COALESCE(scrubbed, 0) = 0
-                       AND role IN ('user', 'assistant')
-                       AND content IS NOT NULL
-                       AND trim(content) != ''
-                     ORDER BY created_at ASC, rowid ASC",
-                )?;
-                let mapped = stmt.query_map(params![sid], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                })?;
-                for r in mapped {
-                    out.push(r?);
-                }
-            } else {
-                let mut stmt = conn.prepare(
-                    "SELECT id, session_id, parent_message_id, role, content, created_at
-                     FROM messages
-                     WHERE COALESCE(scrubbed, 0) = 0
-                       AND role IN ('user', 'assistant')
-                       AND content IS NOT NULL
-                       AND trim(content) != ''
-                     ORDER BY created_at ASC, rowid ASC",
-                )?;
-                let mapped = stmt.query_map([], |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                })?;
-                for r in mapped {
-                    out.push(r?);
-                }
-            }
-            out
+            let mut stmt = conn.prepare(
+                "SELECT id, session_id, parent_message_id, role, name, content, created_at
+                 FROM messages
+                 WHERE (?1 IS NULL OR session_id = ?1)
+                   AND COALESCE(scrubbed, 0) = 0
+                   AND content IS NOT NULL
+                   AND trim(content) != ''
+                   AND (
+                       role IN ('user', 'assistant')
+                       OR (role = 'tool' AND tool_outcome = 'verified_success')
+                   )
+                 ORDER BY created_at ASC, rowid ASC",
+            )?;
+            let mapped = stmt.query_map(params![session_id], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            })?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
         };
 
         // Compute embeddings outside the SQLite lock so ONNX inference never blocks readers.
         let mut prepared = Vec::with_capacity(rows.len());
-        for (id, sid, parent_id, role, content, created_at) in rows {
-            let trimmed = content.trim().to_string();
-            let emb = embed_fn(&trimmed);
-            prepared.push((id, sid, parent_id, role, trimmed, created_at, emb));
+        for (id, sid, parent_id, role, name, content, created_at) in rows {
+            let Some(indexed_text) = format_episodic_content(&role, name.as_deref(), &content)
+            else {
+                continue;
+            };
+            let emb = embed_fn(&indexed_text);
+            prepared.push((id, sid, parent_id, role, indexed_text, created_at, emb));
         }
 
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(sid) = session_id {
-            tx.execute(
-                "DELETE FROM episodic_turns WHERE session_id = ?1",
-                params![sid],
-            )?;
-            tx.execute(
-                "DELETE FROM episodic_turns_fts WHERE session_id = ?1",
-                params![sid],
-            )?;
-        } else {
-            tx.execute("DELETE FROM episodic_turns", [])?;
-            tx.execute("DELETE FROM episodic_turns_fts", [])?;
-        }
+        tx.execute(
+            "DELETE FROM episodic_turns WHERE (?1 IS NULL OR session_id = ?1)",
+            params![session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM episodic_turns_fts WHERE (?1 IS NULL OR session_id = ?1)",
+            params![session_id],
+        )?;
 
         let mut inserted_count = 0usize;
         for (id, sid, parent_id, role, content, created_at, emb) in prepared {
             // Recheck the live source row inside the final write transaction so
             // any turn forgotten or deleted while embeddings were being computed
             // can never be resurrected into `episodic_turns` or `episodic_turns_fts`.
-            let live_content: Option<String> = tx
+            let live_row: Option<(String, Option<String>, String)> = tx
                 .query_row(
-                    "SELECT content FROM messages
+                    "SELECT role, name, content FROM messages
                      WHERE id = ?1
                        AND session_id = ?2
                        AND COALESCE(scrubbed, 0) = 0
-                       AND role IN ('user', 'assistant')
                        AND content IS NOT NULL
-                       AND trim(content) != ''",
+                       AND trim(content) != ''
+                       AND (
+                           role IN ('user', 'assistant')
+                           OR (role = 'tool' AND tool_outcome = 'verified_success')
+                       )",
                     params![id, sid],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
-            let Some(live_content) = live_content else {
+            let Some((live_role, live_name, live_content)) = live_row else {
                 continue;
             };
-            if live_content.trim() != content {
+            let Some(live_indexed) =
+                format_episodic_content(&live_role, live_name.as_deref(), &live_content)
+            else {
+                continue;
+            };
+            if live_indexed != content {
                 continue;
             }
 
@@ -840,7 +860,7 @@ impl MetadataStore {
         let scrubbed = scrub_message_in_tx(&tx, message_id, now)?;
         tx.commit()?;
         if scrubbed {
-            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            super::schema::truncate_wal(&conn)?;
         }
         Ok(scrubbed)
     }
@@ -933,7 +953,9 @@ impl MetadataStore {
             let missing: Vec<&MessageRecord> = msg_lookup
                 .values()
                 .copied()
-                .filter(|m| !existing_ids.contains(&m.id))
+                .filter(|m| {
+                    matches!(m.role.as_str(), "user" | "assistant") && !existing_ids.contains(&m.id)
+                })
                 .collect();
             if !missing.is_empty() {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1216,11 +1238,12 @@ impl MetadataStore {
                 continue;
             }
             let blob = encode_f32_le(&vec);
+            let dim = vec.len() as i64;
             let n = tx.execute(
                 "UPDATE episodic_turns
-                 SET embedding = ?1, embedding_model = ?2
-                 WHERE message_id = ?3 AND embedding IS NULL",
-                params![blob, model, mid],
+                 SET embedding = ?1, embedding_dim = ?2, embedding_model = ?3
+                 WHERE message_id = ?4 AND embedding IS NULL",
+                params![blob, dim, model, mid],
             )?;
             updated += n;
         }
@@ -1329,6 +1352,25 @@ fn is_indexable_action_tool(name: Option<&str>) -> bool {
     )
 }
 
+fn format_episodic_content(role: &str, name: Option<&str>, content: &str) -> Option<String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if role == "tool" {
+        if !is_indexable_action_tool(name) {
+            return None;
+        }
+        let tool_label = name.unwrap_or("tool");
+        Some(format!(
+            "[Verified tool: {tool_label}] {}",
+            make_excerpt(trimmed, 320)
+        ))
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1354,6 +1396,7 @@ mod tests {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 10,
             created_at: 1_700_000_000,
         };
@@ -1693,6 +1736,7 @@ mod tests {
             sources_json: Some(r#"[{"source_id":"s0","url":"https://example.com","title":"t","snippet":"TOPSECRET_PAYLOAD_77","domain":"example.com","provider":"test","relevance_score":1.0,"rank_score":1.0,"domain_prior_score":1.0,"legacy_rating_count":0,"domain_preference":null,"preference_available":false}]"#.to_string()),
             attachments_json: Some(r#"[{"id":"sha256_secret_blob","name":"secret.png","mime_type":"image/png","kind":"image","size_bytes":123}]"#.to_string()),
             tool_outcome: None,
+            scrubbed: false,
             token_count: 20,
             created_at: 1_700_000_001,
         };
@@ -1712,6 +1756,7 @@ mod tests {
                 sources_json: None,
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 8,
                 created_at: 1_700_000_002,
             })
@@ -1749,6 +1794,7 @@ mod tests {
                 sources_json: Some(recall_source_json.clone()),
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 30,
                 created_at: 1_700_000_010,
             })
@@ -1767,6 +1813,7 @@ mod tests {
                 sources_json: Some(recall_source_json),
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 10,
                 created_at: 1_700_000_011,
             })
@@ -1862,6 +1909,7 @@ mod tests {
                 sources_json: Some(serde_json::to_string(&sources).unwrap()),
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 30,
                 created_at: 1_700_000_020,
             })
@@ -2053,6 +2101,7 @@ mod tests {
                 sources_json: Some(serde_json::to_string(&legacy_turn_sources).unwrap()),
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 20,
                 created_at: 30,
             })
@@ -2076,6 +2125,7 @@ mod tests {
                 sources_json: Some(serde_json::to_string(&legacy_turn_sources).unwrap()),
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 20,
                 created_at: 31,
             })
@@ -2138,5 +2188,172 @@ mod tests {
             hits.is_empty(),
             "unanswerable query must abstain cleanly, got: {hits:?}"
         );
+    }
+
+    #[test]
+    fn forget_message_deletes_paired_tool_episodic_rows_and_scrubs_name_across_rebuild() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store.create_session("s1", None, "C2 Tool Forget").unwrap();
+        let u1 = add_turn(&store, "s1", "u1", None, "user", "Write the secret note.");
+        let mut a1 = MessageRecord {
+            id: "a1".to_string(),
+            session_id: "s1".to_string(),
+            parent_message_id: Some(u1.id.clone()),
+            role: "assistant".to_string(),
+            content: Some("Writing secret note now.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: Some(r#"[{"id":"call_1","name":"write_file"}]"#.to_string()),
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            scrubbed: false,
+            token_count: 8,
+            created_at: 2,
+        };
+        store.add_session_message(&a1).unwrap();
+        a1.name = None;
+        let t1 = MessageRecord {
+            id: "t1".to_string(),
+            session_id: "s1".to_string(),
+            parent_message_id: Some("a1".to_string()),
+            role: "tool".to_string(),
+            content: Some("Wrote SECRET_TOOL_TOKEN_999 to note.txt".to_string()),
+            name: Some("write_file".to_string()),
+            tool_call_id: Some("call_1".to_string()),
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: Some(ToolOutcomeStatus::VerifiedSuccess),
+            scrubbed: false,
+            token_count: 10,
+            created_at: 3,
+        };
+        store.add_session_message(&t1).unwrap();
+
+        // Index both assistant and verified tool row.
+        store
+            .index_episodic_turn(&a1, Some((&[1.0, 0.0], "minilm-test")))
+            .unwrap();
+        let indexed = store
+            .index_verified_tool_outcomes(10, |_| Some((vec![1.0, 0.0], "minilm-test".to_string())))
+            .unwrap();
+        assert_eq!(indexed, 1);
+
+        // Forget the assistant turn; paired tool row must also be scrubbed and deleted from episodic tables.
+        assert!(store.forget_message("a1").unwrap());
+
+        {
+            let conn = store.conn().unwrap();
+            let tool_name: Option<String> = conn
+                .query_row("SELECT name FROM messages WHERE id = 't1'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(tool_name, None, "messages.name must be scrubbed");
+
+            let et_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM episodic_turns WHERE message_id IN ('a1', 't1')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(et_count, 0);
+
+            let fts_count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM episodic_turns_fts WHERE message_id IN ('a1', 't1')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(fts_count, 0);
+        }
+
+        // Full rebuild must keep both forgotten turns absent.
+        store
+            .rebuild_episodic_index(None, |_| Some((vec![0.0, 1.0], "minilm-test".to_string())))
+            .unwrap();
+
+        let hits = store
+            .search_episodic_history(
+                "s1",
+                Some("t1"),
+                "SECRET_TOOL_TOKEN_999",
+                Some(&[1.0, 0.0]),
+                5,
+            )
+            .unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn lazy_fts_backfill_does_not_block_dream_pass_1b_and_rebuild_indexes_verified_tools() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store.create_session("s1", None, "H16").unwrap();
+        let u1 = add_turn(&store, "s1", "u1", None, "user", "Create deploy script");
+        let t1 = MessageRecord {
+            id: "t1".to_string(),
+            session_id: "s1".to_string(),
+            parent_message_id: Some(u1.id.clone()),
+            role: "tool".to_string(),
+            content: Some("Created deploy_prod_script.sh".to_string()),
+            name: Some("write_file".to_string()),
+            tool_call_id: Some("call_2".to_string()),
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: Some(ToolOutcomeStatus::VerifiedSuccess),
+            scrubbed: false,
+            token_count: 8,
+            created_at: 2,
+        };
+        store.add_session_message(&t1).unwrap();
+
+        // Searching before Dream Pass 1b must NOT insert a raw tool row into episodic_turns.
+        let _ = store
+            .search_episodic_history("s1", Some("t1"), "deploy_prod_script", None, 5)
+            .unwrap();
+        {
+            let conn = store.conn().unwrap();
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM episodic_turns WHERE message_id = 't1'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 0, "lazy backfill must skip raw tool rows");
+        }
+
+        // Dream Pass 1b can now index the verified tool outcome.
+        let indexed = store
+            .index_verified_tool_outcomes(10, |_| Some((vec![0.5, 0.5], "minilm-test".to_string())))
+            .unwrap();
+        assert_eq!(indexed, 1);
+
+        // Full rebuild also preserves the [Verified tool: write_file] entry.
+        let rebuilt = store
+            .rebuild_episodic_index(None, |_| Some((vec![0.5, 0.5], "minilm-test".to_string())))
+            .unwrap();
+        assert_eq!(rebuilt, 2);
+
+        let hits = store
+            .search_episodic_history("s1", Some("t1"), "deploy_prod_script", Some(&[0.5, 0.5]), 5)
+            .unwrap();
+        assert!(hits
+            .iter()
+            .any(|h| h.message_id == "t1" && h.excerpt.contains("Created deploy_prod_script.sh")));
+        let indexed_text: String = store
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT content FROM episodic_turns WHERE message_id = 't1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(indexed_text.starts_with("[Verified tool: write_file]"));
     }
 }

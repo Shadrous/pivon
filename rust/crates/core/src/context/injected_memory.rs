@@ -60,11 +60,6 @@ impl InjectedMemory {
         self.chunks.len()
     }
 
-    /// Retrieve references to all currently active chunks.
-    pub fn chunks(&self) -> &[InjectedChunk] {
-        &self.chunks
-    }
-
     /// Format active chunks into a clean prompt block for model grounding.
     pub fn render_prompt_block(&self) -> Option<String> {
         if self.chunks.is_empty() {
@@ -125,7 +120,7 @@ mod tests {
         // Evaporate ephemeral
         memory.clear_ephemeral();
         assert_eq!(memory.len(), 1);
-        assert_eq!(memory.chunks()[0].id, "c2");
+        assert!(memory.render_prompt_block().unwrap().contains("# Project"));
 
         // Clear all
         memory.clear_all();

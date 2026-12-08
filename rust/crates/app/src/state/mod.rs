@@ -132,6 +132,12 @@ pub struct AppState {
     pub terminal_status: HashMap<String, String>,
     /// Undo status messages keyed by `file_batch` ID (`batch_<uuid>`).
     pub batch_undo_status: HashMap<String, String>,
+    /// Most recent `in_progress` / `interrupted` file batch detected for recovery.
+    pub interrupted_batch: Option<pivon_memory::FileBatchRunRecord>,
+    pub interrupted_batch_dismissed: bool,
+    pub pending_settings_batch: Option<String>,
+    /// Incremented whenever the Schedule tab is opened or a chat turn mutates schedules.
+    pub schedule_revision: u64,
     /// Message ID highlighted by "Jump to turn" from a provenance chip.
     pub highlighted_message_id: Option<String>,
     pub context: Option<ContextStats>,
@@ -162,6 +168,8 @@ pub struct AppState {
     pub draft_attachments: Vec<MessageAttachment>,
     /// What the chat model reads besides text.
     pub input_modalities: InputModalities,
+    /// Verified curated Loop Head chip for the active model + engine, if any.
+    pub active_loop_head: Option<pivon_api::loop_heads::ActiveLoopHeadChip>,
     /// Send was pressed with attachments the model cannot read and the user
     /// was told; the next press sends them as file names.
     unreadable_warned: bool,
@@ -228,6 +236,10 @@ impl AppState {
             streams: HashMap::new(),
             terminal_status: HashMap::new(),
             batch_undo_status: HashMap::new(),
+            interrupted_batch: None,
+            interrupted_batch_dismissed: false,
+            pending_settings_batch: None,
+            schedule_revision: 0,
             highlighted_message_id: None,
             context: None,
             skills: Vec::new(),
@@ -250,6 +262,7 @@ impl AppState {
             preloading: false,
             draft_attachments: Vec::new(),
             input_modalities: InputModalities::default(),
+            active_loop_head: None,
             unreadable_warned: false,
             _status_poll: Some(poll),
         }
@@ -298,6 +311,8 @@ impl AppState {
         runtime::handle().spawn(desktop::start_managed_search());
         self.config = pivon_api::settings::get_config();
         self.refresh_input_modalities(cx);
+        self.refresh_active_loop_head(cx);
+        self.refresh_interrupted_batch(cx);
         cx.spawn(async move |this, cx| {
             let setup = runtime::run(pivon_api::setup::get_setup_status()).await;
             let loaded = runtime::blocking(|| -> anyhow::Result<_> {
@@ -451,10 +466,47 @@ impl AppState {
 
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        if section == Section::Schedule {
+            self.schedule_revision = self.schedule_revision.wrapping_add(1);
+        }
         if self.mode != Mode::Docked {
             self.set_mode(Mode::Docked, cx);
         }
         cx.notify();
+    }
+
+    pub fn refresh_interrupted_batch(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let found = runtime::blocking(|| {
+                pivon_api::export::list_file_batches(10)
+                    .ok()
+                    .and_then(|runs| {
+                        runs.into_iter()
+                            .find(|r| r.status == "in_progress" || r.status == "interrupted")
+                    })
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.interrupted_batch != found {
+                    if found.is_some() {
+                        state.interrupted_batch_dismissed = false;
+                    }
+                    state.interrupted_batch = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn dismiss_interrupted_batch(&mut self, cx: &mut Context<Self>) {
+        self.interrupted_batch_dismissed = true;
+        cx.notify();
+    }
+
+    pub fn open_batch_in_settings(&mut self, batch_id: String, cx: &mut Context<Self>) {
+        self.pending_settings_batch = Some(batch_id);
+        self.open_settings(cx);
     }
 
     pub fn hide(&mut self, cx: &mut Context<Self>) {
@@ -580,10 +632,16 @@ impl AppState {
             let _ = this.update(cx, |state, cx| {
                 match renamed {
                     Ok(record) => {
-                        if let Some(slot) = state.sessions.iter_mut().find(|s| s.id == record.id) {
+                        let renamed_id = record.id.clone();
+                        if let Some(slot) = state.sessions.iter_mut().find(|s| s.id == renamed_id) {
                             *slot = record;
                         }
-                        state.modal = None;
+                        if matches!(
+                            &state.modal,
+                            Some(Modal::RenameSession { session_id }) if session_id == &renamed_id
+                        ) {
+                            state.modal = None;
+                        }
                     }
                     Err(error) => state.error(format!("Could not rename session: {error:#}"), cx),
                 }
@@ -864,6 +922,20 @@ impl AppState {
         if stream.context.is_some() && self.active_session == session_id {
             self.context = stream.context.clone();
         }
+        if stream.tools.iter().any(|t| {
+            matches!(
+                t.name.as_str(),
+                "schedule_task"
+                    | "cancel_scheduled_task"
+                    | "set_scheduled_task_enabled"
+                    | "delete_scheduled_task"
+            )
+        }) {
+            self.schedule_revision = self.schedule_revision.wrapping_add(1);
+        }
+        if stream.tools.iter().any(|t| t.name == "file_batch") {
+            self.refresh_interrupted_batch(cx);
+        }
         if self.active_session != session_id {
             return;
         }
@@ -1111,6 +1183,7 @@ impl AppState {
             this.update(cx, |state, cx| {
                 state.config = pivon_api::settings::get_config();
                 state.refresh_input_modalities(cx);
+                state.refresh_active_loop_head(cx);
                 if let Ok(effects) = &result {
                     if effects.summon_hotkey_changed {
                         cx.emit(AppEvent::RebindSummon(hotkey));
@@ -1140,6 +1213,68 @@ impl AppState {
             });
         })
         .detach();
+    }
+
+    /// Re-read whether the active model + engine has a verified curated Loop Head attached.
+    pub fn refresh_active_loop_head(&mut self, cx: &mut Context<Self>) {
+        let config = self.config.clone();
+        cx.spawn(async move |this, cx| {
+            let chip =
+                runtime::blocking(move || pivon_api::loop_heads::active_loop_head_chip(&config))
+                    .await;
+            let _ = this.update(cx, |state, cx| {
+                if state.active_loop_head != chip {
+                    state.active_loop_head = chip;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Cycle the active model's Loop Head depth (`Off -> 2× -> 4× -> Off`) and
+    /// transparently restart the managed server when toggling `Off` <-> active.
+    pub fn cycle_loop_depth(&mut self, cx: &mut Context<Self>) {
+        let Some(chip) = self.active_loop_head.clone() else {
+            return;
+        };
+        if self.streams.values().any(|s| !s.terminal) {
+            self.error("Change Loop depth after the current answer finishes.", cx);
+            return;
+        }
+        let next = chip.depth.cycle(chip.max_loops);
+        let model_file = self.config.model_file.clone();
+        let mut selection = self.config.loop_head_config();
+        selection.depth = next;
+        self.config.set_loop_head_config(&model_file, selection);
+        if let Some(active) = self.active_loop_head.as_mut() {
+            active.depth = next;
+            active.label = format!("Loop: {}", next.label(active.max_loops));
+        }
+        cx.notify();
+        let previous = self.quick_save.take();
+        self.quick_save = Some(cx.spawn(async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = runtime::run(async move {
+                pivon_api::loop_heads::set_model_loop_depth(&model_file, next).await
+            })
+            .await;
+            let status = runtime::run(desktop::status_overview()).await;
+            let _ = this.update(cx, |state, cx| {
+                state.status = status;
+                match result {
+                    Ok(saved) => state.config = saved,
+                    Err(error) => {
+                        state.config = pivon_api::settings::get_config();
+                        state.error(format!("Could not update Loop Head depth: {error:#}"), cx);
+                    }
+                }
+                state.refresh_active_loop_head(cx);
+                cx.notify();
+            });
+        }));
     }
 
     /// Store picked or dropped files and add them to the draft.
@@ -1260,6 +1395,7 @@ impl AppState {
                 state.status = status;
                 state.config = pivon_api::settings::get_config();
                 state.refresh_input_modalities(cx);
+                state.refresh_active_loop_head(cx);
                 if let Err(error) = result {
                     state.error(format!("Could not switch models: {error:#}"), cx);
                 }

@@ -1,5 +1,4 @@
 use anyhow::Result;
-#[cfg(any(feature = "nvml", target_os = "macos"))]
 use pivon_core::process::ProcessRegistry;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -37,7 +36,6 @@ pub struct ResourceMonitor {
     mock_pressure: AtomicU32,
 }
 
-#[cfg(any(feature = "nvml", target_os = "macos"))]
 fn llama_pid() -> Option<u32> {
     match ProcessRegistry::global().get_server_process().try_lock() {
         Ok(guard) => guard.as_ref().and_then(|process| process.pid()),
@@ -87,7 +85,7 @@ impl ResourceMonitor {
 
     /// Dynamically detect installed GPU name via NVML.
     pub fn detect_gpu_name() -> String {
-        #[cfg(feature = "nvml")]
+        #[cfg(not(target_os = "macos"))]
         if let Some(name) = pivon_core::hardware::detect_gpu_name() {
             return name;
         }
@@ -109,13 +107,10 @@ impl ResourceMonitor {
                 .ok_or_else(|| anyhow::anyhow!("shared memory telemetry unavailable"))
         }
 
-        #[cfg(all(feature = "nvml", not(target_os = "macos")))]
+        #[cfg(not(target_os = "macos"))]
         {
             pivon_core::hardware::poll_gpu_vram_snapshot(llama_pid())
         }
-
-        #[cfg(all(not(feature = "nvml"), not(target_os = "macos")))]
-        anyhow::bail!("GPU VRAM telemetry unavailable: NVML support is disabled")
     }
 
     /// The macOS memory-pressure level, or a test value.
@@ -134,12 +129,22 @@ impl ResourceMonitor {
     pub fn set_mock_pressure(&self, level: u32) {
         self.mock_pressure.store(level, Ordering::Relaxed);
     }
-    /// Return an attributed heavy-load observation after three consecutive polls.
+    /// Return an attributed heavy-load observation after three consecutive polls
+    /// using the monitor's own debounce counter.
     pub fn observe_heavy_load(&self) -> Result<Option<HeavyLoadObservation>> {
+        self.observe_heavy_load_with_counter(&self.consecutive_heavy_polls)
+    }
+
+    /// Return an attributed heavy-load observation after three consecutive polls
+    /// using a caller-owned debounce counter so independent subsystems do not race.
+    pub fn observe_heavy_load_with_counter(
+        &self,
+        counter: &AtomicU32,
+    ) -> Result<Option<HeavyLoadObservation>> {
         let snapshot = match self.poll_gpu_vram() {
             Ok(s) => s,
             Err(error) => {
-                self.reset_debounce();
+                counter.store(0, Ordering::SeqCst);
                 warn!(
                     "Failed to poll GPU VRAM: {}. Heavy-load debounce cleared.",
                     error
@@ -149,7 +154,7 @@ impl ResourceMonitor {
         };
 
         let Some(external_used_mb) = snapshot.external_used_mb else {
-            self.reset_debounce();
+            counter.store(0, Ordering::SeqCst);
             return Ok(None);
         };
 
@@ -167,7 +172,7 @@ impl ResourceMonitor {
                 .or_else(|| automatic_heavy_load_threshold_mb(snapshot.total_mb))
             else {
                 // No card size to work from: never guess heavy load.
-                self.reset_debounce();
+                counter.store(0, Ordering::SeqCst);
                 return Ok(None);
             };
             // Utilization without process attribution is intentionally not
@@ -176,7 +181,7 @@ impl ResourceMonitor {
         };
 
         if is_heavy {
-            let count = self.consecutive_heavy_polls.fetch_add(1, Ordering::SeqCst) + 1;
+            let count = counter.fetch_add(1, Ordering::SeqCst) + 1;
             debug!(
                 "Heavy external load detected ({}/3 polls): external={}MB (limit {}MB), pressure={:?}, gpu_util={:?}%",
                 count, external_used_mb, threshold_mb, memory_pressure, snapshot.gpu_utilization_pct
@@ -191,13 +196,43 @@ impl ResourceMonitor {
                 }));
             }
         } else {
-            self.consecutive_heavy_polls.store(0, Ordering::SeqCst);
+            counter.store(0, Ordering::SeqCst);
         }
         Ok(None)
     }
 
     pub fn is_gaming_or_heavy_load(&self) -> bool {
         self.observe_heavy_load()
+            .is_ok_and(|observation| observation.is_some())
+    }
+
+    /// Single-poll heavy-load check without mutating the watchdog's 3-poll
+    /// debounce counter (used by `TaskScheduler` so an `agent_prompt` due
+    /// during active gaming does not wake the model on poll 1).
+    pub fn is_currently_under_heavy_load(&self) -> bool {
+        let Ok(snapshot) = self.poll_gpu_vram() else {
+            return false;
+        };
+        let Some(external_used_mb) = snapshot.external_used_mb else {
+            return false;
+        };
+        let pressure = (self.vram_pressure_threshold_mb().is_none())
+            .then(|| self.memory_pressure_level())
+            .flatten();
+        if let Some(level) = pressure {
+            return level >= 2;
+        }
+        let Some(threshold_mb) = self
+            .vram_pressure_threshold_mb()
+            .or_else(|| automatic_heavy_load_threshold_mb(snapshot.total_mb))
+        else {
+            return false;
+        };
+        external_used_mb > threshold_mb
+    }
+
+    pub fn is_gaming_or_heavy_load_with_counter(&self, counter: &AtomicU32) -> bool {
+        self.observe_heavy_load_with_counter(counter)
             .is_ok_and(|observation| observation.is_some())
     }
 

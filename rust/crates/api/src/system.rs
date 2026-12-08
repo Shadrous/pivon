@@ -1,8 +1,8 @@
 use crate::settings::get_config;
 use anyhow::Result;
 use pivon_daemon::{
-    is_autostart_enabled as daemon_is_autostart, is_start_minimized_enabled as daemon_is_minimized,
-    set_autostart_registry as daemon_set_autostart, JournalEntry, PivonDaemon, VramSnapshot,
+    is_autostart_enabled as daemon_is_autostart, set_autostart_registry as daemon_set_autostart,
+    PivonDaemon, VramSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
@@ -87,6 +87,7 @@ pub fn apply_daemon_config(config: &pivon_core::config::PivonConfig) -> anyhow::
         .resource_monitor()
         .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
     daemon.task_scheduler().set_config(config);
+    daemon.update_dreamer_config(config.clone());
     controller.set_inactivity_timeout(std::time::Duration::from_secs(
         config.sleep_inactivity_minutes.saturating_mul(60),
     ));
@@ -242,22 +243,6 @@ pub fn is_autostart_enabled() -> bool {
     daemon_is_autostart()
 }
 
-/// Query whether Windows autostart is set to start minimized.
-pub fn is_start_minimized_enabled() -> bool {
-    daemon_is_minimized()
-}
-
-/// Retrieve recent daemon and system lifecycle journal entries.
-pub fn get_daemon_journal_entries(limit: usize) -> Vec<JournalEntry> {
-    let Ok(daemon) = get_global_daemon() else {
-        return Vec::new();
-    };
-    let Ok(daemon_lock) = daemon.lock() else {
-        return Vec::new();
-    };
-    daemon_lock.journal().recent_entries(limit)
-}
-
 /// List scheduled background tasks.
 pub fn list_scheduled_tasks(enabled_only: bool) -> Result<Vec<pivon_memory::ScheduledTaskRecord>> {
     let daemon_lock = get_global_daemon()?
@@ -294,45 +279,22 @@ pub fn schedule_task(
     payload: &str,
     description: &str,
 ) -> Result<String> {
-    let persisted_expr =
-        pivon_tools::schedule::persisted_schedule_expression(schedule_type, schedule_expr);
-    let next_run_at = pivon_tools::schedule::compute_next_run_at(schedule_type, &persisted_expr)?;
-    let max_runs = if schedule_type == "once" {
-        Some(1)
-    } else {
-        None
-    };
-    let count = crate::state::api_state()
-        .task_counter
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let task_id = format!("task_{}_{}", chrono::Utc::now().timestamp_millis(), count);
-
-    let record = pivon_memory::ScheduledTaskRecord {
-        id: task_id.clone(),
-        task_type: task_type.to_string(),
-        schedule_type: schedule_type.to_string(),
-        schedule_expr: persisted_expr,
-        next_run_at,
-        payload: payload.to_string(),
-        description: description.to_string(),
-        enabled: true,
-        created_at: chrono::Utc::now().timestamp() as u64,
-        last_run_at: None,
-        last_status: None,
-        run_count: 0,
-        max_runs,
-        permission_policy: pivon_tools::schedule::default_permission_policy(task_type).to_string(),
-    };
-
     with_task_control_runtime(|| {
         let daemon_lock = get_global_daemon()?
             .lock()
             .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-        daemon_lock
-            .task_scheduler()
-            .store()
-            .add_scheduled_task(&record)?;
-        Ok(task_id)
+        let record = pivon_tools::schedule::create_scheduled_task(
+            daemon_lock.task_scheduler().store(),
+            pivon_tools::schedule::CreateScheduledTaskRequest {
+                task_type,
+                schedule_type,
+                schedule_expr,
+                payload,
+                description,
+                permission_policy: None,
+            },
+        )?;
+        Ok(record.id)
     })
 }
 
@@ -685,5 +647,69 @@ mod tests {
         )
         .expect_err("durable scheduling must not use hidden fallback storage");
         assert!(error.to_string().contains("storage"));
+    }
+
+    #[tokio::test]
+    async fn scheduled_task_lifecycle_pause_resume_restart_single_run_and_cancel_persists() {
+        let Some(root) = prepare_isolated_storage_root(
+            "system::tests::scheduled_task_lifecycle_pause_resume_restart_single_run_and_cancel_persists",
+        ) else {
+            return;
+        };
+
+        let task_id = schedule_task(
+            "reminder",
+            "interval",
+            "1",
+            "standup reminder",
+            "Daily standup",
+        )
+        .unwrap();
+
+        let listed = list_scheduled_tasks(false).unwrap();
+        let created = listed.iter().find(|t| t.id == task_id).unwrap();
+        assert!(created.enabled);
+
+        assert!(set_scheduled_task_enabled(&task_id, false).unwrap());
+        assert!(list_scheduled_tasks(true)
+            .unwrap()
+            .iter()
+            .all(|t| t.id != task_id));
+
+        assert!(set_scheduled_task_enabled(&task_id, true).unwrap());
+        assert!(list_scheduled_tasks(true)
+            .unwrap()
+            .iter()
+            .any(|t| t.id == task_id));
+
+        // Wait past the 1-second interval so the task is due after simulated restart.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+        let database = root.join("db").join("pivon.db");
+        let reopened = pivon_memory::MetadataStore::open(&database).unwrap();
+        let config = get_config();
+        let scheduler = pivon_daemon::TaskScheduler::new_with_config(
+            Some(reopened.clone()),
+            None,
+            None,
+            None,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+
+        let runs = crate::desktop::list_scheduled_task_runs(&task_id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "success");
+
+        assert!(cancel_scheduled_task(&task_id).unwrap());
+        let after_cancel = pivon_memory::MetadataStore::open(&database)
+            .unwrap()
+            .get_scheduled_task(&task_id)
+            .unwrap()
+            .unwrap();
+        assert!(!after_cancel.enabled);
+        assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 0);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

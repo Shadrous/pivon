@@ -485,31 +485,6 @@ impl MetadataStore {
         Ok(changed)
     }
 
-    /// Record a task execution run, updating status, count, and scheduling the next occurrence.
-    pub fn update_task_run(&self, id: &str, next_run_at: Option<u64>, status: &str) -> Result<()> {
-        let conn = self.conn()?;
-
-        let now = Self::now_secs();
-        if let Some(next) = next_run_at {
-            conn.execute(
-                "UPDATE scheduled_tasks
-                 SET last_run_at = ?1, last_status = ?2, run_count = run_count + 1, next_run_at = ?3
-                 WHERE id = ?4",
-                params![now as i64, status, next as i64, id],
-            )?;
-        } else {
-            // Task has finished its lifecycle (one-shot or max runs reached) -> disable it
-            conn.execute(
-                "UPDATE scheduled_tasks
-                 SET last_run_at = ?1, last_status = ?2, run_count = run_count + 1, enabled = 0
-                 WHERE id = ?3",
-                params![now as i64, status, id],
-            )?;
-        }
-
-        Ok(())
-    }
-
     /// Postpone a task instance to a new next_run_at timestamp without incrementing run_count.
     pub fn postpone_task(&self, id: &str, next_run_at: u64, reason: &str) -> Result<()> {
         let conn = self.conn()?;
@@ -666,14 +641,5 @@ impl MetadataStore {
             |row| row.get::<_, i64>(0).map(|value| value != 0),
         )?;
         Ok(requested)
-    }
-
-    /// Delete a scheduled task by ID. Returns true if a task was deleted.
-    pub fn delete_scheduled_task(&self, id: &str) -> Result<bool> {
-        let conn = self.conn()?;
-
-        let rows = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])?;
-
-        Ok(rows > 0)
     }
 }

@@ -123,12 +123,6 @@ pub fn unreadable_kinds_for_modalities(
     kinds
 }
 
-/// The attachments in a draft the configured chat model cannot read, by unique
-/// kind label in encounter order.
-pub fn unreadable_kinds(config: &PivonConfig, draft: &[MessageAttachment]) -> Vec<&'static str> {
-    unreadable_kinds_for_modalities(input_modalities(config), draft)
-}
-
 /// Refuse a message whose attachments cannot fit in one request, before
 /// anything is stored. `fixed_tokens` is what the request needs besides the
 /// message: system prompt, tool schemas and the answer's reserve.

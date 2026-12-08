@@ -49,26 +49,6 @@ pub fn list_workflows() -> Result<Vec<WorkflowRecord>> {
     open_workflow_store_for(&config)?.list_workflows()
 }
 
-pub fn save_workflow(record: &WorkflowRecord) -> Result<()> {
-    let config = crate::settings::get_config();
-    let mut record = record.clone();
-    if record.embedding.is_none() {
-        if let Some(embedder) = pivon_core::minilm::ensure_active_router_embedder(&config) {
-            let text = format!(
-                "{} {} {}",
-                record.name,
-                record.title,
-                record.triggers.join(" ")
-            );
-            if let Ok(vec) = embedder.embed_text_sync(&text) {
-                record.embedding = Some(vec);
-                record.embedding_model = router_encoder_id(&config);
-            }
-        }
-    }
-    open_workflow_store_for(&config)?.save_workflow(&record)
-}
-
 pub fn delete_workflow(name_or_id: &str) -> Result<bool> {
     let config = crate::settings::get_config();
     open_workflow_store_for(&config)?.delete_workflow(name_or_id)
@@ -109,40 +89,6 @@ pub fn match_workflow_for_message(
         &workflows,
         message,
         computed.as_deref(),
-        query_model.as_deref(),
-    ))
-}
-
-pub fn match_top_workflow(
-    query: &str,
-    query_embedding: Option<&[f32]>,
-) -> Result<Option<WorkflowRecord>> {
-    let config = crate::settings::get_config();
-    let workflows = open_workflow_store_for(&config)?.list_workflows()?;
-    if workflows.is_empty() {
-        return Ok(None);
-    }
-    let query_model = router_encoder_id(&config);
-    let computed = if query_embedding.is_none() {
-        let needs_embedding = query_model.as_deref().is_some_and(|qm| {
-            workflows
-                .iter()
-                .any(|wf| wf.embedding.is_some() && wf.embedding_model.as_deref() == Some(qm))
-        });
-        if needs_embedding {
-            pivon_core::minilm::ensure_active_router_embedder(&config)
-                .and_then(|e| e.embed_text_sync(query).ok())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let effective = query_embedding.or(computed.as_deref());
-    Ok(select_top_workflow(
-        &workflows,
-        query,
-        effective,
         query_model.as_deref(),
     ))
 }

@@ -1,9 +1,9 @@
 use super::client::{is_loopback_host, next_inference_stream_item, send_inference_request};
 use super::helpers::{
     append_to_latest_tool_or_user, append_to_latest_user_message, apply_learned_fixes_to_calls,
-    apply_llama_strict_tool_schemas, attach_failure_notes, attach_media_parts,
-    attach_tool_turn_reasoning, ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error,
-    offers_tool, record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
+    attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning,
+    ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error, offers_tool,
+    record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
     wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
     CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
     UNFINISHED_ANSWER,
@@ -14,10 +14,11 @@ use super::protocol::{
     ModelRequestOutcome, StreamChunkEvent, ToolCall, ToolEngineEvent, ToolExecutionRecord,
 };
 use super::stream_parser::{
-    strip_thought_tags, strip_tool_call_markup, try_extract_embedded_tool_call, PartialToolCall,
-    StreamTextParser,
+    strip_tool_call_markup, try_extract_embedded_tool_call, PartialToolCall, StreamTextParser,
 };
-use super::{InferenceEngine, TurnHooks, TurnRequest};
+use super::{
+    format_host_port, maybe_apply_strict_tool_schemas, InferenceEngine, TurnHooks, TurnRequest,
+};
 use crate::config::{HostEnvironment, PivonConfig};
 use crate::context::{ContextAccounting, TokenCounter};
 use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase, NativeDiagnostic};
@@ -163,6 +164,11 @@ impl InferenceEngine {
                     .all(|c| c.name.is_empty())
             {
                 info!("Thinking went in circles; asking again with thinking off");
+                if !streamed.full_response.is_empty() {
+                    (hooks.on_chunk)(StreamChunkEvent::Retract(std::mem::take(
+                        &mut streamed.full_response,
+                    )));
+                }
                 (hooks.on_event)(ToolEngineEvent::Decision {
                     code: "thinking_off_retry",
                 })?;
@@ -245,8 +251,8 @@ impl InferenceEngine {
 
         Ok(TurnLoopState {
             url: format!(
-                "http://{}:{}/v1/chat/completions",
-                self.config.server_host, self.config.server_port
+                "http://{}/v1/chat/completions",
+                format_host_port(&self.config.server_host, self.config.server_port)
             ),
             tools_schema,
             token_counter: TokenCounter::new(&self.config.server_host, self.config.server_port),
@@ -404,7 +410,7 @@ impl InferenceEngine {
             max_tokens: if prepared.thinking_this_turn {
                 turn_config.effective_max_tokens()
             } else {
-                self.config.max_tokens
+                self.config.max_tokens.max(1)
             },
             chat_template_kwargs: if prepared.thinking_this_turn {
                 turn_config.chat_template_kwargs()
@@ -423,6 +429,10 @@ impl InferenceEngine {
                 (Some(_), false, _) => Some("auto"),
                 (Some(_), true, _) => Some("none"),
             },
+            num_loops: match self.config.effective_num_loops() {
+                n if n > 1 => Some(n),
+                _ => None,
+            },
         };
 
         if let Some(diagnostic) = &state.diagnostic {
@@ -432,7 +442,7 @@ impl InferenceEngine {
             state.diagnostic.as_deref(),
             &req_body,
             self.config.context_length,
-            !self.config.disable_thinking,
+            prepared.thinking_this_turn,
             turn + 1,
         )?;
 
@@ -440,6 +450,7 @@ impl InferenceEngine {
         let req_future = send_inference_request(
             self.client.post(&state.url).json(&req_body),
             &self.config.server_host,
+            self.config.engine.kind,
         );
         let resp = match if let Some(token) = cancel_token {
             tokio::select! {
@@ -501,22 +512,35 @@ impl InferenceEngine {
         let mut full_response = String::new();
         let mut text_parser = StreamTextParser::new();
         let mut partial_tool_calls: Vec<PartialToolCall> = Vec::new();
-        let thinking_enabled = !self.config.disable_thinking;
+        let thinking_enabled = prepared.thinking_this_turn;
         let mut first_sse_event = false;
         let mut stream_error: Option<String> = None;
         let mut thought_watch = crate::stream_watch::RepetitionDetector::new();
         let mut answer_watch = crate::stream_watch::RepetitionDetector::new();
-        let mut stop: Option<crate::stream_watch::GenerationStop> = None;
+        let stop_code = std::sync::atomic::AtomicU8::new(0);
+        let decode_stop = |code: u8| match code {
+            1 => Some(crate::stream_watch::GenerationStop::LengthLimit),
+            2 => Some(crate::stream_watch::GenerationStop::RepeatedThinking),
+            3 => Some(crate::stream_watch::GenerationStop::RepeatedAnswer),
+            _ => None,
+        };
         let mut turn_reasoning = String::new();
         let mut stream_usage: Option<ChatStreamUsage> = None;
         let mut stream_timings: Option<ChatStreamTimings> = None;
         let mut emit_chunk = |event| match event {
             StreamChunkEvent::Thought(_) if !thinking_enabled => {}
             StreamChunkEvent::Thought(text) => {
-                if prepared.thinking_this_turn {
-                    turn_reasoning.push_str(&text);
+                if thought_watch.feed(&text) {
+                    stop_code.store(2, std::sync::atomic::Ordering::Relaxed);
                 }
+                turn_reasoning.push_str(&text);
                 on_chunk(StreamChunkEvent::Thought(text));
+            }
+            StreamChunkEvent::Content(text) => {
+                if answer_watch.feed(&text) {
+                    stop_code.store(3, std::sync::atomic::Ordering::Relaxed);
+                }
+                on_chunk(StreamChunkEvent::Content(text));
             }
             other => on_chunk(other),
         };
@@ -575,32 +599,16 @@ impl InferenceEngine {
                     }
                     for choice in chunk.choices {
                         if choice.finish_reason.as_deref() == Some("length") {
-                            stop = Some(crate::stream_watch::GenerationStop::LengthLimit);
+                            stop_code.store(1, std::sync::atomic::Ordering::Relaxed);
                         }
                         let delta = choice.delta;
                         if let Some(reasoning) = delta.reasoning_content {
                             if !reasoning.is_empty() {
-                                if thought_watch.feed(&reasoning) {
-                                    stop =
-                                        Some(crate::stream_watch::GenerationStop::RepeatedThinking);
-                                }
                                 emit_chunk(StreamChunkEvent::Thought(reasoning));
                             }
                         }
                         if let Some(content) = delta.content {
                             if !content.is_empty() {
-                                let looped = if text_parser.in_thought {
-                                    thought_watch.feed(&content)
-                                } else {
-                                    answer_watch.feed(&content)
-                                };
-                                if looped {
-                                    stop = Some(if text_parser.in_thought {
-                                        crate::stream_watch::GenerationStop::RepeatedThinking
-                                    } else {
-                                        crate::stream_watch::GenerationStop::RepeatedAnswer
-                                    });
-                                }
                                 text_parser.process(&content, &mut emit_chunk, &mut full_response);
                             }
                         }
@@ -608,7 +616,9 @@ impl InferenceEngine {
                             accumulate_partial_tool_calls(&mut partial_tool_calls, tool_calls);
                         }
                     }
-                    if stop.is_some_and(|r| r != crate::stream_watch::GenerationStop::LengthLimit) {
+                    if decode_stop(stop_code.load(std::sync::atomic::Ordering::Relaxed))
+                        .is_some_and(|r| r != crate::stream_watch::GenerationStop::LengthLimit)
+                    {
                         warn!("Stopped a generation that started repeating itself");
                         break;
                     }
@@ -622,6 +632,7 @@ impl InferenceEngine {
         }
 
         text_parser.flush(&mut emit_chunk, &mut full_response);
+        let stop = decode_stop(stop_code.load(std::sync::atomic::Ordering::Relaxed));
         drop(stream);
         let outcome = if stream_error.is_some() {
             ModelRequestOutcome::Failed
@@ -890,23 +901,34 @@ impl InferenceEngine {
         let mut pending_calls = HashMap::new();
         let mut cleanup_status = None;
 
-        for (idx, call_id, tool_name, args_val, is_safe_mode, rejected) in admitted.runnable_calls {
-            let disp = dispatcher.clone();
-            let tool_cancel = cancel_token.cloned();
-            pending_calls.insert(idx, (call_id.clone(), tool_name.clone()));
-            join_set.spawn(async move {
-                run_single_tool(
-                    idx,
-                    call_id,
-                    tool_name,
-                    args_val,
-                    is_safe_mode,
-                    rejected,
-                    disp,
-                    tool_cancel,
-                )
-                .await
-            });
+        if admitted.cancellation_observed
+            || cancel_token.is_some_and(CancellationToken::is_cancelled)
+        {
+            admitted.cancellation_observed = true;
+            for (idx, call_id, tool_name, _, _, _) in admitted.runnable_calls {
+                admitted.cancelled_calls.push((idx, call_id, tool_name));
+            }
+        } else {
+            for (idx, call_id, tool_name, args_val, is_safe_mode, rejected) in
+                admitted.runnable_calls
+            {
+                let disp = dispatcher.clone();
+                let tool_cancel = cancel_token.cloned();
+                pending_calls.insert(idx, (call_id.clone(), tool_name.clone()));
+                join_set.spawn(async move {
+                    run_single_tool(
+                        idx,
+                        call_id,
+                        tool_name,
+                        args_val,
+                        is_safe_mode,
+                        rejected,
+                        disp,
+                        tool_cancel,
+                    )
+                    .await
+                });
+            }
         }
 
         let mut results = Vec::new();
@@ -1177,13 +1199,13 @@ impl InferenceEngine {
                 final_content = crate::stream_watch::trim_repetition(&final_content, chunk);
             }
         }
-        if self.config.disable_thinking {
-            final_content = strip_thought_tags(&final_content);
-        }
 
         let without_calls = strip_tool_call_markup(&final_content);
         if without_calls.len() != final_content.trim().len() {
             warn!("Removed unrunnable tool-call markup from the final answer");
+            if !final_content.is_empty() {
+                on_chunk(StreamChunkEvent::Retract(final_content.clone()));
+            }
             on_event(ToolEngineEvent::Decision {
                 code: "markup_removed",
             })?;
@@ -1211,6 +1233,7 @@ impl InferenceEngine {
             } else {
                 without_calls
             };
+            on_chunk(StreamChunkEvent::Content(final_content.clone()));
         }
 
         if let Some(reason) = streamed.stop {
@@ -1334,12 +1357,44 @@ where
     Ok(())
 }
 
-fn accumulate_partial_tool_calls(
+const MAX_PARTIAL_TOOL_CALLS: usize = 64;
+
+pub(super) fn accumulate_partial_tool_calls(
     partial_tool_calls: &mut Vec<PartialToolCall>,
     tool_calls: Vec<super::protocol::ChatStreamToolCall>,
 ) {
     for call in tool_calls {
-        let index = call.index.unwrap_or(partial_tool_calls.len());
+        let index = match call.index {
+            Some(idx) if idx < MAX_PARTIAL_TOOL_CALLS => idx,
+            Some(_) => continue,
+            None => {
+                let starts_new = partial_tool_calls.is_empty()
+                    || call.id.as_deref().is_some_and(|id| {
+                        !id.is_empty()
+                            && partial_tool_calls
+                                .last()
+                                .is_some_and(|last| !last.id.is_empty() && last.id != id)
+                    })
+                    || call
+                        .function
+                        .as_ref()
+                        .and_then(|f| f.name.as_deref())
+                        .is_some_and(|name| {
+                            !name.is_empty()
+                                && partial_tool_calls
+                                    .last()
+                                    .is_some_and(|last| !last.name.is_empty())
+                        });
+                if starts_new {
+                    if partial_tool_calls.len() >= MAX_PARTIAL_TOOL_CALLS {
+                        continue;
+                    }
+                    partial_tool_calls.len()
+                } else {
+                    partial_tool_calls.len() - 1
+                }
+            }
+        };
         while partial_tool_calls.len() <= index {
             partial_tool_calls.push(PartialToolCall::default());
         }
@@ -1537,14 +1592,7 @@ where
         Some(dispatcher.openai_tools_definitions())
     };
 
-    let strict_grammars = config.engine.kind == crate::engines::EngineKind::LlamaCpp
-        && (config.engine.strict_tool_grammars
-            || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
-    if strict_grammars {
-        if let Some(ref mut defs) = tools_schema {
-            apply_llama_strict_tool_schemas(defs);
-        }
-    }
+    maybe_apply_strict_tool_schemas(config, &mut tools_schema);
     Ok(tools_schema)
 }
 

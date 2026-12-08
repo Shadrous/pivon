@@ -1,4 +1,6 @@
-use anyhow::{bail, Context, Result};
+#[cfg(test)]
+use anyhow::Context;
+use anyhow::{bail, Result};
 use pivon_core::config::PivonConfig;
 use pivon_core::context::{ContextManager, ContextStats};
 use pivon_core::debug::{DebugRecorder, DebugSnapshot, DebugSnapshotLookup};
@@ -33,6 +35,9 @@ pub(crate) struct McpCacheKey {
     pub(crate) workspace: std::path::PathBuf,
     pub(crate) config_path: std::path::PathBuf,
     pub(crate) config_sha256: Option<String>,
+    pub(crate) catalog_state: Vec<(String, bool, bool)>,
+    pub(crate) internet_enabled: bool,
+    pub(crate) confine_tools: bool,
 }
 
 impl McpCacheKey {
@@ -42,10 +47,18 @@ impl McpCacheKey {
         let config_sha256 = std::fs::read(&config_path)
             .ok()
             .map(|bytes| format!("{:x}", Sha256::digest(&bytes)));
+        let catalog_state = pivon_core::mcp_catalog::list_catalog_entries(config)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.entry.id, entry.installed, entry.enabled))
+            .collect();
         Self {
             workspace: config.resolve_project_folder(),
             config_path,
             config_sha256,
+            catalog_state,
+            internet_enabled: ToolExecutionPolicy::current().internet_enabled(),
+            confine_tools: config.confine_tools,
         }
     }
 }
@@ -91,7 +104,7 @@ fn ensure_mcp_policy_hook() {
     }
 }
 
-fn cache_mcp_tools_if_online(key: McpCacheKey, tools: McpToolList) -> McpToolList {
+fn cache_mcp_tools(key: McpCacheKey, tools: McpToolList) -> McpToolList {
     let Ok(mut cached) = crate::state::api_state().mcp_tools.lock() else {
         for tool in &tools {
             tool.shutdown();
@@ -99,7 +112,7 @@ fn cache_mcp_tools_if_online(key: McpCacheKey, tools: McpToolList) -> McpToolLis
         return Vec::new();
     };
 
-    if !ToolExecutionPolicy::current().internet_enabled() {
+    if key.internet_enabled != ToolExecutionPolicy::current().internet_enabled() {
         for tool in &tools {
             tool.shutdown();
         }
@@ -117,15 +130,10 @@ fn cache_mcp_tools_if_online(key: McpCacheKey, tools: McpToolList) -> McpToolLis
     tools
 }
 
-/// Return cached MCP tools only while the current request permits external
-/// execution AND the effective MCP config + workspace match the cached key.
-/// An offline request or key mismatch revokes and disconnects obsolete transports.
+/// Return cached MCP tools when the effective MCP config, catalog state,
+/// workspace, confinement, and network policy match the cached key.
+/// A key mismatch revokes and disconnects obsolete transports.
 fn cached_mcp_tools(config: &PivonConfig) -> Option<McpToolList> {
-    if !ToolExecutionPolicy::current().internet_enabled() {
-        clear_cached_mcp_tools();
-        return None;
-    }
-
     let expected_key = McpCacheKey::for_config(config);
     let mut guard = crate::state::api_state().mcp_tools.lock().ok()?;
     match guard.as_ref() {
@@ -261,8 +269,6 @@ pub fn runtime_config_status() -> RuntimeConfigStatus {
         saved_revision: 0,
         active_data_dir: config.resolve_data_dir().display().to_string(),
         saved_data_dir: config.resolve_data_dir().display().to_string(),
-        active_embedding_model_file: config.embedding_model_file.clone(),
-        saved_embedding_model_file: config.embedding_model_file.clone(),
         active_chunk_size_tokens: config.chunk_size_tokens,
         saved_chunk_size_tokens: config.chunk_size_tokens,
         active_chunk_overlap_tokens: config.chunk_overlap_tokens,
@@ -418,7 +424,8 @@ pub enum StreamEvent {
 }
 
 /// Single Source of Truth: Return full list of OpenAI-compatible tool definitions from the Rust ToolDispatcher.
-pub fn get_all_tool_definitions() -> Result<Value> {
+#[cfg(test)]
+pub(crate) fn get_all_tool_definitions() -> Result<Value> {
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
     // Schema inspection is deliberately pure: native schemas do not require
     // a MetadataStore, RAG pipeline, embedding process, or model startup.
@@ -641,7 +648,7 @@ pub fn allocate_stream_id() -> u64 {
 }
 
 /// Return the number of active Rust-owned inference streams.
-pub fn active_stream_count() -> usize {
+pub(crate) fn active_stream_count() -> usize {
     get_active_streams()
         .lock()
         .map(|streams| streams.len())
@@ -903,6 +910,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         config.auto_thinking_available = options.auto_thinking_available;
         config.thinking_budgets = options.thinking_budgets;
         config.internet_enabled = options.internet_enabled;
+        config.loop_heads = options.loop_heads;
     }
     config.validate_explicit_memory_token_cap()?;
     config.validate_offline_endpoints()?;
@@ -924,11 +932,10 @@ pub(crate) async fn send_message_stream_to_emitter(
     ));
     let mcp_tools = match cached_mcp_tools(&config) {
         Some(tools) => tools,
-        None if !ToolExecutionPolicy::current().internet_enabled() => Vec::new(),
         None => {
             let cache_key = McpCacheKey::for_config(&config);
             match pivon_core::mcp::configured_mcp_tools(&config).await {
-                Ok(tools) => cache_mcp_tools_if_online(cache_key, tools),
+                Ok(tools) => cache_mcp_tools(cache_key, tools),
                 Err(error) => {
                     tracing::warn!("MCP tools unavailable: {}", error);
                     Vec::new()
@@ -1005,15 +1012,34 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     // 5. In production/test: execute or wake daemon and stream
     let health_path = config.engine.kind.health_path();
-    let is_server_reachable = reqwest::Client::new()
-        .get(format!(
-            "http://{}:{}{}",
-            config.server_host, config.server_port, health_path
-        ))
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false);
+    let probe_host = if config.server_host.contains(':') && !config.server_host.starts_with('[') {
+        format!("[{}]", config.server_host)
+    } else {
+        config.server_host.clone()
+    };
+    let is_server_reachable = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok()
+        .map(|client| {
+            let req = client.get(format!(
+                "http://{}:{}{}",
+                probe_host, config.server_port, health_path
+            ));
+            if config.engine.kind.is_managed() {
+                req.bearer_auth(pivon_core::process::managed_engine_api_key())
+            } else {
+                req
+            }
+        });
+    let is_server_reachable = match is_server_reachable {
+        Some(req) => req
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false),
+        None => false,
+    };
 
     if !is_server_reachable && crate::system::is_daemon_sleeping() {
         let _ = crate::system::trigger_wake().await;

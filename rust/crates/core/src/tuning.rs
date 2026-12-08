@@ -825,13 +825,8 @@ pub fn prefs_for(
         cpu_only: config.gpu_layers == 0,
         speculative: config.engine.speculative,
         parallel_slots: config.engine.parallel_slots.unwrap_or(1).max(1),
-        aux_host_mb: aux_host_mb(config),
+        aux_host_mb: 0,
     }
-}
-
-/// System memory for helper models that are configured but not loaded.
-pub fn aux_host_mb(_config: &crate::config::PivonConfig) -> u64 {
-    0
 }
 
 /// Plan the configured llama.cpp chat model on this machine right now.

@@ -100,26 +100,33 @@ fn spawn_kv_prewarm(config: &PivonConfig) {
     pivon_core::engine::InferenceEngine::spawn_prefix_prewarm(config.clone(), tools);
 }
 
+async fn run_with_onnx_preload<T>(fut: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+    let onnx_config = crate::settings::get_config();
+    let onnx_task = tokio::task::spawn_blocking(move || {
+        pivon_core::minilm::preload_embedders(&onnx_config);
+    });
+    let result = fut.await;
+    let _ = onnx_task.await;
+    let value = result?;
+    let current = crate::settings::get_config();
+    spawn_kv_prewarm(&current);
+    Ok(value)
+}
+
 /// Load the chat model and ONNX MiniLM embedder now instead of on the first
 /// message: the app calls this at launch so the last used model is ready when
 /// the user types, then kicks off a cancellable background KV prefix prewarm.
 /// Does nothing when an engine is already up.
 pub async fn preload_model() -> Result<()> {
-    let onnx_config = crate::settings::get_config();
-    let onnx_task = tokio::task::spawn_blocking(move || {
-        pivon_core::minilm::preload_embedders(&onnx_config);
-    });
-    let _ = crate::system::ensure_server_registered().await;
-    let wake_result = if crate::system::is_daemon_sleeping() {
-        crate::system::trigger_wake().await.map(|_| ())
-    } else {
-        Ok(())
-    };
-    let _ = onnx_task.await;
-    wake_result?;
-    let current = crate::settings::get_config();
-    spawn_kv_prewarm(&current);
-    Ok(())
+    run_with_onnx_preload(async {
+        let _ = crate::system::ensure_server_registered().await;
+        if crate::system::is_daemon_sleeping() {
+            crate::system::trigger_wake().await.map(|_| ())
+        } else {
+            Ok(())
+        }
+    })
+    .await
 }
 
 /// Make `requested` (a quick change of the chat model) the saved config and
@@ -131,7 +138,9 @@ pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Re
     // Unload the previous model before planning/loading the replacement so
     // free-memory checks reflect the memory we just reclaimed instead of
     // falsely double-counting both models at once.
-    if baseline.model_file != requested.model_file || baseline.engine.kind != requested.engine.kind
+    if baseline.model_file != requested.model_file
+        || baseline.model_path != requested.model_path
+        || baseline.engine.kind != requested.engine.kind
     {
         let _ = pivon_core::process::ProcessRegistry::global()
             .unload_server()
@@ -142,6 +151,9 @@ pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Re
     };
     let mut restore = saved.clone();
     restore.model_file = baseline.model_file.clone();
+    restore.model_path = baseline.model_path.clone();
+    restore.engine = baseline.engine.clone();
+    restore.loop_heads = baseline.loop_heads.clone();
     save_quick_config(&saved, &restore).await?;
     let kept = std::path::Path::new(&baseline.model_file)
         .file_stem()
@@ -159,38 +171,23 @@ pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Re
 /// serves another one (after the user picks a model), or waking it.
 pub async fn load_model() -> Result<()> {
     let config = crate::settings::get_config();
-    let onnx_config = config.clone();
-    let onnx_task = tokio::task::spawn_blocking(move || {
-        pivon_core::minilm::preload_embedders(&onnx_config);
-    });
-    let load_result = if crate::system::is_daemon_sleeping() {
-        crate::system::trigger_wake().await.map(|_| ())
-    } else {
-        pivon_core::engine::InferenceEngine::load(&config)
-            .await
-            .map(|_| ())
-    };
-    let _ = onnx_task.await;
-    load_result?;
-    let current = crate::settings::get_config();
-    spawn_kv_prewarm(&current);
-    Ok(())
+    run_with_onnx_preload(async {
+        if crate::system::is_daemon_sleeping() {
+            crate::system::trigger_wake().await.map(|_| ())
+        } else {
+            pivon_core::engine::InferenceEngine::load(&config)
+                .await
+                .map(|_| ())
+        }
+    })
+    .await
 }
 
 /// Unload the model when awake, load it when sleeping, then report the
 /// observed state.
 pub async fn toggle_sleep() -> Result<SleepToggle> {
     let elapsed_ms = if crate::system::is_daemon_sleeping() {
-        let onnx_config = crate::settings::get_config();
-        let onnx_task = tokio::task::spawn_blocking(move || {
-            pivon_core::minilm::preload_embedders(&onnx_config);
-        });
-        let wake_res = crate::system::trigger_wake().await;
-        let _ = onnx_task.await;
-        let elapsed = wake_res?;
-        let current = crate::settings::get_config();
-        spawn_kv_prewarm(&current);
-        elapsed
+        run_with_onnx_preload(crate::system::trigger_wake()).await?
     } else {
         crate::system::trigger_sleep().await?
     };
@@ -210,6 +207,7 @@ pub struct ChatOptions {
     pub thinking_mode: Option<ThinkingMode>,
     pub thinking_level: Option<u8>,
     pub enable_internet: Option<bool>,
+    pub loop_depth: Option<pivon_core::loop_heads::LoopDepth>,
 }
 
 impl ChatOptions {
@@ -219,6 +217,7 @@ impl ChatOptions {
             thinking_mode: Some(config.thinking_mode()),
             thinking_level: Some(config.thinking_level),
             enable_internet: Some(config.internet_enabled),
+            loop_depth: Some(config.loop_head_config().depth),
         }
     }
 }
@@ -232,6 +231,12 @@ pub fn effective_config(options: &ChatOptions) -> PivonConfig {
     }
     if let Some(thinking_level) = options.thinking_level {
         config.thinking_level = thinking_level.clamp(1, 3);
+    }
+    if let Some(depth) = options.loop_depth {
+        let model_file = config.model_file.clone();
+        let mut selection = config.loop_head_config();
+        selection.depth = depth;
+        config.set_loop_head_config(&model_file, selection);
     }
     pivon_tools::page_reader::set_enabled(config.search_page_reading);
     if let Some(enable_internet) = options.enable_internet {
@@ -277,26 +282,59 @@ pub fn save_config_and_apply(config: PivonConfig) -> Result<()> {
     crate::system::apply_daemon_config(&config)
 }
 
-/// Save configuration, apply it, and reconcile the managed search service when
-/// the internet switch changed. Search failures never undo a saved policy.
+/// Save configuration, apply it, and reconcile the managed search service and
+/// Loop Head server when relevant settings changed. Search failures never undo a
+/// saved policy.
 pub async fn save_config_reconciling(config: PivonConfig) -> Result<()> {
-    let internet_was_enabled = crate::settings::get_config().internet_enabled;
+    let previous = crate::settings::get_config();
+    let internet_was_enabled = previous.internet_enabled;
     let internet_now = config.internet_enabled;
     save_config_and_apply(config)?;
+    let saved = crate::settings::get_config();
     if internet_was_enabled != internet_now {
-        let status = crate::searxng::reconcile(&crate::settings::get_config()).await;
+        let status = pivon_core::searxng::reconcile_managed_searxng(&saved).await;
         if status.state.as_str() == "failed" {
             tracing::warn!(detail = ?status.detail, "managed SearXNG reconciliation failed");
         }
     }
+    reconcile_loop_head_server(&previous, &saved).await?;
     Ok(())
+}
+
+/// Transparently restart the managed oMLX / `mlx_loop_server` backend when
+/// toggling a Loop Head between `Off` and active (or changing the active
+/// Loop Head ID, model, or engine) while a model is loaded.
+async fn reconcile_loop_head_server(previous: &PivonConfig, current: &PivonConfig) -> Result<()> {
+    let omlx = pivon_core::engines::EngineKind::Omlx;
+    if current.engine.kind != omlx && previous.engine.kind != omlx {
+        return Ok(());
+    }
+    let was_loop_server = previous.effective_num_loops() > 1;
+    let now_loop_server = current.effective_num_loops() > 1;
+    let old_id = previous.loop_head_config().loop_head_id;
+    let new_id = current.loop_head_config().loop_head_id;
+    let model_or_engine_changed = previous.model_file != current.model_file
+        || previous.model_path != current.model_path
+        || previous.engine.kind != current.engine.kind;
+    let loop_head_changed =
+        was_loop_server != now_loop_server || (now_loop_server && old_id != new_id);
+    if !model_or_engine_changed && !loop_head_changed {
+        return Ok(());
+    }
+    if crate::system::is_daemon_sleeping() || !crate::system::get_system_status().is_model_loaded {
+        return Ok(());
+    }
+    let _ = pivon_core::process::ProcessRegistry::global()
+        .unload_server()
+        .await;
+    load_model().await
 }
 
 /// The sampling the selected model's maker ships with the weights, shown as
 /// "Model default" in advanced settings. Empty when the model is missing or
 /// carries no recommendation (the server's own defaults then apply).
 pub fn recommended_sampling(config: &PivonConfig) -> pivon_core::sampling::SamplingSettings {
-    pivon_core::model_info::inspect_model_cached(&config.model_path.join(&config.model_file))
+    pivon_core::model_info::inspect_model_cached(&config.resolve_model_path())
         .map(|info| info.recommended_sampling)
         .unwrap_or_default()
 }
@@ -322,6 +360,11 @@ fn merge_value_changes(base: &Value, requested: &Value, merged: &mut Value) {
                 *merged = Value::Object(requested.clone());
                 return;
             };
+            for key in base.keys() {
+                if !requested.contains_key(key) {
+                    target.remove(key);
+                }
+            }
             for (key, requested_value) in requested {
                 match base.get(key) {
                     Some(base_value) if base_value == requested_value => {}
@@ -426,24 +469,16 @@ pub fn estimated_vram_mb(config: &PivonConfig, context_length: usize) -> Option<
 pub use pivon_core::hardware::MachineFacts;
 pub use pivon_core::tuning::{FitClass, KvCacheType, LaunchPlan, Strategy};
 
-/// What this computer offers a model, for the setup summary.
-pub fn machine_facts() -> MachineFacts {
-    pivon_core::hardware::machine_facts_recent()
-}
-
 /// How the configured chat model would run right now. `None` for engines
 /// Pivon does not tune (oMLX, external servers).
-pub fn launch_plan(
-    config: &PivonConfig,
-    machine: &MachineFacts,
-) -> Option<Result<LaunchPlan, String>> {
+fn launch_plan(config: &PivonConfig, machine: &MachineFacts) -> Option<Result<LaunchPlan, String>> {
     (config.engine.kind == pivon_core::engines::EngineKind::LlamaCpp).then(|| {
         pivon_core::tuning::plan_for_config_with(config, machine, config.context_length as u64)
     })
 }
 
 /// One-line description of the configured chat model from its own header.
-pub fn model_summary(config: &PivonConfig) -> Option<String> {
+fn model_summary(config: &PivonConfig) -> Option<String> {
     pivon_core::model_info::inspect_model_cached(&config.resolve_model_path())
         .ok()
         .map(|model| model.summary())
@@ -477,7 +512,7 @@ pub fn scan_models() -> Result<Vec<String>> {
 
 /// Start optional managed search in the background. Local chat never waits on it.
 pub async fn start_managed_search() {
-    let status = crate::searxng::start(&crate::settings::get_config()).await;
+    let status = pivon_core::searxng::start_managed_searxng(&crate::settings::get_config()).await;
     if status.state.as_str() == "failed" {
         tracing::warn!(detail = ?status.detail, "managed SearXNG did not start");
     }
@@ -486,7 +521,8 @@ pub async fn start_managed_search() {
 /// Stop every Rust-owned service: downloads, search, daemon, runtime.
 pub async fn shutdown_runtime() -> Result<()> {
     crate::setup::cancel_active_model_downloads().await;
-    let searxng_shutdown = crate::searxng::shutdown().await;
+    crate::engine_setup::cancel_active_installs();
+    let searxng_shutdown = pivon_core::searxng::stop_managed_searxng().await;
     crate::system::stop_daemon()?;
     chat::shutdown_runtime().await?;
     searxng_shutdown?;
@@ -496,10 +532,14 @@ pub async fn shutdown_runtime() -> Result<()> {
 static SHUTDOWN_COMPLETED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Unload a loaded model, verify it left memory, then stop all services.
-/// On error the app must stay open so the user is not left with a stray server.
+/// Unload a loaded model (or one still loading), verify it left memory, then
+/// stop all services. On error the app must stay open so the user is not left
+/// with a stray server.
 pub async fn shutdown_for_quit() -> Result<()> {
-    if status_overview().await.is_model_loaded {
+    let lifecycle = pivon_core::process::ProcessRegistry::global().lifecycle_state();
+    if status_overview().await.is_model_loaded
+        || matches!(lifecycle, pivon_core::process::LifecycleState::Loading)
+    {
         crate::system::trigger_sleep().await?;
         let after = status_overview().await;
         if after.is_model_loaded && !after.is_sleeping {
@@ -675,11 +715,6 @@ const OFFICIAL_SETUP_LINKS: &[(&str, &str, &str)] = &[
         "llama.cpp releases",
         "github.com",
         "/ggml-org/llama.cpp/releases",
-    ),
-    (
-        "EmbeddingGemma 2 document-search model",
-        "huggingface.co",
-        "/ggml-org/embeddinggemma-2-GGUF",
     ),
     (
         "SearXNG installation",
@@ -1034,6 +1069,7 @@ mod tests {
             thinking_mode: Some(ThinkingMode::On),
             thinking_level: Some(3),
             enable_internet: Some(false),
+            loop_depth: None,
         });
         assert!(!config.disable_thinking);
         assert_eq!(config.thinking_level, 3);
@@ -1049,6 +1085,7 @@ mod tests {
             thinking_mode: Some(ThinkingMode::On),
             thinking_level: Some(255),
             enable_internet: None,
+            loop_depth: None,
         });
         assert_eq!(config.thinking_level, 3);
     }
@@ -1162,5 +1199,35 @@ mod tests {
         let (source, name) = resolve_skill_source("owner/writing-skill.git");
         assert!(matches!(source, SkillSource::Repository { .. }));
         assert_eq!(name, "writing-skill");
+    }
+
+    #[test]
+    fn merge_config_changes_deletes_removed_map_keys() {
+        let mut baseline = PivonConfig::default();
+        baseline.sampling.insert(
+            "model-a.gguf".to_string(),
+            pivon_core::sampling::SamplingSettings {
+                temperature: Some(0.5),
+                ..Default::default()
+            },
+        );
+        baseline.loop_heads.insert(
+            "model-b".to_string(),
+            pivon_core::config::ModelLoopHeadConfig {
+                loop_head_id: Some("lfm3-1.7b-loop".to_string()),
+                depth: pivon_core::loop_heads::LoopDepth::Balanced,
+            },
+        );
+        let mut requested = baseline.clone();
+        requested.sampling.remove("model-a.gguf");
+        requested.loop_heads.remove("model-b");
+
+        let mut latest = baseline.clone();
+        latest.internet_enabled = true;
+
+        let merged = merge_config_changes(&baseline, &requested, &latest).unwrap();
+        assert!(!merged.sampling.contains_key("model-a.gguf"));
+        assert!(!merged.loop_heads.contains_key("model-b"));
+        assert!(merged.internet_enabled);
     }
 }

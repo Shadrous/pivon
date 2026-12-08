@@ -48,7 +48,6 @@ pub struct ApiState {
     // Background daemon & scheduler
     pub(crate) daemon: OnceLock<Mutex<PivonDaemon>>,
     pub(crate) daemon_init: Mutex<()>,
-    pub(crate) task_counter: AtomicU64,
 
     // Backup / restore operations
     pub(crate) next_restore_stage: AtomicU64,
@@ -87,7 +86,6 @@ impl ApiState {
             mcp_policy_hook_registered: OnceLock::new(),
             daemon: OnceLock::new(),
             daemon_init: Mutex::new(()),
-            task_counter: AtomicU64::new(1),
             next_restore_stage: AtomicU64::new(1),
             next_backup_operation: AtomicU64::new(1),
             backup_operations: Mutex::new(BackupOperationRegistry::new()),

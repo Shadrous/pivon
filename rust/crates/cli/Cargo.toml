@@ -11,9 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-chrono.workspace = true
-dirs.workspace = true
-nvml-wrapper.workspace = true
 pivon-api = { path = "../api" }
 pivon-core = { path = "../core" }
 pivon-memory = { path = "../memory" }
@@ -23,7 +20,7 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 pivon-memory = { path = "../memory", features = ["test-helpers"] }
+uuid.workspace = true

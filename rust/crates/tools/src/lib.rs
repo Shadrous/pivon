@@ -12,7 +12,6 @@ pub mod repair;
 pub mod sandbox;
 pub mod schedule;
 pub mod search;
-pub mod search_adapter;
 pub mod shell;
 pub mod skills;
 pub mod web_search;
@@ -29,16 +28,20 @@ pub use hardware_diagnostics::{
 };
 pub use memory::MemoryTool;
 pub use path_policy::{Access, PathPolicy};
-pub use rag::{IndexFolderTool, RagSearchTool};
+pub use rag::{IndexFolderTool, KnowledgeSearchTool};
 pub use sandbox::{shell_sandbox_status, ShellSandboxStatus};
-pub use schedule::{CancelScheduledTaskTool, ListScheduledTasksTool, ScheduleTaskTool};
+pub use schedule::{
+    create_scheduled_task, CancelScheduledTaskTool, CreateScheduledTaskRequest,
+    ListScheduledTasksTool, ScheduleTaskTool,
+};
 pub use search::RipgrepTool;
-pub use search_adapter::{KnowledgeSearchTool, SearchTool};
 pub use shell::ShellExecTool;
 pub use skills::{SkillFinderTool, SkillInstallTool, SkillsReaderTool};
+pub use web_search::SearchTool;
 
 /// Shared redirect policy for tools that perform public HTTP requests: blocks
-/// loopback-to-public redirects and enforces the live `PublicNetwork` policy.
+/// loopback-to-public and public-to-non-public redirects, and enforces the
+/// live `PublicNetwork` policy.
 pub(crate) fn public_network_redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
         let source_is_loopback = attempt
@@ -47,6 +50,9 @@ pub(crate) fn public_network_redirect_policy() -> reqwest::redirect::Policy {
             .is_some_and(pivon_memory::is_loopback_url);
         if source_is_loopback && !pivon_memory::is_loopback_url(attempt.url()) {
             return attempt.error("loopback endpoint cannot redirect to public host");
+        }
+        if !source_is_loopback && !page_reader::is_readable_url(attempt.url()) {
+            return attempt.error("public request cannot redirect to a non-public host");
         }
         if !ToolExecutionPolicy::current().allows(ToolCapability::PublicNetwork) {
             return attempt.error("public request revoked by application policy");
@@ -450,44 +456,54 @@ pub fn default_native_tools_with_trust_weight(trust_weight: f64) -> Vec<Arc<dyn 
     default_native_tools_with_policy(trust_weight, None)
 }
 
-/// Returns the default model-facing native tool registry with optional project-folder confinement.
-pub fn default_native_tools_with_policy(
-    trust_weight: f64,
-    path_policy: Option<Arc<PathPolicy>>,
-) -> Vec<Arc<dyn Tool>> {
+pub(crate) fn tool_schema_json(
+    name: &str,
+    description: &str,
+    parameters: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": parameters,
+        }
+    })
+}
+
+fn base_file_and_skill_tools(path_policy: Option<Arc<PathPolicy>>) -> Vec<Arc<dyn Tool>> {
     vec![
-        Arc::new(SearchTool::with_default_trust_weight(trust_weight)),
-        Arc::new(KnowledgeSearchTool::unconfigured()),
         Arc::new(FileReadTool::with_policy(path_policy.clone())),
         Arc::new(FileWriteTool::with_policy(path_policy.clone())),
         Arc::new(ListDirTool::with_policy(path_policy.clone())),
         Arc::new(ShellExecTool::with_policy(path_policy.clone())),
         Arc::new(RipgrepTool::with_policy(path_policy)),
-        Arc::new(ScheduleTaskTool::default()),
-        Arc::new(ListScheduledTasksTool::default()),
-        Arc::new(CancelScheduledTaskTool::default()),
         Arc::new(SkillsReaderTool::default()),
         Arc::new(SkillFinderTool::default()),
         Arc::new(SkillInstallTool::default()),
-        Arc::new(HardwareDiagnosticsTool::default()),
     ]
+}
+
+/// Returns the default model-facing native tool registry with optional project-folder confinement.
+pub fn default_native_tools_with_policy(
+    trust_weight: f64,
+    path_policy: Option<Arc<PathPolicy>>,
+) -> Vec<Arc<dyn Tool>> {
+    let mut tools = base_file_and_skill_tools(path_policy);
+    tools.extend([
+        Arc::new(SearchTool::with_default_trust_weight(trust_weight)) as Arc<dyn Tool>,
+        Arc::new(KnowledgeSearchTool::unconfigured()) as Arc<dyn Tool>,
+        Arc::new(ScheduleTaskTool::default()) as Arc<dyn Tool>,
+        Arc::new(ListScheduledTasksTool::default()) as Arc<dyn Tool>,
+        Arc::new(CancelScheduledTaskTool::default()) as Arc<dyn Tool>,
+        Arc::new(HardwareDiagnosticsTool::default()) as Arc<dyn Tool>,
+    ]);
+    tools
 }
 
 /// Construct native tools with one shared configured runtime storage owner.
 pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Tool>> {
-    let mut tools =
-        default_native_tools_with_policy(context.trust_weight, context.path_policy.clone());
-    tools.retain(|tool| {
-        !matches!(
-            tool.name(),
-            "schedule_task"
-                | "list_scheduled_tasks"
-                | "cancel_scheduled_task"
-                | "knowledge_search"
-                | "search"
-                | "hardware_diagnostics"
-        )
-    });
+    let mut tools = base_file_and_skill_tools(context.path_policy.clone());
     tools.extend([
         Arc::new(ScheduleTaskTool::new(context.metadata_store.clone())) as Arc<dyn Tool>,
         Arc::new(ListScheduledTasksTool::new(context.metadata_store.clone())) as Arc<dyn Tool>,

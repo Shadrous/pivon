@@ -147,14 +147,6 @@ pub fn set_auto_model(model: Option<SharedModel>) {
     }
 }
 
-/// True once an Auto model is loaded in this process.
-pub fn auto_model_loaded() -> bool {
-    model_slot()
-        .read()
-        .map(|slot| slot.is_some())
-        .unwrap_or(false)
-}
-
 /// Auto's decision, or `None` while no model is installed; the request then
 /// thinks as On.
 pub fn auto_decision(

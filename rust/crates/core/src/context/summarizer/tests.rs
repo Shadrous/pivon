@@ -22,6 +22,7 @@ fn message(role: &str, content: &str) -> MessageRecord {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 8,
         created_at: 1,
     }
@@ -917,6 +918,7 @@ fn heuristic_block_summary() {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 10,
             created_at: 2,
         },
@@ -994,6 +996,7 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 10,
             created_at,
         };
@@ -1003,7 +1006,12 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
 
     let pad = "context ".repeat(80);
     let m1 = add_msg("m1", "user", &format!("Let's use SQLite. {pad}"), 1);
-    let m2 = add_msg("m2", "assistant", &format!("Agreed, SQLite it is. {pad}"), 2);
+    let m2 = add_msg(
+        "m2",
+        "assistant",
+        &format!("Agreed, SQLite it is. {pad}"),
+        2,
+    );
 
     let config = crate::config::PivonConfig {
         server_host: "127.0.0.1".to_string(),
@@ -1019,7 +1027,11 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
     // Compaction 1: L1-1
     summarizer
         .clone()
-        .spawn_background_compaction_for_test(store.clone(), session.id.clone(), vec![m1.clone(), m2.clone()])
+        .spawn_background_compaction_for_test(
+            store.clone(),
+            session.id.clone(),
+            vec![m1.clone(), m2.clone()],
+        )
         .await
         .unwrap()
         .unwrap()
@@ -1027,11 +1039,25 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
         .unwrap();
 
     // Compaction 2: L1-2 + L2-1
-    let m3 = add_msg("m3", "user", &format!("Actually switch to Postgres. {pad}"), 3);
-    let m4 = add_msg("m4", "assistant", &format!("Switched to Postgres. {pad}"), 4);
+    let m3 = add_msg(
+        "m3",
+        "user",
+        &format!("Actually switch to Postgres. {pad}"),
+        3,
+    );
+    let m4 = add_msg(
+        "m4",
+        "assistant",
+        &format!("Switched to Postgres. {pad}"),
+        4,
+    );
     summarizer
         .clone()
-        .spawn_background_compaction_for_test(store.clone(), session.id.clone(), vec![m3.clone(), m4.clone()])
+        .spawn_background_compaction_for_test(
+            store.clone(),
+            session.id.clone(),
+            vec![m3.clone(), m4.clone()],
+        )
         .await
         .unwrap()
         .unwrap()
@@ -1039,11 +1065,20 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
         .unwrap();
 
     // Compaction 3: L1-3 + L2-2 (second L2 superseding L2-1)
-    let m5 = add_msg("m5", "user", &format!("Final correction: use DuckDB. {pad}"), 5);
+    let m5 = add_msg(
+        "m5",
+        "user",
+        &format!("Final correction: use DuckDB. {pad}"),
+        5,
+    );
     let m6 = add_msg("m6", "assistant", &format!("Updated to DuckDB. {pad}"), 6);
     summarizer
         .clone()
-        .spawn_background_compaction_for_test(store.clone(), session.id.clone(), vec![m5.clone(), m6.clone()])
+        .spawn_background_compaction_for_test(
+            store.clone(),
+            session.id.clone(),
+            vec![m5.clone(), m6.clone()],
+        )
         .await
         .unwrap()
         .unwrap()
@@ -1098,11 +1133,7 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
         .is_none());
     // Also calling directly with an already-covered L1 range returns Ok(None)
     assert!(summarizer
-        .spawn_background_compaction_for_test(
-            store,
-            session.id,
-            all_messages[4..6].to_vec(),
-        )
+        .spawn_background_compaction_for_test(store, session.id, all_messages[4..6].to_vec(),)
         .await
         .unwrap()
         .is_none());

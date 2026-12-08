@@ -12,7 +12,8 @@ use pivon_core::config::PivonConfig;
 use pivon_core::engine::{ChatMessage, InferenceEngine};
 use pivon_core::process::{LifecycleState, ProcessRegistry};
 use pivon_memory::{MemoryFilter, MemoryRecord, MemoryState, MetadataStore};
-use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
@@ -49,7 +50,8 @@ pub type DreamEmbedFn = Arc<dyn Fn(&str) -> Option<(Vec<f32>, String)> + Send + 
 pub struct Dreamer {
     store: MetadataStore,
     journal: Arc<AppJournal>,
-    config: PivonConfig,
+    config: Arc<RwLock<PivonConfig>>,
+    heavy_load_polls: AtomicU32,
 }
 
 impl Dreamer {
@@ -57,8 +59,21 @@ impl Dreamer {
         Self {
             store,
             journal,
-            config,
+            config: Arc::new(RwLock::new(config)),
+            heavy_load_polls: AtomicU32::new(0),
         }
+    }
+
+    /// Update the live configuration observed by `Dreamer` without restarting the daemon.
+    pub fn set_config(&self, config: PivonConfig) {
+        *self.config.write().unwrap_or_else(|e| e.into_inner()) = config;
+    }
+
+    fn config_snapshot(&self) -> PivonConfig {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Check whether a dream cycle is permitted right now.
@@ -66,7 +81,8 @@ impl Dreamer {
     /// Never wakes a sleeping engine, never runs during foreground generation
     /// or heavy GPU/memory load, and respects `dream_idle_secs` + `dream_cooldown_secs`.
     pub fn can_dream(&self, sleep_wake: &SleepWakeController, monitor: &ResourceMonitor) -> bool {
-        if !self.config.dream_enabled {
+        let cfg = self.config_snapshot();
+        if !cfg.dream_enabled {
             return false;
         }
         if sleep_wake.is_sleeping() {
@@ -77,21 +93,24 @@ impl Dreamer {
             return false;
         }
         let elapsed_idle = registry.elapsed_inactivity();
-        if elapsed_idle < Duration::from_secs(self.config.dream_idle_secs) {
+        if elapsed_idle < Duration::from_secs(cfg.dream_idle_secs) {
             return false;
         }
         if sleep_wake.is_heavy_load_sleep_enabled()
-            && matches!(monitor.observe_heavy_load(), Ok(Some(_)))
+            && matches!(
+                monitor.observe_heavy_load_with_counter(&self.heavy_load_polls),
+                Ok(Some(_))
+            )
         {
             return false;
         }
-        if !self.cooldown_elapsed() {
+        if !self.cooldown_elapsed(cfg.dream_cooldown_secs) {
             return false;
         }
         true
     }
 
-    fn cooldown_elapsed(&self) -> bool {
+    fn cooldown_elapsed(&self, dream_cooldown_secs: u64) -> bool {
         let now = unix_now_secs();
         let last = self
             .store
@@ -100,7 +119,7 @@ impl Dreamer {
             .flatten()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
-        now.saturating_sub(last) >= self.config.dream_cooldown_secs
+        now.saturating_sub(last) >= dream_cooldown_secs
     }
 
     fn is_preempted(cancel: &CancellationToken) -> bool {
@@ -110,17 +129,28 @@ impl Dreamer {
     /// Run one bounded dream cycle using the configured ONNX MiniLM embedder
     /// (and warm local LLM if already `LifecycleState::Ready`).
     pub async fn run_cycle(&self, cancel: &CancellationToken) -> Result<DreamReport> {
-        let embedder = pivon_core::minilm::ensure_active_embedder(&self.config);
+        let cfg = self.config_snapshot();
+        let embedder = pivon_core::minilm::ensure_active_embedder(&cfg);
         let embed_fn: DreamEmbedFn = match embedder {
             Some(emb) => Arc::new(move |text: &str| {
                 emb.embed_text_sync(text)
                     .ok()
-                    .map(|vec| (vec, "minilm-l12-v2-int8".to_string()))
+                    .map(|vec| (vec, pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()))
             }),
             None => Arc::new(|_| None),
         };
         let allow_warm_llm = ProcessRegistry::global().lifecycle_state() == LifecycleState::Ready;
         self.run_cycle_with(embed_fn, allow_warm_llm, cancel).await
+    }
+
+    async fn run_blocking_pass<T, F>(&self, embed_fn: &DreamEmbedFn, work: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(MetadataStore, DreamEmbedFn) -> Result<T> + Send + 'static,
+    {
+        let store_bg = self.store.clone();
+        let emb_bg = embed_fn.clone();
+        tokio::task::spawn_blocking(move || work(store_bg, emb_bg)).await?
     }
 
     /// Core dream cycle runner (also directly testable with deterministic embedders).
@@ -138,24 +168,22 @@ impl Dreamer {
             report.preempted = true;
             return Ok(report);
         }
-        let store_bg = self.store.clone();
-        let emb_bg = embed_fn.clone();
-        report.embedded = tokio::task::spawn_blocking(move || {
-            store_bg.backfill_episodic_embeddings(MAX_BACKFILL_PER_CYCLE, |t| emb_bg(t))
-        })
-        .await??;
+        report.embedded = self
+            .run_blocking_pass(&embed_fn, |store, emb| {
+                store.backfill_episodic_embeddings(MAX_BACKFILL_PER_CYCLE, |t| emb(t))
+            })
+            .await?;
 
         // Pass 1b: Index verified action-tool outcomes into episodic FTS + vectors.
         if Self::is_preempted(cancel) {
             report.preempted = true;
             return Ok(report);
         }
-        let store_bg = self.store.clone();
-        let emb_bg = embed_fn.clone();
-        report.tool_outcomes_indexed = tokio::task::spawn_blocking(move || {
-            store_bg.index_verified_tool_outcomes(MAX_TOOL_OUTCOMES_PER_CYCLE, |t| emb_bg(t))
-        })
-        .await??;
+        report.tool_outcomes_indexed = self
+            .run_blocking_pass(&embed_fn, |store, emb| {
+                store.index_verified_tool_outcomes(MAX_TOOL_OUTCOMES_PER_CYCLE, |t| emb(t))
+            })
+            .await?;
 
         // Pass 2: Dedup near-identical pending memory candidates and find
         // high-overlap (candidate, confirmed) pairs for optional warm-LLM check.
@@ -163,7 +191,11 @@ impl Dreamer {
             report.preempted = true;
             return Ok(report);
         }
-        let (deduped, reconcile_pairs) = self.dedup_and_cluster_candidates(&embed_fn)?;
+        let (deduped, reconcile_pairs) = self
+            .run_blocking_pass(&embed_fn, |store, emb| {
+                dedup_and_cluster_candidates(&store, &emb)
+            })
+            .await?;
         report.deduped = deduped;
 
         // Pass 3: Warm-LLM NOOP reconciliation (Thinking::Off, strictly never
@@ -215,129 +247,136 @@ impl Dreamer {
 
         Ok(report)
     }
+}
 
-    fn dedup_and_cluster_candidates(
-        &self,
-        embed_fn: &DreamEmbedFn,
-    ) -> Result<(usize, Vec<(MemoryRecord, MemoryRecord)>)> {
-        let mut candidates = self.store.list_memories(MemoryFilter {
-            scope: None,
-            state: Some(MemoryState::Candidate),
-            include_forgotten: false,
-        })?;
-        if candidates.is_empty() {
-            return Ok((0, Vec::new()));
+fn dedup_and_cluster_candidates(
+    store: &MetadataStore,
+    embed_fn: &DreamEmbedFn,
+) -> Result<(usize, Vec<(MemoryRecord, MemoryRecord)>)> {
+    let mut candidates = store.list_memories(MemoryFilter {
+        scope: None,
+        state: Some(MemoryState::Candidate),
+        include_forgotten: false,
+    })?;
+    if candidates.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    // Keep newest first so older near-duplicates are rejected.
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.created_at));
+    candidates.truncate(MAX_CANDIDATES_PER_CYCLE);
+
+    let confirmed = store.list_memories(MemoryFilter {
+        scope: None,
+        state: Some(MemoryState::Confirmed),
+        include_forgotten: false,
+    })?;
+
+    let cand_vecs: Vec<Option<Vec<f32>>> = candidates
+        .iter()
+        .map(|c| c.text.as_deref().and_then(|t| embed_fn(t).map(|(v, _)| v)))
+        .collect();
+    let conf_vecs: Vec<Option<Vec<f32>>> = confirmed
+        .iter()
+        .map(|c| c.text.as_deref().and_then(|t| embed_fn(t).map(|(v, _)| v)))
+        .collect();
+
+    let mut deduped = 0usize;
+    let mut rejected_ids = std::collections::HashSet::new();
+    let mut reconcile_pairs = Vec::new();
+
+    // 2a. Collapse near-duplicate pending candidates in the same scope.
+    for i in 0..candidates.len() {
+        if rejected_ids.contains(&candidates[i].id) {
+            continue;
         }
-        // Keep newest first so older near-duplicates are rejected.
-        candidates.sort_by_key(|a| std::cmp::Reverse(a.created_at));
-        candidates.truncate(MAX_CANDIDATES_PER_CYCLE);
-
-        let confirmed = self.store.list_memories(MemoryFilter {
-            scope: None,
-            state: Some(MemoryState::Confirmed),
-            include_forgotten: false,
-        })?;
-
-        let cand_vecs: Vec<Option<Vec<f32>>> = candidates
-            .iter()
-            .map(|c| c.text.as_deref().and_then(|t| embed_fn(t).map(|(v, _)| v)))
-            .collect();
-        let conf_vecs: Vec<Option<Vec<f32>>> = confirmed
-            .iter()
-            .map(|c| c.text.as_deref().and_then(|t| embed_fn(t).map(|(v, _)| v)))
-            .collect();
-
-        let mut deduped = 0usize;
-        let mut rejected_ids = std::collections::HashSet::new();
-        let mut reconcile_pairs = Vec::new();
-
-        // 2a. Collapse near-duplicate pending candidates in the same scope.
-        for i in 0..candidates.len() {
-            if rejected_ids.contains(&candidates[i].id) {
-                continue;
-            }
-            let text_i = candidates[i].text.as_deref().unwrap_or_default().trim();
-            if text_i.is_empty() {
-                continue;
-            }
-            for j in (i + 1)..candidates.len() {
-                if rejected_ids.contains(&candidates[j].id)
-                    || candidates[i].scope != candidates[j].scope
-                {
-                    continue;
-                }
-                let text_j = candidates[j].text.as_deref().unwrap_or_default().trim();
-                let text_match = !text_j.is_empty() && text_i.eq_ignore_ascii_case(text_j);
-                let vec_sim = match (&cand_vecs[i], &cand_vecs[j]) {
-                    (Some(a), Some(b)) => cosine_sim(a, b),
-                    _ => 0.0,
-                };
-                if (text_match || vec_sim >= DUPLICATE_COSINE_THRESHOLD)
-                    && matches!(
-                        self.store.dismiss_duplicate_candidate(&candidates[j].id),
-                        Ok(true)
-                    )
-                {
-                    rejected_ids.insert(candidates[j].id.clone());
-                    deduped += 1;
-                }
-            }
+        let text_i = candidates[i].text.as_deref().unwrap_or_default().trim();
+        if text_i.is_empty() {
+            continue;
         }
-
-        // 2b. Compare surviving candidates against confirmed memories in the same scope.
-        for (i, cand) in candidates.iter().enumerate() {
-            if rejected_ids.contains(&cand.id) {
+        for j in (i + 1)..candidates.len() {
+            if rejected_ids.contains(&candidates[j].id)
+                || candidates[i].scope != candidates[j].scope
+            {
                 continue;
             }
-            let cand_text = cand.text.as_deref().unwrap_or_default().trim();
-            if cand_text.is_empty() {
-                continue;
-            }
-            let mut best_confirmed: Option<(f32, &MemoryRecord)> = None;
-            for (k, conf) in confirmed.iter().enumerate() {
-                if cand.scope != conf.scope {
-                    continue;
-                }
-                let conf_text = conf.text.as_deref().unwrap_or_default().trim();
-                let text_match = !conf_text.is_empty() && cand_text.eq_ignore_ascii_case(conf_text);
-                let sim = if text_match {
-                    1.0
-                } else {
-                    match (&cand_vecs[i], &conf_vecs[k]) {
-                        (Some(a), Some(b)) => cosine_sim(a, b),
-                        _ => 0.0,
-                    }
-                };
-                if sim >= DUPLICATE_COSINE_THRESHOLD {
-                    if matches!(self.store.dismiss_duplicate_candidate(&cand.id), Ok(true)) {
-                        rejected_ids.insert(cand.id.clone());
-                        deduped += 1;
-                    }
-                    best_confirmed = None;
-                    break;
-                }
-                if sim >= RECONCILE_MIN_COSINE
-                    && best_confirmed.is_none_or(|(best_s, _)| sim > best_s)
-                {
-                    best_confirmed = Some((sim, conf));
-                }
-            }
-            if let Some((_, conf)) = best_confirmed {
-                if reconcile_pairs.len() < MAX_RECONCILE_PAIRS_PER_CYCLE {
-                    reconcile_pairs.push((cand.clone(), conf.clone()));
-                }
+            let text_j = candidates[j].text.as_deref().unwrap_or_default().trim();
+            let text_match = !text_j.is_empty() && text_i.eq_ignore_ascii_case(text_j);
+            let vec_sim = match (&cand_vecs[i], &cand_vecs[j]) {
+                (Some(a), Some(b)) => cosine_sim(a, b),
+                _ => 0.0,
+            };
+            if (text_match || vec_sim >= DUPLICATE_COSINE_THRESHOLD)
+                && matches!(
+                    store.dismiss_duplicate_candidate(&candidates[j].id),
+                    Ok(true)
+                )
+            {
+                rejected_ids.insert(candidates[j].id.clone());
+                deduped += 1;
             }
         }
-
-        Ok((deduped, reconcile_pairs))
     }
 
+    // 2b. Compare surviving candidates against confirmed memories in the same scope.
+    for (i, cand) in candidates.iter().enumerate() {
+        if rejected_ids.contains(&cand.id) {
+            continue;
+        }
+        let cand_text = cand.text.as_deref().unwrap_or_default().trim();
+        if cand_text.is_empty() {
+            continue;
+        }
+        let mut best_confirmed: Option<(f32, &MemoryRecord)> = None;
+        for (k, conf) in confirmed.iter().enumerate() {
+            if cand.scope != conf.scope {
+                continue;
+            }
+            let conf_text = conf.text.as_deref().unwrap_or_default().trim();
+            let text_match = !conf_text.is_empty() && cand_text.eq_ignore_ascii_case(conf_text);
+            let sim = if text_match {
+                1.0
+            } else {
+                match (&cand_vecs[i], &conf_vecs[k]) {
+                    (Some(a), Some(b)) => cosine_sim(a, b),
+                    _ => 0.0,
+                }
+            };
+            if sim >= DUPLICATE_COSINE_THRESHOLD {
+                if matches!(store.dismiss_duplicate_candidate(&cand.id), Ok(true)) {
+                    rejected_ids.insert(cand.id.clone());
+                    deduped += 1;
+                }
+                best_confirmed = None;
+                break;
+            }
+            if sim >= RECONCILE_MIN_COSINE && best_confirmed.is_none_or(|(best_s, _)| sim > best_s)
+            {
+                best_confirmed = Some((sim, conf));
+            }
+        }
+        if let Some((_, conf)) = best_confirmed {
+            if reconcile_pairs.len() < MAX_RECONCILE_PAIRS_PER_CYCLE {
+                reconcile_pairs.push((cand.clone(), conf.clone()));
+            }
+        }
+    }
+
+    Ok((deduped, reconcile_pairs))
+}
+
+impl Dreamer {
     async fn reconcile_candidates_with_warm_llm(
         &self,
         pairs: &[(MemoryRecord, MemoryRecord)],
         cancel: &CancellationToken,
     ) -> usize {
-        let mut cfg = self.config.clone();
+        // Re-check immediately before Pass 3 so a Sleep triggered during Passes
+        // 1-2 is never reversed by waking the engine.
+        if ProcessRegistry::global().lifecycle_state() != LifecycleState::Ready {
+            return 0;
+        }
+        let mut cfg = self.config_snapshot();
+        cfg.disable_thinking = true;
         cfg.thinking_level = 0;
         cfg.thinking_auto = false;
         let Ok(engine) = InferenceEngine::load(&cfg).await else {
@@ -346,7 +385,9 @@ impl Dreamer {
 
         let mut reconciled = 0usize;
         for (cand, existing) in pairs {
-            if Self::is_preempted(cancel) {
+            if Self::is_preempted(cancel)
+                || ProcessRegistry::global().lifecycle_state() != LifecycleState::Ready
+            {
                 break;
             }
             let (Some(existing_text), Some(cand_text)) =
@@ -362,7 +403,7 @@ impl Dreamer {
                 ChatMessage::system("You classify memory candidates strictly as NOOP or KEEP."),
                 ChatMessage::user(prompt),
             ];
-            if let Ok(reply) = engine.chat(&msgs).await {
+            if let Ok(reply) = engine.chat_background(msgs).await {
                 if reply.trim().to_ascii_uppercase().starts_with("NOOP")
                     && matches!(self.store.dismiss_duplicate_candidate(&cand.id), Ok(true))
                 {
@@ -427,6 +468,7 @@ mod tests {
             tool_outcome: None,
             token_count: 10,
             created_at: 100,
+            scrubbed: false,
         };
         store.add_session_message(&u1).unwrap();
         store.index_episodic_turn(&u1, None).unwrap();
@@ -446,6 +488,7 @@ mod tests {
             tool_outcome: Some(ToolOutcomeStatus::VerifiedSuccess),
             token_count: 10,
             created_at: 101,
+            scrubbed: false,
         };
         let t_denied = MessageRecord {
             id: "t_denied".to_string(),
@@ -461,6 +504,7 @@ mod tests {
             tool_outcome: Some(ToolOutcomeStatus::Denied),
             token_count: 10,
             created_at: 102,
+            scrubbed: false,
         };
         store.add_session_message(&t_ok).unwrap();
         store.add_session_message(&t_denied).unwrap();
@@ -491,6 +535,7 @@ mod tests {
             tool_outcome: None,
             token_count: 10,
             created_at: 103,
+            scrubbed: false,
         };
         store.add_session_message(&u2).unwrap();
         let epoch = store.memory_revision_epoch().unwrap();
@@ -586,6 +631,7 @@ mod tests {
             tool_outcome: None,
             token_count: 20,
             created_at: 1000,
+            scrubbed: false,
         };
         store.add_session_message(&m_tr).unwrap();
         store.index_episodic_turn(&m_tr, None).unwrap();
@@ -607,6 +653,7 @@ mod tests {
                 tool_outcome: None,
                 token_count: 10,
                 created_at: 1000 + i,
+                scrubbed: false,
             };
             store.add_session_message(&msg).unwrap();
             store.index_episodic_turn(&msg, None).unwrap();
@@ -628,6 +675,7 @@ mod tests {
             tool_outcome: Some(ToolOutcomeStatus::VerifiedSuccess),
             token_count: 10,
             created_at: 1020,
+            scrubbed: false,
         };
         let t_denied = MessageRecord {
             id: "t_write_denied".to_string(),
@@ -643,6 +691,7 @@ mod tests {
             tool_outcome: Some(ToolOutcomeStatus::Denied),
             token_count: 10,
             created_at: 1021,
+            scrubbed: false,
         };
         store.add_session_message(&t_ok).unwrap();
         store.add_session_message(&t_denied).unwrap();
@@ -666,6 +715,7 @@ mod tests {
             tool_outcome: None,
             token_count: 16,
             created_at: 1030,
+            scrubbed: false,
         };
         store.add_session_message(&u_mem).unwrap();
         leaf = "u_mem".to_string();
@@ -774,5 +824,57 @@ mod tests {
         assert_eq!(before_cands, 2);
         assert_eq!(after_cands.len(), 1);
         assert_eq!(after_cands[0].key.as_deref(), Some("coffee_pref"));
+    }
+
+    #[tokio::test]
+    async fn dreamer_set_config_updates_live_and_pass3_never_wakes_sleeping_engine() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let journal = Arc::new(AppJournal::new(
+            16,
+            std::env::temp_dir().join("pivon-dream-c8-test.log"),
+        ));
+        let mut cfg = PivonConfig {
+            dream_enabled: true,
+            dream_idle_secs: 0,
+            dream_cooldown_secs: 0,
+            ..PivonConfig::default()
+        };
+
+        let dreamer = Dreamer::new(store.clone(), journal.clone(), cfg.clone());
+        let sleep_wake = SleepWakeController::new(300, journal);
+        let monitor = ResourceMonitor::new(1000, None);
+
+        // Live toggle off -> can_dream immediately reflects false.
+        cfg.dream_enabled = false;
+        dreamer.set_config(cfg);
+        assert!(!dreamer.can_dream(&sleep_wake, &monitor));
+
+        // Even if allow_warm_llm was true, Pass 3 must return 0 without waking
+        // when LifecycleState != Ready.
+        let cancel = CancellationToken::new();
+        let c1 = MemoryRecord {
+            id: "c1".into(),
+            key: None,
+            text: Some("User likes tea".into()),
+            scope: MemoryScope::Global,
+            state: MemoryState::Candidate,
+            provenance: MemoryProvenance::Conversation,
+            source_session_id: None,
+            source_message_id: None,
+            revision: 1,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let c2 = MemoryRecord {
+            id: "c2".into(),
+            state: MemoryState::Confirmed,
+            ..c1.clone()
+        };
+        assert_eq!(
+            dreamer
+                .reconcile_candidates_with_warm_llm(&[(c1, c2)], &cancel)
+                .await,
+            0
+        );
     }
 }

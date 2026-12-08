@@ -4,12 +4,6 @@ impl SettingsView {
     pub(super) fn general(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let d = self.draft.clone();
         let mut out = vec![any(self.heading("General", cx))];
-        if self.external_change {
-            out.push(any(callout(Tone::Caution, cx).child(body_muted(
-                "Settings changed elsewhere. Your edits are kept and untouched values were refreshed from the latest saved configuration.",
-                cx,
-            ))));
-        }
         // Only worth a word when the system disagrees with the saved choice.
         let autostart_help = match self.autostart_registered {
             Some(registered) if registered != self.saved.start_with_windows => format!(
@@ -178,11 +172,6 @@ impl SettingsView {
                 "Data location",
                 status.active_data_dir.clone(),
                 status.saved_data_dir.clone(),
-            ),
-            (
-                "Embedding model",
-                status.active_embedding_model_file.clone(),
-                status.saved_embedding_model_file.clone(),
             ),
             (
                 "Knowledge chunking",

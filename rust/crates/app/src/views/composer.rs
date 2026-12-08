@@ -8,15 +8,16 @@ use crate::theme::*;
 use gpui::{div, prelude::*, px, Context, Div, SharedString};
 use pivon_api::desktop::ThinkingMode;
 
-/// A compact two-state chip (Think, Web): text on a pill, filled when on.
+/// A compact two-state chip (Think, Web, Loop): text on a pill, filled when on.
 pub(crate) fn chip(
     id: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on: bool,
     on_toggle: impl Fn(&mut gpui::App) + 'static,
     cx: &Context<Root>,
 ) -> impl IntoElement {
     let theme = *cx.theme();
+    let label = label.into();
     div()
         .id(id)
         .flex()
@@ -43,12 +44,15 @@ impl Root {
     /// the thinking menu, so the chip steps through the modes there; the
     /// stage and the window open the menu with the mode and level.
     pub(crate) fn mode_toggles(&self, compact: bool, cx: &Context<Self>) -> Div {
-        let config = &self.state.read(cx).config;
+        let state = self.state.read(cx);
+        let config = &state.config;
         let mode = config.thinking_mode();
         let auto_available = config.auto_thinking_available;
         let web = config.internet_enabled;
+        let loop_chip = state.active_loop_head.clone();
         let s1 = self.state.clone();
         let s2 = self.state.clone();
+        let s3 = self.state.clone();
         let label: &'static str = match mode {
             ThinkingMode::On | ThinkingMode::Off => "Think",
             ThinkingMode::Auto => "Think · Auto",
@@ -110,6 +114,18 @@ impl Root {
                 },
                 cx,
             ))
+            .when_some(loop_chip, |el, info| {
+                let on = info.depth.is_active(info.max_loops);
+                el.child(chip(
+                    "toggle-loop-depth",
+                    info.label,
+                    on,
+                    move |cx| {
+                        s3.update(cx, |s, cx| s.cycle_loop_depth(cx));
+                    },
+                    cx,
+                ))
+            })
     }
 
     /// Mode (On, Off, Auto) and, unless off, the level. Opens upward from
@@ -279,8 +295,9 @@ impl Root {
     fn command_palette(&self, cx: &Context<Self>) -> Option<Div> {
         let draft = self.composer.read(cx).text().to_string();
         let token_start = draft
-            .rfind(|c: char| c.is_whitespace())
-            .map(|i| i + 1)
+            .char_indices()
+            .rfind(|(_, c)| c.is_whitespace())
+            .map(|(i, c)| i + c.len_utf8())
             .unwrap_or(0);
         let token = &draft[token_start..];
         if !token.starts_with('/') && !token.starts_with('@') {

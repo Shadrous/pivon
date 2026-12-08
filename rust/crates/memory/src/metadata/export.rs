@@ -74,7 +74,7 @@ fn query_messages(conn: &Connection) -> Result<Vec<MessageRecord>> {
     let mut statement = conn.prepare(
         "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id,
                 tool_calls_json, sources_json, token_count, created_at, attachments_json,
-                tool_outcome
+                tool_outcome, COALESCE(scrubbed, 0)
          FROM messages ORDER BY session_id ASC, created_at ASC, rowid ASC",
     )?;
     let rows = statement.query_map([], super::message_from_row)?;
@@ -276,6 +276,7 @@ mod tests {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 8,
             created_at: 11,
         }

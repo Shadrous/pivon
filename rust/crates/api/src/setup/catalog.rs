@@ -227,7 +227,6 @@ pub enum ModelTier {
 #[serde(rename_all = "lowercase")]
 pub enum ModelPurpose {
     Inference,
-    Embedding,
 }
 
 #[derive(Debug, Clone, Serialize)]

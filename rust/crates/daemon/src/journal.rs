@@ -19,10 +19,6 @@ pub enum JournalEventType {
     WakeCompleted {
         duration_ms: u64,
     },
-    VramPressureDetected {
-        external_mb: u64,
-        limit_mb: u64,
-    },
     GamingDetected {
         gpu_util_pct: Option<u32>,
     },
@@ -133,8 +129,7 @@ impl AppJournal {
             }
             JournalEventType::SleepCompleted { .. }
             | JournalEventType::WakeCompleted { .. }
-            | JournalEventType::GamingDetected { .. }
-            | JournalEventType::VramPressureDetected { .. } => {
+            | JournalEventType::GamingDetected { .. } => {
                 info!("Journal event: {:?} - {}", event, details_str);
             }
             _ => {}

@@ -82,15 +82,9 @@ impl McpRegistry {
         all_tools
     }
 
-    /// Load and connect to all servers defined in a config file.
-    /// Gracefully logs and skips servers that fail to connect (e.g. command not found).
-    pub async fn init_from_config_file(path: &Path) -> Result<Self> {
-        Self::init_from_config_file_in(path, None).await
-    }
-
-    /// Like [`Self::init_from_config_file`], starting servers that name no
-    /// `cwd` in `default_cwd` instead of this process's working directory
-    /// (`/` when the app is launched from Finder or the Dock).
+    /// Load and connect to all servers defined in a config file, starting
+    /// servers that name no `cwd` in `default_cwd` instead of this process's
+    /// working directory (`/` when the app is launched from Finder or the Dock).
     pub async fn init_from_config_file_in(path: &Path, default_cwd: Option<&Path>) -> Result<Self> {
         if !path.exists() {
             info!(
@@ -186,7 +180,9 @@ mod tests {
     #[tokio::test]
     async fn test_init_from_nonexistent_config_file_returns_empty_registry() {
         let path = Path::new("non_existent_mcp_config_987654.json");
-        let registry = McpRegistry::init_from_config_file(path).await.unwrap();
+        let registry = McpRegistry::init_from_config_file_in(path, None)
+            .await
+            .unwrap();
         assert_eq!(registry.list_servers().len(), 0);
     }
 

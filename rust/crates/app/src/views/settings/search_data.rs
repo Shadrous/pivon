@@ -338,6 +338,34 @@ impl SettingsView {
         }
         out.push(any(backup));
 
+        out.push(any(self.file_batches_card(cx)));
+
+        let mut maintenance = card(cx)
+            .child(strong("Conversation index"))
+            .child(detail_row(
+                "Rebuild conversation index",
+                Some("Re-indexes all non-forgotten conversation turns for history recall (distinct from background Dreamer passes).".into()),
+                Button::new(
+                    "rebuild-episodic-index",
+                    if self.index_rebuild_busy {
+                        "Rebuilding…"
+                    } else {
+                        "Rebuild index"
+                    },
+                )
+                .disabled(self.index_rebuild_busy)
+                .on_click(cx.listener(|v, _, _, cx| v.rebuild_episodic_index(cx))),
+                cx,
+            ));
+        if let Some((ok, msg)) = &self.index_rebuild_status {
+            maintenance = maintenance.child(badge(
+                if *ok { Tone::Success } else { Tone::Critical },
+                msg.clone(),
+                cx,
+            ));
+        }
+        out.push(any(maintenance));
+
         let danger = |id: &'static str, title: &str, help: &str, button: &str| {
             (id, title.to_string(), help.to_string(), button.to_string())
         };
@@ -378,6 +406,261 @@ impl SettingsView {
         }
         out.push(any(zone));
         out
+    }
+
+    pub(super) fn load_file_batches(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result = runtime::blocking(|| pivon_api::export::list_file_batches(10)).await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(batches) => {
+                        view.file_batches = batches;
+                        view.batch_error = None;
+                    }
+                    Err(error) => {
+                        view.batch_error = Some(format!("Could not load file batches: {error:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn inspect_file_batch(&mut self, batch_id: String, cx: &mut Context<Self>) {
+        self.batch_busy = true;
+        self.batch_error = None;
+        self.batch_undo_report = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result =
+                runtime::blocking(move || pivon_api::export::get_file_batch(&batch_id)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.batch_busy = false;
+                match result {
+                    Ok(Some(detail)) => view.selected_batch = Some(detail),
+                    Ok(None) => view.batch_error = Some("File batch not found.".into()),
+                    Err(error) => view.batch_error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn undo_selected_batch(&mut self, batch_id: String, cx: &mut Context<Self>) {
+        if self.batch_busy {
+            return;
+        }
+        self.batch_busy = true;
+        self.batch_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let id_for_detail = batch_id.clone();
+            let result = runtime::blocking(move || {
+                let report = pivon_api::export::undo_file_batch(&batch_id)?;
+                let detail = pivon_api::export::get_file_batch(&id_for_detail)?;
+                let list = pivon_api::export::list_file_batches(10)?;
+                Ok::<_, anyhow::Error>((report, detail, list))
+            })
+            .await;
+            let _ = this.update(cx, |view, cx| {
+                view.batch_busy = false;
+                match result {
+                    Ok((report, detail, list)) => {
+                        state::notify(cx, format!("Reverted {} file step(s).", report.reverted));
+                        view.batch_undo_report = Some(report);
+                        view.selected_batch = detail;
+                        view.file_batches = list;
+                        view.app.update(cx, |s, cx| s.refresh_interrupted_batch(cx));
+                    }
+                    Err(error) => {
+                        view.batch_error = Some(format!("Safe undo failed: {error:#}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn rebuild_episodic_index(&mut self, cx: &mut Context<Self>) {
+        if self.index_rebuild_busy {
+            return;
+        }
+        self.index_rebuild_busy = true;
+        self.index_rebuild_status = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result =
+                runtime::blocking(|| pivon_api::memory::rebuild_episodic_index(None)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.index_rebuild_busy = false;
+                match result {
+                    Ok(count) => {
+                        let msg = format!("Rebuilt conversation index ({count} turn(s)).");
+                        view.index_rebuild_status = Some((true, msg.clone()));
+                        state::notify(cx, msg);
+                    }
+                    Err(error) => {
+                        let msg = format!("Index rebuild failed: {error:#}");
+                        view.index_rebuild_status = Some((false, msg.clone()));
+                        state::notify_error(cx, msg);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn file_batches_card(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let mut c = card(cx)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .child(strong("File batches"))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("refresh-batches", "Refresh")
+                            .small()
+                            .disabled(self.batch_busy)
+                            .on_click(cx.listener(|v, _, _, cx| v.load_file_batches(cx))),
+                    ),
+            )
+            .child(caption(
+                "Step-journaled file moves and copies. Interrupted batches can be inspected and safely undone without overwriting external edits.",
+                cx,
+            ));
+
+        if let Some(error) = &self.batch_error {
+            c = c.child(error_text(error.clone(), cx));
+        }
+        if self.file_batches.is_empty() {
+            c = c.child(caption("No file batches recorded.", cx));
+        } else {
+            for (idx, run) in self.file_batches.iter().enumerate() {
+                let tone = match run.status.as_str() {
+                    "completed" => Tone::Success,
+                    "in_progress" | "interrupted" => Tone::Caution,
+                    "failed" => Tone::Critical,
+                    _ => Tone::Neutral,
+                };
+                let id = run.batch_id.clone();
+                let selected = self
+                    .selected_batch
+                    .as_ref()
+                    .is_some_and(|(r, _)| r.batch_id == run.batch_id);
+                c = c.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .child(mono(run.batch_id.clone()))
+                        .child(badge(tone, run.status.clone(), cx))
+                        .child(div().flex_1())
+                        .child(
+                            Button::new(
+                                SharedString::from(format!("inspect-batch-{idx}")),
+                                if selected { "Selected" } else { "Inspect" },
+                            )
+                            .small()
+                            .disabled(self.batch_busy)
+                            .on_click(cx.listener(
+                                move |v, _, _, cx| {
+                                    v.inspect_file_batch(id.clone(), cx);
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
+
+        if let Some((run, steps)) = &self.selected_batch {
+            let applied = steps.iter().filter(|s| s.status == "applied").count();
+            let remaining = steps.len().saturating_sub(applied);
+            let batch_id = run.batch_id.clone();
+            let mut detail = callout(Tone::Neutral, cx).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_2)
+                    .child(strong(format!("Batch {}", run.batch_id)))
+                    .child(caption(
+                        format!(
+                            "{applied} completed move(s), {remaining} remaining/other ({} total)",
+                            steps.len()
+                        ),
+                        cx,
+                    ))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("undo-selected-batch", "Safe Undo")
+                            .small()
+                            .critical()
+                            .disabled(self.batch_busy || applied == 0)
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.undo_selected_batch(batch_id.clone(), cx);
+                            })),
+                    ),
+            );
+            for step in steps.iter().take(12) {
+                detail = detail.child(caption(
+                    format!(
+                        "#{} [{}] {} → {} ({})",
+                        step.step_index + 1,
+                        step.status,
+                        step.src_path,
+                        step.dst_path,
+                        step.op_kind
+                    ),
+                    cx,
+                ));
+            }
+            if steps.len() > 12 {
+                detail = detail.child(caption(
+                    format!("…and {} more step(s).", steps.len() - 12),
+                    cx,
+                ));
+            }
+            c = c.child(detail);
+        }
+
+        if let Some(report) = &self.batch_undo_report {
+            let mut summary = callout(Tone::Success, cx).child(strong(format!(
+                "Undo report: {} reverted ({} prior applied, {} unexecuted)",
+                report.reverted, report.prior_applied, report.prior_unexecuted
+            )));
+            if !report.preserved_external_edits.is_empty() {
+                summary = summary.child(caption(
+                    format!(
+                        "Preserved external edits: {}",
+                        report.preserved_external_edits.join(", ")
+                    ),
+                    cx,
+                ));
+            }
+            if !report.uncertain_ownership.is_empty() {
+                summary = summary.child(caption(
+                    format!(
+                        "Uncertain ownership (skipped): {}",
+                        report.uncertain_ownership.join(", ")
+                    ),
+                    cx,
+                ));
+            }
+            if !report.skipped_conflicts.is_empty() {
+                summary = summary.child(caption(
+                    format!("Skipped conflicts: {}", report.skipped_conflicts.join(", ")),
+                    cx,
+                ));
+            }
+            c = c.child(summary);
+        }
+
+        c
     }
 
     pub(super) fn shortcuts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {

@@ -2,12 +2,13 @@
 //! check, save and install decision is made by `api::engine_setup`.
 
 use crate::assets::Icon;
-use crate::components::input::TextInput;
+use crate::components::input::{InputEvent, TextInput};
 use crate::components::*;
 use crate::runtime;
 use crate::theme::*;
 use gpui::{
-    div, prelude::*, px, Context, Entity, EventEmitter, PathPromptOptions, SharedString, Window,
+    div, prelude::*, px, Context, Entity, EventEmitter, PathPromptOptions, SharedString,
+    Subscription, Window,
 };
 use pivon_api::engine_setup::{
     self as engines, CompatibilityIssueDto, EngineInstallPhase, EngineInstallStatusDto,
@@ -33,6 +34,8 @@ pub struct EngineCard {
     confirm_install: Option<EngineKind>,
     install: Option<EngineInstallStatusDto>,
     install_error: Option<String>,
+    same_router_path: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<EngineCardEvent> for EngineCard {}
@@ -42,6 +45,18 @@ impl EngineCard {
         let chat = cx.new(|cx| TextInput::new(cx, "Chat model file or folder"));
         let embedding = cx.new(|cx| TextInput::new(cx, "RAG embedding model file or ONNX folder"));
         let router = cx.new(|cx| TextInput::new(cx, "Routing model (ONNX folder)"));
+        let _subscriptions = vec![
+            cx.subscribe(&embedding, |card, _, event, cx| {
+                if matches!(event, InputEvent::Changed) {
+                    card.refresh_same_router_path(cx);
+                }
+            }),
+            cx.subscribe(&router, |card, _, event, cx| {
+                if matches!(event, InputEvent::Changed) {
+                    card.refresh_same_router_path(cx);
+                }
+            }),
+        ];
         let mut card = Self {
             setup: None,
             draft: None,
@@ -55,6 +70,8 @@ impl EngineCard {
             confirm_install: None,
             install: None,
             install_error: None,
+            same_router_path: false,
+            _subscriptions,
         };
         card.load(false, cx);
         card
@@ -98,6 +115,40 @@ impl EngineCard {
             i.set_text(selection.router_model_path.clone(), cx)
         });
         self.draft = Some(selection);
+        self.refresh_same_router_path(cx);
+    }
+
+    fn refresh_same_router_path(&mut self, cx: &mut Context<Self>) {
+        if !self.draft.as_ref().is_some_and(|d| d.separate_router_model) {
+            self.same_router_path = false;
+            return;
+        }
+        let emb_text = self.embedding.read(cx).text().trim().to_string();
+        let router_text = self.router.read(cx).text().trim().to_string();
+        if emb_text.is_empty() || router_text.is_empty() {
+            self.same_router_path = false;
+            return;
+        }
+        if emb_text == router_text {
+            self.same_router_path = true;
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let same = runtime::blocking(move || {
+                std::fs::canonicalize(&emb_text)
+                    .ok()
+                    .zip(std::fs::canonicalize(&router_text).ok())
+                    .is_some_and(|(a, b)| a == b)
+            })
+            .await;
+            let _ = this.update(cx, |card, cx| {
+                if card.same_router_path != same {
+                    card.same_router_path = same;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn current(&self, cx: &Context<Self>) -> Option<EngineSelectionDto> {
@@ -158,9 +209,7 @@ impl EngineCard {
         self.set_draft(next, cx);
         self.issues.clear();
         let engine = match resolution {
-            Resolution::SwitchEngine { engine }
-            | Resolution::AddEngineForRole { engine, .. }
-            | Resolution::UseEngineForBoth { engine } => Some(engine),
+            Resolution::SwitchEngine { engine } => Some(engine),
             Resolution::ChooseAnotherModel { .. } => None,
         };
         self.message = Some("Applied. Review and save.".into());
@@ -177,17 +226,12 @@ impl EngineCard {
 
     fn pick_model(&mut self, role: ModelRole, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = &self.draft else { return };
-        let engine = if role == ModelRole::Embedding {
-            draft.embedding_kind
-        } else {
-            draft.kind
-        };
-        let folder = self
-            .option(engine)
-            .is_some_and(|o| o.model_selection == "folder");
         let (allow_files, allow_dirs) = if role == ModelRole::Embedding {
             (true, true)
         } else {
+            let folder = self
+                .option(draft.kind)
+                .is_some_and(|o| o.model_selection == "folder");
             (!folder, folder)
         };
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -211,6 +255,7 @@ impl EngineCard {
                     &card.chat
                 };
                 input.update(cx, |i, cx| i.set_text(text, cx));
+                card.refresh_same_router_path(cx);
                 cx.notify();
             });
         })
@@ -234,20 +279,18 @@ impl EngineCard {
             let _ = this.update(cx, |card, cx| {
                 let text = path.display().to_string();
                 card.router.update(cx, |i, cx| i.set_text(text, cx));
+                card.refresh_same_router_path(cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn set_engine(&mut self, role: ModelRole, kind: EngineKind, cx: &mut Context<Self>) {
+    fn set_engine(&mut self, _role: ModelRole, kind: EngineKind, cx: &mut Context<Self>) {
         let Some(mut current) = self.current(cx) else {
             return;
         };
-        match role {
-            ModelRole::Embedding => current.embedding_kind = kind,
-            _ => current.kind = kind,
-        }
+        current.kind = kind;
         self.set_draft(current, cx);
         cx.notify();
     }
@@ -259,37 +302,25 @@ impl EngineCard {
             Ok(status) => {
                 let id = status.operation_id;
                 self.install = Some(status);
-                cx.spawn(async move |this, cx| loop {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(500))
-                        .await;
-                    let status =
-                        runtime::blocking(move || engines::get_engine_install_status(id)).await;
-                    let done = this
-                        .update(cx, |card, cx| {
-                            let finished = match status {
-                                Ok(status) => {
-                                    let finished = status.phase != EngineInstallPhase::Running;
-                                    card.install = Some(status);
-                                    finished
-                                }
-                                Err(error) => {
-                                    card.install_error = Some(format!("{error:#}"));
-                                    true
-                                }
-                            };
+                runtime::poll_until(
+                    cx,
+                    Duration::from_millis(500),
+                    move || engines::get_engine_install_status(id),
+                    |card, status, cx| match status {
+                        Ok(status) => {
+                            let finished = status.phase != EngineInstallPhase::Running;
+                            card.install = Some(status);
                             if finished {
                                 card.load(true, cx);
                             }
-                            cx.notify();
                             finished
-                        })
-                        .unwrap_or(true);
-                    if done {
-                        break;
-                    }
-                })
-                .detach();
+                        }
+                        Err(error) => {
+                            card.install_error = Some(format!("{error:#}"));
+                            true
+                        }
+                    },
+                );
             }
             Err(error) => self.install_error = Some(format!("{error:#}")),
         }
@@ -386,11 +417,10 @@ impl Render for EngineCard {
                         )),
                 )
                 .child(strong(if draft.separate_router_model {
-                    "RAG embedding engine"
+                    "RAG embedding model (ONNX)"
                 } else {
-                    "Embedding & routing engine"
+                    "Embedding & routing model (ONNX)"
                 }))
-                .child(self.engine_choice(ModelRole::Embedding, draft.embedding_kind, cx))
                 .child(
                     div()
                         .flex()
@@ -418,6 +448,7 @@ impl Render for EngineCard {
                                     if let Some(d) = &mut c.draft {
                                         d.separate_router_model = value;
                                     }
+                                    c.refresh_same_router_path(cx);
                                     cx.notify();
                                 });
                             }),
@@ -432,15 +463,7 @@ impl Render for EngineCard {
                         ))
                 });
         if draft.separate_router_model {
-            let emb_text = self.embedding.read(cx).text().trim().to_string();
-            let router_text = self.router.read(cx).text().trim().to_string();
-            let same_path = !emb_text.is_empty()
-                && !router_text.is_empty()
-                && (emb_text == router_text
-                    || std::fs::canonicalize(&emb_text)
-                        .ok()
-                        .zip(std::fs::canonicalize(&router_text).ok())
-                        .is_some_and(|(a, b)| a == b));
+            let same_path = self.same_router_path;
             card = card
                 .child(strong("Routing model"))
                 .child(
@@ -466,10 +489,7 @@ impl Render for EngineCard {
             .map(|s| s.options.clone())
             .unwrap_or_default()
         {
-            if option.needs_install()
-                && option.install.is_some()
-                && (option.kind == draft.kind || option.kind == draft.embedding_kind)
-            {
+            if option.needs_install() && option.install.is_some() && option.kind == draft.kind {
                 let kind = option.kind;
                 card = card.child(
                     div()

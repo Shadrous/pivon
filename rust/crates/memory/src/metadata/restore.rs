@@ -33,7 +33,6 @@ pub struct BackupValidation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RestoreImportReport {
     pub source_version: String,
-    pub migrated_from_legacy: bool,
     pub session_count: usize,
     pub message_count: usize,
     pub summary_count: usize,
@@ -44,7 +43,6 @@ pub struct RestoreImportReport {
     pub explicit_memory_revision_count: usize,
     pub workflow_count: usize,
     pub disabled_task_count: usize,
-    pub vector_cache_included: bool,
 }
 
 /// Publication failure that records whether the live SQLite transaction
@@ -186,33 +184,16 @@ struct BackupPayloadV06 {
     sessions: Vec<SessionRecord>,
     messages: Vec<MessageRecord>,
     summaries: Vec<SummaryRecord>,
-    source_trust: Vec<BackupTrustV06>,
+    source_trust: Vec<crate::trust::TrustRecord>,
     trust_statistics: Vec<TrustSufficientStatistics>,
     #[serde(default, deserialize_with = "deserialize_non_null_vec")]
-    domain_preferences: Option<Vec<BackupDomainPreferenceV06>>,
+    domain_preferences: Option<Vec<crate::trust::DomainPreference>>,
     scheduled_tasks: Vec<ScheduledTaskRecord>,
     scheduled_task_runs: Vec<BackupTaskRunV06>,
     explicit_memories: Vec<MemoryRecord>,
     explicit_memory_revisions: Vec<MemoryRevision>,
     #[serde(default, deserialize_with = "deserialize_non_null_vec")]
-    workflows: Option<Vec<BackupWorkflowV06>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BackupTrustV06 {
-    domain: String,
-    trust_score: f64,
-    total_ratings: i64,
-    tier: String,
-    badge_color: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BackupDomainPreferenceV06 {
-    domain: String,
-    preference: i8,
+    workflows: Option<Vec<crate::workflows::WorkflowRecord>>,
 }
 
 #[derive(Deserialize)]
@@ -233,24 +214,6 @@ struct BackupTaskRunV06 {
     error: Option<String>,
     result_truncated: bool,
     cancel_requested_at: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BackupWorkflowV06 {
-    id: String,
-    name: String,
-    title: String,
-    triggers: Vec<String>,
-    steps: Vec<String>,
-    scope: String,
-    verified_count: u32,
-    #[serde(default)]
-    embedding: Option<Vec<f32>>,
-    #[serde(default)]
-    embedding_model: Option<String>,
-    created_at: u64,
-    updated_at: u64,
 }
 
 impl ValidatedBackup {
@@ -278,24 +241,7 @@ impl ValidatedBackup {
         }
         let mut payload: BackupPayloadV06 =
             serde_json::from_value(value).context("backup 0.6.0 has an invalid field or record")?;
-        let workflows = payload.workflows.take().map(|records| {
-            records
-                .into_iter()
-                .map(|w| crate::workflows::WorkflowRecord {
-                    id: w.id,
-                    name: w.name,
-                    title: w.title,
-                    triggers: w.triggers,
-                    steps: w.steps,
-                    scope: w.scope,
-                    verified_count: w.verified_count,
-                    embedding: w.embedding,
-                    embedding_model: w.embedding_model,
-                    created_at: w.created_at,
-                    updated_at: w.updated_at,
-                })
-                .collect::<Vec<_>>()
-        });
+        let workflows = payload.workflows.take();
         payload.check_record_limits()?;
         validate_payload(&payload, workflows.as_deref().unwrap_or(&[]))?;
         Ok(Self { payload, workflows })
@@ -381,16 +327,6 @@ impl BackupPayloadV06 {
     }
 }
 
-pub fn validate_full_backup_json(bytes: &[u8]) -> Result<BackupValidation> {
-    ValidatedBackup::parse(bytes).map(|backup| backup.summary())
-}
-
-/// Build a private SQLite database from a validated full-backup JSON snapshot.
-/// The destination must be a newly-created private sibling selected by the API.
-pub fn stage_full_backup_json(path: &Path, bytes: &[u8]) -> Result<RestoreImportReport> {
-    ValidatedBackup::parse(bytes)?.stage_to(path)
-}
-
 impl MetadataStore {
     /// Atomically replace the portable backup-owned records from a validated
     /// private stage. The attached stage is read-only by convention; all live
@@ -407,9 +343,6 @@ fn validate_payload(
     payload: &BackupPayloadV06,
     workflows: &[crate::workflows::WorkflowRecord],
 ) -> Result<()> {
-    if payload.version != FULL_BACKUP_VERSION {
-        bail!("normalized backup version is invalid");
-    }
     ensure_sqlite_integer(payload.export_timestamp, "export timestamp")?;
 
     let mut sessions = HashMap::new();
@@ -1101,7 +1034,10 @@ fn publish_staged_database_with_failure(
         let apply_result = (|| -> Result<()> {
             ensure_trust_statistics_schema(&transaction)?;
             transaction.execute_batch(
-                "DELETE FROM scheduled_task_runs;
+                "DELETE FROM file_batch_steps;
+                 DELETE FROM file_batch_runs;
+                 DELETE FROM dream_state;
+                 DELETE FROM scheduled_task_runs;
                  DELETE FROM explicit_memory_revisions;
                  DELETE FROM explicit_memories;
                  DELETE FROM episodic_turns_fts;
@@ -1124,10 +1060,10 @@ fn publish_staged_database_with_failure(
                  INSERT INTO messages
                     (id, session_id, parent_message_id, role, content, name, tool_call_id,
                      tool_calls_json, sources_json, token_count, created_at, attachments_json,
-                     tool_outcome)
+                     tool_outcome, scrubbed)
                  SELECT id, session_id, parent_message_id, role, content, name, tool_call_id,
                         tool_calls_json, sources_json, token_count, created_at, attachments_json,
-                        tool_outcome
+                        tool_outcome, COALESCE(scrubbed, 0)
                  FROM restore_source.messages;
 
                  INSERT INTO summaries
@@ -1272,25 +1208,17 @@ fn verify_attached_stage(conn: &Connection) -> Result<()> {
 }
 
 fn ensure_trust_statistics_schema(transaction: &rusqlite::Transaction<'_>) -> Result<()> {
-    let mut columns = HashSet::new();
-    let mut statement = transaction.prepare("PRAGMA table_info(source_trust)")?;
-    for column in statement.query_map([], |row| row.get::<_, String>(1))? {
-        columns.insert(column?);
-    }
-    for (name, definition) in [
-        ("feedback_sum", "REAL NOT NULL DEFAULT 0.0"),
-        ("feedback_count", "INTEGER NOT NULL DEFAULT 0"),
-        ("prior_score", "REAL NOT NULL DEFAULT 5.0"),
-        ("prior_weight", "REAL NOT NULL DEFAULT 3.0"),
-        ("statistics_version", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        if !columns.contains(name) {
-            transaction.execute(
-                &format!("ALTER TABLE source_trust ADD COLUMN {name} {definition}"),
-                [],
-            )?;
-        }
-    }
+    super::schema::ensure_columns(
+        transaction,
+        "source_trust",
+        &[
+            ("feedback_sum", "REAL NOT NULL DEFAULT 0.0"),
+            ("feedback_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("prior_score", "REAL NOT NULL DEFAULT 5.0"),
+            ("prior_weight", "REAL NOT NULL DEFAULT 3.0"),
+            ("statistics_version", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )?;
     transaction.execute(
         "CREATE INDEX IF NOT EXISTS idx_source_trust_score ON source_trust(trust_score DESC)",
         [],
@@ -1331,8 +1259,8 @@ fn insert_payload(conn: &mut Connection, payload: &BackupPayloadV06) -> Result<(
             "INSERT INTO messages
                 (id, session_id, parent_message_id, role, content, name, tool_call_id,
                  tool_calls_json, sources_json, token_count, created_at, attachments_json,
-                 tool_outcome)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 tool_outcome, scrubbed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 message.id,
                 message.session_id,
@@ -1349,6 +1277,7 @@ fn insert_payload(conn: &mut Connection, payload: &BackupPayloadV06) -> Result<(
                 message
                     .tool_outcome
                     .map(super::ToolOutcomeStatus::as_db_str),
+                message.scrubbed as i64,
             ],
         )?;
     }
@@ -1550,7 +1479,6 @@ fn report_for(backup: &ValidatedBackup) -> RestoreImportReport {
     let payload = &backup.payload;
     RestoreImportReport {
         source_version: payload.version.clone(),
-        migrated_from_legacy: false,
         session_count: payload.sessions.len(),
         message_count: payload.messages.len(),
         summary_count: payload.summaries.len(),
@@ -1561,7 +1489,6 @@ fn report_for(backup: &ValidatedBackup) -> RestoreImportReport {
         explicit_memory_revision_count: payload.explicit_memory_revisions.len(),
         workflow_count: backup.workflows.as_ref().map_or(0, Vec::len),
         disabled_task_count: payload.scheduled_tasks.len(),
-        vector_cache_included: false,
     }
 }
 

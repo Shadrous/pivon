@@ -6,9 +6,8 @@ use crate::trust::seeds::{get_curated_seed_domains, TrustTier};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{debug, info};
 
@@ -34,37 +33,25 @@ const TRUST_TABLE_SCHEMA: &str = "
 
 fn initialize_schema(conn: &Connection) -> Result<()> {
     conn.busy_timeout(Duration::from_secs(5))?;
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;",
-    )?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    crate::metadata::schema::enable_wal_with_retry(conn)?;
+    conn.execute_batch("PRAGMA synchronous = NORMAL;")?;
     conn.execute_batch(TRUST_TABLE_SCHEMA)?;
     migrate_legacy_schema(conn)
 }
 
 fn migrate_legacy_schema(conn: &Connection) -> Result<()> {
-    let mut columns = HashSet::new();
-    let mut statement = conn.prepare("PRAGMA table_info(source_trust)")?;
-    let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
-    for column in rows {
-        columns.insert(column?);
-    }
-
-    for (name, definition) in [
-        ("feedback_sum", "REAL NOT NULL DEFAULT 0.0"),
-        ("feedback_count", "INTEGER NOT NULL DEFAULT 0"),
-        ("prior_score", "REAL NOT NULL DEFAULT 5.0"),
-        ("prior_weight", "REAL NOT NULL DEFAULT 3.0"),
-        ("statistics_version", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        if !columns.contains(name) {
-            conn.execute(
-                &format!("ALTER TABLE source_trust ADD COLUMN {name} {definition}"),
-                [],
-            )?;
-        }
-    }
+    crate::metadata::schema::ensure_columns(
+        conn,
+        "source_trust",
+        &[
+            ("feedback_sum", "REAL NOT NULL DEFAULT 0.0"),
+            ("feedback_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("prior_score", "REAL NOT NULL DEFAULT 5.0"),
+            ("prior_weight", "REAL NOT NULL DEFAULT 3.0"),
+            ("statistics_version", "INTEGER NOT NULL DEFAULT 0"),
+        ],
+    )?;
 
     // Old rows stored a smoothed score and a mixed-purpose count. Individual
     // historical ratings cannot be reconstructed, so retain that score as an
@@ -84,21 +71,6 @@ fn migrate_legacy_schema(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn migrate_legacy_rows(conn: &Connection) -> Result<()> {
-    conn.execute(
-        "UPDATE source_trust
-         SET prior_score = trust_score,
-             prior_weight = CASE WHEN total_ratings > 0 THEN CAST(total_ratings AS REAL) ELSE ?1 END,
-             feedback_sum = 0.0,
-             feedback_count = 0,
-             total_ratings = 0,
-             statistics_version = ?2
-         WHERE statistics_version = 0;",
-        params![DEFAULT_PRIOR_WEIGHT, TRUST_SCHEMA_VERSION],
-    )?;
-    Ok(())
-}
-
 fn validate_score(score: f64) -> Result<()> {
     if !score.is_finite() || !(MIN_TRUST_SCORE..=MAX_TRUST_SCORE).contains(&score) {
         anyhow::bail!(
@@ -110,6 +82,7 @@ fn validate_score(score: f64) -> Result<()> {
 
 /// Represents a stored domain trust record.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct TrustRecord {
     pub domain: String,
     pub trust_score: f64,
@@ -120,6 +93,7 @@ pub struct TrustRecord {
 
 /// An explicit user preference for sources from a normalized domain.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct DomainPreference {
     pub domain: String,
     pub preference: i8,
@@ -211,25 +185,26 @@ pub fn normalize_preference_domain(input: &str) -> Result<String> {
 #[derive(Clone)]
 pub struct TrustStore {
     conn: Arc<Mutex<Connection>>,
-    db_path: PathBuf,
 }
 
 impl TrustStore {
+    fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("trust store lock poisoned"))
+    }
+
     /// Share the active metadata connection, including isolated fixture stores.
     pub fn from_metadata_store(metadata: &crate::MetadataStore) -> Result<Self> {
-        let db_path = {
+        {
             let conn = metadata
                 .conn
                 .lock()
                 .map_err(|_| anyhow::anyhow!("metadata connection lock poisoned"))?;
             initialize_schema(&conn)?;
-            conn.path()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(":memory:"))
-        };
+        }
         let store = Self {
             conn: metadata.conn.clone(),
-            db_path,
         };
         store.ensure_seeded()?;
         Ok(store)
@@ -240,18 +215,8 @@ impl TrustStore {
     pub fn from_metadata_store_for_domain_preferences(
         metadata: &crate::MetadataStore,
     ) -> Result<Self> {
-        let conn = metadata
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("metadata connection lock poisoned"))?;
-        let db_path = conn
-            .path()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(":memory:"));
-        drop(conn);
         Ok(Self {
             conn: metadata.conn.clone(),
-            db_path,
         })
     }
 
@@ -270,7 +235,6 @@ impl TrustStore {
 
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
-            db_path: db_path_buf,
         };
 
         // Seed initial domains if empty
@@ -292,15 +256,9 @@ impl TrustStore {
 
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
-            db_path: PathBuf::from(":memory:"),
         };
         store.ensure_seeded()?;
         Ok(store)
-    }
-
-    /// Returns the database path
-    pub fn db_path(&self) -> &Path {
-        &self.db_path
     }
 
     /// Read the explicit user preference for a domain. Curated priors and
@@ -310,10 +268,7 @@ impl TrustStore {
         if domain.is_empty() {
             return Ok(None);
         }
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("trust store lock poisoned"))?;
+        let conn = self.conn()?;
         conn.query_row(
             "SELECT domain, preference FROM domain_preferences WHERE domain = ?1",
             params![domain],
@@ -334,10 +289,7 @@ impl TrustStore {
         if domain.is_empty() {
             return Ok(None);
         }
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("trust store lock poisoned"))?;
+        let conn = self.conn()?;
         conn.query_row(
             "SELECT prior_score FROM source_trust WHERE domain = ?1",
             params![domain],
@@ -358,10 +310,7 @@ impl TrustStore {
         if preference.is_some_and(|value| !matches!(value, -1 | 1)) {
             anyhow::bail!("Domain preference must be -1, 1, or clear.");
         }
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("trust store lock poisoned"))?;
+        let conn = self.conn()?;
         if let Some(value) = preference {
             conn.execute(
                 "INSERT INTO domain_preferences (domain, preference) VALUES (?1, ?2)
@@ -383,10 +332,7 @@ impl TrustStore {
 
     /// List explicitly preferred domains in stable normalized order.
     pub fn list_domain_preferences(&self) -> Result<Vec<DomainPreference>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("trust store lock poisoned"))?;
+        let conn = self.conn()?;
         let mut statement =
             conn.prepare("SELECT domain, preference FROM domain_preferences ORDER BY domain ASC")?;
         let rows = statement.query_map([], |row| {
@@ -401,8 +347,7 @@ impl TrustStore {
 
     /// Seed default curated domains if the table is currently empty.
     pub fn ensure_seeded(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        migrate_legacy_rows(&conn)?;
+        let conn = self.conn()?;
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM source_trust;", [], |row| row.get(0))?;
 
@@ -434,8 +379,7 @@ impl TrustStore {
             return Ok(TrustRecord::neutral(String::new()));
         }
 
-        let conn = self.conn.lock().unwrap();
-        migrate_legacy_rows(&conn)?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT domain, trust_score, total_ratings FROM source_trust WHERE domain = ?1;",
         )?;
@@ -474,8 +418,7 @@ impl TrustStore {
         }
         validate_score(new_rating)?;
 
-        let conn = self.conn.lock().unwrap();
-        migrate_legacy_rows(&conn)?;
+        let conn = self.conn()?;
         let initial_score =
             calculate_bayesian_score(DEFAULT_NEUTRAL_PRIOR, DEFAULT_PRIOR_WEIGHT, new_rating, 1);
         conn.execute(
@@ -530,8 +473,7 @@ impl TrustStore {
             anyhow::bail!("Trust prior weight cannot be negative.");
         }
 
-        let conn = self.conn.lock().unwrap();
-        migrate_legacy_rows(&conn)?;
+        let conn = self.conn()?;
         conn.execute(
             "INSERT INTO source_trust (
                 domain, trust_score, total_ratings, feedback_sum, feedback_count,
@@ -558,51 +500,32 @@ impl TrustStore {
         offset: usize,
         search: Option<&str>,
     ) -> Result<Vec<TrustRecord>> {
-        let conn = self.conn.lock().unwrap();
-        migrate_legacy_rows(&conn)?;
-        let mut results = Vec::new();
-
-        if let Some(query) = search.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            let pattern = format!("%{}%", query.to_lowercase());
-            let mut stmt = conn.prepare(
-                "SELECT domain, trust_score, total_ratings
-                 FROM source_trust
-                 WHERE domain LIKE ?1
-                 ORDER BY trust_score DESC, domain ASC
-                 LIMIT ?2 OFFSET ?3;",
-            )?;
-            let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], |row| {
-                Ok(TrustRecord::new(row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
-            for r in rows {
-                results.push(r?);
-            }
-        } else {
-            let mut stmt = conn.prepare(
-                "SELECT domain, trust_score, total_ratings
-                 FROM source_trust
-                 ORDER BY trust_score DESC, domain ASC
-                 LIMIT ?1 OFFSET ?2;",
-            )?;
-            let rows = stmt.query_map(params![limit as i64, offset as i64], |row| {
-                Ok(TrustRecord::new(row.get(0)?, row.get(1)?, row.get(2)?))
-            })?;
-            for r in rows {
-                results.push(r?);
-            }
-        }
-
-        Ok(results)
+        let conn = self.conn()?;
+        let pattern = search
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|q| format!("%{}%", q.to_lowercase()));
+        let mut stmt = conn.prepare(
+            "SELECT domain, trust_score, total_ratings
+             FROM source_trust
+             WHERE (?1 IS NULL OR domain LIKE ?1)
+             ORDER BY trust_score DESC, domain ASC
+             LIMIT ?2 OFFSET ?3;",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], |row| {
+            Ok(TrustRecord::new(row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     /// Delete a domain from the trust database.
     pub fn delete_domain(&self, raw_domain: &str) -> Result<bool> {
-        let domain = normalize_preference_domain(raw_domain)?;
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("trust store lock poisoned"))?;
-        migrate_legacy_rows(&conn)?;
+        let domain = normalize_domain(raw_domain);
+        if domain.is_empty() {
+            return Ok(false);
+        }
+        let conn = self.conn()?;
         let affected = conn.execute(
             "DELETE FROM source_trust WHERE domain = ?1;",
             params![domain],
@@ -865,5 +788,35 @@ mod tests {
         assert_eq!(record.total_ratings, 16);
         assert_eq!(record.trust_score, 9.21);
         remove_db_files(&path);
+    }
+
+    #[test]
+    fn test_read_paths_succeed_under_query_only_mode() {
+        let store = TrustStore::open_in_memory().unwrap();
+        store.record_rating("readonly.example", 8.5).unwrap();
+        {
+            let conn = store.conn().unwrap();
+            conn.execute_batch("PRAGMA query_only = ON;").unwrap();
+        }
+        let record = store.get_domain_trust("readonly.example").unwrap();
+        assert_eq!(record.domain, "readonly.example");
+        assert_eq!(record.total_ratings, 1);
+        let listed = store.list_domains(20, 0, Some("readonly")).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].domain, "readonly.example");
+    }
+
+    #[test]
+    fn test_delete_domain_accepts_urls_with_ports_and_paths() {
+        let store = TrustStore::open_in_memory().unwrap();
+        store
+            .record_rating("https://crates.io:443/crates/tokio", 9.0)
+            .unwrap();
+        assert!(store
+            .delete_domain("https://crates.io:443/crates/tokio")
+            .unwrap());
+        let after = store.get_domain_trust("crates.io").unwrap();
+        assert_eq!(after.total_ratings, 0);
+        assert_eq!(after.trust_score, DEFAULT_NEUTRAL_PRIOR);
     }
 }

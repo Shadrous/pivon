@@ -28,6 +28,11 @@ impl JournalBuilder {
             ThinkingMode::Auto => format!("auto:{level}"),
         };
         let now = chrono::Local::now();
+        let mut signals = Vec::new();
+        let num_loops = config.effective_num_loops();
+        if num_loops > 1 {
+            signals.push(format!("num_loops:{num_loops}"));
+        }
         Self {
             record: RequestRecord {
                 at_unix_ms: now.timestamp_millis(),
@@ -36,6 +41,7 @@ impl JournalBuilder {
                 engine: format!("{:?}", config.engine.kind).to_lowercase(),
                 route: route.to_string(),
                 thinking,
+                signals,
                 turns: 1,
                 ..Default::default()
             },
@@ -161,5 +167,23 @@ mod tests {
         for secret in ["Ayşe", "4817", "18:00", "call"] {
             assert!(!stored.contains(secret), "{secret} leaked into {stored}");
         }
+    }
+
+    #[test]
+    fn records_num_loops_signal_when_active() {
+        let mut config = PivonConfig::default();
+        config.engine.kind = crate::engines::EngineKind::OpenaiCompatible;
+        config.engine.external_loop_heads = true;
+        let model = config.model_file.clone();
+        config.set_loop_head_config(
+            &model,
+            crate::config::ModelLoopHeadConfig {
+                loop_head_id: Some("lfm3-1.7b-loophead-preview".to_string()),
+                depth: crate::loop_heads::LoopDepth::Balanced,
+            },
+        );
+        let builder = JournalBuilder::start(&config, &[ChatMessage::user("hi")], &[]);
+        let record = builder.finish("answered");
+        assert!(record.signals.contains(&"num_loops:2".to_string()));
     }
 }

@@ -38,7 +38,6 @@ pub enum Size {
     Sm,
     #[default]
     Md,
-    Lg,
 }
 
 impl Size {
@@ -46,7 +45,6 @@ impl Size {
         match self {
             Size::Sm => CONTROL_SM,
             Size::Md => CONTROL_MD,
-            Size::Lg => CONTROL_LG,
         }
     }
 }
@@ -219,8 +217,6 @@ impl RenderOnce for Button {
             .when(!icon_only, |el| {
                 el.px(if self.size == Size::Sm {
                     SPACE_2
-                } else if self.size == Size::Lg {
-                    SPACE_4
                 } else {
                     SPACE_3
                 })
@@ -267,6 +263,11 @@ impl Switch {
     }
     pub fn on_toggle(mut self, handler: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
         self.on_toggle = Some(Box::new(handler));
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 }
@@ -318,6 +319,13 @@ impl RenderOnce for Switch {
         }
         el
     }
+}
+
+pub fn error_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    div()
+        .text_size(TEXT_CAPTION)
+        .text_color(cx.theme().critical)
+        .child(text.into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

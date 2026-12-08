@@ -84,7 +84,6 @@ pub struct TextInput {
     multiline: bool,
     /// No box of its own: it sits inside a composer that draws the frame.
     bare: bool,
-    masked: bool,
     min_lines: usize,
     max_lines: usize,
     selected_range: Range<usize>,
@@ -113,7 +112,6 @@ impl TextInput {
             placeholder: placeholder.into(),
             multiline: false,
             bare: false,
-            masked: false,
             min_lines: 1,
             max_lines: 1,
             selected_range: 0..0,
@@ -321,14 +319,18 @@ impl TextInput {
         if self.selected_range.is_empty() {
             self.select_to(self.previous_boundary(self.cursor_offset()), cx);
         }
-        self.replace_text_in_range(None, "", window, cx);
+        self.marked_range = None;
+        let range = self.range_to_utf16(&self.selected_range);
+        self.replace_text_in_range(Some(range), "", window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.select_to(self.next_boundary(self.cursor_offset()), cx);
         }
-        self.replace_text_in_range(None, "", window, cx);
+        self.marked_range = None;
+        let range = self.range_to_utf16(&self.selected_range);
+        self.replace_text_in_range(Some(range), "", window, cx);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -355,7 +357,7 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() && !self.masked {
+        if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -363,7 +365,7 @@ impl TextInput {
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.selected_range.is_empty() && !self.masked {
+        if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
@@ -454,14 +456,6 @@ impl TextInput {
 
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
-    }
-
-    fn display_text(&self) -> String {
-        if self.masked {
-            "•".repeat(self.content.chars().count())
-        } else {
-            self.content.clone()
-        }
     }
 }
 
@@ -617,9 +611,9 @@ fn shape(
     let line_height = window.line_height();
     let theme = cx.theme();
     let (text, color) = if input.content.is_empty() {
-        (input.placeholder.to_string(), theme.ink_muted)
+        (input.placeholder.as_ref(), theme.ink_muted)
     } else {
-        (input.display_text(), theme.ink)
+        (input.content.as_str(), theme.ink)
     };
     let font_size = style.font_size.to_pixels(window.rem_size());
     let mut laid = Vec::new();
@@ -721,11 +715,9 @@ impl Element for TextElement {
             });
             let input_ref = input.read(cx);
             let line_height = window.line_height();
-            let (min_lines, max_lines) = (input_ref.min_lines, input_ref.max_lines);
+            let min_lines = input_ref.min_lines;
             let (_, height) = shape(input_ref, width, window, cx);
-            let height = height
-                .max(line_height * min_lines as f32)
-                .min(line_height * max_lines as f32);
+            let height = height.max(line_height * min_lines as f32);
             size(width.unwrap_or(px(100.)), height)
         });
         (layout, ())
@@ -872,7 +864,10 @@ impl Render for TextInput {
         let theme = *cx.theme();
         let focused = self.focus_handle.is_focused(window);
         div()
-            .id("text-input")
+            .id(SharedString::from(format!(
+                "text-input-{}",
+                cx.entity_id().as_u64()
+            )))
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -916,7 +911,10 @@ impl Render for TextInput {
             .text_size(TEXT_BODY)
             .line_height(px(20.))
             .text_color(theme.ink)
-            .when(self.multiline, |el| el.overflow_y_scroll())
+            .when(self.multiline, |el| {
+                el.max_h(px(20.) * self.max_lines as f32 + px(12.))
+                    .overflow_y_scroll()
+            })
             .child(TextElement { input: cx.entity() })
     }
 }

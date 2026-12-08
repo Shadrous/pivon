@@ -180,6 +180,7 @@ mod tests {
             tool_outcome: None,
             token_count: 0,
             created_at: 0,
+            scrubbed: false,
         }
     }
 

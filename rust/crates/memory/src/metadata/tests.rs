@@ -908,23 +908,15 @@ fn test_metadata_store_in_memory_crud() {
     assert_eq!(store.count_documents().unwrap(), 1);
     assert_eq!(store.count_chunks().unwrap(), 2);
 
-    // Check hash retrieval
-    let hash = store.get_document_hash("src/main.rs").unwrap();
-    assert_eq!(hash.as_deref(), Some("hash_abc_123"));
+    // Check document retrieval
+    let doc = store.get_document("src/main.rs").unwrap().unwrap();
+    assert_eq!(doc.sha256_hash, "hash_abc_123");
 
     // Hydrate chunk
     let chunk_meta = store.get_chunk("c1").unwrap().unwrap();
     assert_eq!(chunk_meta.doc_path, "src/main.rs");
     assert_eq!(chunk_meta.start_line, 1);
     assert_eq!(chunk_meta.content, "fn main() { println!(\"Hello\"); }");
-
-    // Hydrate multiple chunks
-    let hydrated = store
-        .get_chunks_by_ids(&["c1".to_string(), "c2".to_string()])
-        .unwrap();
-    assert_eq!(hydrated.len(), 2);
-    assert_eq!(hydrated[0].id, "c1");
-    assert_eq!(hydrated[1].id, "c2");
 
     // Delete document
     let deleted_ids = store.delete_document_by_path("src/main.rs").unwrap();
@@ -1074,6 +1066,7 @@ fn deleting_leaf_session_scrubs_pending_candidate_and_preserves_unrelated_memory
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 7,
             created_at: 1,
         })
@@ -1248,6 +1241,7 @@ fn test_message_tree_branching_and_reconstruction() {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 5,
         created_at: 100,
     };
@@ -1266,6 +1260,7 @@ fn test_message_tree_branching_and_reconstruction() {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 8,
         created_at: 200,
     };
@@ -1284,6 +1279,7 @@ fn test_message_tree_branching_and_reconstruction() {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 10,
         created_at: 300,
     };
@@ -1302,6 +1298,7 @@ fn test_message_tree_branching_and_reconstruction() {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 12,
         created_at: 400,
     };
@@ -1368,9 +1365,10 @@ fn test_hierarchical_summary_persistence() {
     assert_eq!(l1_sums.len(), 1);
     assert_eq!(l1_sums[0].summary_text, s1.summary_text);
 
-    let latest = store.get_latest_summary("sess_sum").unwrap().unwrap();
-    assert_eq!(latest.level, 2);
-    assert_eq!(latest.summary_text, s2.summary_text);
+    let all_sums = store.get_summaries("sess_sum", None).unwrap();
+    assert_eq!(all_sums.len(), 2);
+    assert_eq!(all_sums[1].level, 2);
+    assert_eq!(all_sums[1].summary_text, s2.summary_text);
 }
 
 #[test]
@@ -1423,32 +1421,23 @@ fn test_scheduled_tasks_crud_and_due_queries() {
     assert_eq!(due_1500.len(), 1);
     assert_eq!(due_1500[0].id, "task_shutdown");
 
-    // Update task1 run as completed (one-shot, next_run_at: None -> disables task)
-    store
-        .update_task_run("task_shutdown", None, "success")
-        .unwrap();
+    // Cancel task1
+    assert!(store.cancel_scheduled_task("task_shutdown").unwrap());
     let fetched_task1 = store.get_scheduled_task("task_shutdown").unwrap().unwrap();
     assert!(!fetched_task1.enabled);
-    assert_eq!(fetched_task1.run_count, 1);
-    assert_eq!(fetched_task1.last_status.as_deref(), Some("success"));
 
     // Query due tasks at timestamp 2500 -> task1 is disabled, task2 is due
     let due_2500 = store.get_due_tasks(2500).unwrap();
     assert_eq!(due_2500.len(), 1);
     assert_eq!(due_2500[0].id, "task_dinner");
 
-    // Update task2 recurring next_run_at to 3000
+    // Postpone task2 recurring next_run_at to 3000
     store
-        .update_task_run("task_dinner", Some(3000), "success")
+        .postpone_task("task_dinner", 3000, "deferred")
         .unwrap();
     let fetched_task2 = store.get_scheduled_task("task_dinner").unwrap().unwrap();
     assert!(fetched_task2.enabled);
-    assert_eq!(fetched_task2.run_count, 1);
     assert_eq!(fetched_task2.next_run_at, 3000);
-
-    // Delete task
-    assert!(store.delete_scheduled_task("task_shutdown").unwrap());
-    assert_eq!(store.list_scheduled_tasks(false).unwrap().len(), 1);
 }
 
 #[test]
@@ -1477,6 +1466,7 @@ fn test_storage_stats_and_data_export_flow() {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 6,
         created_at: 100,
     };
@@ -1497,6 +1487,7 @@ fn test_storage_stats_and_data_export_flow() {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 14,
         created_at: 200,
     };

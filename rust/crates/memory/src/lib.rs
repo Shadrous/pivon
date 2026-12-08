@@ -45,7 +45,7 @@ pub use metadata::{
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use sources::{is_citable_source_url, source_identity, SourceEvidence};
 pub use trust::{
-    calculate_bayesian_score, calculate_bayesian_smoothed_score, calculate_composite_rank_score,
-    normalize_domain, DomainPreference, TrustRecord, TrustStore, TrustTier,
+    calculate_bayesian_score, calculate_composite_rank_score, normalize_domain, DomainPreference,
+    TrustRecord, TrustStore, TrustTier,
 };
 pub use vector_store::{QuantizationLevel, QuantizedVector, TurboVecEntry, TurboVecIndex};

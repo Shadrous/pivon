@@ -10,6 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_ROOT: AtomicU64 = AtomicU64::new(1);
 
+fn validate_full_backup_json(bytes: &[u8]) -> Result<BackupValidation> {
+    ValidatedBackup::parse(bytes).map(|backup| backup.summary())
+}
+
+fn stage_full_backup_json(path: &Path, bytes: &[u8]) -> Result<RestoreImportReport> {
+    ValidatedBackup::parse(bytes)?.stage_to(path)
+}
+
 struct TestRoot(PathBuf);
 
 impl TestRoot {
@@ -58,6 +66,7 @@ fn fixture_payload() -> FullBackupPayload {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 8,
             created_at: 150,
         }],
@@ -370,6 +379,7 @@ fn source_evidence_and_domain_preferences_survive_backup_stage_publish_and_reope
         sources_json: Some(serde_json::to_string(&vec![source.clone()]).unwrap()),
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 4,
         created_at: 151,
     });
@@ -644,6 +654,7 @@ fn wiped_pending_candidate_is_scrubbed_and_roundtrips_as_rejected_tombstone() {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count: 3,
             created_at: 100,
         })
@@ -785,6 +796,7 @@ fn backup_replacement_removes_prior_episodic_fts_rows_directly() {
         sources_json: None,
         attachments_json: None,
         tool_outcome: None,
+        scrubbed: false,
         token_count: 8,
         created_at: 100,
     };
@@ -825,4 +837,88 @@ fn backup_replacement_removes_prior_episodic_fts_rows_directly() {
     drop(store);
     remove_database_family(&stage);
     fs::remove_dir_all(&root.0).unwrap();
+}
+
+#[test]
+fn restore_preserves_scrubbed_flag_and_clears_stale_file_batches_and_dream_state() {
+    let root = TestRoot::new("h15_h20");
+    let src_db = root.0.join("source.db");
+    let src_store = MetadataStore::open(&src_db).unwrap();
+    src_store.create_session("s1", None, "H15").unwrap();
+    src_store
+        .add_session_message(&MessageRecord {
+            id: "m_scrub".to_owned(),
+            session_id: "s1".to_owned(),
+            parent_message_id: None,
+            role: "user".to_owned(),
+            content: Some("Secret forgotten turn".to_owned()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            scrubbed: false,
+            token_count: 4,
+            created_at: 100,
+        })
+        .unwrap();
+    assert!(src_store.forget_message("m_scrub").unwrap());
+    let backup_json = src_store.export_full_backup_json().unwrap();
+    drop(src_store);
+
+    // Target DB has stale file_batch_runs, file_batch_steps, and dream_state.
+    let target_db = root.0.join("target.db");
+    let target_store = MetadataStore::open(&target_db).unwrap();
+    target_store.create_session("old_s", None, "Old").unwrap();
+    {
+        let conn = target_store.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO file_batch_runs (batch_id, session_id, status, created_at, updated_at)
+             VALUES ('batch_stale', 'old_s', 'in_progress', 10, 10)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO file_batch_steps (batch_id, step_index, op_kind, src_path, dst_path, status, updated_at)
+             VALUES ('batch_stale', 0, 'move', 'a.txt', 'b.txt', 'pending', 10)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dream_state (key, value, updated_at) VALUES ('last_dream_unix_secs', '999', 999)",
+            [],
+        )
+        .unwrap();
+    }
+
+    let stage = root.0.join("stage.db");
+    stage_full_backup_json(&stage, backup_json.as_bytes()).unwrap();
+    target_store.publish_full_backup_stage(&stage).unwrap();
+
+    // H15: scrubbed flag must remain true after restore.
+    let restored_msgs = target_store.get_session_messages("s1").unwrap();
+    assert_eq!(restored_msgs.len(), 1);
+    assert!(restored_msgs[0].scrubbed);
+    assert_eq!(restored_msgs[0].content, None);
+
+    // H20: file_batch_runs, file_batch_steps, and dream_state must be cleared.
+    {
+        let conn = target_store.conn.lock().unwrap();
+        let batch_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM file_batch_runs", [], |r| r.get(0))
+            .unwrap();
+        let step_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM file_batch_steps", [], |r| r.get(0))
+            .unwrap();
+        let dream_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM dream_state", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(batch_count, 0);
+        assert_eq!(step_count, 0);
+        assert_eq!(dream_count, 0);
+    }
+
+    drop(target_store);
+    remove_database_family(&stage);
 }

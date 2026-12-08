@@ -4,7 +4,7 @@ use crate::resource::ResourceMonitor;
 use anyhow::Result;
 use pivon_core::config::PivonConfig;
 use pivon_core::process::{LifecycleState, ProcessRegistry};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -15,6 +15,7 @@ pub struct SleepWakeController {
     inactivity_timeout: Arc<Mutex<Duration>>,
     auto_sleep_enabled: Arc<AtomicBool>,
     heavy_load_sleep_enabled: Arc<AtomicBool>,
+    heavy_load_polls: AtomicU32,
     journal: Arc<AppJournal>,
 }
 
@@ -25,13 +26,9 @@ impl SleepWakeController {
             inactivity_timeout: Arc::new(Mutex::new(Duration::from_secs(inactivity_timeout_secs))),
             auto_sleep_enabled: Arc::new(AtomicBool::new(true)),
             heavy_load_sleep_enabled: Arc::new(AtomicBool::new(true)),
+            heavy_load_polls: AtomicU32::new(0),
             journal,
         }
-    }
-
-    /// Construct default controller with 5-minute inactivity timeout.
-    pub fn default_controller(journal: Arc<AppJournal>) -> Self {
-        Self::new(300, journal)
     }
 
     /// Check if the shared lifecycle is currently unloaded.
@@ -137,21 +134,10 @@ impl SleepWakeController {
         Ok(total_ms)
     }
 
-    /// Start the background watchdog task monitoring inactivity, idle dreaming, and gaming load.
-    pub fn start_watchdog(
-        self: Arc<Self>,
-        monitor: Arc<ResourceMonitor>,
-        config: PivonConfig,
-        shutdown_token: CancellationToken,
-    ) -> Option<tokio::task::JoinHandle<()>> {
-        self.start_watchdog_with_dreamer(monitor, config, shutdown_token, None)
-    }
-
     /// Start the background watchdog task with an optional idle memory `Dreamer`.
     pub fn start_watchdog_with_dreamer(
         self: Arc<Self>,
         monitor: Arc<ResourceMonitor>,
-        _config: PivonConfig,
         shutdown_token: CancellationToken,
         dreamer: Option<Arc<Dreamer>>,
     ) -> Option<tokio::task::JoinHandle<()>> {
@@ -168,10 +154,13 @@ impl SleepWakeController {
                         }
                         _ = tokio::time::sleep(poll_interval) => {
                             // 1. Skip if already sleeping or actively generating tokens.
-                            // While asleep, an embedding server started later (indexing,
-                            // knowledge search) still stops after the inactivity timeout.
+                            // While asleep, an in-process MiniLM session started later
+                            // (indexing, knowledge search) still unloads after the inactivity timeout.
                             if self.is_sleeping() {
-                                if self.is_auto_sleep_enabled() {
+                                if self.is_auto_sleep_enabled()
+                                    && ProcessRegistry::global().elapsed_inactivity()
+                                        >= self.inactivity_timeout()
+                                {
                                     let _ = pivon_core::minilm::unload_active_embedder();
                                 }
                                 continue;
@@ -182,7 +171,9 @@ impl SleepWakeController {
 
                             // 2. Check for External Heavy Load / Gaming trigger (requires 3 consecutive polls)
                             if self.is_heavy_load_sleep_enabled() {
-                                if let Ok(Some(observation)) = monitor.observe_heavy_load() {
+                                if let Ok(Some(observation)) =
+                                    monitor.observe_heavy_load_with_counter(&self.heavy_load_polls)
+                                {
                                     self.journal.record_event(
                                         JournalEventType::GamingDetected {
                                             gpu_util_pct: observation.gpu_utilization_pct,

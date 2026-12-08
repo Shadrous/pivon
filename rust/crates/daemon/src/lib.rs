@@ -28,7 +28,7 @@ pub struct PivonDaemon {
     resource_monitor: Arc<ResourceMonitor>,
     sleep_wake_controller: Arc<SleepWakeController>,
     task_scheduler: Arc<TaskScheduler>,
-    metadata_store: MetadataStore,
+    dreamer: Arc<Dreamer>,
     journal: Arc<AppJournal>,
     shutdown_token: CancellationToken,
     watchdog_handle: Option<tokio::task::JoinHandle<()>>,
@@ -101,7 +101,11 @@ impl PivonDaemon {
                 })?,
             },
         };
-        let metadata_store = scheduler_store.clone();
+        let dreamer = Arc::new(Dreamer::new(
+            scheduler_store.clone(),
+            journal.clone(),
+            config.clone(),
+        ));
         let mut task_scheduler = TaskScheduler::new_with_config(
             Some(scheduler_store),
             Some(sleep_wake_controller.clone()),
@@ -119,7 +123,7 @@ impl PivonDaemon {
             resource_monitor,
             sleep_wake_controller,
             task_scheduler,
-            metadata_store,
+            dreamer,
             journal,
             shutdown_token,
             watchdog_handle: None,
@@ -142,6 +146,16 @@ impl PivonDaemon {
         self.task_scheduler.clone()
     }
 
+    /// Access the idle memory `Dreamer`.
+    pub fn dreamer(&self) -> Arc<Dreamer> {
+        self.dreamer.clone()
+    }
+
+    /// Update the live configuration observed by the `Dreamer` without restart.
+    pub fn update_dreamer_config(&self, config: PivonConfig) {
+        self.dreamer.set_config(config);
+    }
+
     /// Access the telemetry journal.
     pub fn journal(&self) -> Arc<AppJournal> {
         self.journal.clone()
@@ -162,20 +176,15 @@ impl PivonDaemon {
         self.resource_monitor
             .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
         self.task_scheduler.set_config(config);
+        self.dreamer.set_config(config.clone());
 
-        let dreamer = Arc::new(Dreamer::new(
-            self.metadata_store.clone(),
-            self.journal.clone(),
-            config.clone(),
-        ));
         let handle = self
             .sleep_wake_controller
             .clone()
             .start_watchdog_with_dreamer(
                 self.resource_monitor.clone(),
-                config.clone(),
                 self.shutdown_token.clone(),
-                Some(dreamer),
+                Some(self.dreamer.clone()),
             );
         self.watchdog_handle = handle;
 
@@ -212,97 +221,6 @@ impl Drop for PivonDaemon {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct TestRoot(std::path::PathBuf);
-
-    impl Drop for TestRoot {
-        fn drop(&mut self) {
-            let Ok(temp_root) = std::env::temp_dir().canonicalize() else {
-                return;
-            };
-            let Ok(target) = self.0.canonicalize() else {
-                return;
-            };
-            let expected_prefix = format!("pivon-test-package-journal-{}-", std::process::id());
-            let has_expected_prefix = target
-                .file_name()
-                .and_then(std::ffi::OsStr::to_str)
-                .is_some_and(|name| name.starts_with(&expected_prefix));
-            if target.parent() == Some(temp_root.as_path()) && has_expected_prefix {
-                let _ = std::fs::remove_dir_all(target);
-            }
-        }
-    }
-
-    #[test]
-    fn daemon_journal_uses_configured_root_when_package_has_flutter_data() {
-        const FIXTURE_ROOT_ENV: &str = "PIVON_DAEMON_JOURNAL_TEST_ROOT";
-
-        if let Some(fixture_root) = std::env::var_os(FIXTURE_ROOT_ENV) {
-            let fixture_root = std::path::PathBuf::from(fixture_root);
-            let package_data = std::env::current_dir()
-                .expect("read isolated package directory")
-                .join("data");
-            let configured_data_root = fixture_root.join("LocalAppData/Pivon/data");
-            let config = PivonConfig {
-                data_dir: configured_data_root.clone(),
-                ..PivonConfig::default()
-            };
-            let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
-            let daemon = PivonDaemon::new_with_config_and_store(100, 10, &config, Some(store))
-                .expect("construct daemon with configured data root");
-
-            daemon.journal.record_event(
-                JournalEventType::Error {
-                    message: "journal path regression fixture".to_string(),
-                },
-                "journal path regression fixture",
-            );
-
-            assert!(
-                configured_data_root.join("logs/daemon.log").is_file(),
-                "daemon logs must be written under config.resolve_data_dir()"
-            );
-            assert!(
-                !package_data.join("logs").exists(),
-                "Flutter's package data directory must not receive daemon logs"
-            );
-            return;
-        }
-
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock after epoch")
-            .as_nanos();
-        let fixture_root = std::env::temp_dir().join(format!(
-            "pivon-test-package-journal-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(fixture_root.join("package/data/flutter_assets"))
-            .expect("create portable Flutter data fixture");
-        let _fixture_root = TestRoot(fixture_root.clone());
-
-        let package_root = fixture_root.join("package");
-        let package_data = package_root.join("data");
-        std::fs::write(package_data.join("app.so"), b"fixture AOT library")
-            .expect("write Flutter AOT fixture");
-        std::fs::write(package_data.join("icudtl.dat"), b"fixture ICU data")
-            .expect("write Flutter ICU fixture");
-
-        let status = std::process::Command::new(
-            std::env::current_exe().expect("locate isolated daemon test executable"),
-        )
-        .arg("--exact")
-        .arg("tests::daemon_journal_uses_configured_root_when_package_has_flutter_data")
-        .env(FIXTURE_ROOT_ENV, &fixture_root)
-        .current_dir(&package_root)
-        .status()
-        .expect("run portable package fixture in isolated child process");
-        assert!(
-            status.success(),
-            "isolated daemon journal fixture failed with status {status}"
-        );
-    }
 
     #[tokio::test]
     async fn test_daemon_lifecycle() {

@@ -6,6 +6,16 @@ use tokio_util::sync::CancellationToken;
 pub(crate) use pivon_memory::is_loopback_host;
 use pivon_memory::is_loopback_url;
 
+/// Format `host:port` for HTTP URLs, bracketing bare IPv6 addresses like `::1`.
+pub(crate) fn format_host_port(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]:{port}")
+    } else {
+        format!("{trimmed}:{port}")
+    }
+}
+
 /// Validate inference redirect destinations synchronously before reqwest
 /// forwards a request to them. Local inference may remain loopback-only while
 /// offline; remote destinations require the current public-network policy.
@@ -67,12 +77,17 @@ fn client_builder() -> reqwest::ClientBuilder {
 pub(crate) async fn send_inference_request(
     request: reqwest::RequestBuilder,
     server_host: &str,
+    engine_kind: crate::engines::EngineKind,
 ) -> Result<reqwest::Response> {
     if is_loopback_host(server_host) {
         // Managed engines (llama-server, oMLX) are started with this key.
-        // Never sent off-host.
+        // Never sent to external servers or off-host.
+        let request = if engine_kind.is_managed() {
+            request.bearer_auth(crate::process::managed_engine_api_key())
+        } else {
+            request
+        };
         request
-            .bearer_auth(crate::process::managed_engine_api_key())
             .send()
             .await
             .context("Failed to send chat completion request to the inference server")

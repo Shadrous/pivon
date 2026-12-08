@@ -46,7 +46,7 @@ impl MetadataStore {
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
 
-        let messages = self.get_branch_messages(session_id, None)?;
+        let messages = self.get_strict_branch_messages(session_id, None)?;
         let summaries = self.get_summaries(session_id, None)?;
 
         let mut md = String::new();
@@ -144,7 +144,9 @@ impl MetadataStore {
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         reject_pending_conversation_candidates(&transaction, None)?;
         transaction.execute_batch(
-            "DELETE FROM episodic_turns_fts;
+            "DELETE FROM file_batch_steps;
+             DELETE FROM file_batch_runs;
+             DELETE FROM episodic_turns_fts;
              DELETE FROM episodic_turns;
              DELETE FROM summaries;
              DELETE FROM messages;

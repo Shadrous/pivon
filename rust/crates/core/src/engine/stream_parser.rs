@@ -155,16 +155,18 @@ fn partial_tag_suffix_length(input: &str, tags: &[&str]) -> usize {
         .unwrap_or(0)
 }
 
-/// Remove `<tool_call>…</tool_call>` blocks (and an unclosed trailing one).
-pub(super) fn strip_tool_call_markup(input: &str) -> String {
-    const OPEN: &str = "<tool_call>";
-    const CLOSE: &str = "</tool_call>";
+fn strip_tag_blocks(input: &str, pairs: &[(&str, &str)]) -> String {
     let mut output = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(start) = rest.find(OPEN) {
+    while let Some((start, open, close)) = pairs
+        .iter()
+        .filter_map(|&(open, close)| rest.find(open).map(|idx| (idx, open, close)))
+        .min_by_key(|(idx, _, _)| *idx)
+    {
         output.push_str(&rest[..start]);
-        rest = match rest[start..].find(CLOSE) {
-            Some(end) => &rest[start + end + CLOSE.len()..],
+        let after_open = &rest[start + open.len()..];
+        rest = match after_open.find(close) {
+            Some(end) => &after_open[end + close.len()..],
             None => "",
         };
     }
@@ -172,52 +174,61 @@ pub(super) fn strip_tool_call_markup(input: &str) -> String {
     output.trim().to_string()
 }
 
+/// Remove `<tool_call>…</tool_call>` blocks (and an unclosed trailing one).
+pub(super) fn strip_tool_call_markup(input: &str) -> String {
+    strip_tag_blocks(input, &[("<tool_call>", "</tool_call>")])
+}
+
 /// Strip any <thought>...</thought> or <think>...</think> blocks from model output.
 pub(super) fn strip_thought_tags(input: &str) -> String {
-    let mut result = String::new();
-    let mut chars = input.chars().peekable();
+    strip_tag_blocks(
+        input,
+        &[("<thought>", "</thought>"), ("<think>", "</think>")],
+    )
+}
 
-    while let Some(c) = chars.next() {
-        if c == '<' {
-            let peek_str = chars.clone().take(12).collect::<String>();
-            if peek_str.starts_with("thought>") {
-                // Skip until closing </thought>
-                let mut closed = false;
-                while let Some(inner) = chars.next() {
-                    if inner == '<' && chars.clone().take(9).collect::<String>() == "/thought>" {
-                        for _ in 0..9 {
-                            chars.next();
-                        }
-                        closed = true;
-                        break;
-                    }
-                }
-                if !closed {
-                    break;
-                }
-                continue;
-            } else if peek_str.starts_with("think>") {
-                // Skip until closing </think>
-                let mut closed = false;
-                while let Some(inner) = chars.next() {
-                    if inner == '<' && chars.clone().take(7).collect::<String>() == "/think>" {
-                        for _ in 0..7 {
-                            chars.next();
-                        }
-                        closed = true;
-                        break;
-                    }
-                }
-                if !closed {
-                    break;
-                }
-                continue;
-            }
-        }
-        result.push(c);
+fn unquote_arg(s: &str) -> Option<&str> {
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        Some(&s[1..s.len() - 1])
+    } else {
+        None
     }
+}
 
-    result.trim().to_string()
+fn make_embedded_tool_call(tool_name: &str, args_str: &str) -> ToolCall {
+    ToolCall {
+        id: "call_embed".to_string(),
+        call_type: "function".to_string(),
+        function: FunctionCall {
+            name: tool_name.to_string(),
+            arguments: args_str.to_string(),
+        },
+    }
+}
+
+fn extract_json_tool_call(val: &Value, dispatcher: &ToolDispatcher) -> Option<ToolCall> {
+    let tool_name = val
+        .get("name")
+        .and_then(|v| v.as_str())
+        .or_else(|| val.get("tool_name").and_then(|v| v.as_str()))
+        .or_else(|| {
+            val.get("function")
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str())
+        })?;
+    dispatcher.get(tool_name)?;
+    let args_str = if let Some(args) = val.get("arguments").or_else(|| val.get("parameters")) {
+        if let Some(s) = args.as_str() {
+            s.to_string()
+        } else {
+            args.to_string()
+        }
+    } else {
+        "{}".to_string()
+    };
+    Some(make_embedded_tool_call(tool_name, &args_str))
 }
 
 /// Try to extract a structured tool call from raw assistant content across multiple syntax formats:
@@ -229,22 +240,6 @@ pub(super) fn try_extract_embedded_tool_call(
     content: &str,
     dispatcher: &ToolDispatcher,
 ) -> Option<Vec<ToolCall>> {
-    let make_tool_call = |tool_name: &str, args_str: &str| -> ToolCall {
-        let random_suffix = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis()
-            % 100000;
-        ToolCall {
-            id: format!("call_embed_{}", random_suffix),
-            call_type: "function".to_string(),
-            function: FunctionCall {
-                name: tool_name.to_string(),
-                arguments: args_str.to_string(),
-            },
-        }
-    };
-
     // 1. Check for XML tag format <tool_call>...</tool_call> or <tool>...</tool>
     for tag in ["tool_call", "tool"] {
         let open_tag = format!("<{}>", tag);
@@ -254,31 +249,8 @@ pub(super) fn try_extract_embedded_tool_call(
             if let Some(close_idx) = content[inner_start..].find(&close_tag) {
                 let inner = content[inner_start..inner_start + close_idx].trim();
                 if let Ok(val) = serde_json::from_str::<Value>(inner) {
-                    let tool_name_opt = val
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| val.get("tool_name").and_then(|v| v.as_str()))
-                        .or_else(|| {
-                            val.get("function")
-                                .and_then(|v| v.get("name"))
-                                .and_then(|v| v.as_str())
-                        });
-
-                    if let Some(tool_name) = tool_name_opt {
-                        if dispatcher.get(tool_name).is_some() {
-                            let args_str = if let Some(args) =
-                                val.get("arguments").or_else(|| val.get("parameters"))
-                            {
-                                if args.is_string() {
-                                    args.as_str().unwrap().to_string()
-                                } else {
-                                    args.to_string()
-                                }
-                            } else {
-                                "{}".to_string()
-                            };
-                            return Some(vec![make_tool_call(tool_name, &args_str)]);
-                        }
+                    if let Some(call) = extract_json_tool_call(&val, dispatcher) {
+                        return Some(vec![call]);
                     }
                 }
             }
@@ -313,7 +285,7 @@ pub(super) fn try_extract_embedded_tool_call(
                 if let Some(end) = end_opt {
                     let candidate = &json_slice[..end];
                     if let Ok(val) = serde_json::from_str::<Value>(candidate) {
-                        return Some(vec![make_tool_call(tool_name, &val.to_string())]);
+                        return Some(vec![make_embedded_tool_call(tool_name, &val.to_string())]);
                     }
                 }
             }
@@ -341,32 +313,8 @@ pub(super) fn try_extract_embedded_tool_call(
             if let Some(end_idx) = end {
                 let candidate = &content[start..end_idx];
                 if let Ok(val) = serde_json::from_str::<Value>(candidate) {
-                    let tool_name_opt = val
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .or_else(|| val.get("tool_name").and_then(|v| v.as_str()))
-                        .or_else(|| {
-                            val.get("function")
-                                .and_then(|v| v.get("name"))
-                                .and_then(|v| v.as_str())
-                        });
-
-                    if let Some(tool_name) = tool_name_opt {
-                        if dispatcher.get(tool_name).is_some() {
-                            let args_str = if let Some(args) =
-                                val.get("arguments").or_else(|| val.get("parameters"))
-                            {
-                                if args.is_string() {
-                                    args.as_str().unwrap().to_string()
-                                } else {
-                                    args.to_string()
-                                }
-                            } else {
-                                "{}".to_string()
-                            };
-
-                            return Some(vec![make_tool_call(tool_name, &args_str)]);
-                        }
+                    if let Some(call) = extract_json_tool_call(&val, dispatcher) {
+                        return Some(vec![call]);
                     }
                 }
             }
@@ -383,14 +331,11 @@ pub(super) fn try_extract_embedded_tool_call(
                 let mut args_map = serde_json::Map::new();
 
                 if args_raw.is_empty() {
-                    return Some(vec![make_tool_call(&tool_name, "{}")]);
+                    return Some(vec![make_embedded_tool_call(&tool_name, "{}")]);
                 }
 
                 // Check for single string literal: tool_name("query") or tool_name('query')
-                if (args_raw.starts_with('"') && args_raw.ends_with('"'))
-                    || (args_raw.starts_with('\'') && args_raw.ends_with('\''))
-                {
-                    let unquoted = &args_raw[1..args_raw.len() - 1];
+                if let Some(unquoted) = unquote_arg(args_raw) {
                     let key = if tool_name == "search" || tool_name == "knowledge_search" {
                         "query"
                     } else if tool_name == "read_file" || tool_name == "write_file" {
@@ -401,7 +346,7 @@ pub(super) fn try_extract_embedded_tool_call(
                         "query"
                     };
                     args_map.insert(key.to_string(), Value::String(unquoted.to_string()));
-                    return Some(vec![make_tool_call(
+                    return Some(vec![make_embedded_tool_call(
                         &tool_name,
                         &Value::Object(args_map).to_string(),
                     )]);
@@ -412,12 +357,9 @@ pub(super) fn try_extract_embedded_tool_call(
                 for part in args_raw.split(',') {
                     if let Some((k, v)) = part.split_once('=') {
                         let k = k.trim().trim_matches(|c| c == '\'' || c == '"');
-                        let mut v = v.trim();
-                        if (v.starts_with('"') && v.ends_with('"'))
-                            || (v.starts_with('\'') && v.ends_with('\''))
-                        {
-                            v = &v[1..v.len() - 1];
-                            args_map.insert(k.to_string(), Value::String(v.to_string()));
+                        let v = v.trim();
+                        if let Some(unquoted) = unquote_arg(v) {
+                            args_map.insert(k.to_string(), Value::String(unquoted.to_string()));
                             parsed_any = true;
                         } else if let Ok(num) = v.parse::<i64>() {
                             args_map.insert(k.to_string(), json!(num));
@@ -433,7 +375,7 @@ pub(super) fn try_extract_embedded_tool_call(
                 }
 
                 if parsed_any {
-                    return Some(vec![make_tool_call(
+                    return Some(vec![make_embedded_tool_call(
                         &tool_name,
                         &Value::Object(args_map).to_string(),
                     )]);

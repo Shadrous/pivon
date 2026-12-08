@@ -278,6 +278,8 @@ impl ContextManager {
     pub fn update_system_prompt(&mut self, config: &PivonConfig) {
         self.system_prompt = config.build_grounded_system_prompt();
         self.budget.explicit_memory_token_cap = config.explicit_memory_token_cap;
+        let env_config = config.clone();
+        self.environment_provider = Arc::new(move || env_config.host_environment());
         self.model_config = config.clone();
     }
 
@@ -324,14 +326,6 @@ impl ContextManager {
         self.metadata_store
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' disappeared after rename", session_id))
-    }
-
-    /// Delete one session while keeping the process-local active cursor valid.
-    /// Sessions with branch children must be removed from the leaves upward so
-    /// their persisted parent links are never left dangling.
-    pub fn delete_session(&self, session_id: &str) -> Result<Option<String>> {
-        self.delete_session_with_counts(session_id)
-            .map(|(replacement_active, _)| replacement_active)
     }
 
     /// Delete one session and return the rows removed by the same SQLite transaction.
@@ -498,6 +492,7 @@ impl ContextManager {
     }
 
     /// Record a tool execution output to the active session tree.
+    #[cfg(test)]
     pub fn record_tool_message(
         &self,
         content: &str,
@@ -506,45 +501,6 @@ impl ContextManager {
     ) -> Result<MessageRecord> {
         let mut context = self.bind_session(None)?;
         let record = self.record_tool_message_in(&mut context, content, tool_call_id, name)?;
-        self.activate_context(&context);
-        Ok(record)
-    }
-
-    /// Record a tool result through an already admitted session context.
-    pub fn record_tool_message_with_sources(
-        &self,
-        content: &str,
-        tool_call_id: &str,
-        name: &str,
-        sources: &[pivon_memory::SourceEvidence],
-    ) -> Result<MessageRecord> {
-        self.record_tool_message_with_outcome(
-            content,
-            tool_call_id,
-            name,
-            sources,
-            pivon_memory::ToolOutcomeStatus::Unverified,
-        )
-    }
-
-    /// Record a tool result with a structured durable outcome.
-    pub fn record_tool_message_with_outcome(
-        &self,
-        content: &str,
-        tool_call_id: &str,
-        name: &str,
-        sources: &[pivon_memory::SourceEvidence],
-        outcome: pivon_memory::ToolOutcomeStatus,
-    ) -> Result<MessageRecord> {
-        let mut context = self.bind_session(None)?;
-        let record = self.record_tool_message_with_outcome_in(
-            &mut context,
-            content,
-            tool_call_id,
-            name,
-            sources,
-            outcome,
-        )?;
         self.activate_context(&context);
         Ok(record)
     }
@@ -630,7 +586,7 @@ impl ContextManager {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let msg_id = format!("msg_{}_{}", now, fastrand());
+        let msg_id = format!("msg_{}_{}", now, uuid::Uuid::new_v4().simple());
         let mut record = MessageRecord {
             id: msg_id.clone(),
             session_id: context.session_id.clone(),
@@ -643,6 +599,7 @@ impl ContextManager {
             sources_json: None,
             attachments_json: None,
             tool_outcome: None,
+            scrubbed: false,
             token_count,
             created_at: now,
         };
@@ -693,7 +650,8 @@ impl ContextManager {
             .unwrap_or_default()
             .as_secs();
 
-        let new_session_id = format!("sess_{}_fork", now);
+        let sequence = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let new_session_id = format!("sess_{}_{}_fork", now, sequence);
         let title = new_title.unwrap_or("Forked Conversation");
 
         let forked_session =
@@ -703,7 +661,7 @@ impl ContextManager {
         // Duplicate ancestral branch messages into the new session
         let mut prev_new_id: Option<String> = None;
         for orig_msg in &branch_msgs {
-            let new_msg_id = format!("msg_fork_{}_{}", now, fastrand());
+            let new_msg_id = format!("msg_fork_{}_{}", now, uuid::Uuid::new_v4().simple());
             let forked_msg = MessageRecord {
                 id: new_msg_id.clone(),
                 session_id: new_session_id.clone(),
@@ -716,10 +674,12 @@ impl ContextManager {
                 sources_json: orig_msg.sources_json.clone(),
                 attachments_json: orig_msg.attachments_json.clone(),
                 tool_outcome: orig_msg.tool_outcome,
+                scrubbed: orig_msg.scrubbed,
                 token_count: orig_msg.token_count,
                 created_at: orig_msg.created_at,
             };
             self.metadata_store.add_session_message(&forked_msg)?;
+            index_record_episodic(&self.metadata_store, &forked_msg);
             prev_new_id = Some(new_msg_id);
         }
 
@@ -908,15 +868,6 @@ fn index_record_episodic(store: &MetadataStore, record: &MessageRecord) {
         emb.as_deref()
             .map(|v| (v, pivon_memory::ONNX_MINILM_MODEL_NAME)),
     );
-}
-
-/// Simple fast random number helper for unique IDs.
-fn fastrand() -> u32 {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    now ^ 0x5deece66
 }
 
 #[cfg(test)]

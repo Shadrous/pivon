@@ -520,3 +520,81 @@ description: new
         .contains("# Old"));
     let _ = server.await;
 }
+
+#[tokio::test]
+async fn read_skills_blocks_arbitrary_and_secret_paths() {
+    let root = unique_test_root("read-skills-c1");
+    let skill_root = root.path.join("skills");
+    let skill_dir = skill_root.join("demo");
+    fs::create_dir_all(&skill_dir).unwrap();
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo\ndescription: demo skill\n---\n\n# Demo\n",
+    )
+    .unwrap();
+    fs::write(skill_dir.join("notes.txt"), "not a skill file").unwrap();
+
+    let outside_secret = root.path.join(".env");
+    fs::write(&outside_secret, "SECRET=leaked").unwrap();
+    let outside_file = root.path.join("host_secret.txt");
+    fs::write(&outside_file, "HOST_DATA").unwrap();
+
+    let reader = SkillsReaderTool {
+        search_dirs: Some(vec![skill_root.clone()]),
+    };
+
+    // Valid SKILL.md inside managed root succeeds by name and by direct path.
+    let by_name = reader
+        .execute(json!({ "skill_name": "demo" }))
+        .await
+        .expect("managed skill by name must succeed");
+    assert!(by_name.contains("# Demo"));
+
+    let by_path = reader
+        .execute(json!({ "skill_name": skill_dir.join("SKILL.md").to_string_lossy() }))
+        .await
+        .expect("managed SKILL.md by path must succeed");
+    assert!(by_path.contains("# Demo"));
+
+    // Arbitrary host file, .env secret, and non-SKILL.md inside skill dir are all denied.
+    for forbidden in [
+        outside_file.to_string_lossy().to_string(),
+        outside_secret.to_string_lossy().to_string(),
+        skill_dir.join("notes.txt").to_string_lossy().to_string(),
+    ] {
+        let err = reader
+            .execute(json!({ "skill_name": forbidden }))
+            .await
+            .expect_err("non-SKILL.md or outside path must be denied");
+        assert!(err.to_string().contains("Access denied"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn install_skill_accepts_repo_alias_and_detects_local_capability() {
+    let root = unique_test_root("install-skill-h24");
+    let local_skill = root.path.join("local-skill");
+    let target_root = root.path.join("installed");
+    fs::create_dir_all(&local_skill).unwrap();
+    fs::write(
+        local_skill.join("SKILL.md"),
+        "---\nname: local-skill\ndescription: local\n---\n\n# Local\n",
+    )
+    .unwrap();
+
+    let installer = SkillInstallTool {
+        target_dir: Some(target_root.clone()),
+        client: None,
+    };
+    assert_eq!(
+        installer.capability(&json!({ "repo_or_url": local_skill })),
+        ToolCapability::LocalOnly
+    );
+
+    let msg = installer
+        .execute(json!({ "repo": local_skill }))
+        .await
+        .expect("repo alias should work for install_skill");
+    assert!(msg.contains("Successfully installed skill"));
+    assert!(target_root.join("local-skill/SKILL.md").is_file());
+}

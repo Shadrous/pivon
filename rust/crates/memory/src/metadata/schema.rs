@@ -199,115 +199,52 @@ impl MetadataStore {
 
         explicit_memory::migrate(conn)?;
 
-        let message_columns = {
-            let mut statement = conn.prepare("PRAGMA table_info(messages)")?;
-            let columns = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            columns
-        };
-        if !message_columns
-            .iter()
-            .any(|column| column == "sources_json")
-        {
-            conn.execute("ALTER TABLE messages ADD COLUMN sources_json TEXT", [])?;
-        }
-        if !message_columns
-            .iter()
-            .any(|column| column == "attachments_json")
-        {
-            conn.execute("ALTER TABLE messages ADD COLUMN attachments_json TEXT", [])?;
-        }
-        if !message_columns
-            .iter()
-            .any(|column| column == "tool_outcome")
-        {
-            conn.execute("ALTER TABLE messages ADD COLUMN tool_outcome TEXT", [])?;
-        }
-        if !message_columns.iter().any(|column| column == "scrubbed") {
-            conn.execute(
-                "ALTER TABLE messages ADD COLUMN scrubbed INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
+        ensure_columns(
+            conn,
+            "messages",
+            &[
+                ("sources_json", "TEXT"),
+                ("attachments_json", "TEXT"),
+                ("tool_outcome", "TEXT"),
+                ("scrubbed", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+        )?;
 
         // Older databases only had the committed generation. Add the
         // publication marker columns before any metadata mutation can commit.
-        let columns = {
-            let mut statement = conn.prepare("PRAGMA table_info(vector_index_state)")?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        if !columns.iter().any(|column| column == "pending_generation") {
-            conn.execute(
-                "ALTER TABLE vector_index_state ADD COLUMN pending_generation INTEGER",
-                [],
-            )?;
-        }
-        if !columns.iter().any(|column| column == "dirty") {
-            conn.execute(
-                "ALTER TABLE vector_index_state ADD COLUMN dirty INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
+        ensure_columns(
+            conn,
+            "vector_index_state",
+            &[
+                ("pending_generation", "INTEGER"),
+                ("dirty", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+        )?;
 
         // Older databases predate summary provenance. Existing rows are
         // intentionally marked legacy/degraded instead of being presented as
         // successful model summaries.
-        let summary_columns = {
-            let mut statement = conn.prepare("PRAGMA table_info(summaries)")?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        if !summary_columns.iter().any(|column| column == "method") {
-            conn.execute(
-                "ALTER TABLE summaries ADD COLUMN method TEXT NOT NULL DEFAULT 'legacy'",
-                [],
-            )?;
-        }
-        if !summary_columns.iter().any(|column| column == "degraded") {
-            conn.execute(
-                "ALTER TABLE summaries ADD COLUMN degraded INTEGER NOT NULL DEFAULT 1",
-                [],
-            )?;
-        }
-        if !summary_columns
-            .iter()
-            .any(|column| column == "failure_reason")
-        {
-            conn.execute("ALTER TABLE summaries ADD COLUMN failure_reason TEXT", [])?;
-        }
+        ensure_columns(
+            conn,
+            "summaries",
+            &[
+                ("method", "TEXT NOT NULL DEFAULT 'legacy'"),
+                ("degraded", "INTEGER NOT NULL DEFAULT 1"),
+                ("failure_reason", "TEXT"),
+            ],
+        )?;
 
-        let scheduled_task_columns = {
-            let mut statement = conn.prepare("PRAGMA table_info(scheduled_tasks)")?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        if !scheduled_task_columns
-            .iter()
-            .any(|column| column == "permission_policy")
-        {
-            conn.execute(
-                "ALTER TABLE scheduled_tasks ADD COLUMN permission_policy TEXT NOT NULL DEFAULT 'bounded_local_reads'",
-                [],
-            )?;
-        }
-
-        if !scheduled_task_columns
-            .iter()
-            .any(|column| column == "revision")
-        {
-            conn.execute(
-                "ALTER TABLE scheduled_tasks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
+        ensure_columns(
+            conn,
+            "scheduled_tasks",
+            &[
+                (
+                    "permission_policy",
+                    "TEXT NOT NULL DEFAULT 'bounded_local_reads'",
+                ),
+                ("revision", "INTEGER NOT NULL DEFAULT 0"),
+            ],
+        )?;
 
         // Older task rows were created before unattended permission snapshots
         // existed. Their default was not truthful for system commands or
@@ -335,54 +272,23 @@ impl MetadataStore {
             [],
         )?;
 
-        let scheduled_run_columns = {
-            let mut statement = conn.prepare("PRAGMA table_info(scheduled_task_runs)")?;
-            let columns = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            columns
-        };
-        if !scheduled_run_columns
-            .iter()
-            .any(|column| column == "task_revision")
-        {
-            conn.execute(
-                "ALTER TABLE scheduled_task_runs ADD COLUMN task_revision INTEGER NOT NULL DEFAULT 0",
-                [],
-            )?;
-        }
-        if !scheduled_run_columns
-            .iter()
-            .any(|column| column == "cancel_requested_at")
-        {
-            conn.execute(
-                "ALTER TABLE scheduled_task_runs ADD COLUMN cancel_requested_at INTEGER",
-                [],
-            )?;
-        }
+        ensure_columns(
+            conn,
+            "scheduled_task_runs",
+            &[
+                ("task_revision", "INTEGER NOT NULL DEFAULT 0"),
+                ("cancel_requested_at", "INTEGER"),
+            ],
+        )?;
 
-        let session_columns = {
-            let mut statement = conn.prepare("PRAGMA table_info(sessions)")?;
-            let rows = statement
-                .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-        if !session_columns
-            .iter()
-            .any(|column| column == "summarizing_attempt")
-        {
-            conn.execute(
-                "ALTER TABLE sessions ADD COLUMN summarizing_attempt INTEGER",
-                [],
-            )?;
-        }
-        if !session_columns
-            .iter()
-            .any(|column| column == "summarizing_owner")
-        {
-            conn.execute("ALTER TABLE sessions ADD COLUMN summarizing_owner TEXT", [])?;
-        }
+        ensure_columns(
+            conn,
+            "sessions",
+            &[
+                ("summarizing_attempt", "INTEGER"),
+                ("summarizing_owner", "TEXT"),
+            ],
+        )?;
 
         conn.execute(
             "CREATE TABLE IF NOT EXISTS dream_state (
@@ -405,10 +311,43 @@ impl MetadataStore {
     }
 }
 
+/// Ensure all `(name, definition)` columns exist on `table`, adding any missing ones.
+pub(crate) fn ensure_columns(
+    conn: &Connection,
+    table: &str,
+    columns: &[(&str, &str)],
+) -> Result<()> {
+    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let existing = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (name, definition) in columns {
+        if !existing.iter().any(|col| col == name) {
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {name} {definition}"),
+                [],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Checkpoint and truncate the WAL so forgotten content is removed from `-wal`.
+pub(super) fn truncate_wal(conn: &Connection) -> Result<()> {
+    let (busy, _, _): (i64, i64, i64) =
+        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+    if busy != 0 {
+        anyhow::bail!("SQLite WAL checkpoint could not truncate forgotten rows while busy");
+    }
+    Ok(())
+}
+
 /// Puts the database in WAL mode. The switch does not wait on the busy
 /// timeout when another connection holds the file, so it is retried for up
 /// to the same five seconds.
-pub(super) fn enable_wal_with_retry(conn: &Connection) -> Result<()> {
+pub(crate) fn enable_wal_with_retry(conn: &Connection) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match conn.query_row("PRAGMA journal_mode = WAL", [], |row| {

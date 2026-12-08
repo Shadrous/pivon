@@ -85,6 +85,19 @@ impl Drop for SandboxTempGuard {
     }
 }
 
+/// Parameters for launching a command inside Pivon's OS sandbox.
+#[derive(Debug, Clone)]
+pub struct SandboxCommandSpec<'a> {
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub canonical_root: &'a Path,
+    pub cwd: Option<&'a Path>,
+    pub allow_network: bool,
+    pub allow_workspace_write: bool,
+    pub confine_reads: bool,
+    pub binary_dir: Option<&'a Path>,
+}
+
 /// Build an OS-sandboxed `tokio::process::Command` confined to `canonical_root`
 /// with working directory `cwd`. Returns `Ok(None)` if this platform has no OS
 /// sandbox available.
@@ -93,6 +106,24 @@ pub fn build_sandboxed_command(
     canonical_root: &Path,
     cwd: &Path,
     allow_network: bool,
+) -> Result<Option<(Command, SandboxTempGuard)>> {
+    let args = ["-c".to_string(), cmd_str.to_string()];
+    build_sandboxed_command_with_spec(&SandboxCommandSpec {
+        program: "/bin/sh",
+        args: &args,
+        canonical_root,
+        cwd: Some(cwd),
+        allow_network,
+        allow_workspace_write: true,
+        confine_reads: true,
+        binary_dir: None,
+    })
+}
+
+/// Build an OS-sandboxed `tokio::process::Command` from a [`SandboxCommandSpec`].
+/// Returns `Ok(None)` if this platform has no OS sandbox available.
+pub fn build_sandboxed_command_with_spec(
+    spec: &SandboxCommandSpec<'_>,
 ) -> Result<Option<(Command, SandboxTempGuard)>> {
     #[cfg(target_os = "macos")]
     {
@@ -106,7 +137,7 @@ pub fn build_sandboxed_command(
             .with_context(|| format!("create sandbox temp dir {}", private_tmp.display()))?;
         let canonical_tmp = fs::canonicalize(&private_tmp).unwrap_or(private_tmp.clone());
         let profile_path = temp_base.join("profile.sb");
-        let profile = build_macos_seatbelt_profile(canonical_root, &canonical_tmp, allow_network);
+        let profile = build_macos_seatbelt_profile(spec, &canonical_tmp);
         fs::write(&profile_path, profile)
             .with_context(|| format!("write Seatbelt profile {}", profile_path.display()))?;
 
@@ -114,11 +145,12 @@ pub fn build_sandboxed_command(
         command
             .arg("-f")
             .arg(&profile_path)
-            .arg("/bin/sh")
-            .arg("-c")
-            .arg(cmd_str)
-            .current_dir(cwd)
+            .arg(spec.program)
+            .args(spec.args)
             .env("TMPDIR", &canonical_tmp);
+        if let Some(cwd) = spec.cwd {
+            command.current_dir(cwd);
+        }
 
         let guard = SandboxTempGuard {
             paths: vec![temp_base],
@@ -133,10 +165,51 @@ pub fn build_sandboxed_command(
         let mut command = Command::new(bwrap);
         command
             .args(["--die-with-parent", "--ro-bind", "/", "/"])
-            .args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"])
-            .arg("--bind")
-            .arg(canonical_root)
-            .arg(canonical_root);
+            .args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
+
+        if spec.confine_reads {
+            if let Some(home) = dirs::home_dir() {
+                let canonical_home = fs::canonicalize(&home).unwrap_or(home);
+                if canonical_home.exists() {
+                    command.arg("--tmpfs").arg(&canonical_home);
+                }
+                if let Some(bin_dir) = spec.binary_dir {
+                    if bin_dir.starts_with(&canonical_home) && bin_dir.exists() {
+                        command.arg("--ro-bind").arg(bin_dir).arg(bin_dir);
+                    }
+                }
+            }
+        }
+
+        if spec.allow_workspace_write {
+            command
+                .arg("--bind")
+                .arg(spec.canonical_root)
+                .arg(spec.canonical_root);
+        } else if spec.confine_reads {
+            command
+                .arg("--ro-bind")
+                .arg(spec.canonical_root)
+                .arg(spec.canonical_root);
+        }
+
+        // Mask secret files and directories inside the workspace so they cannot
+        // be read even when the workspace is mounted.
+        for entry in walkdir::WalkDir::new(spec.canonical_root)
+            .max_depth(4)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            let path = entry.path();
+            if path != spec.canonical_root && crate::path_policy::is_secret_path(path) {
+                if entry.file_type().is_dir() {
+                    command.arg("--tmpfs").arg(path);
+                } else if entry.file_type().is_file() {
+                    command.arg("--ro-bind").arg("/dev/null").arg(path);
+                }
+            }
+        }
+
         if let Some(home) = dirs::home_dir() {
             for secret_dir in [".ssh", ".aws", ".gnupg"] {
                 let target = home.join(secret_dir);
@@ -145,30 +218,26 @@ pub fn build_sandboxed_command(
                 }
             }
         }
-        if !allow_network {
+        if !spec.allow_network {
             command.arg("--unshare-net");
         }
-        command
-            .arg("--chdir")
-            .arg(cwd)
-            .args(["--", "/bin/sh", "-c", cmd_str]);
+        if let Some(cwd) = spec.cwd {
+            command.arg("--chdir").arg(cwd);
+        }
+        command.arg("--").arg(spec.program).args(spec.args);
         let guard = SandboxTempGuard { paths: Vec::new() };
         Ok(Some((command, guard)))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (cmd_str, canonical_root, cwd, allow_network);
+        let _ = spec;
         Ok(None)
     }
 }
 
 #[cfg(target_os = "macos")]
-fn build_macos_seatbelt_profile(
-    canonical_root: &Path,
-    canonical_tmp: &Path,
-    allow_network: bool,
-) -> String {
-    let root_escaped = escape_seatbelt_string(&canonical_root.to_string_lossy());
+fn build_macos_seatbelt_profile(spec: &SandboxCommandSpec<'_>, canonical_tmp: &Path) -> String {
+    let root_escaped = escape_seatbelt_string(&spec.canonical_root.to_string_lossy());
     let tmp_escaped = escape_seatbelt_string(&canonical_tmp.to_string_lossy());
 
     let mut profile = String::new();
@@ -176,34 +245,47 @@ fn build_macos_seatbelt_profile(
     profile.push_str("(allow default)\n");
 
     // 1. Network: deny all network when offline (allow_network == false).
-    if !allow_network {
+    if !spec.allow_network {
         profile.push_str("(deny network*)\n");
     }
 
-    // 2. Writes: deny everywhere except the canonical project folder, per-command
-    //    private temp directory, and standard null/tty character devices.
+    // 2. Writes: deny everywhere except the canonical project folder (when
+    //    workspace writes are permitted), per-command private temp directory,
+    //    and standard null/tty character devices.
     profile.push_str("(deny file-write*)\n");
+    profile.push_str("(allow file-write*\n");
+    if spec.allow_workspace_write {
+        profile.push_str(&format!("  (subpath \"{root_escaped}\")\n"));
+    }
     profile.push_str(&format!(
-        "(allow file-write*\n  (subpath \"{root_escaped}\")\n  (subpath \"{tmp_escaped}\")\n  (literal \"/dev/null\")\n  (literal \"/dev/zero\")\n  (literal \"/dev/tty\")\n)\n"
+        "  (subpath \"{tmp_escaped}\")\n  (literal \"/dev/null\")\n  (literal \"/dev/zero\")\n  (literal \"/dev/tty\")\n)\n"
     ));
 
     // 3. Reads under $HOME: deny reading user home files outside the project folder
-    //    (e.g. ~/.zshrc, ~/.ssh, ~/Library, ~/Desktop) while keeping project folder
-    //    and private temp readable.
-    if let Some(home) = dirs::home_dir() {
-        let canonical_home = fs::canonicalize(&home).unwrap_or(home);
-        let home_escaped = escape_seatbelt_string(&canonical_home.to_string_lossy());
-        profile.push_str(&format!(
-            "(deny file-read-data (subpath \"{home_escaped}\"))\n"
-        ));
-        profile.push_str(&format!(
-            "(allow file-read-data\n  (subpath \"{root_escaped}\")\n  (subpath \"{tmp_escaped}\")\n)\n"
-        ));
+    //    (e.g. ~/.zshrc, ~/.ssh, ~/Library, ~/Desktop) while keeping project folder,
+    //    private temp, and optional binary directory readable.
+    if spec.confine_reads {
+        if let Some(home) = dirs::home_dir() {
+            let canonical_home = fs::canonicalize(&home).unwrap_or(home);
+            let home_escaped = escape_seatbelt_string(&canonical_home.to_string_lossy());
+            profile.push_str(&format!(
+                "(deny file-read-data (subpath \"{home_escaped}\"))\n"
+            ));
+            profile.push_str(&format!(
+                "(allow file-read-data\n  (subpath \"{root_escaped}\")\n  (subpath \"{tmp_escaped}\")\n"
+            ));
+            if let Some(bin_dir) = spec.binary_dir {
+                let bin_escaped = escape_seatbelt_string(&bin_dir.to_string_lossy());
+                profile.push_str(&format!("  (subpath \"{bin_escaped}\")\n"));
+            }
+            profile.push_str(")\n");
+        }
     }
 
-    // 4. Always deny reading common secret files even inside the project folder.
+    // 4. Always deny reading common secret files even inside the project folder
+    //    (case-insensitive character classes for case-insensitive APFS).
     profile.push_str(
-        "(deny file-read-data\n  (regex #\"/\\.env($|\\.)\")\n  (regex #\"/\\.ssh(/|$)\")\n  (regex #\"/\\.aws(/|$)\")\n  (regex #\"/\\.gnupg(/|$)\")\n  (regex #\"\\.pem$\")\n  (regex #\"\\.key$\")\n  (regex #\"/id_(rsa|ed25519|ecdsa|dsa)\")\n)\n",
+        "(deny file-read-data\n  (regex #\"/\\.[eE][nN][vV]($|\\.)\")\n  (regex #\"/\\.[sS][sS][hH](/|$)\")\n  (regex #\"/\\.[aA][wW][sS](/|$)\")\n  (regex #\"/\\.[gG][nN][uU][pP][gG](/|$)\")\n  (regex #\"/[kK][eE][yY][cC][hH][aA][iI][nN][sS](/|$)\")\n  (regex #\"\\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[kK][eE][yY][cC][hH][aA][iI][nN](-[dD][bB])?)$\")\n  (regex #\"/[iI][dD]_([rR][sS][aA]|[eE][dD]25519|[eE][cC][dD][sS][aA]|[dD][sS][aA])\")\n)\n",
     );
 
     profile
@@ -273,19 +355,37 @@ mod tests {
         assert!(!out.status.success(), "write outside root must fail");
         assert!(!escape_target.exists(), "escaped file must not be created");
 
-        // 3. Reading .env inside root must be denied by kernel sandbox.
+        // 3. Reading .env (and case/extension variants) inside root must be denied by kernel sandbox.
         let env_file = canonical_root.join(".env");
         fs::write(&env_file, "API_KEY=secret123").unwrap();
-        let (mut cmd, _guard) =
-            build_sandboxed_command("cat .env", &canonical_root, &canonical_root, false)
-                .unwrap()
-                .expect("macos sandbox");
-        let out = cmd.output().await.unwrap();
-        assert!(
-            !out.status.success(),
-            "reading .env inside sandbox must fail"
-        );
-        assert!(!String::from_utf8_lossy(&out.stdout).contains("secret123"));
+        let pem_file = canonical_root.join("SERVER.PEM");
+        fs::write(&pem_file, "PRIVATE_KEY").unwrap();
+        let p12_file = canonical_root.join("cert.p12");
+        fs::write(&p12_file, "PKCS12").unwrap();
+        let keychain_file = canonical_root.join("login.keychain-db");
+        fs::write(&keychain_file, "KEYCHAIN").unwrap();
+        for secret in [
+            ".env",
+            ".ENV",
+            "SERVER.PEM",
+            "cert.p12",
+            "login.keychain-db",
+        ] {
+            let (mut cmd, _guard) = build_sandboxed_command(
+                &format!("cat '{secret}'"),
+                &canonical_root,
+                &canonical_root,
+                false,
+            )
+            .unwrap()
+            .expect("macos sandbox");
+            let out = cmd.output().await.unwrap();
+            assert!(
+                !out.status.success(),
+                "reading {secret} inside sandbox must fail"
+            );
+            assert!(out.stdout.is_empty(), "secret {secret} leaked stdout");
+        }
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);

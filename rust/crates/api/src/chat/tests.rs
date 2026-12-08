@@ -1028,7 +1028,7 @@ fn mcp_cache_invalidates_and_shuts_down_transports_when_workspace_changes() {
         ..Default::default()
     };
 
-    cache_mcp_tools_if_online(McpCacheKey::for_config(&cfg_a), vec![probe]);
+    cache_mcp_tools(McpCacheKey::for_config(&cfg_a), vec![probe]);
     assert!(cached_mcp_tools(&cfg_a).is_some());
     assert_eq!(shutdowns.load(Ordering::SeqCst), 0);
 
@@ -1099,6 +1099,7 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
             sources_json: None,
             attachments_json: attachments_json.clone(),
             tool_outcome: None,
+            scrubbed: false,
             token_count: 20,
             created_at: 1_700_000_001,
         };
@@ -1142,6 +1143,7 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
                 sources_json: None,
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 10,
                 created_at: 1_700_000_002,
             })
@@ -1159,6 +1161,7 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
                 sources_json: Some(sources_json.clone()),
                 attachments_json: None,
                 tool_outcome: Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess),
+                scrubbed: false,
                 token_count: 30,
                 created_at: 1_700_000_003,
             })
@@ -1176,6 +1179,7 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
                 sources_json: Some(sources_json),
                 attachments_json: None,
                 tool_outcome: None,
+                scrubbed: false,
                 token_count: 8,
                 created_at: 1_700_000_004,
             })

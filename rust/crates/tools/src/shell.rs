@@ -560,7 +560,7 @@ impl Tool for ShellExecTool {
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let cancellation = args
             .get(INTERNAL_CANCELLATION_ID)
-            .and_then(ValueExt::as_u64)
+            .and_then(|value| value.as_u64())
             .and_then(take_cancellation);
         let mut child = cmd
             .spawn()
@@ -662,16 +662,6 @@ impl Tool for ShellExecTool {
             exit_code: Some(exit_code),
             sources: Vec::new(),
         })
-    }
-}
-
-trait ValueExt {
-    fn as_u64(&self) -> Option<u64>;
-}
-
-impl ValueExt for serde_json::Value {
-    fn as_u64(&self) -> Option<u64> {
-        self.as_u64()
     }
 }
 

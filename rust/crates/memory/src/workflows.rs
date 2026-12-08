@@ -11,14 +11,10 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// Minimum clean occurrences of a multi-step tool pattern before Pivon
-/// proposes saving it as a workflow.
-pub const OBSERVATIONS_BEFORE_PROPOSAL: u32 = 2;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkflowRecord {
     pub id: String,
     pub name: String,
@@ -55,20 +51,18 @@ impl WorkflowRecord {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrajectoryObservation {
-    pub pattern_key: String,
-    pub tool_sequence: Vec<String>,
-    pub hit_count: u32,
-    pub should_propose: bool,
-}
-
 #[derive(Clone)]
 pub struct WorkflowStore {
     conn: Arc<Mutex<Connection>>,
 }
 
 impl WorkflowStore {
+    fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
@@ -93,74 +87,12 @@ impl WorkflowStore {
     }
 
     fn init_schema(&self) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))?;
+        let conn = self.conn()?;
         init_schema_on(&conn)
     }
 
-    /// Quietly record a clean multi-step tool trajectory (>= 2 tool calls).
-    /// Returns `should_propose = true` only when `hit_count >= 2` and the
-    /// pattern has neither been dismissed nor already saved.
-    pub fn record_clean_trajectory(
-        &self,
-        tool_sequence: &[String],
-        sample_prompt: &str,
-    ) -> Result<Option<TrajectoryObservation>> {
-        if tool_sequence.len() < 2 {
-            return Ok(None);
-        }
-        let pattern_key = tool_sequence.join("->");
-        let seq_json = serde_json::to_string(tool_sequence)?;
-        let now = now_unix();
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))?;
-
-        conn.execute(
-            "INSERT INTO workflow_observations (pattern_key, tool_sequence_json, sample_prompt, hit_count, dismissed, last_seen_at)
-             VALUES (?1, ?2, ?3, 1, 0, ?4)
-             ON CONFLICT(pattern_key) DO UPDATE SET
-                hit_count = hit_count + 1,
-                sample_prompt = excluded.sample_prompt,
-                last_seen_at = excluded.last_seen_at",
-            params![pattern_key, seq_json, sample_prompt, now as i64],
-        )?;
-
-        let (hit_count, dismissed): (u32, i64) = conn.query_row(
-            "SELECT hit_count, dismissed FROM workflow_observations WHERE pattern_key = ?1",
-            params![pattern_key],
-            |row| Ok((row.get::<_, u32>(0)?, row.get::<_, i64>(1)?)),
-        )?;
-
-        Ok(Some(TrajectoryObservation {
-            pattern_key,
-            tool_sequence: tool_sequence.to_vec(),
-            hit_count,
-            should_propose: dismissed == 0 && hit_count >= OBSERVATIONS_BEFORE_PROPOSAL,
-        }))
-    }
-
-    /// Suppress future proposals for a pattern the user dismissed.
-    pub fn dismiss_pattern(&self, pattern_key: &str) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))?;
-        conn.execute(
-            "UPDATE workflow_observations SET dismissed = 1 WHERE pattern_key = ?1",
-            params![pattern_key],
-        )?;
-        Ok(())
-    }
-
     pub fn save_workflow(&self, record: &WorkflowRecord) -> Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))?;
+        let conn = self.conn()?;
         let triggers_json = serde_json::to_string(&record.triggers)?;
         let steps_json = serde_json::to_string(&record.steps)?;
         let embedding_json = record
@@ -198,10 +130,7 @@ impl WorkflowStore {
     }
 
     pub fn list_workflows(&self) -> Result<Vec<WorkflowRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))?;
+        let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, name, title, triggers_json, steps_json, scope, verified_count, embedding_json, embedding_model, created_at, updated_at
              FROM workflows ORDER BY verified_count DESC, updated_at DESC",
@@ -235,10 +164,7 @@ impl WorkflowStore {
     }
 
     pub fn delete_workflow(&self, name_or_id: &str) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| anyhow::anyhow!("workflow store lock poisoned"))?;
+        let conn = self.conn()?;
         let deleted = conn.execute(
             "DELETE FROM workflows WHERE id = ?1 OR name = ?1",
             params![name_or_id],
@@ -310,23 +236,6 @@ impl WorkflowStore {
         }
         Ok(prepared)
     }
-
-    /// Match the single best workflow for a user query using CPU embedding
-    /// cosine similarity when both vectors exist, falling back to deterministic
-    /// trigger/title lexical overlap.
-    pub fn match_top_workflow(
-        &self,
-        query: &str,
-        query_embedding: Option<&[f32]>,
-    ) -> Result<Option<WorkflowRecord>> {
-        let workflows = self.list_workflows()?;
-        Ok(select_top_workflow(
-            &workflows,
-            query,
-            query_embedding,
-            None,
-        ))
-    }
 }
 
 /// Prepared, uncommitted `BEGIN IMMEDIATE` replacement on `workflows.sqlite`.
@@ -357,16 +266,10 @@ impl Drop for PreparedWorkflowReplace {
 }
 
 fn init_schema_on(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    crate::metadata::schema::enable_wal_with_retry(conn)?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS workflow_observations (
-            pattern_key TEXT PRIMARY KEY,
-            tool_sequence_json TEXT NOT NULL,
-            sample_prompt TEXT NOT NULL,
-            hit_count INTEGER NOT NULL DEFAULT 1,
-            dismissed INTEGER NOT NULL DEFAULT 0,
-            last_seen_at INTEGER NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS workflows (
+        "CREATE TABLE IF NOT EXISTS workflows (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
             title TEXT NOT NULL,
@@ -381,8 +284,7 @@ fn init_schema_on(conn: &Connection) -> Result<()> {
         );",
     )?;
     // Additive migration for existing databases created before `embedding_model`.
-    let _ = conn.execute("ALTER TABLE workflows ADD COLUMN embedding_model TEXT", []);
-    Ok(())
+    crate::metadata::schema::ensure_columns(conn, "workflows", &[("embedding_model", "TEXT")])
 }
 
 /// Match the single best workflow from an already-loaded slice.
@@ -461,43 +363,9 @@ fn lexical_score(query_lower: &str, wf: &WorkflowRecord) -> f32 {
     hits as f32 / title_words.len() as f32
 }
 
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quiet_proposal_fires_only_after_two_clean_runs_and_respects_dismiss() {
-        let store = WorkflowStore::open_in_memory().unwrap();
-        let seq = vec!["shell_exec".to_string(), "read_file".to_string()];
-
-        let first = store
-            .record_clean_trajectory(&seq, "check failing tests")
-            .unwrap()
-            .unwrap();
-        assert_eq!(first.hit_count, 1);
-        assert!(!first.should_propose);
-
-        let second = store
-            .record_clean_trajectory(&seq, "check failing tests again")
-            .unwrap()
-            .unwrap();
-        assert_eq!(second.hit_count, 2);
-        assert!(second.should_propose);
-
-        store.dismiss_pattern(&second.pattern_key).unwrap();
-        let third = store
-            .record_clean_trajectory(&seq, "third time")
-            .unwrap()
-            .unwrap();
-        assert!(!third.should_propose);
-    }
 
     #[test]
     fn workflow_matching_supports_embedding_and_lexical_fallback() {
@@ -519,17 +387,19 @@ mod tests {
             updated_at: 1,
         };
         store.save_workflow(&wf).unwrap();
+        let workflows = store.list_workflows().unwrap();
 
-        let lex = store
-            .match_top_workflow("please help with my failing test", None)
-            .unwrap()
+        let lex = select_top_workflow(&workflows, "please help with my failing test", None, None)
             .unwrap();
         assert_eq!(lex.name, "rust-triage");
 
-        let sem = store
-            .match_top_workflow("unrelated wording", Some(&[0.8, 0.6, 0.0]))
-            .unwrap()
-            .unwrap();
+        let sem = select_top_workflow(
+            &workflows,
+            "unrelated wording",
+            Some(&[0.8, 0.6, 0.0]),
+            None,
+        )
+        .unwrap();
         assert_eq!(sem.name, "rust-triage");
         assert!(sem
             .render_advisory_block()

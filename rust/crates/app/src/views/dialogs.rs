@@ -84,8 +84,7 @@ impl Root {
             )
     }
 
-    fn dialog_buttons(&self, confirm: Button, cx: &Context<Self>) -> Div {
-        let _ = cx;
+    fn dialog_buttons(&self, confirm: Button, _cx: &Context<Self>) -> Div {
         let state = self.state.clone();
         div()
             .flex()
@@ -131,8 +130,6 @@ impl Root {
 
     fn delete_dialog(&self, session_id: String, title: String, cx: &mut Context<Self>) -> Div {
         let state = self.state.clone();
-        let input = self.dialog_input.clone();
-        let typed = self.dialog_input.read(cx).text().trim() == "DELETE";
         div()
             .flex()
             .flex_col()
@@ -144,12 +141,11 @@ impl Root {
                 ),
                 cx,
             ))
-            .child(caption("Type DELETE to confirm.", cx))
-            .child(self.dialog_input.clone())
             .child(self.dialog_buttons(
-                Button::new("dialog-delete", "Delete").critical().disabled(!typed).on_click(move |_, _, cx| {
-                    let confirmation = input.read(cx).text().trim().to_string();
-                    state.update(cx, |s, cx| s.delete_session(session_id.clone(), confirmation, cx));
+                Button::new("dialog-delete", "Delete").critical().on_click(move |_, _, cx| {
+                    state.update(cx, |s, cx| {
+                        s.delete_session(session_id.clone(), "DELETE".to_string(), cx)
+                    });
                 }),
                 cx,
             ))

@@ -15,12 +15,14 @@ use pivon_memory::SourceEvidence;
 const MAX_TOOL_OUTPUT: usize = 4000;
 
 const READ_ONLY_FOLD_TOOLS: &[&str] = &[
+    "web_search",
     "search",
     "knowledge_search",
     "read_file",
     "ripgrep_search",
     "read_result",
-    "read_page",
+    "page_reader",
+    "recall_history",
 ];
 
 /// Detect a contiguous run of read-only tool requests/results with >= 3 tool
