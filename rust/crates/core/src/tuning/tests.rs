@@ -501,3 +501,68 @@ fn old_fixed_card_budget_in_saved_configs_is_ignored() {
     let config: crate::config::PivonConfig = serde_json::from_value(value).unwrap();
     assert_eq!(config.model_memory_budget_mb, Some(7168));
 }
+
+#[test]
+fn bonsai_27b_ptq1_clamps_context_and_enables_flash_attn_on_16gb_mac() {
+    // Bonsai 2.5 27B PTQ1_0: ~5.93 GB total, 64 hybrid layers (16 attention + 48 recurrent),
+    // 256k trained context.
+    let layers = 64u32;
+    let kv_layers: Vec<KvLayer> = (0..layers)
+        .filter(|layer| (layer + 1) % 4 == 0)
+        .map(|layer| KvLayer {
+            layer,
+            elements_per_token: 4 * 512,
+            window: None,
+        })
+        .collect();
+    let model = ModelInfo {
+        path: "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf".into(),
+        format: crate::engines::ModelFormat::Gguf,
+        architecture: "qwen35".into(),
+        name: Some("Ternary-Bonsai-2.5-27B".into()),
+        size_label: Some("27B".into()),
+        file_bytes: 5_993_834_848,
+        layers,
+        embedding_length: Some(5120),
+        vocab_size: Some(248_320),
+        feed_forward_max: Some(17_408),
+        trained_context: Some(262_144),
+        quantization: Some("PTQ1_0".into()),
+        expert_count: None,
+        experts_used: None,
+        kv_layers,
+        recurrent_state_bytes: 48 * 4 * (128 * 4096 + 3 * 8192),
+        weights: WeightSplit {
+            layer_dense: vec![78 * MB; layers as usize],
+            layer_experts: vec![0; layers as usize],
+            output: 360 * MB,
+            host_input: 360 * MB,
+        },
+        mtp_companion: None,
+        recommended_sampling: Default::default(),
+        input: Default::default(),
+    };
+    let mac16 = MachineFacts {
+        gpu: Some(GpuFacts {
+            name: Some("Apple M1 Pro".into()),
+            total_mb: 10_922,
+            free_mb: 10_922,
+        }),
+        unified_memory: true,
+        ram_total_mb: Some(16_384),
+        ram_available_mb: Some(10_500),
+        physical_cores: Some(8),
+    };
+    let mut p = prefs();
+    p.budget_mb = automatic_budget_mb(&mac16).unwrap();
+    p.context = 16_384;
+
+    let result = plan(&model, &mac16, Some(&caps(true)), &p);
+    assert_ne!(result.strategy, Strategy::TooBig);
+    assert!(result.context <= 32_768 && result.context >= 4096);
+    assert_eq!(
+        arg_after(&result, "-c"),
+        Some(result.context.to_string().as_str())
+    );
+    assert_eq!(arg_after(&result, "-fa"), Some("on"));
+}

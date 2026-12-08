@@ -317,6 +317,57 @@ fn engine_option(config: &PivonConfig, kind: EngineKind) -> EngineOptionDto {
                 },
             }
         }
+        EngineKind::BonsaiLlama => {
+            let path = config.resolve_bonsai_server_path();
+            let installed = path.is_file();
+            let asset = crate::bonsai_install::current_platform_asset();
+            let tar = crate::bonsai_install::find_tar_executable();
+            let target_dir = config.bonsai_engine_dir();
+            EngineOptionDto {
+                kind,
+                display_name: kind.display_name().to_string(),
+                managed: true,
+                available,
+                installed: Some(installed),
+                installed_path: installed.then(|| path.display().to_string()),
+                formats: vec!["gguf".to_string()],
+                model_selection: "file".to_string(),
+                install: (!installed).then(|| match asset {
+                    Some(asset) => EngineInstallInfoDto {
+                        commands: crate::bonsai_install::bonsai_install_summary(asset, &target_dir),
+                        prerequisites_met: tar.is_some(),
+                        prerequisite_detail: tar
+                            .is_none()
+                            .then(|| "System `tar` is required to extract the release archive.".to_string()),
+                    },
+                    None => EngineInstallInfoDto {
+                        commands: Vec::new(),
+                        prerequisites_met: false,
+                        prerequisite_detail: Some(
+                            "No prebuilt PrismML Bonsai binary is pinned for this OS/architecture. Point engine.bonsai_server_path at a local build.".to_string(),
+                        ),
+                    },
+                }),
+                detail: if installed {
+                    let accel = asset.map(|a| a.acceleration).unwrap_or("local build");
+                    format!(
+                        "Runs PrismML ternary (PTQ1_0, PQ2_0) and standard GGUF models ({accel})."
+                    )
+                } else if let Some(asset) = asset {
+                    format!(
+                        "Not installed. Pivon can download a minimal {} llama-server ({:.1} MB, {}) after you confirm.",
+                        crate::bonsai_install::BONSAI_RELEASE_TAG,
+                        asset.expected_bytes as f64 / 1_000_000.0,
+                        asset.acceleration
+                    )
+                } else {
+                    format!(
+                        "Bonsai llama-server was not found at {}. Set engine.bonsai_server_path to a local PrismML build.",
+                        path.display()
+                    )
+                },
+            }
+        }
         EngineKind::Omlx => {
             let found = find_omlx_executable(config.engine.omlx_executable.as_deref());
             let brew = find_brew();
@@ -424,7 +475,7 @@ fn installs() -> &'static Mutex<HashMap<u64, InstallOperation>> {
 /// Start installing an engine. The UI calls this only after the user
 /// confirmed the exact commands from `EngineOptionDto::install`.
 pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> {
-    if kind != EngineKind::Omlx {
+    if !matches!(kind, EngineKind::Omlx | EngineKind::BonsaiLlama) {
         anyhow::bail!("{kind} cannot be installed by Pivon");
     }
     if !kind.available_on_this_platform() {
@@ -434,10 +485,41 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
     if !config.internet_enabled {
         anyhow::bail!("Offline mode is on; installing {kind} needs internet access");
     }
-    if find_omlx_executable(config.engine.omlx_executable.as_deref()).is_some() {
-        anyhow::bail!("{kind} is already installed");
+    enum InstallPlan {
+        Omlx {
+            brew: PathBuf,
+        },
+        Bonsai {
+            asset: crate::bonsai_install::BonsaiAsset,
+            tar: PathBuf,
+            target_dir: PathBuf,
+        },
     }
-    let brew = find_brew().context("Homebrew is required to install oMLX (https://brew.sh)")?;
+    let plan = match kind {
+        EngineKind::Omlx => {
+            if find_omlx_executable(config.engine.omlx_executable.as_deref()).is_some() {
+                anyhow::bail!("{kind} is already installed");
+            }
+            let brew =
+                find_brew().context("Homebrew is required to install oMLX (https://brew.sh)")?;
+            InstallPlan::Omlx { brew }
+        }
+        EngineKind::BonsaiLlama => {
+            if config.resolve_bonsai_server_path().is_file() {
+                anyhow::bail!("{kind} is already installed");
+            }
+            let asset = crate::bonsai_install::current_platform_asset()
+                .context("No prebuilt PrismML Bonsai binary is pinned for this OS/architecture")?;
+            let tar = crate::bonsai_install::find_tar_executable()
+                .context("System `tar` is required to extract the Bonsai archive")?;
+            InstallPlan::Bonsai {
+                asset,
+                tar,
+                target_dir: config.bonsai_engine_dir(),
+            }
+        }
+        _ => unreachable!(),
+    };
     {
         let guard = installs()
             .lock()
@@ -485,29 +567,66 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
             },
         );
 
-    let steps: Vec<Vec<String>> = vec![
-        vec!["tap".into(), OMLX_TAP.into(), OMLX_TAP_URL.into()],
-        vec!["install".into(), OMLX_FORMULA.into()],
-    ];
     let task_status = status.clone();
     tokio::spawn(async move {
-        let outcome = run_install_steps(&brew, &steps, &task_status, &cancel).await;
-        let installed = find_omlx_executable(None);
-        if let Ok(mut status) = task_status.lock() {
-            match outcome {
-                Ok(()) if installed.is_some() => {
-                    status.phase = EngineInstallPhase::Completed;
-                    status.installed_path = installed.map(|path| path.display().to_string());
+        match plan {
+            InstallPlan::Omlx { brew } => {
+                let steps: Vec<Vec<String>> = vec![
+                    vec!["tap".into(), OMLX_TAP.into(), OMLX_TAP_URL.into()],
+                    vec!["install".into(), OMLX_FORMULA.into()],
+                ];
+                let outcome = run_install_steps(&brew, &steps, &task_status, &cancel).await;
+                let installed = find_omlx_executable(None);
+                if let Ok(mut status) = task_status.lock() {
+                    match outcome {
+                        Ok(()) if installed.is_some() => {
+                            status.phase = EngineInstallPhase::Completed;
+                            status.installed_path =
+                                installed.map(|path| path.display().to_string());
+                        }
+                        Ok(()) => {
+                            status.phase = EngineInstallPhase::Failed;
+                            status.error = Some(
+                                "Homebrew finished but the omlx command was not found".to_string(),
+                            );
+                        }
+                        Err(InstallError::Cancelled) => {
+                            status.phase = EngineInstallPhase::Cancelled
+                        }
+                        Err(InstallError::Failed(error)) => {
+                            status.phase = EngineInstallPhase::Failed;
+                            status.error = Some(error);
+                        }
+                    }
                 }
-                Ok(()) => {
-                    status.phase = EngineInstallPhase::Failed;
-                    status.error =
-                        Some("Homebrew finished but the omlx command was not found".to_string());
-                }
-                Err(InstallError::Cancelled) => status.phase = EngineInstallPhase::Cancelled,
-                Err(InstallError::Failed(error)) => {
-                    status.phase = EngineInstallPhase::Failed;
-                    status.error = Some(error);
+            }
+            InstallPlan::Bonsai {
+                asset,
+                tar,
+                target_dir,
+            } => {
+                let outcome = crate::bonsai_install::install_bonsai_engine(
+                    asset,
+                    &tar,
+                    &target_dir,
+                    &task_status,
+                    &cancel,
+                )
+                .await;
+                if let Ok(mut status) = task_status.lock() {
+                    match outcome {
+                        Ok(installed) => {
+                            status.phase = EngineInstallPhase::Completed;
+                            status.installed_path = Some(installed.display().to_string());
+                        }
+                        Err(crate::bonsai_install::BonsaiInstallError::Cancelled) => {
+                            status.phase = EngineInstallPhase::Cancelled;
+                        }
+                        Err(crate::bonsai_install::BonsaiInstallError::Failed(error)) => {
+                            status.phase = EngineInstallPhase::Failed;
+                            status.error = Some(error);
+                        }
+                    }
                 }
             }
         }
@@ -778,7 +897,15 @@ mod tests {
     fn engine_options_describe_platform_availability_and_install_commands() {
         let config = PivonConfig::default();
         let options = engine_options(&config);
-        assert_eq!(options.len(), 3);
+        assert_eq!(options.len(), 4);
+        let bonsai = options
+            .iter()
+            .find(|option| option.kind == EngineKind::BonsaiLlama)
+            .unwrap();
+        assert!(bonsai.managed);
+        assert!(bonsai.available);
+        assert_eq!(bonsai.model_selection, "file");
+        assert_eq!(bonsai.formats, vec!["gguf"]);
         let omlx = options
             .iter()
             .find(|option| option.kind == EngineKind::Omlx)

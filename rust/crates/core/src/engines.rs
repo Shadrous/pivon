@@ -17,6 +17,8 @@ pub enum EngineKind {
     /// Managed `llama-server` child (GGUF models).
     #[default]
     LlamaCpp,
+    /// Managed PrismML ternary `llama-server` fork (`PTQ1_0`, `PQ2_0`, and standard GGUFs).
+    BonsaiLlama,
     /// Managed `omlx serve` child (MLX models, Apple Silicon only).
     Omlx,
     /// A user-run OpenAI-compatible server. Never spawned, adopted or stopped
@@ -25,8 +27,9 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 3] = [
+    pub const ALL: [EngineKind; 4] = [
         EngineKind::LlamaCpp,
+        EngineKind::BonsaiLlama,
         EngineKind::Omlx,
         EngineKind::OpenaiCompatible,
     ];
@@ -34,9 +37,16 @@ impl EngineKind {
     pub fn display_name(self) -> &'static str {
         match self {
             EngineKind::LlamaCpp => "llama.cpp",
+            EngineKind::BonsaiLlama => "Bonsai llama.cpp",
             EngineKind::Omlx => "oMLX",
             EngineKind::OpenaiCompatible => "external OpenAI-compatible server",
         }
+    }
+
+    /// Whether this engine uses the managed `llama-server` CLI, KV-cache, and
+    /// HTTP contract (`LlamaCpp` or `BonsaiLlama`).
+    pub fn is_llama_server(self) -> bool {
+        matches!(self, EngineKind::LlamaCpp | EngineKind::BonsaiLlama)
     }
 
     /// Whether Pivon owns this engine's process lifecycle.
@@ -48,7 +58,7 @@ impl EngineKind {
     pub fn available_on_this_platform(self) -> bool {
         match self {
             EngineKind::Omlx => cfg!(all(target_os = "macos", target_arch = "aarch64")),
-            EngineKind::LlamaCpp | EngineKind::OpenaiCompatible => true,
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::OpenaiCompatible => true,
         }
     }
 
@@ -56,7 +66,7 @@ impl EngineKind {
     /// External servers manage their own models, so local formats do not apply.
     pub fn supports(self, format: ModelFormat, role: ModelRole) -> bool {
         match self {
-            EngineKind::LlamaCpp => format == ModelFormat::Gguf,
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => format == ModelFormat::Gguf,
             EngineKind::Omlx => {
                 // oMLX documents GGUF only through a separate external engine;
                 // until that path is verified, admit MLX only.
@@ -80,7 +90,7 @@ impl EngineKind {
     /// Health route used to decide that a server is ready.
     pub fn health_path(self) -> &'static str {
         match self {
-            EngineKind::LlamaCpp | EngineKind::Omlx => "/health",
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::Omlx => "/health",
             EngineKind::OpenaiCompatible => "/v1/models",
         }
     }
@@ -90,12 +100,12 @@ impl EngineKind {
     /// - `Omlx`: supported transparently on Apple Silicon via `scripts/mlx_loop_server/server.py`.
     /// - `OpenaiCompatible`: supported when the external server advertises loop capability
     ///   or the user opts in (`external_loop_heads`).
-    /// - `LlamaCpp`: explicitly `false` (fail closed; never silently drop `num_loops`).
+    /// - `LlamaCpp` / `BonsaiLlama`: explicitly `false` (fail closed; never silently drop `num_loops`).
     pub fn supports_loop_heads(self, external_opted_in: bool) -> bool {
         match self {
             EngineKind::Omlx => self.available_on_this_platform(),
             EngineKind::OpenaiCompatible => external_opted_in,
-            EngineKind::LlamaCpp => false,
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => false,
         }
     }
 }
@@ -134,6 +144,10 @@ fn default_omlx_paged_ssd_cache_max_gb() -> u32 {
 pub struct EngineSettings {
     /// Engine that serves the chat model.
     pub kind: EngineKind,
+    /// Optional explicit Bonsai `llama-server` executable (`PrismML-Eng/llama.cpp`).
+    /// When unset, Pivon uses `<data_dir>/engines/bonsai-llama/llama-server[.exe]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bonsai_server_path: Option<PathBuf>,
     /// Optional explicit `omlx` executable. When unset, `PATH` and the
     /// Homebrew prefix are searched.
     pub omlx_executable: Option<PathBuf>,
@@ -176,6 +190,7 @@ impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             kind: EngineKind::LlamaCpp,
+            bonsai_server_path: None,
             omlx_executable: None,
             omlx_paged_ssd_cache: default_omlx_paged_ssd_cache(),
             omlx_paged_ssd_cache_max_gb: default_omlx_paged_ssd_cache_max_gb(),
@@ -412,12 +427,37 @@ pub fn check_model(
         }
     };
     if engine.supports(format, role) {
+        if format == ModelFormat::Gguf && engine == EngineKind::LlamaCpp {
+            if let Some(quant) = crate::model_info::gguf_bonsai_quant(model_path) {
+                return Some(CompatibilityIssue {
+                    role,
+                    engine,
+                    model_path: model_path.to_path_buf(),
+                    format: Some(format),
+                    reason: format!(
+                        "{model_name} uses PrismML's {quant} quantization; standard {engine} can't load it. Switch to {} to run it.",
+                        EngineKind::BonsaiLlama
+                    ),
+                    resolutions: vec![
+                        Resolution::SwitchEngine {
+                            engine: EngineKind::BonsaiLlama,
+                        },
+                        Resolution::ChooseAnotherModel { role },
+                    ],
+                });
+            }
+        }
         return None;
     }
 
     let mut resolutions = Vec::new();
+    let requires_bonsai =
+        format == ModelFormat::Gguf && crate::model_info::gguf_bonsai_quant(model_path).is_some();
     for candidate in EngineKind::engines_for(format, role) {
         if candidate == engine {
+            continue;
+        }
+        if requires_bonsai && candidate == EngineKind::LlamaCpp {
             continue;
         }
         resolutions.push(Resolution::SwitchEngine { engine: candidate });
@@ -488,7 +528,7 @@ pub fn check_loop_head_compatibility(
             });
         }
         let reason = match engine {
-            EngineKind::LlamaCpp => format!(
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => format!(
                 "{engine} does not support curated Loop Heads yet; switch to oMLX (Apple Silicon) or set Loop Depth to Off."
             ),
             EngineKind::Omlx => format!(
@@ -726,5 +766,79 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.kind, EngineKind::Omlx);
+
+        let bonsai: EngineSettings = toml::from_str(
+            "kind = \"bonsai_llama\"\nbonsai_server_path = \"/opt/bonsai/llama-server\"\n",
+        )
+        .unwrap();
+        assert_eq!(bonsai.kind, EngineKind::BonsaiLlama);
+        assert_eq!(
+            bonsai.bonsai_server_path.as_deref(),
+            Some(Path::new("/opt/bonsai/llama-server"))
+        );
+        let serialized = toml::to_string(&bonsai).unwrap();
+        assert!(serialized.contains("kind = \"bonsai_llama\""));
+    }
+
+    #[test]
+    fn ptq1_and_pq2_ggufs_prompt_switch_to_bonsai_on_upstream_llama() {
+        let models = TempModels::new("bonsai-compat");
+        let ptq1 = models.gguf("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf");
+        let pq2 = models.gguf("Ternary-Bonsai-2.5-27B-PQ2_0.gguf");
+        let q2 = models.gguf("Ternary-Bonsai-2.5-27B-Q2_0.gguf");
+
+        for (path, label) in [(&ptq1, "PTQ1_0"), (&pq2, "PQ2_0")] {
+            let issue = check_model(
+                ModelRole::Chat,
+                EngineKind::LlamaCpp,
+                EngineKind::LlamaCpp,
+                path,
+            )
+            .expect("upstream llama.cpp should reject PrismML ternary quant");
+            assert!(issue.reason.contains(label), "{}", issue.reason);
+            assert!(issue.reason.contains("Bonsai llama.cpp"), "{}", issue.reason);
+            assert_eq!(
+                issue.resolutions,
+                vec![
+                    Resolution::SwitchEngine {
+                        engine: EngineKind::BonsaiLlama
+                    },
+                    Resolution::ChooseAnotherModel {
+                        role: ModelRole::Chat
+                    },
+                ]
+            );
+
+            // BonsaiLlama accepts both PTQ1_0 and PQ2_0.
+            assert_eq!(
+                check_model(
+                    ModelRole::Chat,
+                    EngineKind::BonsaiLlama,
+                    EngineKind::LlamaCpp,
+                    path,
+                ),
+                None
+            );
+        }
+
+        // Standard Q2_0 works on both upstream LlamaCpp and BonsaiLlama.
+        assert_eq!(
+            check_model(
+                ModelRole::Chat,
+                EngineKind::LlamaCpp,
+                EngineKind::LlamaCpp,
+                &q2,
+            ),
+            None
+        );
+        assert_eq!(
+            check_model(
+                ModelRole::Chat,
+                EngineKind::BonsaiLlama,
+                EngineKind::LlamaCpp,
+                &q2,
+            ),
+            None
+        );
     }
 }

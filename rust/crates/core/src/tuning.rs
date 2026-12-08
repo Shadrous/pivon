@@ -850,7 +850,7 @@ pub fn plan_for_config_with(
 ) -> Result<LaunchPlan, String> {
     let model = crate::model_info::inspect_model_cached(&config.resolve_model_path())
         .map_err(|error| error.to_string())?;
-    let caps = crate::engine_caps::probe(&config.resolve_server_path());
+    let caps = crate::engine_caps::probe(&config.resolve_active_llama_server_path());
     Ok(plan(
         &model,
         machine,

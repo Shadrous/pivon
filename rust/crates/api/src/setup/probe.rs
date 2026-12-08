@@ -217,7 +217,12 @@ pub async fn save_inference_runtime_path(path: String) -> Result<SetupStatusDto>
 }
 
 pub(super) fn apply_runtime_path(config: &mut PivonConfig, path: &str) -> Result<()> {
-    config.server_path = validate_selected_path(path, "llama-server executable", None)?;
+    let validated = validate_selected_path(path, "llama-server executable", None)?;
+    if config.engine.kind == EngineKind::BonsaiLlama {
+        config.engine.bonsai_server_path = Some(validated);
+    } else {
+        config.server_path = validated;
+    }
     Ok(())
 }
 
@@ -350,6 +355,34 @@ pub(super) async fn engine_setup_status_for(
             false,
             None,
         ),
+        EngineKind::BonsaiLlama => {
+            let path = config.resolve_bonsai_server_path();
+            if path.is_file() {
+                file_status(
+                    "inference_runtime",
+                    "Bonsai llama-server executable",
+                    &path,
+                    false,
+                    None,
+                )
+            } else {
+                owned_status(OwnedStatus {
+                    id: "inference_runtime",
+                    label: "Bonsai llama-server executable",
+                    state: DependencyState::Missing,
+                    configured: true,
+                    configured_path: Some(path.display().to_string()),
+                    installed: Some(false),
+                    running: None,
+                    ready: Some(false),
+                    optional: false,
+                    detail: Some(
+                        "Bonsai llama.cpp is not installed. Install it from the engine section."
+                            .into(),
+                    ),
+                })
+            }
+        }
     };
     let runtime_available = match engine {
         EngineKind::OpenaiCompatible => true,
@@ -360,7 +393,7 @@ pub(super) async fn engine_setup_status_for(
     let chat_issue = check_model(ModelRole::Chat, engine, EngineKind::LlamaCpp, &chat_path);
     let mut inference_model = model_selection_status(
         "inference_model",
-        if engine == EngineKind::LlamaCpp {
+        if engine.is_llama_server() {
             "Inference model file"
         } else {
             "Chat model"
@@ -375,7 +408,7 @@ pub(super) async fn engine_setup_status_for(
     let mut chat_running = None;
     if let Some(base_url) = &base_url {
         let expected = match engine {
-            EngineKind::LlamaCpp => Some(ExpectedModel::Path(&chat_path)),
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => Some(ExpectedModel::Path(&chat_path)),
             EngineKind::Omlx => Some(ExpectedModel::Id(&config.model_file)),
             EngineKind::OpenaiCompatible => None,
         };
@@ -383,7 +416,7 @@ pub(super) async fn engine_setup_status_for(
         chat_running = probe.running;
         inference_runtime = runtime_status(inference_runtime, probe.clone());
         inference_model = apply_model_probe(inference_model, &probe);
-    } else if engine == EngineKind::LlamaCpp {
+    } else if engine.is_llama_server() {
         let probe = RuntimeProbe::unknown(if config.internet_enabled {
             format!(
                 "Setup status only probes loopback inference endpoints; '{}' was not contacted.",
@@ -439,7 +472,7 @@ pub(super) fn model_selection_status(
             detail: Some("The external server provides this model.".into()),
         });
     }
-    if engine == EngineKind::LlamaCpp && issue.is_none() {
+    if engine.is_llama_server() && issue.is_none() {
         return gguf_status(id, label, path, optional);
     }
     let format = detect_model_format(path);

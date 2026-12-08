@@ -115,7 +115,10 @@ pub fn get_hardware_profile() -> HardwareProfile {
     let machine = pivon_core::hardware::machine_facts_recent();
     let telemetry_available = machine.gpu.is_some();
     let vram_total_mb = machine.gpu.as_ref().map_or(0, |gpu| gpu.total_mb as usize);
-    let model = (config.engine.kind == pivon_core::engines::EngineKind::LlamaCpp)
+    let model = config
+        .engine
+        .kind
+        .is_llama_server()
         .then(|| pivon_core::model_info::inspect_model_cached(&config.resolve_model_path()).ok())
         .flatten();
     let model_weight_mb = model.as_ref().map_or(0, |model| {

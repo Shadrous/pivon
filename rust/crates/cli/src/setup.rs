@@ -91,14 +91,14 @@ pub(crate) fn save_cli_config(path: &std::path::Path, config: &PivonConfig) -> R
 pub(crate) fn validate_cli_setup_paths(config: &PivonConfig) -> Result<()> {
     use pivon_core::engines::{EngineCompatibilityError, EngineKind, ModelRole};
     match config.engine.kind {
-        EngineKind::LlamaCpp => {
+        EngineKind::LlamaCpp | EngineKind::BonsaiLlama => {
             // A present model in the wrong format is the actionable problem,
             // whatever else is missing.
             let model_path = config.resolve_model_path();
             if model_path.exists() {
                 if let Some(issue) = pivon_core::engines::check_model(
                     ModelRole::Chat,
-                    EngineKind::LlamaCpp,
+                    config.engine.kind,
                     EngineKind::LlamaCpp,
                     &model_path,
                 ) {
@@ -126,8 +126,14 @@ pub(crate) fn validate_cli_setup_paths(config: &PivonConfig) -> Result<()> {
             return Ok(());
         }
     }
-    let runtime_path = config.resolve_server_path();
+    let runtime_path = config.resolve_active_llama_server_path();
     if !runtime_path.is_file() {
+        if config.engine.kind == EngineKind::BonsaiLlama {
+            anyhow::bail!(
+                "Required Bonsai llama-server executable is missing at '{}'. Install Bonsai llama.cpp in Setup/Settings or from https://github.com/PrismML-Eng/llama.cpp/releases, or set `engine.bonsai_server_path`.",
+                runtime_path.display()
+            );
+        }
         anyhow::bail!(
             "Required llama-server executable is missing at '{}'. Install the Windows build from https://github.com/ggml-org/llama.cpp/releases, then set the full `server_path` in the config or Setup.",
             runtime_path.display()

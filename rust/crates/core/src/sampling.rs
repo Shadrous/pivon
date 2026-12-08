@@ -58,9 +58,10 @@ impl SamplingSettings {
         put("top_k", self.top_k.map(Value::from));
         put("min_p", number(self.min_p));
         put("presence_penalty", number(self.presence_penalty));
-        let repeat_key = match engine {
-            EngineKind::LlamaCpp => "repeat_penalty",
-            _ => "repetition_penalty",
+        let repeat_key = if engine.is_llama_server() {
+            "repeat_penalty"
+        } else {
+            "repetition_penalty"
         };
         put(repeat_key, number(self.repeat_penalty));
         fields

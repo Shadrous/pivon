@@ -1,4 +1,5 @@
 pub mod attachments;
+mod bonsai_install;
 pub mod chat;
 pub mod desktop;
 pub mod engine_setup;

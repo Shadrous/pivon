@@ -200,15 +200,15 @@ pub fn model_input(config: &crate::config::PivonConfig) -> ModelInput {
             modalities: config.engine.external_modalities,
             ..ModelInput::default()
         },
-        EngineKind::LlamaCpp | EngineKind::Omlx => {
+        EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::Omlx => {
             let path = config.resolve_model_path();
             let Ok(info) = crate::model_info::inspect_model_cached(&path) else {
                 return ModelInput::default();
             };
             let mut input = info.input;
-            if config.engine.kind == EngineKind::LlamaCpp {
+            if config.engine.kind.is_llama_server() {
                 let can_load = input.projector.is_some()
-                    && crate::engine_caps::probe(&config.resolve_server_path())
+                    && crate::engine_caps::probe(&config.resolve_active_llama_server_path())
                         .is_some_and(|caps| caps.has("--mmproj"));
                 if !can_load {
                     return ModelInput::default();
@@ -243,7 +243,7 @@ pub async fn confirm_server_modalities(
     config: &crate::config::PivonConfig,
     client: &reqwest::Client,
 ) {
-    if config.engine.kind != crate::engines::EngineKind::LlamaCpp {
+    if !config.engine.kind.is_llama_server() {
         return;
     }
     let path = config.resolve_model_path();

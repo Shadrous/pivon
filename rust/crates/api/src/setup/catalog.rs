@@ -129,6 +129,7 @@ pub(super) const MODEL_PRESETS: &[ModelPreset] = &[
         source_url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-UD-Q4_K_XL.gguf",
         expected_bytes: 2_912_109_728,
         sha256: "b252c5610a42ca82d20fe2a12813e9d069eed89292907e26c783eeb0bc961bc7",
+        min_budget_mb: None,
         folder: &[],
     },
     ModelPreset {
@@ -145,6 +146,7 @@ pub(super) const MODEL_PRESETS: &[ModelPreset] = &[
         source_url: "https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/cd0c74c575b5c416f3011b5b4c298077f26ca8c2/LFM3-1.7B-Q8_0.gguf",
         expected_bytes: 1_846_238_496,
         sha256: "8f6b24182258205e9e01e21f1f24a1f208c1e8115578825d202ce39976af20b6",
+        min_budget_mb: None,
         folder: &[],
     },
     ModelPreset {
@@ -158,6 +160,49 @@ pub(super) const MODEL_PRESETS: &[ModelPreset] = &[
         source_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/3885219b6810b007914f3a7950a8d1b469d598a5/Qwen3.5-9B-UD-Q4_K_XL.gguf",
         expected_bytes: 5_966_095_584,
         sha256: "6f5d30666c2d8ae16a306e616d95341dcf3cc46810df84d7e6f5a7d1e4c1b293",
+        min_budget_mb: None,
+        folder: &[],
+    },
+    ModelPreset {
+        id: "bonsai_25_27b_q2_0",
+        label: "Bonsai 2.5 27B · Q2_0",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::LlamaCpp,
+        tier: ModelTier::Stronger,
+        summary: "Optional larger-tier 27B ternary model compatible with standard llama.cpp (no second engine needed). Needs ~8–10 GB; best on 16+ GB Macs or 12 GB graphics cards.",
+        filename: "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+        source_url: "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/28a7093cc25bc151cc2b284c5570f12ce343fdcf/Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+        expected_bytes: 7_673_194_848,
+        sha256: "84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa",
+        min_budget_mb: Some(7_680),
+        folder: &[],
+    },
+    ModelPreset {
+        id: "bonsai_25_27b_ptq1_0",
+        label: "Bonsai 2.5 27B · PTQ1_0",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::BonsaiLlama,
+        tier: ModelTier::Recommended,
+        summary: "PrismML's compact 1.75-bit ternary 27B model (~6 GB). Fits 16 GB Apple Silicon Macs and 8–12 GB graphics cards with the Bonsai llama.cpp engine.",
+        filename: "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf",
+        source_url: "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/28a7093cc25bc151cc2b284c5570f12ce343fdcf/Ternary-Bonsai-2.5-27B-PTQ1_0.gguf",
+        expected_bytes: 5_993_834_848,
+        sha256: "929560ec9d37cf3cadd4b00cc87b51c570082a628dd830b4692dc0b2ed18dbbe",
+        min_budget_mb: Some(7_680),
+        folder: &[],
+    },
+    ModelPreset {
+        id: "bonsai_25_27b_pq2_0",
+        label: "Bonsai 2.5 27B · PQ2_0",
+        purpose: ModelPurpose::Inference,
+        engine: EngineKind::BonsaiLlama,
+        tier: ModelTier::Stronger,
+        summary: "Higher-precision 2-bit packed ternary 27B variant (~7.3 GB) for Bonsai llama.cpp. Best on 16+ GB Macs or 12 GB graphics cards.",
+        filename: "Ternary-Bonsai-2.5-27B-PQ2_0.gguf",
+        source_url: "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/resolve/28a7093cc25bc151cc2b284c5570f12ce343fdcf/Ternary-Bonsai-2.5-27B-PQ2_0.gguf",
+        expected_bytes: 7_253_354_848,
+        sha256: "103a11c94324029d8bae3f8152f30bba414730064cfb77438f8589db72e1aa85",
+        min_budget_mb: Some(7_680),
         folder: &[],
     },
     ModelPreset {
@@ -171,6 +216,7 @@ pub(super) const MODEL_PRESETS: &[ModelPreset] = &[
         source_url: "https://huggingface.co/mlx-community/Qwen3.5-4B-4bit/resolve/0e7ffd5c629ef7719d4cbc04069232580bfa9d9c",
         expected_bytes: 3_061_129_077,
         sha256: "",
+        min_budget_mb: None,
         folder: QWEN35_4B_MLX,
     },
     ModelPreset {
@@ -184,6 +230,7 @@ pub(super) const MODEL_PRESETS: &[ModelPreset] = &[
         source_url: "https://huggingface.co/mlx-community/Qwen3.5-9B-4bit/resolve/8b2b98c00a6b4d291155e4890773ca8f769aee53",
         expected_bytes: 5_977_071_067,
         sha256: "",
+        min_budget_mb: None,
         folder: QWEN35_9B_MLX,
     },
 ];
@@ -211,6 +258,9 @@ pub(super) struct ModelPreset {
     pub(super) expected_bytes: u64,
     /// Empty for folders; each folder file carries its own digest.
     pub(super) sha256: &'static str,
+    /// Optional minimum automatic memory budget (MiB) before recommending this
+    /// larger-tier preset in Setup (e.g. ~7.5 GiB for 27B ternary models).
+    pub(super) min_budget_mb: Option<u64>,
     pub(super) folder: &'static [FolderFile],
 }
 
@@ -244,6 +294,9 @@ pub struct ModelPresetDto {
     pub source_url: String,
     pub expected_bytes: u64,
     pub sha256: String,
+    /// Minimum automatic memory budget (MiB) for recommending this preset in Setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_budget_mb: Option<u64>,
     pub installed: bool,
     pub installed_path: Option<String>,
     pub selected: bool,
@@ -290,6 +343,7 @@ pub fn list_model_presets() -> Result<Vec<ModelPresetDto>> {
                 source_url: preset.source_url.to_string(),
                 expected_bytes: preset.expected_bytes,
                 sha256: preset.sha256.to_string(),
+                min_budget_mb: preset.min_budget_mb,
                 installed,
                 installed_path: installed.then(|| path.to_string_lossy().into_owned()),
                 selected: selected_preset_path(&config, preset)

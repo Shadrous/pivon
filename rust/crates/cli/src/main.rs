@@ -360,8 +360,9 @@ async fn run_cli() -> Result<()> {
     println!("⏳ Loading model... (this may take a moment)");
     if let Err(e) = pivon_api::desktop::load_model().await {
         let message = format!(
-            "Could not start local inference using llama-server '{}' and model '{}': {e:#}. Check `server_path`, `model_path`, and `model_file` in the selected config, then retry from Setup. llama.cpp releases: https://github.com/ggml-org/llama.cpp/releases; model files: https://huggingface.co/unsloth/Qwen3.5-4B-GGUF",
-            config.resolve_server_path().display(),
+            "Could not start local inference using {} ('{}') and model '{}': {e:#}. Check `server_path` / `engine.bonsai_server_path`, `model_path`, and `model_file` in the selected config, then retry from Setup. llama.cpp releases: https://github.com/ggml-org/llama.cpp/releases; Bonsai llama.cpp releases: https://github.com/PrismML-Eng/llama.cpp/releases",
+            config.engine.kind,
+            config.resolve_active_llama_server_path().display(),
             config.resolve_model_path().display()
         );
         eprintln!("\n❌ {message}");

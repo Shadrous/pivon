@@ -48,7 +48,7 @@ impl ServerConfigIdentity {
         Self {
             engine: config.engine.kind,
             model_path: config.resolve_model_path(),
-            server_path: config.resolve_server_path(),
+            server_path: config.resolve_active_llama_server_path(),
             omlx_executable: config.engine.omlx_executable.clone(),
             omlx_paged_ssd_cache: config.engine.omlx_paged_ssd_cache,
             omlx_paged_ssd_cache_max_gb: config.engine.omlx_paged_ssd_cache_max_gb,
@@ -84,15 +84,23 @@ impl EngineLaunch {
         plan: Option<&crate::tuning::LaunchPlan>,
     ) -> Result<Self> {
         match config.engine.kind {
-            EngineKind::LlamaCpp => {
-                let program = config.resolve_server_path();
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => {
+                let program = config.resolve_active_llama_server_path();
                 if !program.exists() {
+                    if config.engine.kind == EngineKind::BonsaiLlama {
+                        anyhow::bail!(
+                            "Bonsai llama-server executable not found at: {}. Install Bonsai llama.cpp from Setup or Settings, or choose another engine.",
+                            program.display()
+                        );
+                    }
                     anyhow::bail!(
                         "llama-server executable not found at: {}",
                         program.display()
                     );
                 }
-                let plan = plan.ok_or_else(|| anyhow::anyhow!("llama.cpp needs a launch plan"))?;
+                let plan = plan.ok_or_else(|| {
+                    anyhow::anyhow!("{} needs a launch plan", config.engine.kind)
+                })?;
                 // Like every other flag, only when this build lists it.
                 let caps = crate::engine_caps::probe(&program);
                 let api_key = caps
@@ -529,7 +537,7 @@ impl LlamaServerProcess {
             anyhow::bail!("{engine} is not started by Pivon; start it yourself and retry");
         }
 
-        if engine == EngineKind::LlamaCpp && !model_full_path.exists() {
+        if engine.is_llama_server() && !model_full_path.exists() {
             anyhow::bail!("Model file not found at: {}", model_full_path.display());
         }
         if let Some(issue) = crate::engines::check_model(
@@ -542,9 +550,9 @@ impl LlamaServerProcess {
         }
         let _ = config.resolve_active_loop_head()?;
 
-        // llama.cpp settings come from the tuning planner: model facts from
-        // the file header, machine facts and the binary's own flag list.
-        let plan = if engine == EngineKind::LlamaCpp {
+        // llama.cpp / Bonsai settings come from the tuning planner: model facts
+        // from the file header, machine facts and the binary's own flag list.
+        let plan = if engine.is_llama_server() {
             Some(
                 crate::tuning::plan_for_config(config, None).map_err(|error| {
                     anyhow::anyhow!("Could not plan {}: {error}", model_full_path.display())
@@ -702,9 +710,9 @@ impl LlamaServerProcess {
     /// Adopt an already-running configured llama-server process so the
     /// supervisor can control its lifecycle after a previous owner exited.
     pub async fn adopt_existing(config: &PivonConfig) -> Result<Option<Self>> {
-        // Only llama.cpp has a verified identity check; other engines are
+        // Only llama-server engines have a verified identity check; other engines are
         // owned children only and a foreign listener is never adopted.
-        if config.engine.kind != EngineKind::LlamaCpp {
+        if !config.engine.kind.is_llama_server() {
             return Ok(None);
         }
         let Some(pid) = find_configured_server_pid(config).await? else {
@@ -957,7 +965,7 @@ async fn find_configured_server_pid(config: &PivonConfig) -> Result<Option<u32>>
         };
 
         let expected_name = config
-            .resolve_server_path()
+            .resolve_active_llama_server_path()
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("llama-server.exe")

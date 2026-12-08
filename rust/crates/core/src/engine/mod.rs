@@ -124,7 +124,7 @@ pub(super) fn maybe_apply_strict_tool_schemas(
     config: &PivonConfig,
     tools_schema: &mut Option<Value>,
 ) {
-    let strict_grammars = config.engine.kind == crate::engines::EngineKind::LlamaCpp
+    let strict_grammars = config.engine.kind.is_llama_server()
         && (config.engine.strict_tool_grammars
             || std::env::var("PIVON_STRICT_TOOL_GRAMMARS").is_ok_and(|v| v == "1"));
     if strict_grammars {

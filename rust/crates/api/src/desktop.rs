@@ -457,7 +457,7 @@ pub fn context_choices(
 /// Estimated graphics memory for the configured llama.cpp model at
 /// `context_length`, from its file header and the tuning planner.
 pub fn estimated_vram_mb(config: &PivonConfig, context_length: usize) -> Option<u64> {
-    if config.engine.kind != pivon_core::engines::EngineKind::LlamaCpp {
+    if !config.engine.kind.is_llama_server() {
         return None;
     }
     let machine = pivon_core::hardware::machine_facts_recent();
@@ -472,7 +472,7 @@ pub use pivon_core::tuning::{FitClass, KvCacheType, LaunchPlan, Strategy};
 /// How the configured chat model would run right now. `None` for engines
 /// Pivon does not tune (oMLX, external servers).
 fn launch_plan(config: &PivonConfig, machine: &MachineFacts) -> Option<Result<LaunchPlan, String>> {
-    (config.engine.kind == pivon_core::engines::EngineKind::LlamaCpp).then(|| {
+    config.engine.kind.is_llama_server().then(|| {
         pivon_core::tuning::plan_for_config_with(config, machine, config.context_length as u64)
     })
 }
@@ -715,6 +715,11 @@ const OFFICIAL_SETUP_LINKS: &[(&str, &str, &str)] = &[
         "llama.cpp releases",
         "github.com",
         "/ggml-org/llama.cpp/releases",
+    ),
+    (
+        "Bonsai llama.cpp releases",
+        "github.com",
+        "/PrismML-Eng/llama.cpp/releases",
     ),
     (
         "SearXNG installation",

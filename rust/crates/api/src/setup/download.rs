@@ -777,6 +777,7 @@ pub(super) fn apply_selected_preset(
 ) -> Result<()> {
     match preset.purpose {
         ModelPurpose::Inference => {
+            config.engine.kind = preset.engine;
             config.model_path = path
                 .parent()
                 .context("model destination has no parent directory")?

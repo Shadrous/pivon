@@ -222,6 +222,7 @@ async fn curated_model_download_verifies_atomically_and_selects_model_path() {
         source_url: "https://example.invalid/private-fixture.gguf",
         expected_bytes: body.len() as u64,
         sha256: digest,
+        min_budget_mb: None,
         folder: &[],
     };
     let (url, server) = fixture_model_response(body.clone()).await;
@@ -297,6 +298,7 @@ async fn offline_allows_verified_existing_preset_but_blocks_a_missing_preset() {
         source_url: "https://example.invalid/offline-fixture.gguf",
         expected_bytes: body.len() as u64,
         sha256: digest,
+        min_budget_mb: None,
         folder: &[],
     };
     let client = Client::builder()
@@ -374,6 +376,7 @@ async fn checksum_failure_removes_only_the_partial_and_existing_destination_is_p
         source_url: "https://example.invalid/private-fixture.gguf",
         expected_bytes: body.len() as u64,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        min_budget_mb: None,
         folder: &[],
     };
     let (url, server) = fixture_model_response(body).await;
@@ -439,6 +442,7 @@ async fn canceling_a_private_http_transfer_closes_and_removes_its_partial_file()
         source_url: "https://example.invalid/private-cancel.gguf",
         expected_bytes: expected_size,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        min_budget_mb: None,
         folder: &[],
     };
     let (url, started, release, server) =
@@ -508,6 +512,7 @@ async fn revoking_network_policy_during_a_stalled_transfer_removes_the_partial()
         source_url: "https://example.invalid/private-policy.gguf",
         expected_bytes: expected_size,
         sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        min_budget_mb: None,
         folder: &[],
     };
     let (url, started, release, server) =
@@ -817,7 +822,11 @@ fn curated_catalog_is_pinned_and_covers_each_managed_engine() {
             );
         }
     }
-    for engine in [EngineKind::LlamaCpp, EngineKind::Omlx] {
+    for engine in [
+        EngineKind::LlamaCpp,
+        EngineKind::BonsaiLlama,
+        EngineKind::Omlx,
+    ] {
         assert!(
             MODEL_PRESETS.iter().any(|preset| preset.engine == engine
                 && preset.purpose == ModelPurpose::Inference
@@ -867,6 +876,7 @@ async fn folder_preset_resumes_from_verified_files_and_selects_after_the_last() 
         source_url: base,
         expected_bytes: (first.len() + weights.len()) as u64,
         sha256: "",
+        min_budget_mb: None,
         folder: files,
     };
     // A file left by an earlier, interrupted run is verified, not refetched.

@@ -868,7 +868,7 @@ impl PivonConfig {
             return fields;
         };
         match self.engine.kind {
-            crate::engines::EngineKind::LlamaCpp => {
+            crate::engines::EngineKind::LlamaCpp | crate::engines::EngineKind::BonsaiLlama => {
                 fields.insert("thinking_budget_tokens".into(), Value::from(budget));
                 fields.insert(
                     "reasoning_budget_message".into(),
@@ -1175,6 +1175,33 @@ impl PivonConfig {
             return self.resolve_path(&default_server_path());
         }
         self.resolve_path(&self.server_path)
+    }
+
+    /// Default managed directory for PrismML's Bonsai `llama-server` binaries.
+    pub fn bonsai_engine_dir(&self) -> PathBuf {
+        self.resolve_data_dir().join("engines").join("bonsai-llama")
+    }
+
+    /// Resolve Bonsai `llama-server` executable path (explicit override or managed location).
+    pub fn resolve_bonsai_server_path(&self) -> PathBuf {
+        if let Some(explicit) = &self.engine.bonsai_server_path {
+            return self.resolve_path(explicit);
+        }
+        let exe = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        self.bonsai_engine_dir().join(exe)
+    }
+
+    /// Resolve the `llama-server` binary for the currently selected engine
+    /// (`BonsaiLlama` vs upstream `LlamaCpp`).
+    pub fn resolve_active_llama_server_path(&self) -> PathBuf {
+        match self.engine.kind {
+            crate::engines::EngineKind::BonsaiLlama => self.resolve_bonsai_server_path(),
+            _ => self.resolve_server_path(),
+        }
     }
 
     /// Resolve a relative data directory beneath the writable per-user root.

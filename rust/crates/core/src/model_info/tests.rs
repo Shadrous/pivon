@@ -6,7 +6,7 @@ use std::io::Cursor;
 pub(crate) struct GgufBuilder {
     kv: Vec<u8>,
     kv_count: u64,
-    tensors: Vec<(String, u64)>,
+    tensors: Vec<(String, u64, u32)>,
 }
 
 impl GgufBuilder {
@@ -73,7 +73,12 @@ impl GgufBuilder {
     }
 
     pub(crate) fn tensor(mut self, name: &str, bytes: u64) -> Self {
-        self.tensors.push((name.to_string(), bytes));
+        self.tensors.push((name.to_string(), bytes, 0));
+        self
+    }
+
+    pub(crate) fn tensor_typed(mut self, name: &str, bytes: u64, ggml_type: u32) -> Self {
+        self.tensors.push((name.to_string(), bytes, ggml_type));
         self
     }
 
@@ -85,12 +90,12 @@ impl GgufBuilder {
         out.extend(self.kv_count.to_le_bytes());
         out.extend(&self.kv);
         let mut offset = 0u64;
-        for (name, bytes) in &self.tensors {
+        for (name, bytes, ggml_type) in &self.tensors {
             out.extend((name.len() as u64).to_le_bytes());
             out.extend(name.as_bytes());
             out.extend(1u32.to_le_bytes());
             out.extend(16u64.to_le_bytes());
-            out.extend(0u32.to_le_bytes());
+            out.extend(ggml_type.to_le_bytes());
             out.extend(offset.to_le_bytes());
             offset += bytes;
         }
@@ -224,14 +229,14 @@ fn separates_expert_weights_for_mixture_of_experts_models() {
 
 #[test]
 fn quantization_label_ignores_model_names_that_start_with_q() {
-    let label = |name: &str| quantization_label(Path::new(name), None);
+    let label = |name: &str| quantization_label(Path::new(name), None, &[]);
     assert_eq!(label("Qwen3-8B-Q8_0.gguf").as_deref(), Some("Q8_0"));
     assert_eq!(label("LFM3-1.7B-Q8_0.gguf").as_deref(), Some("Q8_0"));
     assert_eq!(label("model-f16.gguf").as_deref(), Some("F16"));
     assert_eq!(label("Qwen3-8B.gguf"), None);
     let file_type = GgufValue::Int(15);
     assert_eq!(
-        quantization_label(Path::new("Qwen3-8B.gguf"), Some(&file_type)).as_deref(),
+        quantization_label(Path::new("Qwen3-8B.gguf"), Some(&file_type), &[]).as_deref(),
         Some("Q4_K_M")
     );
 }
@@ -377,22 +382,84 @@ fn hybrid_recurrent_layers_keep_fixed_state_instead_of_kv() {
 fn quantization_label_recognizes_low_bit_and_ternary_formats() {
     for (name, expected) in [
         ("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf", "PTQ1_0"),
+        ("Ternary-Bonsai-2.5-27B-PQ2_0.gguf", "PQ2_0"),
+        ("Ternary-Bonsai-2.5-27B-Q2_0.gguf", "Q2_0"),
         ("BitNet-b1.58-2B-TQ1_0.gguf", "TQ1_0"),
         ("BitNet-b1.58-2B-I2_S.gguf", "I2_S"),
         ("Model-IQ1_S.gguf", "IQ1_S"),
         ("Model-IQ2_XXS.gguf", "IQ2_XXS"),
     ] {
-        let label = quantization_label(Path::new(name), None);
+        let label = quantization_label(Path::new(name), None, &[]);
         assert_eq!(label.as_deref(), Some(expected), "name={name}");
     }
-    assert_eq!(
-        quantization_label(Path::new("model.gguf"), Some(&GgufValue::Int(36))).as_deref(),
-        Some("TQ1_0")
-    );
-    assert_eq!(
-        quantization_label(Path::new("model.gguf"), Some(&GgufValue::Int(19))).as_deref(),
-        Some("IQ2_XXS")
-    );
+    for (ftype, expected) in [
+        (36, "TQ1_0"),
+        (19, "IQ2_XXS"),
+        (41, "Q2_0"),
+        (128, "PQ2_0"),
+        (129, "PTQ1_0"),
+        (141, "PQ2_0"),
+        (142, "PQ2_0"),
+        (143, "PTQ1_0"),
+        (144, "PQ1_0"),
+    ] {
+        assert_eq!(
+            quantization_label(Path::new("model.gguf"), Some(&GgufValue::Int(ftype)), &[])
+                .as_deref(),
+            Some(expected),
+            "ftype={ftype}"
+        );
+    }
+}
+
+#[test]
+fn gguf_bonsai_quant_detects_ptq1_and_pq2_from_header_even_when_renamed() {
+    let dir = std::env::temp_dir().join(format!("pivon-bonsai-quant-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Renamed file whose tensor uses GGML_TYPE_PTQ1_0 (143) with no quant in filename or file_type.
+    let (mut bytes, total) = GgufBuilder::default()
+        .str("general.architecture", "qwen35")
+        .u32("qwen35.block_count", 1)
+        .tensor_typed("blk.0.ffn_gate.weight", 64, GGML_TYPE_PTQ1_0)
+        .build();
+    bytes.resize(total as usize, 0);
+    let renamed_ptq = dir.join("renamed-model.gguf");
+    std::fs::write(&renamed_ptq, &bytes).unwrap();
+    assert_eq!(gguf_bonsai_quant(&renamed_ptq), Some("PTQ1_0"));
+    let info = inspect_model(&renamed_ptq).unwrap();
+    assert_eq!(info.quantization.as_deref(), Some("PTQ1_0"));
+
+    // Renamed file with PQ2_0 file_type (141).
+    let (mut bytes, total) = GgufBuilder::default()
+        .str("general.architecture", "qwen35")
+        .u32("qwen35.block_count", 1)
+        .u32("general.file_type", 141)
+        .tensor_typed("blk.0.ffn_gate.weight", 64, GGML_TYPE_PQ2_0)
+        .build();
+    bytes.resize(total as usize, 0);
+    let renamed_pq2 = dir.join("another-renamed.gguf");
+    std::fs::write(&renamed_pq2, &bytes).unwrap();
+    assert_eq!(gguf_bonsai_quant(&renamed_pq2), Some("PQ2_0"));
+
+    // Upstream-supported Q2_0 (file_type 41, ggml_type 42) must NOT require BonsaiLlama.
+    let (mut bytes, total) = GgufBuilder::default()
+        .str("general.architecture", "qwen35")
+        .u32("qwen35.block_count", 1)
+        .u32("general.file_type", 41)
+        .tensor_typed("blk.0.ffn_gate.weight", 64, 42)
+        .build();
+    bytes.resize(total as usize, 0);
+    let q2 = dir.join("Ternary-Bonsai-2.5-27B-Q2_0.gguf");
+    std::fs::write(&q2, &bytes).unwrap();
+    assert_eq!(gguf_bonsai_quant(&q2), None);
+
+    // Stub GGUF (not a full header) falls back to filename detection.
+    let stub = dir.join("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf");
+    std::fs::write(&stub, b"GGUF").unwrap();
+    assert_eq!(gguf_bonsai_quant(&stub), Some("PTQ1_0"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

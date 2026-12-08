@@ -275,6 +275,7 @@ impl GgufValue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GgufTensor {
     pub name: String,
+    pub ggml_type: u32,
     pub offset: u64,
     /// Byte size, from the gap to the next tensor's offset.
     pub bytes: u64,
@@ -434,9 +435,9 @@ pub fn read_gguf<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<GgufHeade
             )));
         }
         reader.skip(8 * dims as u64)?;
-        let _kind = reader.u32()?;
+        let ggml_type = reader.u32()?;
         let offset = reader.u64()?;
-        raw.push((name, offset));
+        raw.push((name, ggml_type, offset));
     }
     let alignment = metadata
         .iter()
@@ -450,13 +451,13 @@ pub fn read_gguf<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<GgufHeade
     // Tensor sizes come from the gaps between sorted offsets, so no table of
     // quantization block sizes is needed.
     let mut order: Vec<usize> = (0..raw.len()).collect();
-    order.sort_by_key(|&index| raw[index].1);
+    order.sort_by_key(|&index| raw[index].2);
     let mut sizes = vec![0u64; raw.len()];
     for (position, &index) in order.iter().enumerate() {
-        let start = raw[index].1;
+        let start = raw[index].2;
         let end = order
             .get(position + 1)
-            .map(|&next| raw[next].1)
+            .map(|&next| raw[next].2)
             .unwrap_or(data_bytes);
         if start > data_bytes || end < start {
             return Err(ModelInfoError::Corrupt(format!(
@@ -469,8 +470,9 @@ pub fn read_gguf<R: Read + Seek>(reader: R, file_bytes: u64) -> Result<GgufHeade
     let tensors = raw
         .into_iter()
         .zip(sizes)
-        .map(|((name, offset), bytes)| GgufTensor {
+        .map(|((name, ggml_type, offset), bytes)| GgufTensor {
             name,
+            ggml_type,
             offset,
             bytes,
         })
@@ -718,7 +720,7 @@ impl GgufHeader {
             vocab_size,
             feed_forward_max,
             trained_context: self.arch_u64(arch, "context_length"),
-            quantization: quantization_label(path, self.get("general.file_type")),
+            quantization: quantization_label(path, self.get("general.file_type"), &self.tensors),
             expert_count: self.arch_u64(arch, "expert_count").map(|v| v as u32),
             experts_used: self.arch_u64(arch, "expert_used_count").map(|v| v as u32),
             kv_layers,
@@ -732,9 +734,89 @@ impl GgufHeader {
     }
 }
 
-/// Prefer the quantization written in the file name (`Q4_K_XL`, `IQ2_M`),
-/// which is what users see on download pages; fall back to the file type.
-fn quantization_label(path: &Path, file_type: Option<&GgufValue>) -> Option<String> {
+/// PrismML-private GGUF tensor types (`PrismML-Eng/llama.cpp` `ggml.h`).
+/// Upstream `llama.cpp` rejects these as unknown tensor types.
+const GGML_TYPE_PQ2_0: u32 = 142;
+const GGML_TYPE_PTQ1_0: u32 = 143;
+const GGML_TYPE_PQ1_0: u32 = 144;
+const GGML_TYPE_PQ2_0M: u32 = 145;
+
+/// Detect whether a GGUF file uses PrismML's private ternary/packed quantization
+/// (`PTQ1_0`, `PQ2_0`, `PQ1_0`), which requires the `BonsaiLlama` engine.
+///
+/// Reads the GGUF header metadata (`general.file_type`) and tensor types first
+/// so renamed files are caught reliably; falls back to filename quant parsing
+/// only when the header cannot be parsed (e.g. truncated or stub files).
+pub fn gguf_bonsai_quant(path: &Path) -> Option<&'static str> {
+    if let Ok(file) = std::fs::File::open(path) {
+        if let Ok(meta) = file.metadata() {
+            if let Ok(header) = read_gguf(BufReader::new(file), meta.len()) {
+                return header_bonsai_quant(&header);
+            }
+        }
+    }
+    filename_bonsai_quant(path)
+}
+
+fn header_bonsai_quant(header: &GgufHeader) -> Option<&'static str> {
+    if let Some(ft) = header
+        .get("general.file_type")
+        .and_then(GgufValue::as_u64)
+        .and_then(bonsai_file_type_label)
+    {
+        return Some(ft);
+    }
+    tensor_bonsai_quant(&header.tensors)
+}
+
+fn bonsai_file_type_label(file_type: u64) -> Option<&'static str> {
+    match file_type {
+        // GGML_FTYPE_MOSTLY_PQ2_0 (128), LLAMA_FTYPE_MOSTLY_PQ2_0 (141),
+        // LLAMA_FTYPE_MOSTLY_PQ2_0_LEGACY (142)
+        128 | 141 | 142 => Some("PQ2_0"),
+        // GGML_FTYPE_MOSTLY_PTQ1_0 (129), LLAMA_FTYPE_MOSTLY_PTQ1_0 (143)
+        129 | 143 => Some("PTQ1_0"),
+        // LLAMA_FTYPE_MOSTLY_PQ1_0 (144)
+        144 => Some("PQ1_0"),
+        _ => None,
+    }
+}
+
+fn tensor_bonsai_quant(tensors: &[GgufTensor]) -> Option<&'static str> {
+    for tensor in tensors {
+        match tensor.ggml_type {
+            GGML_TYPE_PTQ1_0 => return Some("PTQ1_0"),
+            GGML_TYPE_PQ2_0 | GGML_TYPE_PQ2_0M => return Some("PQ2_0"),
+            GGML_TYPE_PQ1_0 => return Some("PQ1_0"),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn filename_bonsai_quant(path: &Path) -> Option<&'static str> {
+    let stem = path.file_stem()?.to_string_lossy().to_ascii_uppercase();
+    let parts: Vec<&str> = stem.split(['-', '.', '_']).collect();
+    for (idx, part) in parts.iter().enumerate() {
+        let next = parts.get(idx + 1).copied();
+        match (*part, next) {
+            ("PTQ1", _) => return Some("PTQ1_0"),
+            ("PQ2", _) => return Some("PQ2_0"),
+            ("PQ1", _) => return Some("PQ1_0"),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Prefer the quantization written in the file name (`Q4_K_XL`, `IQ2_M`,
+/// `PTQ1_0`), which is what users see on download pages; fall back to the file
+/// type and tensor types.
+fn quantization_label(
+    path: &Path,
+    file_type: Option<&GgufValue>,
+    tensors: &[GgufTensor],
+) -> Option<String> {
     let stem = path.file_stem()?.to_string_lossy().to_ascii_uppercase();
     let parts: Vec<&str> = stem.split(['-', '.', '_']).collect();
     let is_quant = |part: &str| {
@@ -759,48 +841,53 @@ fn quantization_label(path: &Path, file_type: Option<&GgufValue>) -> Option<Stri
             .collect::<Vec<_>>()
             .join("_")
     });
-    from_name.or_else(|| {
-        let file_type = file_type?.as_u64()?;
-        Some(
-            match file_type {
-                0 => "F32",
-                1 => "F16",
-                2 => "Q4_0",
-                3 => "Q4_1",
-                7 => "Q8_0",
-                8 => "Q5_0",
-                9 => "Q5_1",
-                10 => "Q2_K",
-                11 => "Q3_K_S",
-                12 => "Q3_K_M",
-                13 => "Q3_K_L",
-                14 => "Q4_K_S",
-                15 => "Q4_K_M",
-                16 => "Q5_K_S",
-                17 => "Q5_K_M",
-                18 => "Q6_K",
-                19 => "IQ2_XXS",
-                20 => "IQ2_XS",
-                21 => "Q2_K_S",
-                22 => "IQ3_XS",
-                23 => "IQ3_XXS",
-                24 => "IQ1_S",
-                25 => "IQ4_NL",
-                26 => "IQ3_S",
-                27 => "IQ3_M",
-                28 => "IQ2_S",
-                29 => "IQ2_M",
-                30 => "IQ4_XS",
-                31 => "IQ1_M",
-                32 => "BF16",
-                36 => "TQ1_0",
-                37 => "TQ2_0",
-                38 => "MXFP4",
-                _ => return None,
-            }
-            .to_string(),
-        )
-    })
+    from_name
+        .or_else(|| {
+            let file_type = file_type?.as_u64()?;
+            Some(
+                match file_type {
+                    0 => "F32",
+                    1 => "F16",
+                    2 => "Q4_0",
+                    3 => "Q4_1",
+                    7 => "Q8_0",
+                    8 => "Q5_0",
+                    9 => "Q5_1",
+                    10 => "Q2_K",
+                    11 => "Q3_K_S",
+                    12 => "Q3_K_M",
+                    13 => "Q3_K_L",
+                    14 => "Q4_K_S",
+                    15 => "Q4_K_M",
+                    16 => "Q5_K_S",
+                    17 => "Q5_K_M",
+                    18 => "Q6_K",
+                    19 => "IQ2_XXS",
+                    20 => "IQ2_XS",
+                    21 => "Q2_K_S",
+                    22 => "IQ3_XS",
+                    23 => "IQ3_XXS",
+                    24 => "IQ1_S",
+                    25 => "IQ4_NL",
+                    26 => "IQ3_S",
+                    27 => "IQ3_M",
+                    28 => "IQ2_S",
+                    29 => "IQ2_M",
+                    30 => "IQ4_XS",
+                    31 => "IQ1_M",
+                    32 => "BF16",
+                    36 => "TQ1_0",
+                    37 => "TQ2_0",
+                    38 => "MXFP4",
+                    39 => "NVFP4",
+                    40 => "Q1_0",
+                    41 => "Q2_0",
+                    other => return bonsai_file_type_label(other).map(str::to_string),
+                }
+                .to_string(),
+            )
+        })
+        .or_else(|| tensor_bonsai_quant(tensors).map(str::to_string))
 }
 
 /// `mtp-<family>.gguf` beside the model, such as `mtp-gemma-4-E2B-it.gguf`
