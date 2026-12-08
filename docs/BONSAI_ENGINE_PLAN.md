@@ -1,6 +1,6 @@
 # Bonsai Ternary `llama.cpp` Engine & 27B Bonsai 2.5 Plan
 
-> **Status:** Planned (not yet implemented).  
+> **Status:** Active (in implementation).  
 > **Goal:** Add PrismML's ternary `llama.cpp` fork (`PrismML-Eng/llama.cpp`) as a low-maintenance third managed engine (`EngineKind::BonsaiLlama`) and add SHA-256-pinned **Ternary Bonsai 2.5 27B** presets to Pivon's curated model catalog.
 
 ---

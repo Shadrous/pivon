@@ -20,7 +20,7 @@
 |---|---|---|
 | `rust/crates/{core,memory,tools,daemon,mcp-client,api,app,cli}` | Workspace source | Rust owns all logic; `app` holds view state only (no inference, storage, policy, or process logic). |
 | `rust/config/` | Embedded config | Default app/prompt configuration. Evals, benchmarks, and harnesses live in the sibling `../pivon-evals` repo. |
-| `docs/` | Active & planned docs | Active: [`IMPROVEMENT_PLAN.md`](docs/IMPROVEMENT_PLAN.md), [`DREAMING_PLAN.md`](docs/DREAMING_PLAN.md), [`USER_ACCEPTANCE.md`](docs/USER_ACCEPTANCE.md). Planned future specs live in `docs/Planned/` ([`BONSAI_ENGINE_PLAN.md`](docs/Planned/BONSAI_ENGINE_PLAN.md), [`PROJECTS_AND_FILE_GRANTS_PLAN.md`](docs/Planned/PROJECTS_AND_FILE_GRANTS_PLAN.md)); archived plans/research live in `docs/archive/*.zip`. |
+| `docs/` | Active & planned docs | Active: [`IMPROVEMENT_PLAN.md`](docs/IMPROVEMENT_PLAN.md), [`DREAMING_PLAN.md`](docs/DREAMING_PLAN.md), [`BONSAI_ENGINE_PLAN.md`](docs/BONSAI_ENGINE_PLAN.md), [`USER_ACCEPTANCE.md`](docs/USER_ACCEPTANCE.md). Planned future specs live in `docs/Planned/` ([`PROJECTS_AND_FILE_GRANTS_PLAN.md`](docs/Planned/PROJECTS_AND_FILE_GRANTS_PLAN.md)); archived plans/research live in `docs/archive/*.zip`. |
 | `bin/llama/` | Vendored `llama-server` binaries | Update only via `scripts/update_llama.ps1` (pinned tag + SHA-256). macOS dev builds live in `bin/llama-macos-arm64-<build>/`. |
 | `data/` | User runtime data & weights | Never commit or wipe in tests. Local test models live in `~/Projects/local-model-storage`. |
 
