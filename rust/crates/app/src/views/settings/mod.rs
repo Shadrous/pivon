@@ -148,6 +148,7 @@ impl SettingsView {
                 // tuning/oMLX toggles in `view.draft.engine`.
                 let latest = pivon_api::settings::get_config();
                 view.draft.engine.kind = latest.engine.kind;
+                view.draft.engine.bonsai_server_path = latest.engine.bonsai_server_path.clone();
                 view.draft.engine.omlx_executable = latest.engine.omlx_executable.clone();
                 view.draft.model_path = latest.model_path.clone();
                 view.draft.model_file = latest.model_file.clone();

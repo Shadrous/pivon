@@ -146,8 +146,8 @@ const GLOSSARY: &[(&str, &str)] = &[
     ("Model", "The file (or folder) that holds what the AI has learned. Bigger models are smarter but slower and need more memory."),
     ("Engine", "The program that loads a model and generates text. Pivon starts and stops it for you."),
     ("Parameters (2B, 4B…)", "A rough measure of model size: 2B means about two billion learned numbers. More parameters usually means better answers."),
-    ("Quantization (Q4, Q2, 4-bit)", "Compression of those numbers. Q4 or 4-bit keeps nearly all the quality at a quarter of the size; Q2 is smaller again but makes more mistakes."),
-    ("GGUF and MLX", "Two model formats. GGUF is used by llama.cpp on any computer; MLX folders are for oMLX on Apple Silicon Macs."),
+    ("Quantization (Q4, PTQ1_0, 4-bit)", "Compression of those numbers. Q4 or 4-bit keeps nearly all the quality at a quarter of the size; PrismML's PTQ1_0 ternary format packs 27B models into ~6 GB for Bonsai llama.cpp."),
+    ("GGUF and MLX", "Two model formats. GGUF is used by llama.cpp and Bonsai llama.cpp on any computer; MLX folders are for oMLX on Apple Silicon Macs."),
     ("Graphics memory (VRAM)", "Memory on the graphics card. A model runs fastest when it fits there completely. Macs share one pool of memory between both."),
     ("Context", "How much of the conversation the model can see at once, measured in tokens (roughly three quarters of a word each). Longer context needs more memory."),
     ("Document search model", "A small second model that makes your own files searchable. Optional; chat works without it."),
@@ -304,7 +304,7 @@ impl SetupView {
             .child(strong("Your computer"))
             .child(body_muted(facts.join(" · "), cx));
 
-        if tuning.engine != EngineKind::LlamaCpp {
+        if !tuning.engine.is_llama_server() {
             return el.child(caption(
                 match tuning.engine {
                     EngineKind::Omlx => "oMLX manages memory on its own. Pick a model that is clearly smaller than your free memory.",
@@ -702,12 +702,38 @@ impl SetupView {
                 cx,
             ));
         } else {
+            let auto_budget_mb = self
+                .tuning
+                .as_ref()
+                .and_then(|t| pivon_core::tuning::automatic_budget_mb(&t.machine));
             let matching: Vec<ModelPresetDto> = self
                 .presets
                 .iter()
-                .filter(|p| p.engine == chat_engine && p.purpose == ModelPurpose::Inference)
+                .filter(|p| {
+                    if p.engine != chat_engine || p.purpose != ModelPurpose::Inference {
+                        return false;
+                    }
+                    // On standard llama.cpp, hide larger-tier 27B presets on smaller-memory
+                    // machines (< ~7.5 GiB automatic budget) unless already installed or selected.
+                    if chat_engine == EngineKind::LlamaCpp && !p.installed && !p.selected {
+                        if let Some(min_mb) = p.min_budget_mb {
+                            if auto_budget_mb.is_none_or(|budget| budget < min_mb) {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                })
                 .cloned()
                 .collect();
+            if chat_engine == EngineKind::BonsaiLlama
+                && auto_budget_mb.is_some_and(|budget| budget < 7_680)
+            {
+                el = el.child(callout(Tone::Caution, cx).child(body_muted(
+                    "Bonsai 2.5 27B needs at least ~7.5 GB of model memory budget (16 GB unified memory or an 8–12 GB GPU). On smaller hardware, switch to llama.cpp with Qwen3.5 4B or LFM3 1.7B.",
+                    cx,
+                )));
+            }
             if matching.is_empty() && !self.presets.is_empty() {
                 el = el.child(body_muted(
                     "There is no curated model for this engine yet. Choose your own in step 1.",
@@ -716,6 +742,14 @@ impl SetupView {
             }
             for preset in &matching {
                 el = el.child(self.preset_row(preset, busy, cx));
+            }
+            if chat_engine == EngineKind::LlamaCpp
+                && auto_budget_mb.is_some_and(|budget| budget >= 7_680)
+            {
+                el = el.child(caption(
+                    "Tip: switching to Bonsai llama.cpp in step 1 unlocks the smaller 6 GB Bonsai 2.5 27B · PTQ1_0 ternary model.",
+                    cx,
+                ));
             }
         }
         el = el.child(caption(
@@ -849,19 +883,27 @@ impl SetupView {
 
     fn runtime_card(&self, status: Option<&SetupStatusDto>, cx: &mut Context<Self>) -> Div {
         let runtime = status.map(|s| s.inference_runtime.state);
+        let is_bonsai = status.is_some_and(|s| s.engine_kind == EngineKind::BonsaiLlama);
+        let heading = if is_bonsai {
+            "Where is Bonsai llama-server?"
+        } else {
+            "Where is llama-server?"
+        };
+        let description = if is_bonsai {
+            "Use the one-click Install button in step 1 above to download a minimal PrismML llama-server automatically, or choose a custom build below."
+        } else {
+            "llama.cpp needs its server program. On Windows it ships with Pivon in bin\\llama. On a Mac, install it with Homebrew (brew install llama.cpp) and choose /opt/homebrew/bin/llama-server."
+        };
         card(cx)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(SPACE_2)
-                    .child(div().flex_1().child(strong("Where is llama-server?")))
+                    .child(div().flex_1().child(strong(heading)))
                     .when_some(runtime, |el, state| el.child(state_badge(state, cx))),
             )
-            .child(body_muted(
-                "llama.cpp needs its server program. On Windows it ships with Pivon in bin\\llama. On a Mac, install it with Homebrew (brew install llama.cpp) and choose /opt/homebrew/bin/llama-server.",
-                cx,
-            ))
+            .child(body_muted(description, cx))
             .child(
                 div()
                     .flex()
@@ -1084,7 +1126,7 @@ impl Render for SetupView {
         let status_error = app.setup_error.clone();
         let llama = status
             .as_ref()
-            .map(|s| s.engine_kind == EngineKind::LlamaCpp)
+            .map(|s| s.engine_kind.is_llama_server())
             .unwrap_or(true);
         let engine_done = status.as_ref().is_some_and(|s| ready(&s.inference_runtime));
         let model_done = status.as_ref().is_some_and(|s| ready(&s.inference_model));
@@ -1141,7 +1183,7 @@ impl Render for SetupView {
             .child(step(
                 1,
                 "Choose an engine",
-                "llama.cpp works on every computer and uses your graphics hardware. oMLX is made for Apple Silicon Macs and is fastest at long conversations. Choose your own server if you already run one, such as LM Studio or Ollama. If unsure, keep the default.",
+                "llama.cpp works on every computer and uses your graphics hardware. Bonsai llama.cpp adds support for PrismML's compact 1.75-bit ternary 27B models. oMLX is made for Apple Silicon Macs and is fastest at long conversations. Choose your own server if you already run one, such as LM Studio or Ollama. If unsure, keep the default.",
                 engine_done,
                 cx,
             ))

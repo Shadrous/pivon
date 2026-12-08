@@ -591,8 +591,7 @@ impl Root {
     /// Refresh the model files offered in the list (llama.cpp only; other
     /// engines pick their model in settings).
     pub(crate) fn scan_models(&mut self, cx: &mut Context<Self>) {
-        let llama =
-            self.state.read(cx).config.engine.kind == pivon_core::engines::EngineKind::LlamaCpp;
+        let llama = self.state.read(cx).config.engine.kind.is_llama_server();
         if !llama {
             self.models.clear();
             return;

@@ -532,7 +532,7 @@ impl Render for EngineCard {
                         callout(Tone::Caution, cx)
                             .child(strong(format!("Install {}?", option.display_name)))
                             .child(body_muted(
-                                "Pivon will run these commands to download and install it:",
+                                "Pivon will perform these steps to download and install it:",
                                 cx,
                             ))
                             .children(install.commands.iter().map(|c| mono(c.clone())))

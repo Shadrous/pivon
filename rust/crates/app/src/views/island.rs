@@ -152,7 +152,8 @@ fn tool_label(name: &str) -> String {
     crate::state::stream::friendly_tool_name(name)
 }
 
-/// "Qwen3.5 4B" from "Qwen3.5-4B-UD-Q4_K_XL.gguf".
+/// "Qwen3.5 4B" from "Qwen3.5-4B-UD-Q4_K_XL.gguf",
+/// "Bonsai 2.5 27B" from "Ternary-Bonsai-2.5-27B-PTQ1_0.gguf".
 pub(crate) fn short_model_name(path: &std::path::Path) -> String {
     // Not `file_stem`: MLX folder names carry dots ("Qwen3.5-4B-MLX-4bit").
     let name = path
@@ -160,15 +161,37 @@ pub(crate) fn short_model_name(path: &std::path::Path) -> String {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     let stem = name.strip_suffix(".gguf").unwrap_or(&name).to_string();
-    let words: Vec<&str> = stem
-        .split(['-', '_', ' '])
+    let tokens: Vec<&str> = stem.split(['-', '_', ' ']).collect();
+    let start = if tokens
+        .first()
+        .is_some_and(|w| w.eq_ignore_ascii_case("ternary"))
+        && tokens
+            .get(1)
+            .is_some_and(|w| w.eq_ignore_ascii_case("bonsai"))
+    {
+        1
+    } else {
+        0
+    };
+    let words: Vec<&str> = tokens[start..]
+        .iter()
+        .copied()
         .take_while(|w| {
             let upper = w.to_ascii_uppercase();
+            let quant = |p: &str| {
+                upper
+                    .strip_prefix(p)
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            };
             !(upper == "UD"
                 || upper == "MLX"
                 || upper == "GGUF"
                 || upper == "INSTRUCT"
-                || (upper.starts_with('Q') && upper[1..].starts_with(|c: char| c.is_ascii_digit()))
+                || quant("PTQ")
+                || quant("PQ")
+                || quant("TQ")
+                || quant("IQ")
+                || quant("Q")
                 || upper.ends_with("BIT"))
         })
         .collect();
@@ -179,7 +202,7 @@ pub(crate) fn short_model_name(path: &std::path::Path) -> String {
     }
 }
 
-/// The quantization in a model's file or folder name ("Q4_K_XL", "4bit"),
+/// The quantization in a model's file or folder name ("Q4_K_XL", "PTQ1_0", "4bit"),
 /// which tells apart two files of one model.
 pub(crate) fn model_variant(path: &std::path::Path) -> Option<String> {
     let name = path.file_name()?.to_string_lossy().to_string();
@@ -192,7 +215,7 @@ pub(crate) fn model_variant(path: &std::path::Path) -> Option<String> {
                     .strip_prefix(p)
                     .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
             };
-            quant("Q") || quant("IQ") || upper.ends_with("BIT")
+            quant("PTQ") || quant("PQ") || quant("TQ") || quant("Q") || quant("IQ") || upper.ends_with("BIT")
         })
         .map(str::to_string)
 }
@@ -509,6 +532,18 @@ mod tests {
             model_variant(Path::new("Qwen3.5-4B-MLX-4bit")).as_deref(),
             Some("4bit")
         );
+        assert_eq!(
+            model_variant(Path::new("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf")).as_deref(),
+            Some("PTQ1_0")
+        );
+        assert_eq!(
+            model_variant(Path::new("Ternary-Bonsai-2.5-27B-PQ2_0.gguf")).as_deref(),
+            Some("PQ2_0")
+        );
+        assert_eq!(
+            model_variant(Path::new("Ternary-Bonsai-2.5-27B-Q2_0.gguf")).as_deref(),
+            Some("Q2_0")
+        );
         assert_eq!(model_variant(Path::new("custom.gguf")), None);
     }
 
@@ -525,6 +560,14 @@ mod tests {
         assert_eq!(
             short_model_name(Path::new("Qwen3.5-4B-MLX-4bit")),
             "Qwen3.5 4B"
+        );
+        assert_eq!(
+            short_model_name(Path::new("Ternary-Bonsai-2.5-27B-PTQ1_0.gguf")),
+            "Bonsai 2.5 27B"
+        );
+        assert_eq!(
+            short_model_name(Path::new("Ternary-Bonsai-2.5-27B-PQ2_0.gguf")),
+            "Bonsai 2.5 27B"
         );
     }
 }

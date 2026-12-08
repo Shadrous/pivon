@@ -171,7 +171,7 @@ impl SettingsView {
             }
             None => tuning = tuning.child(caption("Hardware profile is loading.", cx)),
         }
-        if d.engine.kind == pivon_core::engines::EngineKind::LlamaCpp {
+        if d.engine.kind.is_llama_server() {
             if let Some(hw) = &hardware {
                 tuning = tuning.child(divider(cx)).child(self.budget_row(hw, &d, cx));
             }
