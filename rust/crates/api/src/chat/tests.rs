@@ -369,6 +369,7 @@ fn gui_schema_snapshot_matches_the_configured_runtime_registry() {
         names,
         vec![
             "cancel_scheduled_task",
+            "compute",
             "file_batch",
             "find_skills",
             "hardware_diagnostics",

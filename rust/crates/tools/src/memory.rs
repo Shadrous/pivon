@@ -46,16 +46,41 @@ pub fn memory_tool_schemas() -> Vec<Value> {
 }
 
 pub fn memory_tools(store: MetadataStore) -> Vec<Arc<dyn Tool>> {
-    vec![Arc::new(MemoryTool::new(store))]
+    memory_tools_with_default_project(store, None)
+}
+
+pub fn memory_tools_with_default_project(
+    store: MetadataStore,
+    default_project_root: Option<String>,
+) -> Vec<Arc<dyn Tool>> {
+    let tool = match default_project_root {
+        Some(root) if !root.trim().is_empty() => {
+            MemoryTool::new(store).with_default_project_root(root)
+        }
+        _ => MemoryTool::new(store),
+    };
+    vec![Arc::new(tool)]
 }
 
 pub struct MemoryTool {
     store: MetadataStore,
+    default_project_root: Option<String>,
 }
 
 impl MemoryTool {
     pub fn new(store: MetadataStore) -> Self {
-        Self { store }
+        Self {
+            store,
+            default_project_root: None,
+        }
+    }
+
+    pub fn with_default_project_root(mut self, root: impl Into<String>) -> Self {
+        let root = root.into();
+        if !root.trim().is_empty() {
+            self.default_project_root = Some(root);
+        }
+        self
     }
 
     fn parse(&self, args: &Value) -> Result<MemoryAction> {
@@ -130,7 +155,7 @@ impl MemoryTool {
                     Some(_) => anyhow::bail!("'include_forgotten' must be a boolean"),
                 };
                 Ok(MemoryAction::List {
-                    scope: read_scope(&object)?,
+                    scope: read_scope(&object, self.default_project_root.as_deref())?,
                     state,
                     include_forgotten,
                 })
@@ -140,7 +165,7 @@ impl MemoryTool {
                 Ok(MemoryAction::Remember {
                     key: key_or_derived(&object, &text)?,
                     text,
-                    scope: read_scope(&object)?,
+                    scope: read_scope(&object, self.default_project_root.as_deref())?,
                     source_session_id: optional_string(&object, "source_session_id")?,
                     source_message_id: optional_string(&object, "source_message_id")?,
                 })
@@ -149,7 +174,7 @@ impl MemoryTool {
                 let text = required_string(&object, "text")?;
                 Ok(MemoryAction::Update {
                     id: required_string(&object, "memory_id")?,
-                    scope: read_scope(&object)?,
+                    scope: read_scope(&object, self.default_project_root.as_deref())?,
                     key: key_or_derived(&object, &text)?,
                     text,
                 })
@@ -166,7 +191,7 @@ impl MemoryTool {
                 };
                 Ok(MemoryAction::Forget {
                     target,
-                    scope: read_scope(&object)?,
+                    scope: read_scope(&object, self.default_project_root.as_deref())?,
                 })
             }
             _ => unreachable!("action was matched above"),
@@ -385,13 +410,19 @@ type Fields = serde_json::Map<String, Value>;
 /// Read the memory scope. The model-facing form is a string (`"global"`,
 /// `"project"` with `project_root`, `"session"` with `session_id`); omission
 /// means global. The earlier object form `{"kind": ...}` is still accepted.
-fn read_scope(fields: &Fields) -> Result<MemoryScope> {
+fn read_scope(fields: &Fields, default_project_root: Option<&str>) -> Result<MemoryScope> {
     let project_root = optional_string(fields, "project_root")?;
     let session_id = optional_string(fields, "session_id")?;
     let scope = match fields.get("scope") {
         None => scope_from_kind("global", project_root, session_id)?,
         Some(Value::String(kind)) => {
-            scope_from_kind(&kind.trim().to_ascii_lowercase(), project_root, session_id)?
+            let kind = kind.trim().to_ascii_lowercase();
+            let resolved_project_root = if kind == "project" && project_root.is_none() {
+                default_project_root.map(str::to_string)
+            } else {
+                project_root
+            };
+            scope_from_kind(&kind, resolved_project_root, session_id)?
         }
         Some(Value::Object(object)) => {
             if project_root.is_some() || session_id.is_some() {
@@ -768,5 +799,68 @@ mod tests {
         .unwrap();
         assert_eq!(session_list.as_array().unwrap().len(), 1);
         assert_eq!(session_list[0]["key"], "sess_pref");
+    }
+
+    #[tokio::test]
+    async fn project_scope_uses_default_project_root_unless_explicitly_overridden() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let default_dir =
+            std::env::temp_dir().join(format!("pivon-mem-def-{}", uuid::Uuid::new_v4()));
+        let explicit_dir =
+            std::env::temp_dir().join(format!("pivon-mem-exp-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&default_dir).unwrap();
+        std::fs::create_dir_all(&explicit_dir).unwrap();
+        let default_root = default_dir.to_string_lossy().to_string();
+        let explicit_root = explicit_dir.to_string_lossy().to_string();
+
+        let tool = MemoryTool::new(store).with_default_project_root(&default_root);
+        let args_default = json!({
+            "action": "remember",
+            "key": "proj_default",
+            "text": "Uses workspace default",
+            "scope": "project"
+        });
+        assert!(tool.mutation_for_args(&args_default).unwrap());
+        tool.execute(args_default).await.unwrap();
+
+        tool.execute(json!({
+            "action": "remember",
+            "key": "proj_explicit",
+            "text": "Uses explicit project",
+            "scope": "project",
+            "project_root": &explicit_root
+        }))
+        .await
+        .unwrap();
+
+        let default_list: Value = serde_json::from_str(
+            &tool
+                .execute(json!({
+                    "action": "list",
+                    "scope": "project"
+                }))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(default_list.as_array().unwrap().len(), 1);
+        assert_eq!(default_list[0]["key"], "proj_default");
+
+        let explicit_list: Value = serde_json::from_str(
+            &tool
+                .execute(json!({
+                    "action": "list",
+                    "scope": "project",
+                    "project_root": &explicit_root
+                }))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(explicit_list.as_array().unwrap().len(), 1);
+        assert_eq!(explicit_list[0]["key"], "proj_explicit");
+
+        let _ = std::fs::remove_dir_all(&default_dir);
+        let _ = std::fs::remove_dir_all(&explicit_dir);
     }
 }

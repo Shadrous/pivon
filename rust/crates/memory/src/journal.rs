@@ -43,6 +43,12 @@ pub struct RequestRecord {
     pub latency_ms: u64,
     /// answered, error or cancelled.
     pub outcome: String,
+    /// Sum of prompt tokens reported across model requests in this turn.
+    #[serde(default)]
+    pub prompt_tokens: Option<u64>,
+    /// Sum of KV-cached prompt tokens reported across model requests in this turn.
+    #[serde(default)]
+    pub cached_tokens: Option<u64>,
 }
 
 pub struct UsageJournal {

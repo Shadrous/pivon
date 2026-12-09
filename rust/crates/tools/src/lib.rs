@@ -1,3 +1,4 @@
+pub mod compute;
 pub mod file_batch;
 pub mod file_ops;
 pub mod hardware_diagnostics;
@@ -22,6 +23,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+pub use compute::ComputeTool;
 pub use file_ops::{FileReadTool, FileWriteTool, ListDirTool};
 pub use hardware_diagnostics::{
     HardwareDiagnostics, HardwareDiagnosticsReader, HardwareDiagnosticsTool,
@@ -489,7 +491,7 @@ pub fn default_native_tools_with_policy(
     trust_weight: f64,
     path_policy: Option<Arc<PathPolicy>>,
 ) -> Vec<Arc<dyn Tool>> {
-    let mut tools = base_file_and_skill_tools(path_policy);
+    let mut tools = base_file_and_skill_tools(path_policy.clone());
     tools.extend([
         Arc::new(SearchTool::with_default_trust_weight(trust_weight)) as Arc<dyn Tool>,
         Arc::new(KnowledgeSearchTool::unconfigured()) as Arc<dyn Tool>,
@@ -497,6 +499,7 @@ pub fn default_native_tools_with_policy(
         Arc::new(ListScheduledTasksTool::default()) as Arc<dyn Tool>,
         Arc::new(CancelScheduledTaskTool::default()) as Arc<dyn Tool>,
         Arc::new(HardwareDiagnosticsTool::default()) as Arc<dyn Tool>,
+        Arc::new(ComputeTool::with_policy(path_policy)) as Arc<dyn Tool>,
     ]);
     tools
 }
@@ -514,7 +517,13 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
             context.trust_weight,
         )) as Arc<dyn Tool>,
     ]);
-    tools.extend(memory::memory_tools(context.metadata_store.clone()));
+    tools.extend(memory::memory_tools_with_default_project(
+        context.metadata_store.clone(),
+        context
+            .path_policy
+            .as_ref()
+            .map(|policy| policy.root().to_string_lossy().into_owned()),
+    ));
     tools.push(Arc::new(read_result::ReadResultTool::new(
         context.metadata_store.clone(),
         context.result_scope.clone(),
@@ -528,6 +537,11 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
         context.metadata_store.clone(),
         context.path_policy.clone(),
         context.approved_batch_plans.clone(),
+    )));
+    tools.push(Arc::new(ComputeTool::with_context(
+        context.path_policy.clone(),
+        context.metadata_store.clone(),
+        context.result_scope.clone(),
     )));
     tools.push(Arc::new(
         context

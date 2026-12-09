@@ -174,6 +174,8 @@ pub(super) struct ChatCompletionRequest<'a> {
     pub(super) tool_choice: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) num_loops: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) cache_prompt: Option<bool>,
 }
 
 pub(super) fn request_diagnostics(

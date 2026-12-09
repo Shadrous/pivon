@@ -15,6 +15,7 @@ pub struct ToolOutcome {
     pub name: String,
     pub arguments: Value,
     pub success: bool,
+    pub is_mutating: bool,
 }
 
 struct ClaimRule {
@@ -44,6 +45,14 @@ fn schedule(name: &str, _: &Value) -> bool {
 
 fn cancel(name: &str, _: &Value) -> bool {
     name == "cancel_scheduled_task"
+}
+
+fn file_write(name: &str, _: &Value) -> bool {
+    matches!(name, "write_file" | "file_batch")
+}
+
+fn shell_exec(name: &str, _: &Value) -> bool {
+    name == "shell_exec"
 }
 
 const RULES: &[ClaimRule] = &[
@@ -134,6 +143,55 @@ const RULES: &[ClaimRule] = &[
         correction_en: "nothing was cancelled",
         correction_tr: "hiçbir şey iptal edilmedi",
     },
+    ClaimRule {
+        performs: file_write,
+        english: &[
+            "wrote to the file",
+            "written to the file",
+            "i've written the file",
+            "i have written the file",
+            "updated the file",
+            "saved the file",
+            "created the file",
+            "modified the file",
+            "moved the files",
+            "renamed the file",
+            "copied the file",
+            "batch completed",
+            "files have been updated",
+            "files have been moved",
+        ],
+        turkish: &[
+            "dosyayı kaydettim",
+            "dosyayı güncelledim",
+            "dosyayı oluşturdum",
+            "dosyaya yazdım",
+            "dosyaları taşıdım",
+            "dosyayı yeniden adlandırdım",
+        ],
+        correction_en: "no file was written or modified",
+        correction_tr: "hiçbir dosya yazılmadı veya değiştirilmedi",
+    },
+    ClaimRule {
+        performs: shell_exec,
+        english: &[
+            "ran the command",
+            "i've run the command",
+            "i have run the command",
+            "executed the command",
+            "i've executed",
+            "command succeeded",
+            "command completed",
+            "script has been run",
+        ],
+        turkish: &[
+            "komutu çalıştırdım",
+            "komut çalıştırıldı",
+            "betiği çalıştırdım",
+        ],
+        correction_en: "no shell command was executed",
+        correction_tr: "hiçbir kabuk komutu çalıştırılmadı",
+    },
 ];
 
 /// Words that turn a sentence into a negative, conditional or question,
@@ -181,6 +239,26 @@ const EXPLICIT_MEMORY_PHRASES_EN: &[&str] = &[
 
 const EXPLICIT_MEMORY_PHRASES_TR: &[&str] = &["hatırlayacağım", "hafızama ekledim"];
 
+const EXTERNAL_MUTATION_CLAIMS_EN: &[&str] = &[
+    "i've completed",
+    "i have completed",
+    "has been updated",
+    "has been created",
+    "has been sent",
+    "done!",
+];
+
+const EXTERNAL_MUTATION_CLAIMS_TR: &[&str] = &[
+    "tamamladım",
+    "güncelledim",
+    "oluşturdum",
+    "gönderdim",
+];
+
+fn is_mutating_external(outcome: &ToolOutcome) -> bool {
+    !crate::routing::is_known_native_tool(&outcome.name) && outcome.is_mutating
+}
+
 /// A correction to append when the answer claims an action that no
 /// successful tool call in this request performed.
 pub fn unsupported_action_correction(answer: &str, outcomes: &[ToolOutcome]) -> Option<String> {
@@ -213,6 +291,23 @@ pub fn unsupported_action_correction(answer: &str, outcomes: &[ToolOutcome]) -> 
             (true, false) => format!("{}; araç çağrısı başarısız oldu", rule.correction_tr),
             (true, true) => format!("{}; bunun için hiçbir araç çağrılmadı", rule.correction_tr),
         });
+    }
+    let external_mutating: Vec<_> = outcomes
+        .iter()
+        .filter(|outcome| is_mutating_external(outcome))
+        .collect();
+    if !external_mutating.is_empty() && !external_mutating.iter().any(|outcome| outcome.success) {
+        if let Some(turkish) = claim_language_for_phrases(
+            answer,
+            EXTERNAL_MUTATION_CLAIMS_EN,
+            EXTERNAL_MUTATION_CLAIMS_TR,
+        ) {
+            corrections.push(if turkish {
+                "hiçbir harici işlem gerçekleşmedi; araç çağrısı başarısız oldu".to_string()
+            } else {
+                "no external action succeeded; the tool call failed".to_string()
+            });
+        }
     }
     if corrections.is_empty() {
         return None;
@@ -255,6 +350,16 @@ mod tests {
             name: name.to_string(),
             arguments,
             success,
+            is_mutating: false,
+        }
+    }
+
+    fn mutating_outcome(name: &str, arguments: Value, success: bool) -> ToolOutcome {
+        ToolOutcome {
+            name: name.to_string(),
+            arguments,
+            success,
+            is_mutating: true,
         }
     }
 
@@ -352,5 +457,72 @@ mod tests {
             mem_claim.contains("nothing was saved to memory"),
             "{mem_claim}"
         );
+    }
+
+    #[test]
+    fn failed_or_absent_file_and_shell_claims_are_corrected() {
+        let failed_write = [mutating_outcome(
+            "write_file",
+            json!({"path": "a.txt", "content": "x"}),
+            false,
+        )];
+        let note =
+            unsupported_action_correction("I've written the file as requested.", &failed_write)
+                .unwrap();
+        assert!(note.contains("no file was written or modified"), "{note}");
+        assert!(note.contains("the tool call failed"), "{note}");
+
+        let tr_batch =
+            unsupported_action_correction("Dosyaları taşıdım ve düzenledim.", &[]).unwrap();
+        assert!(tr_batch.contains("Düzeltme"), "{tr_batch}");
+        assert!(
+            tr_batch.contains("hiçbir dosya yazılmadı veya değiştirilmedi"),
+            "{tr_batch}"
+        );
+
+        let failed_shell = [mutating_outcome(
+            "shell_exec",
+            json!({"command": "ls"}),
+            false,
+        )];
+        let shell_note =
+            unsupported_action_correction("I ran the command and it finished.", &failed_shell)
+                .unwrap();
+        assert!(
+            shell_note.contains("no shell command was executed"),
+            "{shell_note}"
+        );
+        let tr_shell =
+            unsupported_action_correction("Komutu çalıştırdım, sorunsuz bitti.", &[]).unwrap();
+        assert!(
+            tr_shell.contains("hiçbir kabuk komutu çalıştırılmadı"),
+            "{tr_shell}"
+        );
+    }
+
+    #[test]
+    fn failed_mutating_external_mcp_claims_are_corrected_without_prose_false_positives() {
+        let failed_mcp = [mutating_outcome(
+            "mcp_github_create_issue",
+            json!({"title": "bug"}),
+            false,
+        )];
+        let note =
+            unsupported_action_correction("The issue has been created on GitHub.", &failed_mcp)
+                .unwrap();
+        assert!(note.contains("no external action succeeded"), "{note}");
+
+        // Normal prose without a failed mutating external call must stay clean.
+        for prose in [
+            "I've created a plan for your weekend trip.",
+            "I ran into a problem earlier when testing.",
+            "I updated my understanding of your question.",
+            "The ticket has been updated in our discussion.",
+        ] {
+            assert!(
+                unsupported_action_correction(prose, &[]).is_none(),
+                "{prose}"
+            );
+        }
     }
 }

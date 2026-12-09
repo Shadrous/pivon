@@ -1,0 +1,246 @@
+//! Deterministic calendar, weekday, business-day, and IANA timezone math.
+
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Weekday};
+use chrono_tz::Tz;
+use serde_json::{json, Value};
+
+pub fn execute_date(args: &Value) -> Result<String> {
+    execute_date_at(args, Local::now().date_naive())
+}
+
+pub(crate) fn execute_date_at(args: &Value, host_today: NaiveDate) -> Result<String> {
+    let op = args
+        .get("op")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("today")
+        .to_ascii_lowercase();
+
+    let anchor_date = match optional_str(args, "date") {
+        Some(raw) => parse_naive_date(raw)?,
+        None => host_today,
+    };
+
+    match op.as_str() {
+        "today" => format_date_json("today", host_today, None),
+        "weekday" => format_date_json("weekday", anchor_date, None),
+        "next_weekday" => {
+            let target_raw = optional_str(args, "weekday")
+                .context("compute date op='next_weekday' requires 'weekday'")?;
+            let target = parse_weekday(target_raw)?;
+            let anchor_num = i64::from(anchor_date.weekday().num_days_from_monday());
+            let target_num = i64::from(target.num_days_from_monday());
+            let mut delta = (target_num - anchor_num).rem_euclid(7);
+            if delta == 0 {
+                delta = 7;
+            }
+            let next_date = anchor_date + Duration::days(delta);
+            format_date_json("next_weekday", next_date, Some(json!({
+                "anchor_date": anchor_date.format("%Y-%m-%d").to_string(),
+                "days_ahead": delta,
+            })))
+        }
+        "add_days" => {
+            let days = required_i64(args, "days", "add_days")?;
+            let result = anchor_date
+                .checked_add_signed(Duration::days(days))
+                .context("date overflow in add_days")?;
+            format_date_json("add_days", result, Some(json!({
+                "anchor_date": anchor_date.format("%Y-%m-%d").to_string(),
+                "days_added": days,
+            })))
+        }
+        "add_business_days" => {
+            let days = required_i64(args, "days", "add_business_days")?;
+            let result = add_business_days(anchor_date, days)?;
+            format_date_json("add_business_days", result, Some(json!({
+                "anchor_date": anchor_date.format("%Y-%m-%d").to_string(),
+                "business_days_added": days,
+            })))
+        }
+        "diff_days" => {
+            let date2_raw = optional_str(args, "date2")
+                .context("compute date op='diff_days' requires 'date2'")?;
+            let date2 = parse_naive_date(date2_raw)?;
+            let calendar_days = (date2 - anchor_date).num_days();
+            let business_days = count_business_days_between(anchor_date, date2);
+            Ok(serde_json::to_string(&json!({
+                "op": "diff_days",
+                "date": anchor_date.format("%Y-%m-%d").to_string(),
+                "date2": date2.format("%Y-%m-%d").to_string(),
+                "calendar_days": calendar_days,
+                "business_days": business_days,
+            }))?)
+        }
+        "convert_tz" => {
+            let raw_dt = optional_str(args, "date")
+                .context("compute date op='convert_tz' requires 'date'")?;
+            let to_tz_raw = optional_str(args, "to_tz")
+                .context("compute date op='convert_tz' requires 'to_tz'")?;
+            let to_tz: Tz = to_tz_raw
+                .parse()
+                .map_err(|_| anyhow::anyhow!("unknown IANA timezone '{to_tz_raw}'"))?;
+            let from_tz_raw = optional_str(args, "from_tz");
+            convert_timezone(raw_dt, from_tz_raw, to_tz)
+        }
+        _ => bail!(
+            "unknown compute date op '{op}'; use today, weekday, next_weekday, add_days, add_business_days, diff_days, or convert_tz"
+        ),
+    }
+}
+
+fn format_date_json(op: &str, date: NaiveDate, extra: Option<Value>) -> Result<String> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("op".into(), json!(op));
+    obj.insert("date".into(), json!(date.format("%Y-%m-%d").to_string()));
+    obj.insert("weekday".into(), json!(weekday_english(date.weekday())));
+    obj.insert("weekday_tr".into(), json!(weekday_turkish(date.weekday())));
+    obj.insert("iso_weekday".into(), json!(date.weekday().number_from_monday()));
+    if let Some(Value::Object(map)) = extra {
+        for (k, v) in map {
+            obj.insert(k, v);
+        }
+    }
+    Ok(serde_json::to_string(&Value::Object(obj))?)
+}
+
+fn optional_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn required_i64(args: &Value, key: &str, op: &str) -> Result<i64> {
+    args.get(key)
+        .and_then(Value::as_i64)
+        .with_context(|| format!("compute date op='{op}' requires integer '{key}'"))
+}
+
+fn parse_naive_date(raw: &str) -> Result<NaiveDate> {
+    if let Ok(date) = NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+        return Ok(date);
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
+        return Ok(dt.date_naive());
+    }
+    if let Ok(ndt) = NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
+        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S"))
+        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M"))
+    {
+        return Ok(ndt.date());
+    }
+    bail!("invalid date '{raw}'; expected YYYY-MM-DD or RFC3339 timestamp")
+}
+
+fn parse_weekday(raw: &str) -> Result<Weekday> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "mon" | "monday" | "pzt" | "pazartesi" => Ok(Weekday::Mon),
+        "tue" | "tues" | "tuesday" | "sal" | "salı" | "sali" => Ok(Weekday::Tue),
+        "wed" | "wednesday" | "çar" | "car" | "çarşamba" | "carsamba" => Ok(Weekday::Wed),
+        "thu" | "thur" | "thurs" | "thursday" | "per" | "perşembe" | "persembe" => Ok(Weekday::Thu),
+        "fri" | "friday" | "cum" | "cuma" => Ok(Weekday::Fri),
+        "sat" | "saturday" | "cmt" | "cumartesi" => Ok(Weekday::Sat),
+        "sun" | "sunday" | "paz" | "pazar" => Ok(Weekday::Sun),
+        _ => bail!("unknown weekday '{raw}'"),
+    }
+}
+
+fn weekday_english(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
+    }
+}
+
+fn weekday_turkish(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "Pazartesi",
+        Weekday::Tue => "Salı",
+        Weekday::Wed => "Çarşamba",
+        Weekday::Thu => "Perşembe",
+        Weekday::Fri => "Cuma",
+        Weekday::Sat => "Cumartesi",
+        Weekday::Sun => "Pazar",
+    }
+}
+
+fn is_weekend(day: Weekday) -> bool {
+    matches!(day, Weekday::Sat | Weekday::Sun)
+}
+
+fn add_business_days(start: NaiveDate, days: i64) -> Result<NaiveDate> {
+    if days.unsigned_abs() > 100_000 {
+        bail!("business day offset too large");
+    }
+    let step = if days >= 0 { 1 } else { -1 };
+    let mut remaining = days.abs();
+    let mut current = start;
+    while remaining > 0 {
+        current += Duration::days(step);
+        if !is_weekend(current.weekday()) {
+            remaining -= 1;
+        }
+    }
+    Ok(current)
+}
+
+fn count_business_days_between(start: NaiveDate, end: NaiveDate) -> i64 {
+    if start == end {
+        return 0;
+    }
+    let (step, target) = if end > start { (1, end) } else { (-1, end) };
+    let mut current = start;
+    let mut count = 0i64;
+    while current != target {
+        current += Duration::days(step);
+        if !is_weekend(current.weekday()) {
+            count += step;
+        }
+    }
+    count
+}
+
+fn convert_timezone(raw_dt: &str, from_tz: Option<&str>, to_tz: Tz) -> Result<String> {
+    let converted = if let Ok(dt) = DateTime::parse_from_rfc3339(raw_dt) {
+        dt.with_timezone(&to_tz)
+    } else {
+        let naive = NaiveDateTime::parse_from_str(raw_dt, "%Y-%m-%d %H:%M:%S")
+            .or_else(|_| NaiveDateTime::parse_from_str(raw_dt, "%Y-%m-%dT%H:%M:%S"))
+            .or_else(|_| NaiveDateTime::parse_from_str(raw_dt, "%Y-%m-%d %H:%M"))
+            .or_else(|_| {
+                NaiveDate::parse_from_str(raw_dt, "%Y-%m-%d")
+                    .map(|d| d.and_hms_opt(0, 0, 0).unwrap())
+            })
+            .with_context(|| {
+                format!("invalid timestamp '{raw_dt}'; expected RFC3339 or YYYY-MM-DD[ HH:MM[:SS]]")
+            })?;
+        let source_name = from_tz
+            .map(str::to_string)
+            .or_else(|| iana_time_zone::get_timezone().ok())
+            .unwrap_or_else(|| "UTC".to_string());
+        let source_tz: Tz = source_name
+            .parse()
+            .map_err(|_| anyhow::anyhow!("unknown IANA timezone '{source_name}'"))?;
+        let local_dt = source_tz
+            .from_local_datetime(&naive)
+            .earliest()
+            .with_context(|| format!("ambiguous or invalid local time '{raw_dt}' in {source_tz}"))?;
+        local_dt.with_timezone(&to_tz)
+    };
+    Ok(serde_json::to_string(&json!({
+        "op": "convert_tz",
+        "to_tz": to_tz.name(),
+        "timestamp": converted.to_rfc3339(),
+        "date": converted.date_naive().format("%Y-%m-%d").to_string(),
+        "time": converted.time().format("%H:%M:%S").to_string(),
+        "weekday": weekday_english(converted.weekday()),
+    }))?)
+}

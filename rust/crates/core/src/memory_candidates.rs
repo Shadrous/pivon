@@ -380,7 +380,7 @@ async fn call_local_inference(
         "http://{}/v1/chat/completions",
         crate::engine::format_host_port(&config.server_host, config.server_port)
     );
-    let request = json!({
+    let mut request = json!({
         "model": config.model_file,
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -396,6 +396,11 @@ async fn call_local_inference(
         },
         "stream": false
     });
+    if config.engine.kind.is_llama_server() {
+        if let Some(obj) = request.as_object_mut() {
+            obj.insert("cache_prompt".to_string(), json!(false));
+        }
+    }
     let response = crate::engine::send_inference_request(
         client.post(&url).json(&request),
         &config.server_host,

@@ -82,7 +82,16 @@ impl JournalBuilder {
                 record.signals.push(format!("repeated_failure:{count}"));
             }
             ToolEngineEvent::Decision { code } => record.signals.push((*code).to_string()),
-            ToolEngineEvent::ModelRequest { .. } => {}
+            ToolEngineEvent::ModelRequest { metrics } => {
+                if let Some(prompt) = metrics.prompt_tokens {
+                    record.prompt_tokens =
+                        Some(record.prompt_tokens.unwrap_or(0).saturating_add(prompt));
+                }
+                if let Some(cached) = metrics.cached_tokens {
+                    record.cached_tokens =
+                        Some(record.cached_tokens.unwrap_or(0).saturating_add(cached));
+                }
+            }
         }
     }
 
@@ -185,5 +194,40 @@ mod tests {
         let builder = JournalBuilder::start(&config, &[ChatMessage::user("hi")], &[]);
         let record = builder.finish("answered");
         assert!(record.signals.contains(&"num_loops:2".to_string()));
+    }
+
+    #[test]
+    fn accumulates_prompt_and_cached_tokens_across_turns() {
+        let config = PivonConfig::default();
+        let mut builder = JournalBuilder::start(&config, &[ChatMessage::user("hi")], &[]);
+        builder.observe(&ToolEngineEvent::ModelRequest {
+            metrics: &crate::engine::ModelRequestMetrics {
+                turn: 0,
+                outcome: crate::engine::ModelRequestOutcome::Completed,
+                prompt_tokens: Some(1000),
+                prompt_evaluated_tokens: Some(200),
+                cached_tokens: Some(800),
+                completion_tokens: Some(50),
+                prompt_ms: None,
+                predicted_ms: None,
+                elapsed_ms: 100,
+            },
+        });
+        builder.observe(&ToolEngineEvent::ModelRequest {
+            metrics: &crate::engine::ModelRequestMetrics {
+                turn: 1,
+                outcome: crate::engine::ModelRequestOutcome::Completed,
+                prompt_tokens: Some(1150),
+                prompt_evaluated_tokens: Some(150),
+                cached_tokens: Some(1000),
+                completion_tokens: Some(40),
+                prompt_ms: None,
+                predicted_ms: None,
+                elapsed_ms: 80,
+            },
+        });
+        let record = builder.finish("answered");
+        assert_eq!(record.prompt_tokens, Some(2150));
+        assert_eq!(record.cached_tokens, Some(1800));
     }
 }

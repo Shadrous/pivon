@@ -1150,7 +1150,14 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
         let tool_args = serde_json::from_str::<Value>(payload)
             .map_err(anyhow::Error::from)
             .and_then(|args| cli_memory_action_args(action, args));
-        let memory_tool = pivon_tools::MemoryTool::new(state.metadata_store.clone());
+        let memory_tool = pivon_tools::MemoryTool::new(state.metadata_store.clone())
+            .with_default_project_root(
+                state
+                    .config
+                    .resolve_project_folder()
+                    .to_string_lossy()
+                    .into_owned(),
+            );
         match tool_args {
             Ok(tool_args) => match memory_tool.execute(tool_args).await {
                 Ok(output) => println!("\n{}\n", output),

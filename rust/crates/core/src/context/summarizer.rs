@@ -260,7 +260,7 @@ impl HierarchicalSummarizer {
             "http://{}/v1/chat/completions",
             crate::engine::format_host_port(&server_host, server_port)
         );
-        let req = serde_json::json!({
+        let mut req = serde_json::json!({
             "model": model_name,
             "messages": [
                 { "role": "system", "content": system_prompt },
@@ -272,6 +272,11 @@ impl HierarchicalSummarizer {
             "num_loops": 1,
             "stream": false
         });
+        if engine_kind.is_llama_server() {
+            if let Some(obj) = req.as_object_mut() {
+                obj.insert("cache_prompt".to_string(), serde_json::json!(false));
+            }
+        }
         let resp = crate::engine::send_inference_request(
             client.post(&url).json(&req),
             &server_host,

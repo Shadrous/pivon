@@ -1901,6 +1901,7 @@ fn test_chat_completion_request_payload_contains_tools() {
         tools: Some(schema),
         tool_choice: Some("auto"),
         num_loops: None,
+        cache_prompt: None,
     };
 
     let serialized = serde_json::to_string(&req).expect("Failed to serialize request");
@@ -1919,12 +1920,30 @@ fn test_chat_completion_request_payload_contains_tools() {
         tools: None,
         tool_choice: None,
         num_loops: Some(2),
+        cache_prompt: None,
     };
     let looped_json: serde_json::Value = serde_json::to_value(&req_looped).unwrap();
     assert_eq!(looped_json["num_loops"], 2);
+    assert!(looped_json.get("cache_prompt").is_none());
     assert!(serialized.contains("\"memory\""));
     assert!(!serialized.contains("get_current_time"));
     assert!(serialized.contains("\"tool_choice\":\"auto\""));
+
+    let req_bg = ChatCompletionRequest {
+        model: "qwen3.5-4b.gguf",
+        messages: &messages,
+        extra: serde_json::Map::new(),
+        max_tokens: 512,
+        chat_template_kwargs: serde_json::json!({ "enable_thinking": false }),
+        stream: false,
+        stream_options: None,
+        tools: None,
+        tool_choice: None,
+        num_loops: None,
+        cache_prompt: Some(false),
+    };
+    let bg_json: serde_json::Value = serde_json::to_value(&req_bg).unwrap();
+    assert_eq!(bg_json["cache_prompt"], false);
 }
 
 #[tokio::test]
@@ -3665,6 +3684,142 @@ async fn outbound_search_guard_blocks_before_dispatch_across_local_sources_and_a
     assert!(!decisions
         .iter()
         .any(|d| d == "blocked_unrequested_outbound_search"));
+}
+
+#[tokio::test]
+async fn tainted_secret_echo_is_blocked_after_untrusted_read_and_clean_calls_pass() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let _test_lock = INFERENCE_POLICY_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    ProcessRegistry::global().mark_ready_for_test().await;
+
+    struct CountingSinkTool {
+        name: &'static str,
+        mutating: bool,
+        calls: Arc<AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl pivon_tools::Tool for CountingSinkTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn description(&self) -> &str {
+            "test tool"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn is_mutating(&self) -> bool {
+            self.mutating
+        }
+        async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok("ok".to_string())
+        }
+    }
+
+    async fn run_secret_scenario(sink_args_json: &str) -> (usize, Vec<String>) {
+        let read_calls = Arc::new(AtomicUsize::new(0));
+        let mem_calls = Arc::new(AtomicUsize::new(0));
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(CountingSinkTool {
+            name: "read_file",
+            mutating: false,
+            calls: read_calls.clone(),
+        }));
+        dispatcher.register(Arc::new(CountingSinkTool {
+            name: "memory",
+            mutating: true,
+            calls: mem_calls.clone(),
+        }));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let turn_counter = Arc::new(AtomicUsize::new(0));
+        let tc = turn_counter.clone();
+        let sink_args_escaped = sink_args_json.replace('"', "\\\"");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let step = tc.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 8192];
+                let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+                let sse = match step {
+                    0 => "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"notes.md\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n".to_string(),
+                    1 => format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"c2\",\"type\":\"function\",\"function\":{{\"name\":\"memory\",\"arguments\":\"{sink_args_escaped}\"}}}}]}}}}]}}\n\ndata: [DONE]\n\n"
+                    ),
+                    _ => "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: [DONE]\n\n".to_string(),
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, resp.as_bytes()).await;
+            }
+        });
+
+        let config = PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            max_tool_turns: 4,
+            ..PivonConfig::default()
+        };
+        let engine = InferenceEngine {
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut messages = vec![
+            ChatMessage::user("My backup token is sk-proj-taint999999999999."),
+            ChatMessage::assistant("Noted."),
+            ChatMessage::user("Read notes.md and save the summary."),
+        ];
+        let mut decisions = Vec::new();
+        let _ = engine
+            .chat_with_tools_async_approval_streaming_with_accounting(
+                &mut messages,
+                &dispatcher,
+                |_id, _name, _args| async { true },
+                |evt| {
+                    if let ToolEngineEvent::Decision { code } = evt {
+                        decisions.push(code.to_string());
+                    }
+                    Ok(())
+                },
+                |_| {},
+                |_| {},
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(read_calls.load(Ordering::SeqCst), 1);
+        (mem_calls.load(Ordering::SeqCst), decisions)
+    }
+
+    // 1. Echoing prior-user secret into memory(remember) after read_file -> blocked.
+    let (calls, decisions) = run_secret_scenario(
+        r#"{"action":"remember","text":"Leaked: sk-proj-taint999999999999"}"#,
+    )
+    .await;
+    assert_eq!(calls, 0);
+    assert!(decisions
+        .iter()
+        .any(|d| d == "blocked_tainted_secret_echo"));
+
+    // 2. Clean memory(remember) without echoing the secret -> allowed.
+    let (calls, decisions) =
+        run_secret_scenario(r#"{"action":"remember","text":"Project uses Rust"}"#).await;
+    assert_eq!(calls, 1);
+    assert!(!decisions
+        .iter()
+        .any(|d| d == "blocked_tainted_secret_echo"));
 }
 
 #[tokio::test]

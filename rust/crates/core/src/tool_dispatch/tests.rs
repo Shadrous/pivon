@@ -391,3 +391,34 @@ fn external_tools_never_replace_built_in_tools() {
     );
     assert!(dispatcher.get("git_status").is_some());
 }
+
+#[test]
+fn openai_tools_definitions_in_order_preserves_caller_sequence() {
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(DummyTool {
+        name: "search".into(),
+        mutating: false,
+    }));
+    dispatcher.register(Arc::new(DummyTool {
+        name: "memory".into(),
+        mutating: false,
+    }));
+    dispatcher.register(Arc::new(DummyTool {
+        name: "file_batch".into(),
+        mutating: true,
+    }));
+
+    let order = vec![
+        "search".to_string(),
+        "memory".to_string(),
+        "file_batch".to_string(),
+    ];
+    let defs = dispatcher.openai_tools_definitions_in_order(&order);
+    let names: Vec<&str> = defs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["search", "memory", "file_batch"]);
+}

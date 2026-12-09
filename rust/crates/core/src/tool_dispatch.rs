@@ -1,6 +1,6 @@
 use pivon_tools::{Tool, ToolExecutionPolicy, ToolExecutionResult};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -70,6 +70,7 @@ static NEXT_SHELL_CANCELLATION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone)]
 pub struct ToolDispatcher {
     tools: HashMap<String, Arc<dyn Tool>>,
+    external_names: HashSet<String>,
     policy: ToolExecutionPolicy,
 }
 
@@ -84,6 +85,7 @@ impl ToolDispatcher {
     pub fn new() -> Self {
         Self {
             tools: HashMap::new(),
+            external_names: HashSet::new(),
             policy: ToolExecutionPolicy::current(),
         }
     }
@@ -92,6 +94,7 @@ impl ToolDispatcher {
     pub fn with_policy(policy: ToolExecutionPolicy) -> Self {
         Self {
             tools: HashMap::new(),
+            external_names: HashSet::new(),
             policy,
         }
     }
@@ -127,8 +130,28 @@ impl ToolDispatcher {
                 );
                 continue;
             }
+            self.external_names.insert(tool.name().to_string());
             self.register(tool);
         }
+    }
+
+    /// Return descriptors for external (MCP) or non-native tools so the router
+    /// can perform thresholded semantic grouping when many MCP tools are loaded.
+    pub fn external_tool_descriptors(&self) -> Vec<crate::routing::ExternalToolDescriptor> {
+        let mut descriptors: Vec<_> = self
+            .tools
+            .values()
+            .filter(|tool| {
+                self.external_names.contains(tool.name())
+                    || !crate::routing::is_known_native_tool(tool.name())
+            })
+            .map(|tool| crate::routing::ExternalToolDescriptor {
+                name: tool.name().to_string(),
+                description: tool.description().to_string(),
+            })
+            .collect();
+        descriptors.sort_by(|left, right| left.name.cmp(&right.name));
+        descriptors
     }
 
     /// Retrieve a tool by name.
@@ -166,8 +189,8 @@ impl ToolDispatcher {
         self.openai_tools_definitions_where(|_| true)
     }
 
-    /// Tool definitions for the tools whose names pass `include`, in the same
-    /// stable order and under the same policy as the full list.
+    /// Tool definitions for the tools whose names pass `include`, in alphabetical
+    /// order and under the dispatcher policy.
     pub fn openai_tools_definitions_where(&self, include: impl Fn(&str) -> bool) -> Value {
         let mut tools: Vec<_> = self
             .tools
@@ -177,9 +200,21 @@ impl ToolDispatcher {
         // The request body and its telemetry must use the same stable schema
         // order even though the registry is backed by a HashMap.
         tools.sort_by(|left, right| left.name().cmp(right.name()));
+        self.build_tool_definitions(tools)
+    }
 
+    /// Tool definitions in the exact caller-supplied order (used by routed
+    /// requests to preserve append-only KV prefix stability across turns).
+    pub fn openai_tools_definitions_in_order(&self, ordered_names: &[String]) -> Value {
+        let tools: Vec<_> = ordered_names
+            .iter()
+            .filter_map(|name| self.tools.get(name))
+            .collect();
+        self.build_tool_definitions(tools)
+    }
+
+    fn build_tool_definitions(&self, tools: Vec<&Arc<dyn Tool>>) -> Value {
         let mut defs = Vec::with_capacity(tools.len());
-
         for tool in tools {
             if !self.policy.allows(tool.capability(&Value::Null)) && !tool.supports_offline() {
                 continue;
@@ -193,7 +228,6 @@ impl ToolDispatcher {
                 }
             }));
         }
-
         json!(defs)
     }
 
