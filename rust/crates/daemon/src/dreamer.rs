@@ -378,7 +378,6 @@ impl Dreamer {
         let mut cfg = self.config_snapshot();
         cfg.disable_thinking = true;
         cfg.thinking_level = 0;
-        cfg.thinking_auto = false;
         let Ok(engine) = InferenceEngine::load(&cfg).await else {
             return 0;
         };

@@ -352,13 +352,9 @@ pub struct PivonConfig {
     #[serde(default = "default_max_tool_turns")]
     pub max_tool_turns: usize,
 
-    /// Route tool schemas using `core/src/routing.rs` (direct all-policy tools
-    /// by default, or on-demand discovery via `tool_routing_mode`).
+    /// Route tool schemas using `core/src/routing.rs` (direct all-policy tools).
     #[serde(default = "default_true")]
     pub tool_routing: bool,
-    /// How `route_tools_with_mode` exposes deferred native and external tools.
-    #[serde(default)]
-    pub tool_routing_mode: crate::routing::ToolRoutingMode,
     /// Tool-Gated Selective N=2 Verification: rewind a single failed
     /// deterministic argument/schema tool turn out of context and retry once
     /// with a brief failure constraint on the same single KV slot.
@@ -422,17 +418,6 @@ pub struct PivonConfig {
     /// GUI/CLI-selected reasoning depth (1 = quick, 2 = balanced, 3 = deep).
     #[serde(default = "default_thinking_level")]
     pub thinking_level: u8,
-
-    /// Auto thinking: decided per request from the message's structure
-    /// (`crate::thinking`). Used only while thinking is on and Auto is
-    /// available; see `thinking_mode`.
-    #[serde(default = "default_false")]
-    pub thinking_auto: bool,
-
-    /// Settings switch that turns Auto off entirely: Auto is no longer
-    /// offered and a saved Auto choice thinks as On.
-    #[serde(default = "default_true")]
-    pub auto_thinking_available: bool,
 
     /// The user's own thinking budgets for Quick, Balanced and Deep. `None`
     /// uses the preset for this machine's graphics memory
@@ -654,7 +639,6 @@ impl Default for PivonConfig {
             conversation_memory_learning_enabled: true,
             max_tool_turns: default_max_tool_turns(),
             tool_routing: true,
-            tool_routing_mode: crate::routing::ToolRoutingMode::default(),
             selective_verification: true,
             safe_mode: false,
             embedding_model_file: default_embedding_model(),
@@ -669,8 +653,6 @@ impl Default for PivonConfig {
             trust_weight: default_trust_weight(),
             scheduled_task_vram_retry_minutes: 15,
             thinking_level: default_thinking_level(),
-            thinking_auto: false,
-            auto_thinking_available: true,
             thinking_budgets: None,
             allow_experimental_override: false,
             latch_position: default_latch_position(),
@@ -746,13 +728,11 @@ impl PivonConfig {
         self.thinking_level.clamp(1, 3)
     }
 
-    /// On, Off or Auto. Off wins; Auto applies only while it is available.
+    /// On or Off.
     pub fn thinking_mode(&self) -> crate::thinking::ThinkingMode {
         use crate::thinking::ThinkingMode;
         if self.disable_thinking {
             ThinkingMode::Off
-        } else if self.thinking_auto && self.auto_thinking_available {
-            ThinkingMode::Auto
         } else {
             ThinkingMode::On
         }
@@ -760,9 +740,7 @@ impl PivonConfig {
 
     /// Save a thinking mode choice.
     pub fn set_thinking_mode(&mut self, mode: crate::thinking::ThinkingMode) {
-        use crate::thinking::ThinkingMode;
-        self.disable_thinking = mode == ThinkingMode::Off;
-        self.thinking_auto = mode == ThinkingMode::Auto;
+        self.disable_thinking = mode == crate::thinking::ThinkingMode::Off;
     }
 
     /// Thinking budgets for Quick, Balanced and Deep: the user's own, or the

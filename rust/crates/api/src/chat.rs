@@ -914,8 +914,6 @@ pub(crate) async fn send_message_stream_to_emitter(
     if let Some(options) = config_override {
         config.disable_thinking = options.disable_thinking;
         config.thinking_level = options.thinking_level;
-        config.thinking_auto = options.thinking_auto;
-        config.auto_thinking_available = options.auto_thinking_available;
         config.thinking_budgets = options.thinking_budgets;
         config.internet_enabled = options.internet_enabled;
         config.loop_heads = options.loop_heads;

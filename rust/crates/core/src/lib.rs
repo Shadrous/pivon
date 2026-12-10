@@ -1,5 +1,4 @@
 pub mod attachments;
-pub mod auto_thinking;
 pub mod citations;
 pub mod config;
 pub mod context;

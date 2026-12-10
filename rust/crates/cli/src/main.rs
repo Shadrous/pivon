@@ -801,14 +801,13 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
         }
     } else if let Some(raw_args) = input.strip_prefix("/thinking") {
         let args = raw_args.trim().to_lowercase();
-        const USAGE: &str = "Usage: /thinking on|off|auto|low|medium|deep\n";
+        const USAGE: &str = "Usage: /thinking on|off|low|medium|deep\n";
         match args.as_str() {
             "low" | "1" => state.config.thinking_level = 1,
             "medium" | "balanced" | "2" => state.config.thinking_level = 2,
             "deep" | "high" | "3" => state.config.thinking_level = 3,
             "on" | "enabled" => state.config.set_thinking_mode(ThinkingMode::On),
             "off" | "disabled" => state.config.set_thinking_mode(ThinkingMode::Off),
-            "auto" => state.config.set_thinking_mode(ThinkingMode::Auto),
             "" => {
                 println!(
                     "Thinking: {} (level {}, budgets {:?} tokens)\n{USAGE}",

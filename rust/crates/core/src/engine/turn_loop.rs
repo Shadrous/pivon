@@ -36,7 +36,6 @@ use tracing::{info, warn};
 struct TurnLoopState {
     url: String,
     tools_schema: Option<Value>,
-    activated_tools: Vec<String>,
     token_counter: TokenCounter,
     semantic_accounting: ContextAccounting,
     diagnostic: Option<Arc<NativeDiagnostic>>,
@@ -56,8 +55,6 @@ struct TurnLoopState {
     rescue_turn: bool,
     thinking_off_retry_used: bool,
     thinking_off_now: bool,
-    auto_thinking: Option<crate::thinking::AutoThinking>,
-    auto_quick_config: PivonConfig,
     failure_notes: HashMap<String, String>,
     tool_turn_reasoning: HashMap<String, String>,
     user_denied_mutation: bool,
@@ -236,25 +233,13 @@ impl InferenceEngine {
     where
         E: FnMut(ToolEngineEvent) -> Result<()>,
     {
-        let activated_tools = Vec::new();
-        let tools_schema = resolve_routed_tools_schema(
-            &self.config,
-            messages,
-            dispatcher,
-            &activated_tools,
-            on_event,
-        )?;
+        let tools_schema =
+            resolve_routed_tools_schema(&self.config, messages, dispatcher, on_event)?;
         let latest_user_has_attachments = messages
             .iter()
             .rev()
             .find(|message| message.role == MessageRole::User)
             .is_some_and(|message| !message.media.attachments.is_empty());
-        let auto_thinking = resolve_auto_thinking(
-            &self.config,
-            messages,
-            latest_user_has_attachments,
-            on_event,
-        )?;
         let offers_search = offers_tool(tools_schema.as_ref(), "search");
 
         Ok(TurnLoopState {
@@ -263,7 +248,6 @@ impl InferenceEngine {
                 format_host_port(&self.config.server_host, self.config.server_port)
             ),
             tools_schema,
-            activated_tools,
             token_counter: TokenCounter::new(&self.config.server_host, self.config.server_port),
             semantic_accounting: initial_accounting.unwrap_or_default(),
             diagnostic: runtime_diagnostic()?,
@@ -283,11 +267,6 @@ impl InferenceEngine {
             rescue_turn: false,
             thinking_off_retry_used: false,
             thinking_off_now: false,
-            auto_thinking,
-            auto_quick_config: PivonConfig {
-                thinking_level: 1,
-                ..self.config.clone()
-            },
             failure_notes: HashMap::new(),
             tool_turn_reasoning: HashMap::new(),
             user_denied_mutation: false,
@@ -377,9 +356,7 @@ impl InferenceEngine {
             );
         }
 
-        let thinking_this_turn = !self.config.disable_thinking
-            && !state.thinking_off_now
-            && state.auto_thinking != Some(crate::thinking::AutoThinking::Off);
+        let thinking_this_turn = !self.config.disable_thinking && !state.thinking_off_now;
         state.thinking_off_now = false;
 
         Ok(PreparedTurnRequest {
@@ -404,26 +381,21 @@ impl InferenceEngine {
         E: FnMut(ToolEngineEvent) -> Result<()>,
         C: FnMut(StreamChunkEvent),
     {
-        let turn_config = if state.auto_thinking == Some(crate::thinking::AutoThinking::Quick) {
-            &state.auto_quick_config
-        } else {
-            &self.config
-        };
         let req_body = ChatCompletionRequest {
             model: &self.config.model_file,
             messages: &prepared.prepared_messages,
             extra: if prepared.thinking_this_turn {
-                turn_config.generation_request_fields()
+                self.config.generation_request_fields()
             } else {
                 self.config.sampling_request_fields()
             },
             max_tokens: if prepared.thinking_this_turn {
-                turn_config.effective_max_tokens()
+                self.config.effective_max_tokens()
             } else {
                 self.config.max_tokens.max(1)
             },
             chat_template_kwargs: if prepared.thinking_this_turn {
-                turn_config.chat_template_kwargs()
+                self.config.chat_template_kwargs()
             } else {
                 self.config.internal_task_template_kwargs()
             },
@@ -768,9 +740,6 @@ impl InferenceEngine {
             && !state.selective_retry_used
             && turn + 1 < self.config.max_tool_turns
             && tool_calls.iter().all(|call| {
-                if call.function.name == crate::routing::DISCOVER_TOOLS_NAME {
-                    return true;
-                }
                 let args_val: Value = serde_json::from_str(&call.function.arguments)
                     .unwrap_or(json!({ "raw": call.function.arguments }));
                 !dispatcher
@@ -818,13 +787,9 @@ impl InferenceEngine {
                 continue;
             }
 
-            let is_mutating = if tool_name == crate::routing::DISCOVER_TOOLS_NAME {
-                false
-            } else {
-                dispatcher
-                    .mutation_for_args(&tool_name, &args_val)
-                    .unwrap_or(true)
-            };
+            let is_mutating = dispatcher
+                .mutation_for_args(&tool_name, &args_val)
+                .unwrap_or(true);
             if state.untrusted_content_read
                 && !state.prior_user_secrets.is_empty()
                 && crate::secret_taint::is_exfil_sink_tool(&tool_name, &args_val, is_mutating)
@@ -938,38 +903,6 @@ impl InferenceEngine {
             for (idx, call_id, tool_name, args_val, is_safe_mode, rejected) in
                 admitted.runnable_calls
             {
-                if tool_name == crate::routing::DISCOVER_TOOLS_NAME {
-                    let output = execute_discover_tools(
-                        &self.config,
-                        messages,
-                        dispatcher,
-                        &mut state.activated_tools,
-                        &args_val,
-                    );
-                    if let Ok(updated_schema) = resolve_routed_tools_schema(
-                        &self.config,
-                        messages,
-                        dispatcher,
-                        &state.activated_tools,
-                        &mut |_| Ok(()),
-                    ) {
-                        state.tools_schema = updated_schema;
-                        state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
-                    }
-                    join_set.spawn(async move {
-                        ToolExecutionRecord {
-                            index: idx,
-                            call_id,
-                            tool_name,
-                            output,
-                            success: true,
-                            outcome: pivon_memory::ToolOutcomeStatus::VerifiedSuccess,
-                            sources: Vec::new(),
-                            cleanup: None,
-                        }
-                    });
-                    continue;
-                }
                 let disp = dispatcher.clone();
                 let tool_cancel = cancel_token.cloned();
                 pending_calls.insert(idx, (call_id.clone(), tool_name.clone()));
@@ -1157,13 +1090,9 @@ impl InferenceEngine {
                     state.untrusted_content_read = true;
                 }
             }
-            let mutating = if tool_name == crate::routing::DISCOVER_TOOLS_NAME {
-                false
-            } else {
-                dispatcher
-                    .mutation_for_args(&tool_name, &arguments)
-                    .unwrap_or(true)
-            };
+            let mutating = dispatcher
+                .mutation_for_args(&tool_name, &arguments)
+                .unwrap_or(true);
             state
                 .loop_guard
                 .record(&tool_name, &arguments, success, mutating);
@@ -1606,12 +1535,11 @@ fn reduce_join_result(
 }
 
 /// Resolve the tool definitions offered to the model for this request, applying
-/// structural/on-demand routing and optional llama.cpp strict lazy grammars.
+/// structural routing and optional llama.cpp strict lazy grammars.
 fn resolve_routed_tools_schema<E>(
     config: &PivonConfig,
     messages: &[ChatMessage],
     dispatcher: &ToolDispatcher,
-    activated_tools: &[String],
     on_event: &mut E,
 ) -> Result<Option<Value>>
 where
@@ -1620,13 +1548,7 @@ where
     let mut tools_schema = if dispatcher.is_empty() {
         None
     } else if config.tool_routing {
-        let available = dispatcher.list_tools();
-        let route = crate::routing::route_tools_with_mode(
-            messages,
-            &available,
-            config.tool_routing_mode,
-            activated_tools,
-        );
+        let route = crate::routing::route_tools(messages, &dispatcher.list_tools());
         info!(
             "Tool routing ({}): offering {} of {} tools",
             route.reason,
@@ -1636,22 +1558,7 @@ where
         on_event(ToolEngineEvent::Decision {
             code: "route_tools",
         })?;
-        let mut definitions = dispatcher.openai_tools_definitions_in_order(&route.ordered_tools);
-        if route.allows(crate::routing::DISCOVER_TOOLS_NAME) {
-            let deferred = policy_deferred_tool_names(&available, dispatcher, &route);
-            if let Some(arr) = definitions.as_array_mut() {
-                if !deferred.is_empty() {
-                    let discover_def = build_discover_tools_definition(&deferred);
-                    let insert_idx = route
-                        .ordered_tools
-                        .iter()
-                        .position(|name| name == crate::routing::DISCOVER_TOOLS_NAME)
-                        .unwrap_or(arr.len())
-                        .min(arr.len());
-                    arr.insert(insert_idx, discover_def);
-                }
-            }
-        }
+        let definitions = dispatcher.openai_tools_definitions_in_order(&route.ordered_tools);
         definitions
             .as_array()
             .is_some_and(|definitions| !definitions.is_empty())
@@ -1662,213 +1569,6 @@ where
 
     maybe_apply_strict_tool_schemas(config, &mut tools_schema);
     Ok(tools_schema)
-}
-
-fn policy_deferred_tool_names(
-    available: &[String],
-    dispatcher: &ToolDispatcher,
-    route: &crate::routing::ToolRoute,
-) -> Vec<String> {
-    let policy_allowed: std::collections::HashSet<String> = dispatcher
-        .openai_tools_definitions()
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|item| {
-                    item.get("function")
-                        .and_then(|f| f.get("name"))
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let allowed_available: Vec<String> = available
-        .iter()
-        .filter(|name| policy_allowed.contains(*name))
-        .cloned()
-        .collect();
-    crate::routing::deferred_tool_names(&allowed_available, route)
-}
-
-fn build_discover_tools_definition(deferred: &[String]) -> Value {
-    let names_list = deferred.join(", ");
-    json!({
-        "type": "function",
-        "function": {
-            "name": crate::routing::DISCOVER_TOOLS_NAME,
-            "description": format!(
-                "Inspect or activate deferred tools when core tools are not enough. Available deferred tools: {names_list}. Pass `names` to activate exact tools immediately, `query` to filter, or empty `{{}}` to read all descriptions."
-            ),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "names": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "Exact deferred tool names to activate for the next turn."
-                    },
-                    "query": {
-                        "type": "string",
-                        "description": "Optional keyword to filter deferred tools by name or description."
-                    }
-                },
-                "additionalProperties": false
-            }
-        }
-    })
-}
-
-fn execute_discover_tools(
-    config: &PivonConfig,
-    messages: &[ChatMessage],
-    dispatcher: &ToolDispatcher,
-    activated_tools: &mut Vec<String>,
-    args: &Value,
-) -> String {
-    let available = dispatcher.list_tools();
-    let route = crate::routing::route_tools_with_mode(
-        messages,
-        &available,
-        config.tool_routing_mode,
-        activated_tools,
-    );
-    let deferred = policy_deferred_tool_names(&available, dispatcher, &route);
-    let catalog: Vec<(String, String)> = deferred
-        .iter()
-        .filter_map(|name| {
-            let tool = dispatcher.get(name)?;
-            let first_line = tool
-                .description()
-                .lines()
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            Some((name.clone(), first_line))
-        })
-        .collect();
-
-    let requested_names: Vec<String> = args
-        .get("names")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-
-    if !requested_names.is_empty() {
-        let mut newly_activated = Vec::new();
-        let mut unknown = Vec::new();
-        for name in requested_names {
-            if deferred.contains(&name) {
-                if !activated_tools.contains(&name) {
-                    activated_tools.push(name.clone());
-                }
-                newly_activated.push(name);
-            } else if route.allows(&name) {
-                newly_activated.push(name);
-            } else {
-                unknown.push(name);
-            }
-        }
-        return json!({
-            "activated": newly_activated,
-            "unknown": unknown,
-            "note": "Activated tools are now available to call on your next turn."
-        })
-        .to_string();
-    }
-
-    if let Some(query) = args
-        .get("query")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|q| !q.is_empty())
-    {
-        let q_lower = query.to_ascii_lowercase();
-        let matches: Vec<(String, String)> = catalog
-            .iter()
-            .filter(|(name, desc)| {
-                name.to_ascii_lowercase().contains(&q_lower)
-                    || desc.to_ascii_lowercase().contains(&q_lower)
-            })
-            .cloned()
-            .collect();
-        if !matches.is_empty() && matches.len() <= 6 {
-            let mut activated = Vec::new();
-            for (name, _) in &matches {
-                if !activated_tools.contains(name) {
-                    activated_tools.push(name.clone());
-                }
-                activated.push(name.clone());
-            }
-            return json!({
-                "activated": activated,
-                "matches": matches.into_iter().map(|(n, d)| json!({"name": n, "description": d})).collect::<Vec<_>>(),
-                "note": "Matched tools are now activated for your next turn."
-            })
-            .to_string();
-        }
-    }
-
-    json!({
-        "deferred_tools": catalog.into_iter().map(|(n, d)| json!({"name": n, "description": d})).collect::<Vec<_>>(),
-        "note": "Call discover_tools(names=[...]) to activate specific tools, or call them directly once activated."
-    })
-    .to_string()
-}
-
-/// Resolve the once-per-request Auto-thinking decision from the latest user
-/// message and the previous assistant reply.
-fn resolve_auto_thinking<E>(
-    config: &PivonConfig,
-    messages: &[ChatMessage],
-    latest_user_has_attachments: bool,
-    on_event: &mut E,
-) -> Result<Option<crate::thinking::AutoThinking>>
-where
-    E: FnMut(ToolEngineEvent<'_>) -> Result<()>,
-{
-    if config.thinking_mode() != crate::thinking::ThinkingMode::Auto {
-        return Ok(None);
-    }
-    crate::auto_thinking::install_from_config(config);
-    let latest_user = messages
-        .iter()
-        .rposition(|message| message.role == MessageRole::User);
-    let text = latest_user
-        .and_then(|index| messages[index].content.as_deref())
-        .unwrap_or("");
-    let decision = if latest_user_has_attachments && text.trim().is_empty() {
-        Some(crate::thinking::AutoThinking::Quick)
-    } else {
-        let previous_reply = latest_user.and_then(|index| {
-            messages[..index]
-                .iter()
-                .rev()
-                .find(|message| {
-                    message.role == MessageRole::Assistant
-                        && message.content.as_deref().is_some_and(|c| !c.is_empty())
-                })
-                .and_then(|message| message.content.as_deref())
-        });
-        crate::thinking::auto_decision(text, previous_reply)
-    };
-    on_event(ToolEngineEvent::Decision {
-        code: match decision {
-            None => "auto_thinking_unavailable",
-            Some(crate::thinking::AutoThinking::Off) => "auto_thinking_off",
-            Some(crate::thinking::AutoThinking::Quick) => "auto_thinking_quick",
-            Some(crate::thinking::AutoThinking::Chosen) => "auto_thinking_chosen",
-        },
-    })?;
-    Ok(decision)
 }
 
 fn has_earlier_citations(messages: &[ChatMessage]) -> bool {

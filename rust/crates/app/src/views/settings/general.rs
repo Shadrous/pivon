@@ -61,9 +61,7 @@ impl SettingsView {
                 cx,
             ))));
         let mut thinking_modes = vec![(ThinkingMode::On, "On"), (ThinkingMode::Off, "Off")];
-        if d.auto_thinking_available {
-            thinking_modes.push((ThinkingMode::Auto, "Auto"));
-        }
+        let _ = &mut thinking_modes;
         let level_labels: Vec<String> = ["Quick", "Balanced", "Deep"]
             .iter()
             .zip(d.thinking_presets())
@@ -75,19 +73,10 @@ impl SettingsView {
             .child(self.choice_row(
                 "thinking-mode",
                 "Thinking",
-                Some("On reasons before every answer. Auto lets a small local model decide per message. You can inspect the reasoning."),
+                Some("On reasons before every answer. You can inspect the reasoning."),
                 thinking_modes,
                 d.thinking_mode(),
                 |c, v| c.set_thinking_mode(v),
-                cx,
-            ))
-            .child(divider(cx))
-            .child(self.switch_row(
-                "auto-thinking",
-                "Offer Auto thinking",
-                "Off removes Auto entirely; a saved Auto choice then thinks on every answer.",
-                d.auto_thinking_available,
-                |c, v| c.auto_thinking_available = v,
                 cx,
             ))
             .child(divider(cx))

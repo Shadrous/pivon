@@ -300,15 +300,15 @@ impl Root {
         div()
             .flex()
             .flex_col()
-            .gap(SPACE_2)
+            .gap(SPACE_1)
             .child(
                 div()
                     .id(SharedString::from(format!("disc-{key}")))
                     .flex()
                     .items_center()
-                    .gap(SPACE_2)
-                    .h(CONTROL_SM)
-                    .px(SPACE_2)
+                    .gap(SPACE_1)
+                    .h(px(24.))
+                    .px(SPACE_1)
                     .rounded(RADIUS_SM)
                     .cursor_pointer()
                     .text_size(TEXT_CAPTION)
@@ -317,7 +317,7 @@ impl Root {
                     .on_click(
                         cx.listener(move |root, _, _, cx| root.toggle(toggle_key.clone(), cx)),
                     )
-                    .child(icon(leading, icon_color, px(14.)))
+                    .child(icon(leading, icon_color, px(13.)))
                     .child(label.into())
                     .child(icon(
                         if open {
@@ -326,7 +326,7 @@ impl Root {
                             Icon::ChevronDown
                         },
                         theme.ink_muted,
-                        px(12.),
+                        px(11.),
                     )),
             )
             .when(open, |el| {
@@ -526,6 +526,11 @@ impl Root {
     ) -> Div {
         let theme = *cx.theme();
         let (tone, status) = live_tool_badge(tool.outcome, tool.success);
+        let leading_icon = match tool.outcome {
+            Some(_) => tool_result_icon(tool.outcome),
+            None => Icon::Search,
+        };
+        let leading_color = tool_result_color(tool.outcome, &theme).unwrap_or(theme.ink_muted);
         let args = serde_json::to_string_pretty(&tool.arguments).unwrap_or_default();
         let output = tool.output.clone().map(|o| clip(&o, MAX_TOOL_OUTPUT));
         let key = format!("live-tool-{stream_id}-{index}");
@@ -534,9 +539,10 @@ impl Root {
         div()
             .flex()
             .flex_col()
-            .gap(SPACE_2)
-            .p(SPACE_3)
-            .rounded(RADIUS_MD)
+            .gap(SPACE_1)
+            .px(SPACE_2)
+            .py(px(5.))
+            .rounded(RADIUS_SM)
             .border_1()
             .border_color(theme.stroke)
             .bg(theme.surface_raised)
@@ -545,14 +551,14 @@ impl Root {
                     .id(SharedString::from(key.clone()))
                     .flex()
                     .items_center()
-                    .gap(SPACE_2)
+                    .gap(SPACE_1)
                     .cursor_pointer()
                     .on_click(cx.listener(move |root, _, _, cx| root.toggle(toggle.clone(), cx)))
-                    .child(icon(Icon::Search, theme.ink_muted, px(14.)))
+                    .child(icon(leading_icon, leading_color, px(13.)))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(TEXT_BODY)
+                            .text_size(TEXT_CAPTION)
                             .child(friendly_tool_name(&tool.name)),
                     )
                     .child(badge(tone, status, cx))
@@ -563,7 +569,7 @@ impl Root {
                             Icon::ChevronDown
                         },
                         theme.ink_muted,
-                        px(12.),
+                        px(11.),
                     )),
             )
             .when(open, |el| {
@@ -1082,11 +1088,11 @@ fn tool_result_label(name: &str, outcome: Option<pivon_memory::ToolOutcomeStatus
     let base = friendly_tool_name(name);
     match outcome {
         Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) => format!("{base} result"),
-        Some(pivon_memory::ToolOutcomeStatus::PendingReview) => format!("{base} (Pending review)"),
-        Some(pivon_memory::ToolOutcomeStatus::Denied) => format!("{base} (Denied)"),
-        Some(pivon_memory::ToolOutcomeStatus::Failed) => format!("{base} (Failed)"),
-        Some(pivon_memory::ToolOutcomeStatus::Cancelled) => format!("{base} (Cancelled)"),
-        Some(pivon_memory::ToolOutcomeStatus::Unverified) => format!("{base} (Unverified)"),
+        Some(pivon_memory::ToolOutcomeStatus::PendingReview) => format!("{base} · Pending review"),
+        Some(pivon_memory::ToolOutcomeStatus::Denied) => format!("{base} · Denied"),
+        Some(pivon_memory::ToolOutcomeStatus::Failed) => format!("{base} · Failed"),
+        Some(pivon_memory::ToolOutcomeStatus::Cancelled) => format!("{base} · Cancelled"),
+        Some(pivon_memory::ToolOutcomeStatus::Unverified) => format!("{base} · Unverified"),
         None => format!("{base} result"),
     }
 }
@@ -1151,8 +1157,8 @@ mod batch_ui_tests {
         assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Failed), Some(false)), (Tone::Critical, "Failed")));
         assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Cancelled), Some(false)), (Tone::Neutral, "Cancelled")));
         assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Unverified), Some(true)), (Tone::Caution, "Unverified")));
-        assert_eq!(tool_result_label("write_file", Some(ToolOutcomeStatus::Denied)), "Write file (Denied)");
-        assert_eq!(tool_result_label("read_file", Some(ToolOutcomeStatus::Unverified)), "Read file (Unverified)");
+        assert_eq!(tool_result_label("write_file", Some(ToolOutcomeStatus::Denied)), "Write file · Denied");
+        assert_eq!(tool_result_label("read_file", Some(ToolOutcomeStatus::Unverified)), "Read file · Unverified");
 
         let items = vec![
             TranscriptItem::ToolRequest {

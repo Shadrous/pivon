@@ -1,35 +1,16 @@
 //! Per-request tool routing.
 //!
-//! Tool selection is purely language-independent and structural:
-//! - In `Direct` mode (default), every policy-allowed native and external tool
-//!   in `available` is reachable from turn 1 in any language regardless of
-//!   MiniLM state, except `read_result` (which is structurally gated on `#r`
-//!   handles or recent use).
-//! - In `OnDemand` mode, turn 1 offers `CORE_TOOLS` plus `discover_tools`,
-//!   keeping deferred native/external schemas out of the prompt until the
-//!   model discovers and activates them by exact name (or narrow query).
+//! Tool selection is purely language-independent and structural: every
+//! policy-allowed native and external tool in `available` is reachable from
+//! turn 1 in any language regardless of MiniLM state, except `read_result`,
+//! which is structurally gated to appear only when a `#r` stored-result
+//! handle is present in `messages` or `read_result` was recently called.
 //!
 //! `ordered_tools` uses deterministic append-only ordering so `read_result`
-//! and newly activated tools append at the tail without invalidating the KV
-//! prefix cache of prior turns.
+//! appends at the tail without invalidating the KV prefix cache of prior turns.
 
 use crate::engine::ChatMessage;
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
-
-/// How `route_tools_with_mode` exposes deferred native and external tools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolRoutingMode {
-    /// Offer all policy-allowed native and external tools from turn 1.
-    #[default]
-    Direct,
-    /// Offer core tools plus `discover_tools`, activating deferred tools on demand.
-    OnDemand,
-}
-
-/// Name of the harness-managed on-demand tool discovery tool.
-pub const DISCOVER_TOOLS_NAME: &str = "discover_tools";
 
 /// Core tools placed first in canonical order.
 const CORE_TOOLS: &[&str] = &["search", "knowledge_search", "memory"];
@@ -60,10 +41,7 @@ pub fn is_core_tool(name: &str) -> bool {
 
 /// Every native tool the router knows how to place.
 pub fn is_known_native_tool(name: &str) -> bool {
-    CORE_TOOLS.contains(&name)
-        || REMAINING_NATIVE_TOOLS.contains(&name)
-        || name == "read_result"
-        || name == DISCOVER_TOOLS_NAME
+    CORE_TOOLS.contains(&name) || REMAINING_NATIVE_TOOLS.contains(&name) || name == "read_result"
 }
 
 /// The routing decision for one request.
@@ -91,19 +69,9 @@ impl ToolRoute {
     }
 }
 
-/// Choose the tools to offer for this request using `ToolRoutingMode::Direct`.
+/// Choose the tools to offer for this request using purely structural gating
+/// and deterministic append-only ordering.
 pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute {
-    route_tools_with_mode(messages, available, ToolRoutingMode::Direct, &[])
-}
-
-/// Choose the tools to offer for this request using purely structural gating,
-/// optional on-demand discovery, and deterministic append-only ordering.
-pub fn route_tools_with_mode(
-    messages: &[ChatMessage],
-    available: &[String],
-    mode: ToolRoutingMode,
-    activated: &[String],
-) -> ToolRoute {
     let available_set: HashSet<&str> = available.iter().map(String::as_str).collect();
     let recently_used = recently_used_tools(messages);
     let has_result_handles = messages.iter().any(|m| {
@@ -114,125 +82,46 @@ pub fn route_tools_with_mode(
     let include_read_result = has_result_handles || recently_used.contains("read_result");
 
     let mut tools = BTreeSet::new();
-    let mut ordered_tools = Vec::with_capacity(available.len() + 1);
-    if mode == ToolRoutingMode::OnDemand {
-        let has_deferred = available.iter().any(|name| {
-            let n = name.as_str();
-            !is_core_tool(n) && n != "read_result" && n != DISCOVER_TOOLS_NAME
-        });
-        // Reserved slot marker handled after CORE_TOOLS below.
-        let _ = has_deferred;
-    }
-
-    let push_if_available = |name: &str, tools: &mut BTreeSet<String>, ordered: &mut Vec<String>| {
+    let mut ordered_tools = Vec::with_capacity(available.len());
+    let mut push_tool = |name: &str| {
         if available_set.contains(name) && tools.insert(name.to_string()) {
-            ordered.push(name.to_string());
+            ordered_tools.push(name.to_string());
         }
     };
 
     for &name in CORE_TOOLS {
-        push_if_available(name, &mut tools, &mut ordered_tools);
+        push_tool(name);
+    }
+    for &name in REMAINING_NATIVE_TOOLS {
+        push_tool(name);
     }
 
-    match mode {
-        ToolRoutingMode::Direct => {
-            for &name in REMAINING_NATIVE_TOOLS {
-                push_if_available(name, &mut tools, &mut ordered_tools);
-            }
-
-            let mut external_tools: Vec<&str> = available
-                .iter()
-                .map(String::as_str)
-                .filter(|name| !is_known_native_tool(name))
-                .collect();
-            external_tools.sort_unstable();
-            external_tools.dedup();
-            for name in external_tools {
-                push_if_available(name, &mut tools, &mut ordered_tools);
-            }
-
-            if include_read_result {
-                push_if_available("read_result", &mut tools, &mut ordered_tools);
-            }
-
-            let reason = if tools.contains("read_result") {
-                "structural_handles"
-            } else {
-                "all_policy_tools"
-            };
-            ToolRoute {
-                tools,
-                ordered_tools,
-                reason,
-            }
-        }
-        ToolRoutingMode::OnDemand => {
-            let has_deferred = available.iter().any(|name| {
-                let n = name.as_str();
-                !is_core_tool(n) && n != "read_result" && n != DISCOVER_TOOLS_NAME
-            });
-            if has_deferred && tools.insert(DISCOVER_TOOLS_NAME.to_string()) {
-                ordered_tools.push(DISCOVER_TOOLS_NAME.to_string());
-            }
-
-            // Preserve tools already used in recent history in canonical order
-            // so warm follow-ups keep those schemas available.
-            for &name in REMAINING_NATIVE_TOOLS {
-                if recently_used.contains(name) {
-                    push_if_available(name, &mut tools, &mut ordered_tools);
-                }
-            }
-            let mut recent_external: Vec<&str> = available
-                .iter()
-                .map(String::as_str)
-                .filter(|name| !is_known_native_tool(name) && recently_used.contains(*name))
-                .collect();
-            recent_external.sort_unstable();
-            recent_external.dedup();
-            for name in recent_external {
-                push_if_available(name, &mut tools, &mut ordered_tools);
-            }
-
-            // Append newly activated tools at the tail in activation order for
-            // KV prefix stability.
-            for name in activated {
-                if name != "read_result" && name != DISCOVER_TOOLS_NAME {
-                    push_if_available(name, &mut tools, &mut ordered_tools);
-                }
-            }
-
-            if include_read_result {
-                push_if_available("read_result", &mut tools, &mut ordered_tools);
-            }
-
-            let reason = if !activated.is_empty() {
-                "on_demand_activated"
-            } else {
-                "on_demand_discovery"
-            };
-            ToolRoute {
-                tools,
-                ordered_tools,
-                reason,
-            }
-        }
-    }
-}
-
-/// Policy-allowed tools in `available` that are not yet active in `active_route`
-/// (excluding `read_result` and `discover_tools`), sorted deterministically.
-pub fn deferred_tool_names(available: &[String], active_route: &ToolRoute) -> Vec<String> {
-    let mut deferred: Vec<String> = available
+    let mut external_tools: Vec<&str> = available
         .iter()
-        .filter(|name| {
-            let n = name.as_str();
-            n != "read_result" && n != DISCOVER_TOOLS_NAME && !active_route.allows(n)
-        })
-        .cloned()
+        .map(String::as_str)
+        .filter(|name| !is_known_native_tool(name))
         .collect();
-    deferred.sort_unstable();
-    deferred.dedup();
-    deferred
+    external_tools.sort_unstable();
+    external_tools.dedup();
+    for name in external_tools {
+        push_tool(name);
+    }
+
+    if include_read_result {
+        push_tool("read_result");
+    }
+
+    let reason = if tools.contains("read_result") {
+        "structural_handles"
+    } else {
+        "all_policy_tools"
+    };
+
+    ToolRoute {
+        tools,
+        ordered_tools,
+        reason,
+    }
 }
 
 /// Tools called in the last few exchanges, so `read_result` remains available
@@ -349,42 +238,5 @@ mod tests {
         assert!(route.allows("read_result"));
         assert_eq!(route.reason, "structural_handles");
         assert_eq!(route.class(), "structural");
-    }
-
-    #[test]
-    fn on_demand_mode_offers_core_and_discover_then_appends_activated_at_tail() {
-        let messages = vec![ChatMessage::user("Read spreadsheet")];
-        let available = all_tools();
-        let route1 =
-            route_tools_with_mode(&messages, &available, ToolRoutingMode::OnDemand, &[]);
-        assert_eq!(route1.reason, "on_demand_discovery");
-        assert_eq!(
-            route1.ordered_tools,
-            vec!["search", "knowledge_search", "memory", "discover_tools"]
-        );
-        let deferred = deferred_tool_names(&available, &route1);
-        assert!(deferred.contains(&"read_file".to_string()));
-        assert!(deferred.contains(&"mcp_github_create_issue".to_string()));
-        assert!(!deferred.contains(&"read_result".to_string()));
-
-        let activated = vec![
-            "mcp_slack_post".to_string(),
-            "read_file".to_string(),
-        ];
-        let route2 = route_tools_with_mode(
-            &messages,
-            &available,
-            ToolRoutingMode::OnDemand,
-            &activated,
-        );
-        assert_eq!(route2.reason, "on_demand_activated");
-        assert_eq!(
-            &route2.ordered_tools[..route1.ordered_tools.len()],
-            &route1.ordered_tools[..]
-        );
-        assert_eq!(
-            &route2.ordered_tools[route1.ordered_tools.len()..],
-            &["mcp_slack_post", "read_file"]
-        );
     }
 }

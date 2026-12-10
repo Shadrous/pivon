@@ -1,15 +1,10 @@
 //! Thinking modes and token presets.
 //!
-//! The user picks On (the default), Off or Auto, and a thinking level
+//! The user picks On (the default) or Off, and a thinking level
 //! (Quick, Balanced, Deep). Each level is a token budget from one of three
 //! presets chosen by the machine's graphics memory: smaller cards decode
 //! more slowly and run smaller contexts, so they get shorter budgets. The
 //! user can replace the three budgets in Settings.
-//!
-//! Auto is decided per request by a small vector model (`AutoThinkingModel`)
-//! that reads the latest message with the reply before it: no thinking,
-//! Quick, or the chosen level. Until the model is installed Auto thinks as
-//! On. Auto never overrides Off or On.
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +17,6 @@ pub enum ThinkingMode {
     #[default]
     On,
     Off,
-    Auto,
 }
 
 impl ThinkingMode {
@@ -30,7 +24,6 @@ impl ThinkingMode {
         match self {
             Self::On => "On",
             Self::Off => "Off",
-            Self::Auto => "Auto",
         }
     }
 }
@@ -114,49 +107,6 @@ pub fn clamp_budgets(budgets: [usize; 3]) -> [usize; 3] {
     budgets.map(|budget| budget.clamp(MIN_THINKING_BUDGET, MAX_THINKING_BUDGET))
 }
 
-/// What Auto decided for one request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AutoThinking {
-    /// No thinking: the reply needs none.
-    Off,
-    /// Think at the Quick budget.
-    Quick,
-    /// Think at the level the user chose.
-    Chosen,
-}
-
-/// The learned Auto decision: a small vector model over the latest user
-/// message and the reply before it ("is it good?" after a long piece of
-/// work is not small talk). There are no fixed rules behind Auto.
-pub trait AutoThinkingModel: Send + Sync {
-    fn decide(&self, latest_user_message: &str, previous_reply: Option<&str>) -> AutoThinking;
-}
-
-type SharedModel = std::sync::Arc<dyn AutoThinkingModel>;
-
-fn model_slot() -> &'static std::sync::RwLock<Option<SharedModel>> {
-    static SLOT: std::sync::OnceLock<std::sync::RwLock<Option<SharedModel>>> =
-        std::sync::OnceLock::new();
-    SLOT.get_or_init(Default::default)
-}
-
-/// Install (or remove) the Auto model for this process.
-pub fn set_auto_model(model: Option<SharedModel>) {
-    if let Ok(mut slot) = model_slot().write() {
-        *slot = model;
-    }
-}
-
-/// Auto's decision, or `None` while no model is installed; the request then
-/// thinks as On.
-pub fn auto_decision(
-    latest_user_message: &str,
-    previous_reply: Option<&str>,
-) -> Option<AutoThinking> {
-    let model = model_slot().read().ok()?.clone()?;
-    Some(model.decide(latest_user_message, previous_reply))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,14 +166,6 @@ mod tests {
         assert_eq!(
             clamp_budgets([1, 2_000, 99_999]),
             [MIN_THINKING_BUDGET, 2_000, MAX_THINKING_BUDGET]
-        );
-    }
-
-    #[test]
-    fn auto_without_a_model_makes_no_decision() {
-        assert_eq!(
-            auto_decision("is it good?", Some("Here is the full migration plan…")),
-            None
         );
     }
 }

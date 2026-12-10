@@ -47,16 +47,12 @@ impl Root {
         let state = self.state.read(cx);
         let config = &state.config;
         let mode = config.thinking_mode();
-        let auto_available = config.auto_thinking_available;
         let web = config.internet_enabled;
         let loop_chip = state.active_loop_head.clone();
         let s1 = self.state.clone();
         let s2 = self.state.clone();
         let s3 = self.state.clone();
-        let label: &'static str = match mode {
-            ThinkingMode::On | ThinkingMode::Off => "Think",
-            ThinkingMode::Auto => "Think · Auto",
-        };
+        let label: &'static str = "Think";
         let toggle_menu = cx.listener(|root, _: &gpui::ClickEvent, _, cx| {
             // A click on the chip while the menu is open first closes it
             // (outside the menu); don't reopen it straight away.
@@ -73,8 +69,7 @@ impl Root {
             move |cx| {
                 if compact {
                     let next = match mode {
-                        ThinkingMode::On if auto_available => ThinkingMode::Auto,
-                        ThinkingMode::On | ThinkingMode::Auto => ThinkingMode::Off,
+                        ThinkingMode::On => ThinkingMode::Off,
                         ThinkingMode::Off => ThinkingMode::On,
                     };
                     s1.update(cx, |s, cx| {
@@ -128,18 +123,15 @@ impl Root {
             })
     }
 
-    /// Mode (On, Off, Auto) and, unless off, the level. Opens upward from
+    /// Mode (On, Off) and, unless off, the level. Opens upward from
     /// the composer, painted above everything else.
     fn thinking_menu(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let config = &self.state.read(cx).config;
-        let mut modes = vec![
+        let modes = vec![
             (ThinkingMode::On, SharedString::from("On")),
             (ThinkingMode::Off, SharedString::from("Off")),
         ];
-        if config.auto_thinking_available {
-            modes.push((ThinkingMode::Auto, SharedString::from("Auto")));
-        }
         let levels: Vec<(u8, SharedString)> = ["Quick", "Balanced", "Deep"]
             .iter()
             .zip(1u8..)

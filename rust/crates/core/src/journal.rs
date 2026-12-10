@@ -25,7 +25,6 @@ impl JournalBuilder {
         let thinking = match config.thinking_mode() {
             ThinkingMode::Off => "off".to_string(),
             ThinkingMode::On => format!("on:{level}"),
-            ThinkingMode::Auto => format!("auto:{level}"),
         };
         let now = chrono::Local::now();
         let mut signals = Vec::new();
