@@ -776,6 +776,7 @@ fn production_tool_event_mapping_preserves_ids_on_reverse_completion() {
                 tool_name: "read_file".to_string(),
                 output: "b output".to_string(),
                 success: true,
+                outcome: pivon_memory::ToolOutcomeStatus::VerifiedSuccess,
                 sources: Vec::new(),
             }),
             Some(StreamEvent::ToolFinished {
@@ -783,6 +784,7 @@ fn production_tool_event_mapping_preserves_ids_on_reverse_completion() {
                 tool_name: "read_file".to_string(),
                 output: "a output".to_string(),
                 success: false,
+                outcome: pivon_memory::ToolOutcomeStatus::Failed,
                 sources: Vec::new(),
             }),
         ]

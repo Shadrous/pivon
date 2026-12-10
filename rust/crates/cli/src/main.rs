@@ -184,16 +184,55 @@ async fn execute_cli_turn(prompt: &str, context_manager: &Mutex<ContextManager>)
                 tool_name,
                 output,
                 success,
+                outcome,
                 ..
             } => {
-                if success {
-                    println!(
-                        "\x1b[32m📋 [Tool Result - {}] ({} chars)\x1b[0m",
-                        tool_name,
-                        output.len()
-                    );
-                } else {
-                    println!("\x1b[31m❌ [Tool Error - {}]\x1b[0m\n{}", tool_name, output);
+                let outcome_label = match outcome {
+                    pivon_memory::ToolOutcomeStatus::VerifiedSuccess => "verified",
+                    pivon_memory::ToolOutcomeStatus::PendingReview => "pending review",
+                    pivon_memory::ToolOutcomeStatus::Denied => "denied",
+                    pivon_memory::ToolOutcomeStatus::Failed => "failed",
+                    pivon_memory::ToolOutcomeStatus::Cancelled => "cancelled",
+                    pivon_memory::ToolOutcomeStatus::Unverified => "unverified",
+                };
+                match outcome {
+                    pivon_memory::ToolOutcomeStatus::VerifiedSuccess => {
+                        println!(
+                            "\x1b[32m📋 [Tool Result - {} ({})] ({} chars)\x1b[0m",
+                            tool_name,
+                            outcome_label,
+                            output.len()
+                        );
+                    }
+                    pivon_memory::ToolOutcomeStatus::PendingReview => {
+                        println!(
+                            "\x1b[33m⏳ [Tool Result - {} ({})]\x1b[0m\n{}",
+                            tool_name, outcome_label, output
+                        );
+                    }
+                    pivon_memory::ToolOutcomeStatus::Denied
+                    | pivon_memory::ToolOutcomeStatus::Failed
+                    | pivon_memory::ToolOutcomeStatus::Cancelled => {
+                        println!(
+                            "\x1b[31m❌ [Tool Result - {} ({})]\x1b[0m\n{}",
+                            tool_name, outcome_label, output
+                        );
+                    }
+                    pivon_memory::ToolOutcomeStatus::Unverified => {
+                        if success {
+                            println!(
+                                "\x1b[32m📋 [Tool Result - {} ({})] ({} chars)\x1b[0m",
+                                tool_name,
+                                outcome_label,
+                                output.len()
+                            );
+                        } else {
+                            println!(
+                                "\x1b[31m❌ [Tool Result - {} ({})]\x1b[0m\n{}",
+                                tool_name, outcome_label, output
+                            );
+                        }
+                    }
                 }
             }
             StreamEvent::Error { message } => {

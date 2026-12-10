@@ -93,7 +93,7 @@ impl Tool for ComputeTool {
                 },
                 "weekday": {
                     "type": "string",
-                    "description": "date(next_weekday): monday..sunday (or Turkish pazartesi..pazar)."
+                    "description": "date(next_weekday): monday..sunday."
                 },
                 "from_tz": {
                     "type": "string",

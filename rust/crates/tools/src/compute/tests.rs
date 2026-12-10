@@ -23,15 +23,16 @@ fn eval_exact_decimal_avoids_float_drift_and_supports_functions() {
 }
 
 #[test]
-fn date_handles_next_weekday_turkish_business_days_and_timezones() {
+fn date_handles_next_weekday_business_days_timezones_and_omitted_op_inference() {
     let wed = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(); // Wednesday
     let next_fri: Value = serde_json::from_str(
-        &execute_date_at(&json!({"op": "next_weekday", "weekday": "Cuma"}), wed).unwrap(),
+        &execute_date_at(&json!({"op": "next_weekday", "weekday": "friday"}), wed).unwrap(),
     )
     .unwrap();
     assert_eq!(next_fri["date"], "2026-12-11");
     assert_eq!(next_fri["weekday"], "Friday");
     assert_eq!(next_fri["days_ahead"], 2);
+    assert!(next_fri.get("weekday_tr").is_none());
 
     // Next Wednesday from Wednesday advances 7 days.
     let next_wed: Value = serde_json::from_str(
@@ -73,6 +74,48 @@ fn date_handles_next_weekday_turkish_business_days_and_timezones() {
     .unwrap();
     assert_eq!(tz["date"], "2026-12-09");
     assert_eq!(tz["time"], "15:00:00");
+
+    // Unambiguous omitted-op inference.
+    let inferred_today: Value =
+        serde_json::from_str(&execute_date_at(&json!({}), wed).unwrap()).unwrap();
+    assert_eq!(inferred_today["op"], "today");
+
+    let inferred_wd: Value =
+        serde_json::from_str(&execute_date_at(&json!({"date": "2026-12-11"}), wed).unwrap())
+            .unwrap();
+    assert_eq!(inferred_wd["op"], "weekday");
+    assert_eq!(inferred_wd["weekday"], "Friday");
+
+    let inferred_add: Value =
+        serde_json::from_str(&execute_date_at(&json!({"days": 2}), wed).unwrap()).unwrap();
+    assert_eq!(inferred_add["op"], "add_days");
+    assert_eq!(inferred_add["date"], "2026-12-11");
+
+    let inferred_next: Value =
+        serde_json::from_str(&execute_date_at(&json!({"weekday": "mon"}), wed).unwrap()).unwrap();
+    assert_eq!(inferred_next["op"], "next_weekday");
+    assert_eq!(inferred_next["date"], "2026-12-14");
+
+    let inferred_diff: Value = serde_json::from_str(
+        &execute_date_at(&json!({"date": "2026-12-09", "date2": "2026-12-14"}), wed).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inferred_diff["op"], "diff_days");
+    assert_eq!(inferred_diff["calendar_days"], 5);
+
+    let inferred_tz: Value = serde_json::from_str(
+        &execute_date_at(
+            &json!({"date": "2026-12-09 12:00:00", "from_tz": "UTC", "to_tz": "Europe/Berlin"}),
+            wed,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(inferred_tz["op"], "convert_tz");
+
+    // Conflicting fields without op must error cleanly.
+    assert!(execute_date_at(&json!({"days": 2, "date2": "2026-12-14"}), wed).is_err());
+    assert!(execute_date_at(&json!({"weekday": "friday", "to_tz": "UTC"}), wed).is_err());
 }
 
 #[tokio::test]

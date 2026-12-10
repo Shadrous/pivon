@@ -13,6 +13,7 @@ pub struct ToolActivity {
     pub arguments: Value,
     pub output: Option<String>,
     pub success: Option<bool>,
+    pub outcome: Option<pivon_memory::ToolOutcomeStatus>,
     pub sources: Vec<SourceEvidence>,
 }
 
@@ -125,6 +126,7 @@ impl SessionStream {
                     arguments,
                     output: None,
                     success: None,
+                    outcome: None,
                     sources: Vec::new(),
                 });
             }
@@ -132,6 +134,7 @@ impl SessionStream {
                 tool_call_id,
                 output,
                 success,
+                outcome,
                 sources,
                 ..
             } => {
@@ -143,6 +146,7 @@ impl SessionStream {
                 {
                     tool.output = Some(output);
                     tool.success = Some(success);
+                    tool.outcome = Some(outcome);
                     tool.sources = sources;
                 }
                 if self
@@ -343,6 +347,7 @@ mod tests {
             tool_name: "search".into(),
             output: "done".into(),
             success: true,
+            outcome: pivon_memory::ToolOutcomeStatus::VerifiedSuccess,
             sources: vec![],
         });
         assert!(s.tools[0].output.is_none());

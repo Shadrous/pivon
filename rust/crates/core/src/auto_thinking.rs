@@ -14,8 +14,6 @@ pub const MINILM_FEATURES: usize = MINILM_DIMS * 3 + 3;
 /// Classes in head order.
 pub const CLASSES: [AutoThinking; 3] =
     [AutoThinking::Off, AutoThinking::Quick, AutoThinking::Chosen];
-/// The trained head that ships with the app for the unified ONNX MiniLM model.
-const BUNDLED_MINILM_HEAD: &str = include_str!("../../../config/auto_thinking_minilm_head.json");
 
 /// Mean-center and L2-normalize a dense embedding vector.
 pub fn center_and_normalize(vec: &[f32], mean: &[f32]) -> Vec<f32> {
@@ -121,14 +119,9 @@ impl MiniLmAutoThinking {
     pub fn from_embedder(
         embedder: std::sync::Arc<pivon_memory::OnnxMiniLmEmbedder>,
     ) -> Result<Self> {
-        let head: Head =
-            match std::fs::read_to_string(embedder.model_dir().join("auto_thinking_head.json")) {
-                Ok(text) => serde_json::from_str(&text)?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    serde_json::from_str(BUNDLED_MINILM_HEAD)?
-                }
-                Err(error) => return Err(error).context("cannot read MiniLM auto thinking head"),
-            };
+        let text = std::fs::read_to_string(embedder.model_dir().join("auto_thinking_head.json"))
+            .context("cannot read MiniLM auto thinking head")?;
+        let head: Head = serde_json::from_str(&text)?;
         if head.weights.len() != CLASSES.len()
             || head.weights.iter().any(|row| row.len() != MINILM_FEATURES)
         {
@@ -185,10 +178,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_minilm_head_matches_feature_dimensions() {
-        let head: Head = serde_json::from_str(BUNDLED_MINILM_HEAD).unwrap();
-        assert_eq!(head.weights.len(), CLASSES.len());
-        assert!(head.weights.iter().all(|row| row.len() == MINILM_FEATURES));
-        assert_eq!(head.bias.len(), CLASSES.len());
+    fn head_probabilities_and_thresholds_work_for_minilm_dimensions() {
+        let head = Head {
+            version: 1,
+            weights: vec![
+                vec![0.0; MINILM_FEATURES],
+                vec![0.0; MINILM_FEATURES],
+                vec![1.0; MINILM_FEATURES],
+            ],
+            bias: vec![0.0, 0.0, 0.0],
+            chosen_threshold: 0.5,
+            off_threshold: 0.5,
+            mean: vec![],
+        };
+        let features = vec![0.01_f32; MINILM_FEATURES];
+        assert_eq!(head.decide(&features), AutoThinking::Chosen);
     }
 }

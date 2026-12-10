@@ -86,7 +86,8 @@ fn prewarm_tools_schema(config: &PivonConfig) -> Option<Value> {
         return None;
     }
     let defs = if config.tool_routing {
-        dispatcher.openai_tools_definitions_where(pivon_core::routing::is_core_tool)
+        let route = pivon_core::routing::route_tools(&[], &dispatcher.list_tools());
+        dispatcher.openai_tools_definitions_in_order(&route.ordered_tools)
     } else {
         dispatcher.openai_tools_definitions()
     };

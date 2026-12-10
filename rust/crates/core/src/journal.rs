@@ -165,7 +165,7 @@ mod tests {
             code: "skipped_repeat",
         });
         let record = builder.finish("answered");
-        assert_eq!(record.route, "reminders");
+        assert_eq!(record.route, "general");
         assert_eq!(
             record.argument_keys,
             vec!["schedule_task:description,schedule_expr"]

@@ -10,13 +10,7 @@ pub fn execute_date(args: &Value) -> Result<String> {
 }
 
 pub(crate) fn execute_date_at(args: &Value, host_today: NaiveDate) -> Result<String> {
-    let op = args
-        .get("op")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("today")
-        .to_ascii_lowercase();
+    let op = resolve_date_op(args)?;
 
     let anchor_date = match optional_str(args, "date") {
         Some(raw) => parse_naive_date(raw)?,
@@ -96,7 +90,6 @@ fn format_date_json(op: &str, date: NaiveDate, extra: Option<Value>) -> Result<S
     obj.insert("op".into(), json!(op));
     obj.insert("date".into(), json!(date.format("%Y-%m-%d").to_string()));
     obj.insert("weekday".into(), json!(weekday_english(date.weekday())));
-    obj.insert("weekday_tr".into(), json!(weekday_turkish(date.weekday())));
     obj.insert("iso_weekday".into(), json!(date.weekday().number_from_monday()));
     if let Some(Value::Object(map)) = extra {
         for (k, v) in map {
@@ -104,6 +97,38 @@ fn format_date_json(op: &str, date: NaiveDate, extra: Option<Value>) -> Result<S
         }
     }
     Ok(serde_json::to_string(&Value::Object(obj))?)
+}
+
+fn resolve_date_op(args: &Value) -> Result<String> {
+    if let Some(op) = optional_str(args, "op") {
+        return Ok(op.to_ascii_lowercase());
+    }
+    let has_to_tz = optional_str(args, "to_tz").is_some();
+    let has_date2 = optional_str(args, "date2").is_some();
+    let has_weekday = optional_str(args, "weekday").is_some();
+    let has_days = args.get("days").is_some_and(|v| !v.is_null());
+    let has_date = optional_str(args, "date").is_some();
+
+    let mut inferred = Vec::new();
+    if has_to_tz {
+        inferred.push("convert_tz");
+    }
+    if has_date2 {
+        inferred.push("diff_days");
+    }
+    if has_weekday {
+        inferred.push("next_weekday");
+    }
+    if has_days {
+        inferred.push("add_days");
+    }
+
+    match inferred.as_slice() {
+        [] if has_date => Ok("weekday".to_string()),
+        [] => Ok("today".to_string()),
+        [single] => Ok((*single).to_string()),
+        _ => bail!("conflicting date arguments without 'op'; specify 'op' explicitly"),
+    }
 }
 
 fn optional_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
@@ -137,13 +162,13 @@ fn parse_naive_date(raw: &str) -> Result<NaiveDate> {
 
 fn parse_weekday(raw: &str) -> Result<Weekday> {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "mon" | "monday" | "pzt" | "pazartesi" => Ok(Weekday::Mon),
-        "tue" | "tues" | "tuesday" | "sal" | "salı" | "sali" => Ok(Weekday::Tue),
-        "wed" | "wednesday" | "çar" | "car" | "çarşamba" | "carsamba" => Ok(Weekday::Wed),
-        "thu" | "thur" | "thurs" | "thursday" | "per" | "perşembe" | "persembe" => Ok(Weekday::Thu),
-        "fri" | "friday" | "cum" | "cuma" => Ok(Weekday::Fri),
-        "sat" | "saturday" | "cmt" | "cumartesi" => Ok(Weekday::Sat),
-        "sun" | "sunday" | "paz" | "pazar" => Ok(Weekday::Sun),
+        "mon" | "monday" => Ok(Weekday::Mon),
+        "tue" | "tues" | "tuesday" => Ok(Weekday::Tue),
+        "wed" | "wednesday" => Ok(Weekday::Wed),
+        "thu" | "thur" | "thurs" | "thursday" => Ok(Weekday::Thu),
+        "fri" | "friday" => Ok(Weekday::Fri),
+        "sat" | "saturday" => Ok(Weekday::Sat),
+        "sun" | "sunday" => Ok(Weekday::Sun),
         _ => bail!("unknown weekday '{raw}'"),
     }
 }
@@ -157,18 +182,6 @@ fn weekday_english(day: Weekday) -> &'static str {
         Weekday::Fri => "Friday",
         Weekday::Sat => "Saturday",
         Weekday::Sun => "Sunday",
-    }
-}
-
-fn weekday_turkish(day: Weekday) -> &'static str {
-    match day {
-        Weekday::Mon => "Pazartesi",
-        Weekday::Tue => "Salı",
-        Weekday::Wed => "Çarşamba",
-        Weekday::Thu => "Perşembe",
-        Weekday::Fri => "Cuma",
-        Weekday::Sat => "Cumartesi",
-        Weekday::Sun => "Pazar",
     }
 }
 

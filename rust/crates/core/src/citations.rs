@@ -67,10 +67,7 @@ pub fn citation_addendum(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    // Match the answer's language for the one label this adds.
-    let turkish = answer.chars().any(|c| "ğışĞİŞ".contains(c));
-    let label = if turkish { "Kaynaklar" } else { "Sources" };
-    Some(format!("\n\n{label}: {links}"))
+    Some(format!("\n\nSources: {links}"))
 }
 
 /// Numbers cited as `[1]`, `[1, 2]` or `[1][2]`. Markdown links (`[text](url)`)
@@ -122,68 +119,9 @@ fn supporting_sources<'a>(answer: &str, sources: &'a [SourceEvidence]) -> Vec<&'
     supported
 }
 
-/// Distinctive terms: numbers (with their separators removed) and words of
-/// five or more letters that are not common function words.
+/// Distinctive terms: numbers (with their separators removed) and
+/// alphanumeric words of five or more characters.
 fn content_terms(text: &str) -> BTreeSet<String> {
-    const COMMON: &[&str] = &[
-        "about",
-        "after",
-        "again",
-        "according",
-        "although",
-        "because",
-        "before",
-        "being",
-        "below",
-        "between",
-        "could",
-        "during",
-        "every",
-        "first",
-        "found",
-        "their",
-        "there",
-        "these",
-        "those",
-        "three",
-        "through",
-        "today",
-        "under",
-        "until",
-        "which",
-        "while",
-        "would",
-        "should",
-        "where",
-        "other",
-        "source",
-        "sources",
-        "result",
-        "results",
-        "search",
-        "based",
-        "information",
-        "latest",
-        "current",
-        "currently",
-        "recent",
-        "however",
-        "answer",
-        "question",
-        "around",
-        "approximately",
-        "since",
-        "still",
-        "ancak",
-        "göre",
-        "kadar",
-        "olarak",
-        "şimdi",
-        "bugün",
-        "sonra",
-        "önce",
-        "itibaren",
-    ];
     let lower = text.to_lowercase();
     let mut terms = BTreeSet::new();
     for raw in lower.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == ',')) {
@@ -203,7 +141,7 @@ fn content_terms(text: &str) -> BTreeSet<String> {
             continue;
         }
         for word in token.split(['.', ',']) {
-            if word.chars().count() >= 5 && !COMMON.contains(&word) {
+            if word.chars().count() >= 5 {
                 terms.insert(word.to_string());
             }
         }
@@ -306,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn turkish_answers_get_a_turkish_label() {
+    fn non_english_answers_use_sources_label() {
         let sources = vec![source(
             1,
             "mgm.gov.tr",
@@ -319,7 +257,7 @@ mod tests {
             1,
         )
         .unwrap();
-        assert!(note.starts_with("\n\nKaynaklar: [mgm.gov.tr]"), "{note}");
+        assert!(note.starts_with("\n\nSources: [mgm.gov.tr]"), "{note}");
     }
 
     #[test]

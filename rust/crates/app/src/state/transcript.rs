@@ -32,6 +32,7 @@ pub enum TranscriptItem {
     ToolResult {
         name: String,
         output: String,
+        outcome: Option<pivon_memory::ToolOutcomeStatus>,
     },
 }
 
@@ -144,6 +145,7 @@ pub fn build(
                 "tool" => Some(TranscriptItem::ToolResult {
                     name: message.name.clone().unwrap_or_default(),
                     output: content,
+                    outcome: message.tool_outcome,
                 }),
                 "assistant" if is_envelope(message) => Some(TranscriptItem::ToolRequest {
                     id: message.id.clone(),

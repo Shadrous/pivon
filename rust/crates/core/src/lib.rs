@@ -8,7 +8,6 @@ pub mod engine;
 pub mod engine_caps;
 pub mod engines;
 pub mod hardware;
-pub mod honesty;
 pub mod journal;
 pub mod learned_fixes;
 pub mod loop_guard;

@@ -240,9 +240,13 @@ impl Root {
                 let key = format!("req-{id}-{index}");
                 any(self.tool_request(&key, calls, cx))
             }
-            TranscriptItem::ToolResult { name, output } => {
+            TranscriptItem::ToolResult {
+                name,
+                output,
+                outcome,
+            } => {
                 let key = format!("res-{index}");
-                any(self.tool_result(&key, name, output, cx))
+                any(self.tool_result(&key, name, output, *outcome, cx))
             }
         }
     }
@@ -390,7 +394,14 @@ impl Root {
         )
     }
 
-    fn tool_result(&self, key: &str, name: &str, output: &str, cx: &mut Context<Self>) -> Div {
+    fn tool_result(
+        &self,
+        key: &str,
+        name: &str,
+        output: &str,
+        outcome: Option<pivon_memory::ToolOutcomeStatus>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let batch_id = (name == "file_batch")
             .then(|| extract_batch_id(output))
             .flatten();
@@ -400,8 +411,8 @@ impl Root {
         let output = clip(output, MAX_TOOL_OUTPUT);
         let disclosure = self.disclosure(
             key.to_string(),
-            Icon::Check,
-            tool_result_label(name),
+            tool_result_icon(outcome),
+            tool_result_label(name, outcome),
             move || any(mono(output)),
             cx,
         );
@@ -452,9 +463,14 @@ impl Root {
                         .join("\n");
                     Some((tool_request_label(calls), args))
                 }
-                TranscriptItem::ToolResult { name, output } => {
-                    Some((tool_result_label(name), clip(output, MAX_TOOL_OUTPUT)))
-                }
+                TranscriptItem::ToolResult {
+                    name,
+                    output,
+                    outcome,
+                } => Some((
+                    tool_result_label(name, *outcome),
+                    clip(output, MAX_TOOL_OUTPUT),
+                )),
                 _ => None,
             })
             .collect();
@@ -488,10 +504,19 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = *cx.theme();
-        let (tone, status) = match tool.success {
-            None => (Tone::Accent, "Running"),
-            Some(true) => (Tone::Success, "Done"),
-            Some(false) => (Tone::Critical, "Failed"),
+        let (tone, status) = match tool.outcome {
+            Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) => (Tone::Success, "Done"),
+            Some(pivon_memory::ToolOutcomeStatus::PendingReview) => {
+                (Tone::Caution, "Pending review")
+            }
+            Some(pivon_memory::ToolOutcomeStatus::Denied) => (Tone::Critical, "Denied"),
+            Some(pivon_memory::ToolOutcomeStatus::Failed) => (Tone::Critical, "Failed"),
+            Some(pivon_memory::ToolOutcomeStatus::Cancelled) => (Tone::Neutral, "Cancelled"),
+            Some(pivon_memory::ToolOutcomeStatus::Unverified) | None => match tool.success {
+                None => (Tone::Accent, "Running"),
+                Some(true) => (Tone::Success, "Done"),
+                Some(false) => (Tone::Critical, "Failed"),
+            },
         };
         let args = serde_json::to_string_pretty(&tool.arguments).unwrap_or_default();
         let output = tool.output.clone().map(|o| clip(&o, MAX_TOOL_OUTPUT));
@@ -994,8 +1019,27 @@ fn tool_request_label(calls: &[ToolCallView]) -> String {
     }
 }
 
-fn tool_result_label(name: &str) -> String {
-    format!("{} result", friendly_tool_name(name))
+fn tool_result_icon(outcome: Option<pivon_memory::ToolOutcomeStatus>) -> Icon {
+    match outcome {
+        Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) => Icon::Check,
+        Some(pivon_memory::ToolOutcomeStatus::PendingReview) => Icon::Clock,
+        Some(pivon_memory::ToolOutcomeStatus::Denied) => Icon::Warning,
+        Some(pivon_memory::ToolOutcomeStatus::Failed) => Icon::Error,
+        Some(pivon_memory::ToolOutcomeStatus::Cancelled) => Icon::Close,
+        Some(pivon_memory::ToolOutcomeStatus::Unverified) | None => Icon::Info,
+    }
+}
+
+fn tool_result_label(name: &str, outcome: Option<pivon_memory::ToolOutcomeStatus>) -> String {
+    let base = friendly_tool_name(name);
+    match outcome {
+        Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) => format!("{base} result"),
+        Some(pivon_memory::ToolOutcomeStatus::PendingReview) => format!("{base} (Pending review)"),
+        Some(pivon_memory::ToolOutcomeStatus::Denied) => format!("{base} (Denied)"),
+        Some(pivon_memory::ToolOutcomeStatus::Failed) => format!("{base} (Failed)"),
+        Some(pivon_memory::ToolOutcomeStatus::Cancelled) => format!("{base} (Cancelled)"),
+        Some(pivon_memory::ToolOutcomeStatus::Unverified) | None => format!("{base} result"),
+    }
 }
 
 #[cfg(test)]

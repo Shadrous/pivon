@@ -404,6 +404,8 @@ pub enum StreamEvent {
         tool_name: String,
         output: String,
         success: bool,
+        #[serde(default = "default_tool_outcome")]
+        outcome: pivon_memory::ToolOutcomeStatus,
         #[serde(default)]
         sources: Vec<pivon_memory::SourceEvidence>,
     },
@@ -694,6 +696,10 @@ fn emit_event(emitter: &EventEmitter, event: StreamEvent) {
     }
 }
 
+fn default_tool_outcome() -> pivon_memory::ToolOutcomeStatus {
+    pivon_memory::ToolOutcomeStatus::Unverified
+}
+
 fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<StreamEvent> {
     match event {
         ToolEngineEvent::CallingTool {
@@ -710,6 +716,7 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
             name,
             output,
             success,
+            outcome,
             sources,
             ..
         } => Some(StreamEvent::ToolFinished {
@@ -717,6 +724,7 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
             tool_name: (*name).to_string(),
             output: (*output).to_string(),
             success: *success,
+            outcome: *outcome,
             sources: sources.to_vec(),
         }),
         ToolEngineEvent::ModelRequest { metrics } => Some(StreamEvent::ModelRequest {
