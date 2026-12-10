@@ -2,8 +2,7 @@
 //!
 //! One lazy `Arc<OnnxMiniLmEmbedder>` (~139 MiB physical memory) is shared across:
 //! - Local RAG (`EmbeddingProvider`)
-//! - Auto-thinking classification (`1.15`)
-//! - Semantic tool routing (`routing.rs`)
+//! - Episodic conversation recall
 //! - Procedural workflow matching (`1.17`)
 
 use crate::config::PivonConfig;
@@ -73,7 +72,7 @@ pub fn resolve_onnx_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
     None
 }
 
-/// Locate the ONNX MiniLM folder for routing (tool routing, Auto-thinking, workflows).
+/// Locate the ONNX MiniLM folder for workflow matching.
 ///
 /// Uses `config.effective_router_model_path()` when `separate_router_model` is
 /// enabled with a distinct valid ONNX folder; otherwise shares `resolve_onnx_minilm_dir`.
@@ -118,15 +117,6 @@ pub fn shared_embedder_at(dir: &Path) -> anyhow::Result<Arc<OnnxMiniLmEmbedder>>
 /// Return the currently active process-wide ONNX MiniLM embedder, if installed.
 pub fn active_embedder() -> Option<Arc<OnnxMiniLmEmbedder>> {
     active_slot().lock().ok().and_then(|g| g.clone())
-}
-
-/// Return the currently active routing ONNX MiniLM embedder, falling back to `active_embedder`.
-pub fn active_router_embedder() -> Option<Arc<OnnxMiniLmEmbedder>> {
-    active_router_slot()
-        .lock()
-        .ok()
-        .and_then(|g| g.clone())
-        .or_else(active_embedder)
 }
 
 /// Return the active ONNX MiniLM embedder, lazily installing it from `config` if present on disk.

@@ -44,7 +44,7 @@ impl EngineCard {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| TextInput::new(cx, "Chat model file or folder"));
         let embedding = cx.new(|cx| TextInput::new(cx, "RAG embedding model file or ONNX folder"));
-        let router = cx.new(|cx| TextInput::new(cx, "Routing model (ONNX folder)"));
+        let router = cx.new(|cx| TextInput::new(cx, "Workflow matching model (ONNX folder)"));
         let _subscriptions = vec![
             cx.subscribe(&embedding, |card, _, event, cx| {
                 if matches!(event, InputEvent::Changed) {
@@ -267,7 +267,7 @@ impl EngineCard {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Use this routing model folder".into()),
+            prompt: Some("Use this workflow matching model folder".into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
@@ -419,7 +419,7 @@ impl Render for EngineCard {
                 .child(strong(if draft.separate_router_model {
                     "RAG embedding model (ONNX)"
                 } else {
-                    "Embedding & routing model (ONNX)"
+                    "Embedding and workflow matching model (ONNX)"
                 }))
                 .child(
                     div()
@@ -440,7 +440,7 @@ impl Render for EngineCard {
                         .child(
                             Switch::new(
                                 "separate-router-model",
-                                "Use separate models for RAG and routing",
+                                "Use separate models for RAG and workflow matching",
                                 draft.separate_router_model,
                             )
                             .on_toggle(move |value, _, cx| {
@@ -455,9 +455,9 @@ impl Render for EngineCard {
                         )
                         .child(caption(
                             if draft.separate_router_model {
-                                "Select two different models: one for RAG embeddings above and an ONNX folder for routing below."
+                                "Select a separate ONNX folder for workflow matching below."
                             } else {
-                                "Off by default: one unified model handles both RAG knowledge search and routing."
+                                "One model handles knowledge search and workflow matching."
                             },
                             cx,
                         ))
@@ -465,7 +465,7 @@ impl Render for EngineCard {
         if draft.separate_router_model {
             let same_path = self.same_router_path;
             card = card
-                .child(strong("Routing model"))
+                .child(strong("Workflow matching model"))
                 .child(
                     div()
                         .flex()

@@ -369,8 +369,8 @@ pub struct PivonConfig {
     #[serde(default = "default_embedding_model")]
     pub embedding_model_file: String,
 
-    /// When enabled, use a separate model for routing (tool routing,
-    /// Auto-thinking, workflow matching) vs. RAG embeddings. If both resolve
+    /// When enabled, use a separate model for workflow matching and
+    /// another for RAG embeddings. If both resolve
     /// to the same path, Pivon treats this as disabled and loads one copy.
     #[serde(default = "default_false")]
     pub separate_router_model: bool,

@@ -165,8 +165,8 @@ impl SettingsView {
             any(card(cx)
                 .child(self.switch_row(
                     "routing",
-                    "Offer only relevant tools",
-                    "Each request gets the tool schemas its message points at. Small talk gets none. This is not a permission boundary.",
+                    "Gate stored-result lookup",
+                    "Offer stored-result lookup when the conversation contains a result handle or recently used the tool.",
                     d.tool_routing,
                     |c, v| c.tool_routing = v,
                     cx,

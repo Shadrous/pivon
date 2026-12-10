@@ -60,8 +60,7 @@ impl SettingsView {
                 |c, v| c.edge_handle_enabled = v,
                 cx,
             ))));
-        let mut thinking_modes = vec![(ThinkingMode::On, "On"), (ThinkingMode::Off, "Off")];
-        let _ = &mut thinking_modes;
+        let thinking_modes = vec![(ThinkingMode::On, "On"), (ThinkingMode::Off, "Off")];
         let level_labels: Vec<String> = ["Quick", "Balanced", "Deep"]
             .iter()
             .zip(d.thinking_presets())

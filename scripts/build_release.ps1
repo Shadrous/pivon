@@ -204,7 +204,7 @@ $prerequisites = @(
     '  Qwen3.5-4B-UD-Q4_K_XL.gguf',
     '',
     'Place the chat model in %LOCALAPPDATA%\Pivon\data\models, or select its location in Settings > Setup.',
-    'Local RAG, Auto-thinking, and semantic tool routing use the built-in ONNX MiniLM embedder (downloadable from Settings > Setup).',
+    'Local RAG, episodic recall, and workflow matching use the built-in ONNX MiniLM embedder (downloadable from Settings > Setup).',
     'The llama-server program and selected CUDA runtime libraries are bundled. A compatible NVIDIA display driver must be installed for GPU inference.',
     'A pinned SearXNG runtime is bundled and starts with Pivon. Search requests require internet access and use the app-managed local instance by default.',
     'Configured MCP programs are optional and are not bundled.',

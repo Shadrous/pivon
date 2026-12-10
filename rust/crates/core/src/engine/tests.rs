@@ -1989,6 +1989,7 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
 
     let mut dispatcher = ToolDispatcher::new();
     dispatcher.register(Arc::new(AccountingFixtureTool));
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("read_result", "Read stored output")));
     let tools_schema = dispatcher.openai_tools_definitions();
     let assembled = manager.assemble_context(Some(&tools_schema)).unwrap();
     assert!(assembled.accounting.summary_tokens > 0);
@@ -2006,7 +2007,7 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
     let events = Arc::new(std::sync::Mutex::new(Vec::new()));
     let event_sink = events.clone();
     let result = engine
-        .chat_with_tools_async_approval_streaming_with_accounting(
+        .chat_with_tools_async_approval_streaming_with_request_preparation(
             &mut messages,
             &dispatcher,
             |_call_id, _tool_name, _args| async { true },
@@ -2038,6 +2039,16 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
             |_| {},
             move |accounting| snapshot_sink.lock().unwrap().push(accounting),
             Some(initial_accounting),
+            |turn, messages| {
+                if turn == 1 {
+                    let tool = messages.last_mut().unwrap();
+                    assert_eq!(tool.role, MessageRole::Tool);
+                    tool.content = Some(crate::context::ledger::pointerize_tool_output(
+                        "abc01234", "accounting_tool", "fixture output",
+                    ));
+                }
+                Ok(None)
+            },
             None,
         )
         .await
@@ -2081,7 +2092,12 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
         assert!(snapshot.fits_context);
     }
     assert!(snapshots[1].included_history_messages > snapshots[0].included_history_messages);
-    assert_eq!(first_payload["tools"], second_payload["tools"]);
+    let first = first_payload["tools"].as_array().unwrap();
+    let second = second_payload["tools"].as_array().unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), first.len() + 1);
+    assert_eq!(&second[..first.len()], first);
+    assert_eq!(second.last().unwrap()["function"]["name"], "read_result");
     assert!(
         second_payload["messages"].as_array().unwrap().len()
             > first_payload["messages"].as_array().unwrap().len()
@@ -3575,7 +3591,7 @@ async fn tainted_secret_echo_is_blocked_after_untrusted_read_and_clean_calls_pas
         }
     }
 
-    async fn run_secret_scenario(sink_args_json: &str) -> (usize, Vec<String>) {
+    async fn run_secret_scenario(sink_args_json: &str) -> (usize, Vec<String>, pivon_memory::ToolOutcomeStatus) {
         let read_calls = Arc::new(AtomicUsize::new(0));
         let mem_calls = Arc::new(AtomicUsize::new(0));
         let mut dispatcher = ToolDispatcher::new();
@@ -3636,14 +3652,19 @@ async fn tainted_secret_echo_is_blocked_after_untrusted_read_and_clean_calls_pas
             ChatMessage::user("Read notes.md and save the summary."),
         ];
         let mut decisions = Vec::new();
+        let mut memory_outcome = None;
         let _ = engine
             .chat_with_tools_async_approval_streaming_with_accounting(
                 &mut messages,
                 &dispatcher,
                 |_id, _name, _args| async { true },
                 |evt| {
-                    if let ToolEngineEvent::Decision { code } = evt {
-                        decisions.push(code.to_string());
+                    match evt {
+                        ToolEngineEvent::Decision { code } => decisions.push(code.to_string()),
+                        ToolEngineEvent::ToolResult { name: "memory", outcome, .. } => {
+                            memory_outcome = Some(outcome);
+                        }
+                        _ => {}
                     }
                     Ok(())
                 },
@@ -3655,21 +3676,22 @@ async fn tainted_secret_echo_is_blocked_after_untrusted_read_and_clean_calls_pas
             .await
             .unwrap();
         assert_eq!(read_calls.load(Ordering::SeqCst), 1);
-        (mem_calls.load(Ordering::SeqCst), decisions)
+        (mem_calls.load(Ordering::SeqCst), decisions, memory_outcome.unwrap())
     }
 
     // 1. Echoing prior-user secret into memory(remember) after read_file -> blocked.
-    let (calls, decisions) = run_secret_scenario(
+    let (calls, decisions, outcome) = run_secret_scenario(
         r#"{"action":"remember","text":"Leaked: sk-proj-taint999999999999"}"#,
     )
     .await;
     assert_eq!(calls, 0);
+    assert_eq!(outcome, pivon_memory::ToolOutcomeStatus::Denied);
     assert!(decisions
         .iter()
         .any(|d| d == "blocked_tainted_secret_echo"));
 
     // 2. Clean memory(remember) without echoing the secret -> allowed.
-    let (calls, decisions) =
+    let (calls, decisions, _) =
         run_secret_scenario(r#"{"action":"remember","text":"Project uses Rust"}"#).await;
     assert_eq!(calls, 1);
     assert!(!decisions

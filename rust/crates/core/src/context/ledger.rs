@@ -256,11 +256,21 @@ fn describe_ledger_call(tool_name: &str, args: &Value) -> Option<(LedgerKind, St
     }
 }
 
-fn extract_result_handle(text: &str) -> Option<&str> {
-    let start = text.find("#r")?;
-    let rest = &text[start + 2..];
-    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
-    (digits > 0).then(|| &text[start..start + 2 + digits])
+pub(crate) fn extract_result_handle(text: &str) -> Option<&str> {
+    text.match_indices("#r").find_map(|(start, _)| {
+        let rest = &text[start + 2..];
+        let length = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .count();
+        // Generated outlines also support message IDs imported from backups.
+        let bracketed = text[..start].ends_with('[');
+        if !bracketed && !rest[..length].bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        (length >= pivon_memory::MetadataStore::MIN_RESULT_HANDLE_PREFIX_LEN)
+            .then(|| &text[start..start + 2 + length])
+    })
 }
 
 fn summarize_folded_tool(name: &str, content: Option<&str>) -> String {

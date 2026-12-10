@@ -1,13 +1,12 @@
 //! In-process cross-platform ONNX CPU embedder (`paraphrase-multilingual-MiniLM-L12-v2`).
 //!
 //! Runs directly inside the Pivon process on CPU (Windows, Linux, macOS) via
-//! ONNX Runtime (`ort`) and Hugging Face `tokenizers`, eliminating the ~500-700 MiB
+//! ONNX Runtime (`ort`) and a Rust Unigram tokenizer, eliminating the ~500-700 MiB
 //! `llama-server` CPU embedding process overhead while staying under 200 MiB RSS.
 //!
 //! A single shared `Arc<OnnxMiniLmEmbedder>` powers:
 //! - Local RAG (`EmbeddingProvider`)
-//! - Auto-thinking classification (`1.15`)
-//! - Semantic tool routing
+//! - Episodic conversation recall
 //! - Procedural workflow matching (`1.17`)
 
 use crate::embedder::unigram::UnigramTokenizer;

@@ -274,7 +274,7 @@ async fn finish_setup_status(
                     ready: Some(false),
                     optional: true,
                     detail: Some(
-                        "Download ONNX MiniLM in Setup or Settings to enable local RAG and Auto-thinking."
+                        "Download ONNX MiniLM in Setup or Settings to enable local RAG and semantic workflow matching."
                             .to_string(),
                     ),
                 }),

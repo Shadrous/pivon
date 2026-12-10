@@ -102,7 +102,7 @@ pub struct TuningPrefs {
     /// default shared pool).
     pub parallel_slots: u32,
     /// System memory set aside for helper models that are not loaded yet
-    /// (the processor embedding server, the Auto thinking model), in MiB.
+    /// (the local embedding models), in MiB.
     /// Loaded helpers are already missing from the measured free memory.
     pub aux_host_mb: u64,
 }
@@ -412,7 +412,7 @@ pub fn plan(
         .map(|available| available.saturating_sub(RAM_RESERVE_MB + prefs.aux_host_mb) * MIB);
     if prefs.aux_host_mb > 0 {
         reasons.push(format!(
-            "About {} MB of system memory is kept for the document-search and Auto thinking models.",
+            "About {} MB of system memory is kept for local embeddings.",
             prefs.aux_host_mb
         ));
     }

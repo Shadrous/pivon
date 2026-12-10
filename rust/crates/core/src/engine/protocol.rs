@@ -448,8 +448,7 @@ pub enum ToolEngineEvent<'a> {
     /// A tool failed with the same error as before in this request; `count`
     /// is how many times. From the second, the model is told so.
     RepeatedToolFailure { name: &'a str, count: usize },
-    /// A harness rule decided something (routing, a retry, a skip, an Auto
-    /// thinking choice). Codes are fixed strings with no request content;
+    /// A harness rule decided something (routing, a retry, or a skip). Codes are fixed strings with no request content;
     /// the usage journal counts them.
     Decision { code: &'static str },
     /// One HTTP completion request finished at the inference boundary.

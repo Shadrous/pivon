@@ -34,11 +34,6 @@ const REMAINING_NATIVE_TOOLS: &[&str] = &[
     "compute",
 ];
 
-/// Whether `name` is part of the default core tool set.
-pub fn is_core_tool(name: &str) -> bool {
-    CORE_TOOLS.contains(&name)
-}
-
 /// Every native tool the router knows how to place.
 pub fn is_known_native_tool(name: &str) -> bool {
     CORE_TOOLS.contains(&name) || REMAINING_NATIVE_TOOLS.contains(&name) || name == "read_result"
@@ -73,14 +68,6 @@ impl ToolRoute {
 /// and deterministic append-only ordering.
 pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute {
     let available_set: HashSet<&str> = available.iter().map(String::as_str).collect();
-    let recently_used = recently_used_tools(messages);
-    let has_result_handles = messages.iter().any(|m| {
-        m.content
-            .as_deref()
-            .is_some_and(|c| c.contains("[#r") || c.contains("read_result(id="))
-    });
-    let include_read_result = has_result_handles || recently_used.contains("read_result");
-
     let mut tools = BTreeSet::new();
     let mut ordered_tools = Vec::with_capacity(available.len());
     let mut push_tool = |name: &str| {
@@ -107,7 +94,7 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
         push_tool(name);
     }
 
-    if include_read_result {
+    if needs_read_result(messages) {
         push_tool("read_result");
     }
 
@@ -124,17 +111,19 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
     }
 }
 
-/// Tools called in the last few exchanges, so `read_result` remains available
-/// after it was already called even if handles are outside the latest text.
-fn recently_used_tools(messages: &[ChatMessage]) -> BTreeSet<&str> {
-    messages
+pub(crate) fn needs_read_result(messages: &[ChatMessage]) -> bool {
+    messages.iter().any(|message| {
+        message
+            .content
+            .as_deref()
+            .is_some_and(|text| crate::context::ledger::extract_result_handle(text).is_some())
+    }) || messages
         .iter()
         .rev()
         .take(12)
         .filter_map(|message| message.tool_calls.as_ref())
         .flatten()
-        .map(|call| call.function.name.as_str())
-        .collect()
+        .any(|call| call.function.name == "read_result")
 }
 
 #[cfg(test)]
@@ -207,7 +196,16 @@ mod tests {
             &route2.ordered_tools[..route1.ordered_tools.len()],
             &route1.ordered_tools[..]
         );
-        assert_eq!(route2.ordered_tools.last().map(String::as_str), Some("read_result"));
+        assert_eq!(
+            route2.ordered_tools.last().map(String::as_str),
+            Some("read_result")
+        );
+    }
+
+    #[test]
+    fn standalone_result_handle_in_followup_enables_lookup() {
+        assert!(needs_read_result(&[ChatMessage::user("Reopen #rabc01234")]));
+        assert!(!needs_read_result(&[ChatMessage::user("#report #r123")]));
     }
 
     #[test]

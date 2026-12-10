@@ -95,8 +95,8 @@ Build a 10-chore end-to-end suite (`rust/evals/chores/` + runner calling `pivon-
 
 ### 1.2 Live Desktop Sanity Checks (Carried from Phase 1)
 Verify these manual GUI paths in the running GPUI app before calling Phase 2 release-ready:
-- [ ] Thinking UI (composer pop-out, summon chip cycling `On → Auto → Off`, Settings "Offer Auto thinking").
-- [ ] Auto-thinking / MiniLM install row end-to-end in Settings.
+- [ ] Thinking UI (composer pop-out, summon chip toggling On and Off, Settings token budgets).
+- [ ] MiniLM install row end-to-end in Settings.
 - [ ] Memory suggestion row (Save / Dismiss under the answer) in live chat.
 - [ ] Sleep/wake lifecycle (chat + embedding server stop on sleep, restart on demand, macOS kernel memory-pressure trigger).
 - [ ] Attachment chips in the running app with a multimodal model loaded (when visual testing begins).
@@ -117,9 +117,9 @@ Delivered right alongside the first real file chores—directly closing the conc
 3. **No repeated approval prompts after user denial:**
    - Once the user denies a mutating tool call in a request, block repeated approval prompts for the denied action (and equivalent mutations in the same request) so the turn finishes honestly without nagging. A later user message can authorize a fresh attempt.
    - **Gate:** `chore_01` and `chore_05` assert `approvals_requested <= 1` on denied turns across both `Qwen3.5-4B` and `LFM3-1.7B`.
-4. **No false memory warning after a verified file save (`core/src/honesty.rs`):**
-   - A verified `write_file` saying `"note has been saved to ..."` must **not** trigger `"⚠️ Correction: nothing was saved to memory"`, while an unsupported claim about saving to durable memory still triggers it.
-   - **Gate:** Paired unit regression test in `honesty.rs` + `chore_01` fails if `"nothing was saved to memory"` appears.
+4. **Distinguish verified file writes from proposed memories:**
+   - Show a successful file write as verified and a proposed durable memory as pending review.
+   - **Gate:** Check the structured outcomes in the API, desktop transcript, and CLI.
 5. **Step-journaled batch file organization (`file_batch` + SQLite progress journal + Safe Undo):**
    - **Plan → Preview → Approve:** Rust validates every proposed move, rename, or copy before execution—checking `PathPolicy`, detecting **filename collisions** (on disk and within the batch), missing sources, and overwrites—and re-checks at execution time.
    - **Durable per-step execution journal:** Persist the batch plan and **update each step's state durably in SQLite before and after every single filesystem operation** (`Pending → InProgress → Applied` with source/dest paths and SHA-256 hashes).

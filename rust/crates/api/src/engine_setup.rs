@@ -209,12 +209,12 @@ fn issues_for(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
                     role: ModelRole::Embedding,
                     engine: selection.kind,
                     model_path: router_path.display().to_string(),
-                    reason: "The routing model must be a valid ONNX MiniLM folder (containing tokenizer.json and model_int8.onnx/model.onnx).".into(),
+                    reason: "The workflow matching model must be a valid ONNX MiniLM folder (containing tokenizer.json and model_int8.onnx/model.onnx).".into(),
                     resolutions: vec![ResolutionDto {
                         resolution: Resolution::ChooseAnotherModel {
                             role: ModelRole::Embedding,
                         },
-                        description: "Choose a valid ONNX routing model folder".into(),
+                        description: "Choose a valid ONNX workflow matching model folder".into(),
                     }],
                 });
             }

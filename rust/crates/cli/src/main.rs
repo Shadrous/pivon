@@ -498,14 +498,10 @@ fn print_banner(
 }
 
 async fn handle_cli_command(input: &str, state: &mut CliState) -> Result<bool> {
-    if handle_session_command(input, state)?
+    Ok(handle_session_command(input, state)?
         || handle_model_and_system_command(input, state).await?
         || handle_tools_and_rag_command(input, state).await?
-        || handle_storage_and_backup_command(input, state)?
-    {
-        return Ok(true);
-    }
-    Ok(false)
+        || handle_storage_and_backup_command(input, state)?)
 }
 
 fn handle_session_command(input: &str, state: &CliState) -> Result<bool> {
