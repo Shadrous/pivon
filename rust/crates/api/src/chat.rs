@@ -33,6 +33,7 @@ pub(crate) type McpToolList = Vec<Arc<dyn pivon_tools::Tool>>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpCacheKey {
     pub(crate) workspace: std::path::PathBuf,
+    pub(crate) extra_read_files: Vec<std::path::PathBuf>,
     pub(crate) config_path: std::path::PathBuf,
     pub(crate) config_sha256: Option<String>,
     pub(crate) catalog_state: Vec<(String, bool, bool)>,
@@ -41,7 +42,16 @@ pub(crate) struct McpCacheKey {
 }
 
 impl McpCacheKey {
+    #[cfg(test)]
     pub(crate) fn for_config(config: &PivonConfig) -> Self {
+        Self::for_workspace(config, config.resolve_project_folder(), Vec::new())
+    }
+
+    pub(crate) fn for_workspace(
+        config: &PivonConfig,
+        workspace: std::path::PathBuf,
+        extra_read_files: Vec<std::path::PathBuf>,
+    ) -> Self {
         use sha2::{Digest, Sha256};
         let config_path = pivon_core::mcp::configured_mcp_path(config);
         let config_sha256 = std::fs::read(&config_path)
@@ -53,7 +63,8 @@ impl McpCacheKey {
             .map(|entry| (entry.entry.id, entry.installed, entry.enabled))
             .collect();
         Self {
-            workspace: config.resolve_project_folder(),
+            workspace,
+            extra_read_files,
             config_path,
             config_sha256,
             catalog_state,
@@ -131,10 +142,15 @@ fn cache_mcp_tools(key: McpCacheKey, tools: McpToolList) -> McpToolList {
 }
 
 /// Return cached MCP tools when the effective MCP config, catalog state,
-/// workspace, confinement, and network policy match the cached key.
+/// workspace, granted files, confinement, and network policy match the cached key.
 /// A key mismatch revokes and disconnects obsolete transports.
-fn cached_mcp_tools(config: &PivonConfig) -> Option<McpToolList> {
-    let expected_key = McpCacheKey::for_config(config);
+fn cached_mcp_tools(
+    config: &PivonConfig,
+    workspace: &std::path::Path,
+    extra_read_files: &[std::path::PathBuf],
+) -> Option<McpToolList> {
+    let expected_key =
+        McpCacheKey::for_workspace(config, workspace.to_path_buf(), extra_read_files.to_vec());
     let mut guard = crate::state::api_state().mcp_tools.lock().ok()?;
     match guard.as_ref() {
         Some(entry) if entry.key == expected_key => Some(entry.tools.clone()),
@@ -435,7 +451,7 @@ pub(crate) fn get_all_tool_definitions() -> Result<Value> {
     dispatcher.register_all(pivon_tools::default_native_tools_with_trust_weight(
         config.trust_weight,
     ));
-    if let Some(mcp_tools) = cached_mcp_tools(&crate::settings::get_config()) {
+    if let Some(mcp_tools) = cached_mcp_tools(&config, &config.resolve_project_folder(), &[]) {
         dispatcher.register_external(mcp_tools);
     }
     let mut definitions = dispatcher
@@ -469,9 +485,17 @@ pub(crate) fn get_all_tool_definitions() -> Result<Value> {
 
 /// Create a new session via API.
 pub fn create_session(title: Option<String>) -> Result<SessionRecord> {
+    create_session_in_project(title, None)
+}
+
+/// Create a new session optionally scoped to a project via API.
+pub fn create_session_in_project(
+    title: Option<String>,
+    project_id: Option<String>,
+) -> Result<SessionRecord> {
     let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
-    mgr.create_session(title.as_deref(), None)
+    mgr.create_session_in_project(title.as_deref(), None, project_id.as_deref())
 }
 
 /// List all stored sessions via API.
@@ -493,10 +517,16 @@ pub fn is_untitled(title: &str) -> bool {
 /// The newest unnamed session with no messages, made active; a new one when
 /// there is none. Launching or pressing New no longer piles up empty chats.
 pub fn open_empty_session() -> Result<SessionRecord> {
+    open_empty_session_in_project(None)
+}
+
+/// The newest unnamed empty session in `project_id` (`None` for General),
+/// made active; creates a new one in that scope if none exists.
+pub fn open_empty_session_in_project(project_id: Option<String>) -> Result<SessionRecord> {
     let sessions = list_sessions()?;
     let empty = sessions
         .iter()
-        .filter(|s| is_untitled(&s.title))
+        .filter(|s| s.project_id == project_id && is_untitled(&s.title))
         .max_by_key(|s| s.updated_at)
         .filter(|s| {
             get_session_messages(s.id.clone())
@@ -505,7 +535,7 @@ pub fn open_empty_session() -> Result<SessionRecord> {
         });
     match empty {
         Some(session) => switch_session(session.id.clone()),
-        None => create_session(Some(UNTITLED_SESSION.into())),
+        None => create_session_in_project(Some(UNTITLED_SESSION.into()), project_id),
     }
 }
 
@@ -847,7 +877,16 @@ where
 {
     let stream_id = allocate_stream_id();
     let emitter: EventEmitter = Arc::new(Mutex::new(Box::new(on_event)));
-    send_message_stream_to_emitter(stream_id, message, Vec::new(), session_id, None, emitter).await
+    send_message_stream_to_emitter(
+        stream_id,
+        message,
+        Vec::new(),
+        Vec::new(),
+        session_id,
+        None,
+        emitter,
+    )
+    .await
 }
 
 /// Shared implementation behind the streaming chat entry points.
@@ -855,6 +894,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     stream_id: u64,
     message: String,
     attachments: Vec<pivon_core::attachments::MessageAttachment>,
+    referenced_files: Vec<std::path::PathBuf>,
     session_id: Option<String>,
     config_override: Option<PivonConfig>,
     emitter: EventEmitter,
@@ -921,26 +961,47 @@ pub(crate) async fn send_message_stream_to_emitter(
     config.validate_explicit_memory_token_cap()?;
     config.validate_offline_endpoints()?;
 
-    // 1. Setup Dispatcher with native and configured MCP tools. The MCP
-    // registry is owned here so GUI and CLI execute the same tool surface.
-    let result_scope = {
+    // 1. Setup Dispatcher with native and configured MCP tools scoped to the
+    // session's project workspace and durable per-file read grants.
+    let (resolved_session_id, result_scope) = {
         let context = stream_context.lock().unwrap();
-        pivon_tools::read_result::ResultScopeHandle::new(
-            context.session_id().to_string(),
+        let sid = context.session_id().to_string();
+        let scope = pivon_tools::read_result::ResultScopeHandle::new(
+            sid.clone(),
             context.leaf_id().map(str::to_string),
-        )
+        );
+        (sid, scope)
     };
+    let (_project_id, workspace_root, granted_files) = crate::projects::resolve_session_workspace(
+        &runtime.metadata_store(),
+        &config,
+        &resolved_session_id,
+    );
+    let turn_path_policy = config.confine_tools.then(|| {
+        Arc::new(
+            pivon_tools::PathPolicy::new(workspace_root.clone())
+                .with_extra_read_files(granted_files.clone()),
+        )
+    });
     let approved_batch_plans = pivon_tools::file_batch::ApprovedBatchPlanHandle::default();
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime.native_tools_for_scope(
+    dispatcher.register_all(runtime.native_tools_for_turn(
         Some(result_scope.clone()),
         Some(approved_batch_plans.clone()),
+        Some(turn_path_policy.clone()),
     ));
-    let mcp_tools = match cached_mcp_tools(&config) {
+    let mcp_tools = match cached_mcp_tools(&config, &workspace_root, &granted_files) {
         Some(tools) => tools,
         None => {
-            let cache_key = McpCacheKey::for_config(&config);
-            match pivon_core::mcp::configured_mcp_tools(&config).await {
+            let cache_key =
+                McpCacheKey::for_workspace(&config, workspace_root.clone(), granted_files.clone());
+            match pivon_core::mcp::configured_mcp_tools_for_workspace(
+                &config,
+                &workspace_root,
+                &granted_files,
+            )
+            .await
+            {
                 Ok(tools) => cache_mcp_tools(cache_key, tools),
                 Err(error) => {
                     tracing::warn!("MCP tools unavailable: {}", error);
@@ -996,6 +1057,24 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     let initial_accounting = assembled.accounting.clone();
     let mut chat_messages = assembled.messages;
+    let referenced_files_block = (!referenced_files.is_empty()).then(|| {
+        let list = referenced_files
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("[Referenced files: {list}]")
+    });
+    if let Some(ref block) = referenced_files_block {
+        if let Some(user_idx) = chat_messages
+            .iter()
+            .rposition(|m| m.role == pivon_core::MessageRole::User)
+        {
+            let user = &mut chat_messages[user_idx];
+            let text = user.content.take().unwrap_or_default();
+            user.content = Some(format!("{block}\n\n{text}"));
+        }
+    }
     // Inject matched procedural workflow (`1.17`) as request-only advisory
     // guidance (never stored, never mutates static system prompt prefix).
     if let Ok(Some(wf)) = crate::workflows::match_workflow_for_message(&config, &message) {
@@ -1059,7 +1138,7 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     let tool_cancel = cancel_token.clone();
     let approval_emitter = emitter.clone();
-    let approval_path_policy = config.effective_path_policy();
+    let approval_path_policy = turn_path_policy;
     let approval_plans = approved_batch_plans.clone();
     let should_approve = move |call_id: String, tool_name: String, mut args: Value| {
         let req_id = format!("{}:{}", stream_id, call_id);
@@ -1212,6 +1291,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                 },
                 prepare_request: {
                     let stream_context = stream_context.clone();
+                    let referenced_files_block = referenced_files_block.clone();
                     move |_: usize,
                           messages: &mut Vec<pivon_core::engine::ChatMessage>|
                           -> Result<Option<pivon_core::context::ContextAccounting>> {
@@ -1222,7 +1302,19 @@ pub(crate) async fn send_message_stream_to_emitter(
                         let guard = mgr
                             .lock()
                             .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
-                        let assembled = guard.assemble_context_in(&context, tools_schema.as_ref())?;
+                        let mut assembled =
+                            guard.assemble_context_in(&context, tools_schema.as_ref())?;
+                        if let Some(ref block) = referenced_files_block {
+                            if let Some(user_idx) = assembled
+                                .messages
+                                .iter()
+                                .rposition(|m| m.role == pivon_core::MessageRole::User)
+                            {
+                                let user = &mut assembled.messages[user_idx];
+                                let text = user.content.take().unwrap_or_default();
+                                user.content = Some(format!("{block}\n\n{text}"));
+                            }
+                        }
                         *messages = assembled.messages;
                         Ok(Some(assembled.accounting))
                     }

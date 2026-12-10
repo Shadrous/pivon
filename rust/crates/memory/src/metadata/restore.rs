@@ -1,7 +1,7 @@
 use super::{
     explicit_memory::{MemoryProvenance, MemoryRecord, MemoryRevision, MemoryScope, MemoryState},
-    MessageRecord, MetadataStore, ScheduledTaskRecord, SessionRecord, SummaryRecord,
-    TrustSufficientStatistics, FULL_BACKUP_VERSION,
+    FileGrantRecord, MessageRecord, MetadataStore, ProjectRecord, ScheduledTaskRecord,
+    SessionRecord, SummaryRecord, TrustSufficientStatistics, FULL_BACKUP_VERSION,
 };
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -194,6 +194,10 @@ struct BackupPayloadV06 {
     explicit_memory_revisions: Vec<MemoryRevision>,
     #[serde(default, deserialize_with = "deserialize_non_null_vec")]
     workflows: Option<Vec<crate::workflows::WorkflowRecord>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_vec")]
+    projects: Option<Vec<ProjectRecord>>,
+    #[serde(default, deserialize_with = "deserialize_non_null_vec")]
+    file_grants: Option<Vec<FileGrantRecord>>,
 }
 
 #[derive(Deserialize)]
@@ -318,6 +322,8 @@ impl BackupPayloadV06 {
                 self.explicit_memory_revisions.len(),
             ),
             ("workflows", self.workflows.as_ref().map_or(0, Vec::len)),
+            ("projects", self.projects.as_ref().map_or(0, Vec::len)),
+            ("file_grants", self.file_grants.as_ref().map_or(0, Vec::len)),
         ] {
             if len > MAX_RECORDS_PER_TABLE {
                 bail!("backup field '{label}' has too many records");
@@ -345,9 +351,70 @@ fn validate_payload(
 ) -> Result<()> {
     ensure_sqlite_integer(payload.export_timestamp, "export timestamp")?;
 
+    let mut projects = HashMap::new();
+    let mut project_roots = HashSet::new();
+    for project in payload.projects.as_deref().unwrap_or(&[]) {
+        validate_id(&project.id, "project ID")?;
+        if project.name.trim().is_empty() {
+            bail!("project '{}' has an empty name", project.id);
+        }
+        validate_project_root(&project.root_path).with_context(|| {
+            format!("project '{}' has an invalid root path", project.id)
+        })?;
+        ensure_sqlite_integer(project.created_at, "project creation time")?;
+        ensure_sqlite_integer(project.last_opened_at, "project last opened time")?;
+        if project.created_at > project.last_opened_at {
+            bail!(
+                "project '{}' has a last_opened_at time before creation",
+                project.id
+            );
+        }
+        if projects.insert(project.id.as_str(), project).is_some() {
+            bail!("backup contains duplicate project ID '{}'", project.id);
+        }
+        if !project_roots.insert(project.root_path.as_str()) {
+            bail!(
+                "backup contains duplicate project root '{}'",
+                project.root_path
+            );
+        }
+    }
+
+    let mut grant_ids = HashSet::new();
+    let mut grant_scopes = HashSet::new();
+    for grant in payload.file_grants.as_deref().unwrap_or(&[]) {
+        validate_id(&grant.id, "file grant ID")?;
+        if !grant_ids.insert(grant.id.as_str()) {
+            bail!("backup contains duplicate file grant ID '{}'", grant.id);
+        }
+        if let Some(pid) = grant.project_id.as_deref() {
+            if !projects.contains_key(pid) {
+                bail!("file grant '{}' refers to a missing project", grant.id);
+            }
+        }
+        validate_project_root(&grant.canonical_path).with_context(|| {
+            format!("file grant '{}' has an invalid canonical path", grant.id)
+        })?;
+        if grant.access != "read_only" {
+            bail!("file grant '{}' has unsupported access '{}'", grant.id, grant.access);
+        }
+        ensure_sqlite_integer(grant.granted_at, "file grant time")?;
+        if !grant_scopes.insert((grant.project_id.as_deref().unwrap_or(""), grant.canonical_path.as_str())) {
+            bail!(
+                "backup contains duplicate file grant for '{}'",
+                grant.canonical_path
+            );
+        }
+    }
+
     let mut sessions = HashMap::new();
     for session in &payload.sessions {
         validate_id(&session.id, "session ID")?;
+        if let Some(pid) = session.project_id.as_deref() {
+            if !projects.contains_key(pid) {
+                bail!("session '{}' refers to a missing project", session.id);
+            }
+        }
         ensure_sqlite_integer(session.created_at, "session creation time")?;
         ensure_sqlite_integer(session.updated_at, "session update time")?;
         if session.created_at > session.updated_at {
@@ -1044,18 +1111,30 @@ fn publish_staged_database_with_failure(
                  DELETE FROM episodic_turns;
                  DELETE FROM summaries;
                  DELETE FROM messages;
+                 DELETE FROM file_grants;
                  DELETE FROM sessions;
+                 DELETE FROM projects;
                  DELETE FROM scheduled_tasks;
                  DELETE FROM source_trust;
                  DELETE FROM domain_preferences;
                  DELETE FROM chunks;
                  DELETE FROM documents;
 
+                 INSERT INTO projects
+                    (id, name, root_path, created_at, last_opened_at)
+                 SELECT id, name, root_path, created_at, last_opened_at
+                 FROM restore_source.projects;
+
                  INSERT INTO sessions
                     (id, parent_session_id, title, is_summarizing, summarizing_owner,
-                     summarizing_attempt, created_at, updated_at)
-                 SELECT id, parent_session_id, title, 0, NULL, NULL, created_at, updated_at
+                     summarizing_attempt, project_id, created_at, updated_at)
+                 SELECT id, parent_session_id, title, 0, NULL, NULL, project_id, created_at, updated_at
                  FROM restore_source.sessions;
+
+                 INSERT INTO file_grants
+                    (id, project_id, canonical_path, access, granted_at)
+                 SELECT id, project_id, canonical_path, access, granted_at
+                 FROM restore_source.file_grants;
 
                  INSERT INTO messages
                     (id, session_id, parent_message_id, role, content, name, tool_call_id,
@@ -1239,18 +1318,45 @@ fn insert_payload(conn: &mut Connection, payload: &BackupPayloadV06) -> Result<(
     transaction.execute("DELETE FROM source_trust", [])?;
     transaction.execute("DELETE FROM domain_preferences", [])?;
 
+    for project in payload.projects.as_deref().unwrap_or(&[]) {
+        transaction.execute(
+            "INSERT INTO projects (id, name, root_path, created_at, last_opened_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                project.id,
+                project.name,
+                project.root_path,
+                project.created_at as i64,
+                project.last_opened_at as i64,
+            ],
+        )?;
+    }
     for session in &payload.sessions {
         transaction.execute(
             "INSERT INTO sessions
                 (id, parent_session_id, title, is_summarizing, summarizing_owner,
-                 summarizing_attempt, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 0, NULL, NULL, ?4, ?5)",
+                 summarizing_attempt, project_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, NULL, NULL, ?4, ?5, ?6)",
             params![
                 session.id,
                 session.parent_session_id,
                 session.title,
+                session.project_id,
                 session.created_at as i64,
                 session.updated_at as i64,
+            ],
+        )?;
+    }
+    for grant in payload.file_grants.as_deref().unwrap_or(&[]) {
+        transaction.execute(
+            "INSERT INTO file_grants (id, project_id, canonical_path, access, granted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                grant.id,
+                grant.project_id,
+                grant.canonical_path,
+                grant.access,
+                grant.granted_at as i64,
             ],
         )?;
     }

@@ -160,6 +160,16 @@ impl ContextManager {
         title: Option<&str>,
         parent_session_id: Option<&str>,
     ) -> Result<SessionRecord> {
+        self.create_session_in_project(title, parent_session_id, None)
+    }
+
+    /// Create a new session optionally scoped to a project and set it as active.
+    pub fn create_session_in_project(
+        &self,
+        title: Option<&str>,
+        parent_session_id: Option<&str>,
+        project_id: Option<&str>,
+    ) -> Result<SessionRecord> {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -169,9 +179,12 @@ impl ContextManager {
         let session_id = format!("sess_{}_{}", now, sequence);
         let session_title = title.unwrap_or("New conversation");
 
-        let record =
-            self.metadata_store
-                .create_session(&session_id, parent_session_id, session_title)?;
+        let record = self.metadata_store.create_session_in_project(
+            &session_id,
+            parent_session_id,
+            session_title,
+            project_id,
+        )?;
 
         *self.active_session_id.lock().unwrap() = Some(session_id);
         *self.active_leaf_id.lock().unwrap() = None;
@@ -654,9 +667,12 @@ impl ContextManager {
         let new_session_id = format!("sess_{}_{}_fork", now, sequence);
         let title = new_title.unwrap_or("Forked Conversation");
 
-        let forked_session =
-            self.metadata_store
-                .create_session(&new_session_id, Some(&session.id), title)?;
+        let forked_session = self.metadata_store.create_session_in_project(
+            &new_session_id,
+            Some(&session.id),
+            title,
+            session.project_id.as_deref(),
+        )?;
 
         // Duplicate ancestral branch messages into the new session
         let mut prev_new_id: Option<String> = None;

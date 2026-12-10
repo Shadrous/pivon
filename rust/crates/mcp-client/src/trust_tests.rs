@@ -167,6 +167,7 @@ async fn curated_sandbox_spawns_and_cleans_up_cleanly() {
         workspace: workspace.clone(),
         confine_tools: true,
         allow_workspace_write: false,
+        extra_read_files: Vec::new(),
     };
 
     #[cfg(unix)]

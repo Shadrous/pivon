@@ -192,6 +192,17 @@ impl RuntimeServices {
         result_scope: Option<pivon_tools::read_result::ResultScopeHandle>,
         approved_batch_plans: Option<pivon_tools::file_batch::ApprovedBatchPlanHandle>,
     ) -> Vec<Arc<dyn Tool>> {
+        self.native_tools_for_turn(result_scope, approved_batch_plans, None)
+    }
+
+    /// Build native tools for a single turn, optionally overriding the
+    /// `PathPolicy` (for per-project workspaces and exact-file read grants).
+    pub fn native_tools_for_turn(
+        &self,
+        result_scope: Option<pivon_tools::read_result::ResultScopeHandle>,
+        approved_batch_plans: Option<pivon_tools::file_batch::ApprovedBatchPlanHandle>,
+        path_policy_override: Option<Option<Arc<pivon_tools::PathPolicy>>>,
+    ) -> Vec<Arc<dyn Tool>> {
         let hardware_reader: HardwareDiagnosticsReader = Arc::new(|| {
             let inference_pid = crate::process::ProcessRegistry::global()
                 .get_server_process()
@@ -217,6 +228,10 @@ impl RuntimeServices {
             Arc::new(|query: &str| {
                 crate::minilm::active_embedder().and_then(|e| e.embed_text_sync(query).ok())
             });
+        let effective_policy = match path_policy_override {
+            Some(override_policy) => override_policy,
+            None => self.path_policy.clone(),
+        };
         native_tools_with_context(
             &NativeToolContext::new(
                 self.metadata_store.clone(),
@@ -225,7 +240,7 @@ impl RuntimeServices {
                 self.trust_weight(),
             )
             .with_hardware_diagnostics_reader(hardware_reader)
-            .with_path_policy(self.path_policy.clone())
+            .with_path_policy(effective_policy)
             .with_result_scope(result_scope)
             .with_approved_batch_plans(approved_batch_plans)
             .with_query_embedder(Some(query_embedder)),

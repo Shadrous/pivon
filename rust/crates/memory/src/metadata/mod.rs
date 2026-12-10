@@ -17,6 +17,7 @@ mod documents;
 pub mod episodic;
 mod file_batches;
 mod maintenance;
+mod projects;
 mod scheduler;
 pub(crate) mod schema;
 mod sessions;
@@ -63,6 +64,29 @@ pub struct Chunk {
     pub token_count: usize,
 }
 
+/// A workspace project registered in the sidebar.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRecord {
+    pub id: String,
+    pub name: String,
+    pub root_path: String,
+    pub created_at: u64,
+    pub last_opened_at: u64,
+}
+
+/// A durable, exact-file read-only grant scoped to a project (or `None` for General).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileGrantRecord {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub canonical_path: String,
+    pub access: String,
+    pub granted_at: u64,
+}
+
 /// A conversation session record stored in SQLite.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -71,6 +95,8 @@ pub struct SessionRecord {
     pub parent_session_id: Option<String>,
     pub title: String,
     pub is_summarizing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -281,6 +307,12 @@ pub struct FullBackupPayload {
     /// Saved procedural workflows from `workflows.sqlite` (optional in older v0.6.0 backups).
     #[serde(default)]
     pub workflows: Vec<crate::workflows::WorkflowRecord>,
+    /// Sidebar projects (optional in older v0.6.0 backups).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<ProjectRecord>,
+    /// Durable per-file read grants (optional in older v0.6.0 backups).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_grants: Vec<FileGrantRecord>,
 }
 
 impl FullBackupPayload {
@@ -466,6 +498,7 @@ pub(super) fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sess
         is_summarizing: row.get::<_, i64>(3)? != 0,
         created_at: row.get::<_, i64>(4)? as u64,
         updated_at: row.get::<_, i64>(5)? as u64,
+        project_id: row.get(6)?,
     })
 }
 

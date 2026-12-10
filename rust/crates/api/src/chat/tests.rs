@@ -821,6 +821,7 @@ async fn overlapping_send_returns_busy_before_runtime_or_storage_work() {
         stream_id,
         "draft must remain with caller".to_string(),
         Vec::new(),
+        Vec::new(),
         None,
         None,
         Arc::new(Mutex::new(
@@ -932,6 +933,7 @@ async fn test_cancelled_stream_does_not_start_inference() {
         stream_id,
         "Hello test".to_string(),
         Vec::new(),
+        Vec::new(),
         None,
         None,
         Arc::new(Mutex::new(Box::new(move |evt| {
@@ -1032,11 +1034,11 @@ fn mcp_cache_invalidates_and_shuts_down_transports_when_workspace_changes() {
     };
 
     cache_mcp_tools(McpCacheKey::for_config(&cfg_a), vec![probe]);
-    assert!(cached_mcp_tools(&cfg_a).is_some());
+    assert!(cached_mcp_tools(&cfg_a, &cfg_a.resolve_project_folder(), &[]).is_some());
     assert_eq!(shutdowns.load(Ordering::SeqCst), 0);
 
     // Changing workspace invalidates the cache and shuts down the old transport.
-    assert!(cached_mcp_tools(&cfg_b).is_none());
+    assert!(cached_mcp_tools(&cfg_b, &cfg_b.resolve_project_folder(), &[]).is_none());
     assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
 
     ToolExecutionPolicy::set_current_internet_enabled(previous_policy);

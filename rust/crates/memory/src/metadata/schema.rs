@@ -31,6 +31,29 @@ impl MetadataStore {
 
             CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
 
+            -- Projects & Durable Per-File Read Grants
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root_path TEXT UNIQUE NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_opened_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_projects_last_opened ON projects(last_opened_at DESC);
+
+            CREATE TABLE IF NOT EXISTS file_grants (
+                id TEXT PRIMARY KEY,
+                project_id TEXT,
+                canonical_path TEXT NOT NULL,
+                access TEXT NOT NULL DEFAULT 'read_only',
+                granted_at INTEGER NOT NULL,
+                FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_file_grants_scope_path
+                ON file_grants(COALESCE(project_id, ''), canonical_path);
+
             -- Session Trees & Message Graphs per Technical Contract (M4)
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -39,6 +62,7 @@ impl MetadataStore {
                 is_summarizing INTEGER NOT NULL DEFAULT 0,
                 summarizing_owner TEXT,
                 summarizing_attempt INTEGER,
+                project_id TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -287,7 +311,13 @@ impl MetadataStore {
             &[
                 ("summarizing_attempt", "INTEGER"),
                 ("summarizing_owner", "TEXT"),
+                ("project_id", "TEXT"),
             ],
+        )?;
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions(project_id, updated_at DESC)",
+            [],
         )?;
 
         conn.execute(

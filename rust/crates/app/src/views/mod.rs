@@ -60,6 +60,10 @@ pub struct Root {
     /// Expanded disclosure ids (thoughts, sources, tool details).
     pub(crate) expanded: HashSet<String>,
     pub(crate) show_context: bool,
+    pub(crate) sidebar_collapsed: bool,
+    pub(crate) show_sidebar_filter: bool,
+    pub(crate) sidebar_filter: Entity<TextInput>,
+    pub(crate) collapsed_projects: HashSet<String>,
     /// The composer's thinking menu (mode and level) is open.
     pub(crate) show_thinking_menu: bool,
     /// When an outside click last closed the thinking menu.
@@ -89,6 +93,7 @@ impl Root {
             TextInput::new(cx, "Edit or redact Markdown before copying or exporting…")
                 .multiline(10, 18)
         });
+        let sidebar_filter = cx.new(|cx| TextInput::new(cx, "Filter projects & chats…"));
         let dock_label = state.read(cx).config.hotkey_dock.clone();
         let last_session = state.read(cx).active_session.clone();
         bind_keys(&dock_label, cx);
@@ -164,6 +169,11 @@ impl Root {
                 InputEvent::Escape => root.state.update(cx, |s, cx| s.escape(cx)),
                 _ => {}
             }),
+            cx.subscribe(&sidebar_filter, |_, _, event, cx| {
+                if matches!(event, InputEvent::Changed | InputEvent::Submit) {
+                    cx.notify();
+                }
+            }),
         ];
         Self {
             state,
@@ -176,6 +186,10 @@ impl Root {
             library: library::Library::default(),
             expanded: HashSet::new(),
             show_context: false,
+            sidebar_collapsed: false,
+            show_sidebar_filter: false,
+            sidebar_filter,
+            collapsed_projects: HashSet::new(),
             show_thinking_menu: false,
             thinking_menu_closed: None,
             show_model_menu: false,

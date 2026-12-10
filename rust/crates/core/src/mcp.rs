@@ -27,10 +27,26 @@ pub fn configured_mcp_path(config: &PivonConfig) -> PathBuf {
 /// and the rest of the application must remain usable when an optional MCP
 /// command is unavailable.
 pub async fn configured_mcp_tools(config: &PivonConfig) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
-    mcp_tools_from(config, &configured_mcp_path(config)).await
+    let workspace = config.resolve_project_folder();
+    configured_mcp_tools_for_workspace(config, &workspace, &[]).await
 }
 
-async fn mcp_tools_from(config: &PivonConfig, path: &Path) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+/// Connect to configured MCP servers for a specific project workspace and
+/// exact-file read-only grants.
+pub async fn configured_mcp_tools_for_workspace(
+    config: &PivonConfig,
+    workspace: &Path,
+    extra_read_files: &[PathBuf],
+) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
+    mcp_tools_from(config, &configured_mcp_path(config), workspace, extra_read_files).await
+}
+
+async fn mcp_tools_from(
+    config: &PivonConfig,
+    path: &Path,
+    workspace: &Path,
+    extra_read_files: &[PathBuf],
+) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
     let configured_user_servers = if path.exists() {
         McpServersConfig::load(path)?
     } else {
@@ -40,14 +56,13 @@ async fn mcp_tools_from(config: &PivonConfig, path: &Path) -> anyhow::Result<Vec
 
     // Servers without their own `cwd` start in the project folder, so a
     // relative path such as "." means the workspace, never `/`.
-    let workspace = config.resolve_project_folder();
-    let _ = std::fs::create_dir_all(&workspace);
+    let _ = std::fs::create_dir_all(workspace);
 
     let mut registry = McpRegistry::new();
 
     if config.internet_enabled {
         for (name, entry) in configured_user_servers.mcp_servers {
-            let cwd = entry.cwd.as_deref().or(Some(workspace.as_path()));
+            let cwd = entry.cwd.as_deref().or(Some(workspace));
             registry
                 .connect_server_with_options(
                     &name,
@@ -67,7 +82,8 @@ async fn mcp_tools_from(config: &PivonConfig, path: &Path) -> anyhow::Result<Vec
         );
     }
 
-    let curated_connected = connect_curated_mcp_servers(config, &workspace, &mut registry).await?;
+    let curated_connected =
+        connect_curated_mcp_servers(config, workspace, extra_read_files, &mut registry).await?;
 
     if !config.internet_enabled && has_user_servers && curated_connected == 0 {
         anyhow::bail!(
@@ -89,6 +105,7 @@ async fn mcp_tools_from(config: &PivonConfig, path: &Path) -> anyhow::Result<Vec
 async fn connect_curated_mcp_servers(
     config: &PivonConfig,
     workspace: &Path,
+    extra_read_files: &[PathBuf],
     registry: &mut McpRegistry,
 ) -> anyhow::Result<usize> {
     let catalog = mcp_catalog::embedded_catalog()?;
@@ -124,6 +141,7 @@ async fn connect_curated_mcp_servers(
             workspace: workspace.to_path_buf(),
             confine_tools: config.confine_tools,
             allow_workspace_write: entry.trust_tier == McpTrustTier::CuratedLocalMutating,
+            extra_read_files: extra_read_files.to_vec(),
         };
         let command = installed.binary_path.to_string_lossy().to_string();
         if registry
@@ -175,7 +193,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = mcp_tools_from(&config, &path).await;
+        let result = mcp_tools_from(&config, &path, &config.resolve_project_folder(), &[]).await;
         let _ = std::fs::remove_dir_all(&dir);
         let error = match result {
             Ok(_) => panic!("configured MCP programs must not start offline"),
@@ -215,7 +233,9 @@ mod tests {
         let path = dir.join("mcp_servers.json");
         std::fs::write(&path, r#"{"mcpServers":{}}"#).unwrap();
 
-        let tools = mcp_tools_from(&config, &path).await.unwrap();
+        let tools = mcp_tools_from(&config, &path, &config.resolve_project_folder(), &[])
+            .await
+            .unwrap();
         assert!(tools.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

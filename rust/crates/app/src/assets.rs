@@ -33,6 +33,7 @@ pub enum Icon {
     Copy,
     Trash,
     Folder,
+    File,
     Search,
     ArrowUp,
     ArrowDown,
@@ -71,6 +72,7 @@ impl Icon {
             Icon::Copy => "icons/copy.svg",
             Icon::Trash => "icons/trash.svg",
             Icon::Folder => "icons/folder.svg",
+            Icon::File => "icons/file.svg",
             Icon::Search => "icons/search.svg",
             Icon::ArrowUp => "icons/arrow-up.svg",
             Icon::ArrowDown => "icons/arrow-down.svg",
@@ -141,6 +143,9 @@ fn source(path: &str) -> Option<String> {
         "icons/folder.svg" => {
             r#"<path d="M2.5 4.5A1 1 0 0 1 3.5 3.5h3l1.5 1.5h4.5a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-7.5Z"/>"#
         }
+        "icons/file.svg" => {
+            r#"<path d="M4 2.5h5l3 3v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M9 2.5v3h3"/>"#
+        }
         "icons/search.svg" => r#"<circle cx="7" cy="7" r="4"/><path d="m10 10 3.5 3.5"/>"#,
         "icons/external.svg" => {
             r#"<path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h2.5"/>"#
@@ -198,6 +203,7 @@ const ICONS: &[Icon] = &[
     Icon::Copy,
     Icon::Trash,
     Icon::Folder,
+    Icon::File,
     Icon::Search,
     Icon::ArrowUp,
     Icon::ArrowDown,

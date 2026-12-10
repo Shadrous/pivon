@@ -8,6 +8,7 @@ pub mod handoff;
 pub mod loop_heads;
 pub mod mcp;
 pub mod memory;
+pub mod projects;
 pub mod search;
 pub mod settings;
 pub mod setup;

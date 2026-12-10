@@ -506,11 +506,12 @@ impl Tool for ShellExecTool {
                 canonical_root.clone()
             };
 
-            if let Some((sandboxed_cmd, guard)) = crate::sandbox::build_sandboxed_command(
+            if let Some((sandboxed_cmd, guard)) = crate::sandbox::build_sandboxed_command_with_grants(
                 cmd_str,
                 &canonical_root,
                 &effective_cwd,
                 policy.internet_enabled(),
+                path_policy.extra_read_files(),
             )? {
                 _sandbox_guard = Some(guard);
                 sandboxed_cmd

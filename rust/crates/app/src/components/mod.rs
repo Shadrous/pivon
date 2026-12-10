@@ -58,7 +58,6 @@ pub struct Button {
     size: Size,
     disabled: bool,
     selected: bool,
-    full_width: bool,
     critical: bool,
     on_click: Option<ClickHandler>,
 }
@@ -73,7 +72,6 @@ impl Button {
             size: Size::Md,
             disabled: false,
             selected: false,
-            full_width: false,
             critical: false,
             on_click: None,
         }
@@ -118,10 +116,6 @@ impl Button {
     /// Pressed/toggled-on or current-page state.
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
-        self
-    }
-    pub fn full_width(mut self) -> Self {
-        self.full_width = true;
         self
     }
     /// Destructive standard button: critical text.
@@ -221,7 +215,6 @@ impl RenderOnce for Button {
                     SPACE_3
                 })
             })
-            .when(self.full_width, |el| el.w_full())
             .when(!self.disabled, |el| {
                 el.hover(move |style| style.bg(hover)).cursor_pointer()
             });

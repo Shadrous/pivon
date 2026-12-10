@@ -34,6 +34,7 @@ pub struct McpSandboxOptions {
     pub workspace: PathBuf,
     pub confine_tools: bool,
     pub allow_workspace_write: bool,
+    pub extra_read_files: Vec<PathBuf>,
 }
 
 /// Real Stdio Process Transport launching an external CLI command.
@@ -168,7 +169,7 @@ fn build_mcp_sandbox_command(
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let binary_dir: Option<PathBuf> = None;
 
-    if let Some((cmd, guard)) = build_sandboxed_command_with_spec(&SandboxCommandSpec {
+    if let Some((mut cmd, guard)) = build_sandboxed_command_with_spec(&SandboxCommandSpec {
         program: command,
         args,
         canonical_root: &canonical_root,
@@ -177,12 +178,23 @@ fn build_mcp_sandbox_command(
         allow_workspace_write: opts.allow_workspace_write,
         confine_reads: opts.confine_tools,
         binary_dir: binary_dir.as_deref(),
+        extra_read_files: &opts.extra_read_files,
     })? {
+        if !opts.extra_read_files.is_empty() {
+            if let Ok(joined) = std::env::join_paths(&opts.extra_read_files) {
+                cmd.env("PIVON_ALLOWED_READ_FILES", joined);
+            }
+        }
         return Ok((cmd, Some(guard)));
     }
 
     let mut cmd = Command::new(command);
     cmd.args(args);
+    if !opts.extra_read_files.is_empty() {
+        if let Ok(joined) = std::env::join_paths(&opts.extra_read_files) {
+            cmd.env("PIVON_ALLOWED_READ_FILES", joined);
+        }
+    }
     Ok((cmd, None))
 }
 

@@ -1,5 +1,4 @@
-//! Docked window: navigation rail, sessions, and the conversation or a
-//! library section.
+//! Docked window: unified Projects sidebar and the conversation or library section.
 
 use super::composer::id;
 use super::Root;
@@ -7,14 +6,17 @@ use crate::assets::Icon;
 use crate::components::*;
 use crate::state::{Modal, Mode, Section};
 use crate::theme::*;
-use gpui::{div, prelude::*, px, AnyElement, Context, Div, FontWeight, MouseButton, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window,
+};
+use pivon_memory::SessionRecord;
+use std::collections::{HashMap, HashSet};
 
-const RAIL: [(Section, Icon, &str); 5] = [
-    (Section::Chat, Icon::Chat, "Chat"),
+const NAV_ITEMS: [(Section, Icon, &str); 4] = [
+    (Section::Schedule, Icon::Clock, "Scheduled Tasks"),
+    (Section::Skills, Icon::Skills, "Skills"),
     (Section::Knowledge, Icon::Book, "Knowledge"),
     (Section::Memory, Icon::Memory, "Memory"),
-    (Section::Skills, Icon::Skills, "Skills"),
-    (Section::Schedule, Icon::Clock, "Scheduled Tasks"),
 ];
 
 /// Window chrome: a draggable title strip above `content`.
@@ -22,6 +24,7 @@ pub(crate) fn frame(content: AnyElement, root: &Root, cx: &mut Context<Root>) ->
     let theme = *cx.theme();
     let to_bar = root.state.clone();
     let hide = root.state.clone();
+    let show_sidebar_controls = !root.state.read(cx).first_run_required;
     div()
         .size_full()
         .flex()
@@ -49,6 +52,32 @@ pub(crate) fn frame(content: AnyElement, root: &Root, cx: &mut Context<Root>) ->
                     } else {
                         crate::shell::native::begin_drag(window);
                     }
+                })
+                .when(show_sidebar_controls, |el| {
+                    el.child(
+                        Button::icon("strip-toggle-sidebar", Icon::Dock)
+                            .subtle()
+                            .small()
+                            .on_click(cx.listener(|root, _, _, cx| {
+                                root.sidebar_collapsed = !root.sidebar_collapsed;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::icon("strip-toggle-filter", Icon::Search)
+                            .subtle()
+                            .small()
+                            .on_click(cx.listener(|root, _, window, cx| {
+                                root.sidebar_collapsed = false;
+                                root.show_sidebar_filter = !root.show_sidebar_filter;
+                                if root.show_sidebar_filter {
+                                    root.sidebar_filter.read(cx).focus(window);
+                                } else {
+                                    root.sidebar_filter.update(cx, |i, cx| i.clear(cx));
+                                }
+                                cx.notify();
+                            })),
+                    )
                 })
                 .child(icon(Icon::Chat, theme.accent, px(16.)))
                 .child(
@@ -79,228 +108,563 @@ pub(crate) fn frame(content: AnyElement, root: &Root, cx: &mut Context<Root>) ->
 }
 
 impl Root {
-    fn rail(&self, cx: &mut Context<Self>) -> Div {
-        let theme = *cx.theme();
-        let current = self.state.read(cx).section;
-        let settings = self.state.clone();
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .items_center()
-            .w(px(64.))
-            .py(SPACE_3)
-            .gap(SPACE_1)
-            .border_r_1()
-            .border_color(theme.stroke)
-            .children(RAIL.iter().map(|(section, glyph, label)| {
-                let state = self.state.clone();
-                let section = *section;
-                let active = section == current;
-                div()
-                    .id(id("rail", label))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(2.))
-                    .w(px(56.))
-                    .py(SPACE_2)
-                    .rounded(RADIUS_MD)
-                    .cursor_pointer()
-                    .when(active, |el| el.bg(theme.accent_soft))
-                    .when(!active, |el| el.hover(move |s| s.bg(theme.surface_hover)))
-                    .on_click(move |_, _, cx| state.update(cx, |s, cx| s.show_section(section, cx)))
-                    .child(icon(
-                        *glyph,
-                        if active {
-                            theme.accent
-                        } else {
-                            theme.ink_muted
-                        },
-                        px(18.),
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(10.))
-                            .line_height(px(12.))
-                            .text_center()
-                            .text_color(if active {
-                                theme.accent
-                            } else {
-                                theme.ink_muted
-                            })
-                            .child(*label),
-                    )
-            }))
-            .child(div().flex_1())
-            .child(
-                Button::icon("rail-settings", Icon::Settings)
-                    .subtle()
-                    .on_click(move |_, _, cx| settings.update(cx, |s, cx| s.open_settings(cx))),
-            )
-    }
-
-    fn sessions(&self, cx: &mut Context<Self>) -> Div {
+    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
         let state = self.state.read(cx);
-        let active = state.active_session.clone();
-        let titles: std::collections::HashMap<String, String> = state
-            .sessions
+        let current_section = state.section;
+        let active_session = state.active_session.clone();
+        let projects = state.projects.clone();
+        let sessions = state.sessions.clone();
+        let all_grants = state.all_file_grants.clone();
+        let filter_query = self
+            .sidebar_filter
+            .read(cx)
+            .text()
+            .trim()
+            .to_ascii_lowercase();
+
+        let titles: HashMap<String, String> = sessions
             .iter()
             .map(|s| (s.id.clone(), s.title.clone()))
             .collect();
-        let streaming: std::collections::HashSet<String> = state
+        let streaming: HashSet<String> = state
             .streams
             .iter()
             .filter(|(_, s)| !s.terminal)
             .map(|(k, _)| k.clone())
             .collect();
-        let day_start = {
-            let now = chrono::Local::now();
-            let midnight = now.date_naive().and_hms_opt(0, 0, 0).unwrap_or_default();
-            midnight
-                .and_local_timezone(chrono::Local)
-                .single()
-                .map(|t| t.timestamp() as u64)
-                .unwrap_or(0)
-        };
-        let sessions = state.sessions.clone();
-        let new_session = self.state.clone();
-        let mut list = scroll_column("sessions").flex_1().px(SPACE_2).gap(px(2.));
-        let mut heading = None;
-        for session in sessions {
-            let ts = if session.updated_at > 10_000_000_000 {
-                session.updated_at / 1000
-            } else {
-                session.updated_at
-            };
-            let group = if ts >= day_start { "Today" } else { "Earlier" };
-            if heading != Some(group) {
-                heading = Some(group);
-                list = list.child(
-                    div()
-                        .pt(SPACE_3)
-                        .pb(SPACE_1)
-                        .px(SPACE_2)
-                        .child(caption(group, cx)),
-                );
-            }
-            let selected = session.id == active;
-            let select = self.state.clone();
-            let rename = self.state.clone();
-            let delete = self.state.clone();
-            let dialog = self.dialog_input.clone();
-            let sid = session.id.clone();
-            let title = session.title.clone();
-            let parent = session
-                .parent_session_id
-                .as_ref()
-                .and_then(|p| titles.get(p))
-                .cloned();
-            let busy = streaming.contains(&session.id);
-            list = list.child(
-                div()
-                    .id(id("session", &session.id))
-                    .flex()
-                    .items_center()
-                    .gap(SPACE_2)
-                    .px(SPACE_2)
-                    .py(px(6.))
-                    .rounded(RADIUS_SM)
-                    .cursor_pointer()
-                    .when(selected, |el| {
-                        el.bg(theme.surface_raised)
-                            .border_1()
-                            .border_color(theme.stroke)
-                    })
-                    .when(!selected, |el| el.hover(move |s| s.bg(theme.surface_hover)))
-                    .on_click({
-                        let sid = sid.clone();
-                        move |_, _, cx| select.update(cx, |s, cx| s.select_session(sid.clone(), cx))
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(TEXT_BODY)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(session.title.clone()),
-                            )
-                            .when_some(parent, |el, parent| {
-                                el.child(caption(format!("Branched from {parent}"), cx))
-                            })
-                            .when(session.is_summarizing, |el| {
-                                el.child(caption("Summarizing…", cx))
-                            }),
-                    )
-                    .when(busy, |el| {
-                        el.child(icon(Icon::Thinking, theme.accent, px(12.)))
-                    })
-                    .when(selected, |el| {
-                        let sid2 = sid.clone();
-                        let title2 = title.clone();
-                        el.child(
-                            Button::icon(id("rename", &sid), Icon::More)
-                                .subtle()
-                                .small()
-                                .on_click(move |_, window, cx| {
-                                    dialog.update(cx, |i, cx| i.set_text(title.clone(), cx));
-                                    dialog.read(cx).focus(window);
-                                    rename.update(cx, |s, cx| {
-                                        s.modal = Some(Modal::RenameSession {
-                                            session_id: sid.clone(),
-                                        });
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::icon(id("delete", &sid2), Icon::Trash)
-                                .subtle()
-                                .small()
-                                .on_click(move |_, _, cx| {
-                                    delete.update(cx, |s, cx| {
-                                        s.modal = Some(Modal::DeleteSession {
-                                            session_id: sid2.clone(),
-                                            title: title2.clone(),
-                                        });
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                    }),
-            );
+        let mut grant_counts: HashMap<Option<String>, usize> = HashMap::new();
+        for grant in &all_grants {
+            *grant_counts.entry(grant.project_id.clone()).or_insert(0) += 1;
         }
+
+        let new_session_state = self.state.clone();
+        let settings_state = self.state.clone();
+        let add_project_state = self.state.clone();
+
+        let mut tree = scroll_column("projects-tree")
+            .flex_1()
+            .px(SPACE_2)
+            .pb(SPACE_2)
+            .gap(px(2.));
+
+        let mut project_ids = HashSet::new();
+        for project in &projects {
+            project_ids.insert(project.id.clone());
+            let project_matches = filter_query.is_empty()
+                || project.name.to_ascii_lowercase().contains(&filter_query);
+            let mut project_sessions: Vec<&SessionRecord> = sessions
+                .iter()
+                .filter(|s| s.project_id.as_deref() == Some(project.id.as_str()))
+                .filter(|s| {
+                    project_matches
+                        || s.title.to_ascii_lowercase().contains(&filter_query)
+                })
+                .collect();
+            project_sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+            if !filter_query.is_empty() && !project_matches && project_sessions.is_empty() {
+                continue;
+            }
+
+            let collapsed =
+                filter_query.is_empty() && self.collapsed_projects.contains(&project.id);
+            let grants_count = grant_counts.get(&Some(project.id.clone())).copied().unwrap_or(0);
+            tree = tree.child(self.project_group(
+                Some(project.id.clone()),
+                project.name.clone(),
+                grants_count,
+                collapsed,
+                &project_sessions,
+                &active_session,
+                current_section == Section::Chat,
+                &titles,
+                &streaming,
+                cx,
+            ));
+        }
+
+        let mut general_sessions: Vec<&SessionRecord> = sessions
+            .iter()
+            .filter(|s| {
+                s.project_id
+                    .as_ref()
+                    .is_none_or(|pid| !project_ids.contains(pid))
+            })
+            .filter(|s| {
+                filter_query.is_empty()
+                    || "general".contains(&filter_query)
+                    || s.title.to_ascii_lowercase().contains(&filter_query)
+            })
+            .collect();
+        general_sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+        if !general_sessions.is_empty() || projects.is_empty() || filter_query.is_empty() {
+            let collapsed =
+                filter_query.is_empty() && self.collapsed_projects.contains("__general__");
+            let grants_count = grant_counts.get(&None).copied().unwrap_or(0);
+            tree = tree.child(self.project_group(
+                None,
+                "General".to_string(),
+                grants_count,
+                collapsed,
+                &general_sessions,
+                &active_session,
+                current_section == Section::Chat,
+                &titles,
+                &streaming,
+                cx,
+            ));
+        }
+
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(260.))
+            .w(px(268.))
             .border_r_1()
             .border_color(theme.stroke)
             .child(
-                div().p(SPACE_3).child(
-                    Button::new("new-session", "New conversation")
-                        .with_icon(Icon::Plus)
-                        .full_width()
+                div().p(SPACE_3).pb(SPACE_2).child(
+                    div()
+                        .id("sidebar-new-conversation")
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .h(px(34.))
+                        .px(SPACE_3)
+                        .rounded(RADIUS_MD)
+                        .bg(theme.surface_raised)
+                        .border_1()
+                        .border_color(theme.stroke)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.surface_hover))
                         .on_click(move |_, _, cx| {
-                            new_session.update(cx, |s, cx| s.new_session(cx))
-                        }),
+                            new_session_state.update(cx, |s, cx| s.new_session(cx))
+                        })
+                        .child(icon(Icon::Plus, theme.ink, px(14.)))
+                        .child(
+                            div()
+                                .text_size(TEXT_BODY)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.ink)
+                                .child("New Conversation"),
+                        ),
                 ),
             )
-            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .px(SPACE_2)
+                    .pb(SPACE_2)
+                    .gap(px(2.))
+                    .children(NAV_ITEMS.iter().map(|(section, glyph, label)| {
+                        let nav_state = self.state.clone();
+                        let section = *section;
+                        let active = section == current_section;
+                        div()
+                            .id(id("sidebar-nav", label))
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_2)
+                            .h(px(30.))
+                            .px(SPACE_2)
+                            .rounded(RADIUS_SM)
+                            .cursor_pointer()
+                            .when(active, |el| el.bg(theme.surface_hover))
+                            .when(!active, |el| el.hover(move |s| s.bg(theme.surface_hover)))
+                            .on_click(move |_, _, cx| {
+                                nav_state.update(cx, |s, cx| s.show_section(section, cx))
+                            })
+                            .child(icon(
+                                *glyph,
+                                if active { theme.ink } else { theme.ink_muted },
+                                px(15.),
+                            ))
+                            .child(
+                                div()
+                                    .text_size(TEXT_BODY)
+                                    .font_weight(if active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if active { theme.ink } else { theme.ink_muted })
+                                    .child(*label),
+                            )
+                    })),
+            )
+            .when(self.show_sidebar_filter, |el| {
+                el.child(
+                    div()
+                        .px(SPACE_3)
+                        .pb(SPACE_2)
+                        .child(self.sidebar_filter.clone()),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(SPACE_1)
+                    .px(SPACE_3)
+                    .pt(SPACE_2)
+                    .pb(SPACE_1)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(TEXT_CAPTION)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.ink_muted)
+                            .child("Projects"),
+                    )
+                    .child(
+                        Button::icon("add-project-folder", Icon::Plus)
+                            .subtle()
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some("Add project folder".into()),
+                                });
+                                let state = add_project_state.clone();
+                                cx.spawn(async move |cx| {
+                                    let Ok(Ok(Some(paths))) = paths.await else {
+                                        return;
+                                    };
+                                    let Some(path) = paths.into_iter().next() else {
+                                        return;
+                                    };
+                                    let _ = state.update(cx, |s, cx| s.add_project(path, cx));
+                                })
+                                .detach();
+                            }),
+                    )
+                    .child(
+                        Button::icon("toggle-projects-filter", Icon::Search)
+                            .subtle()
+                            .small()
+                            .on_click(cx.listener(|root, _, window, cx| {
+                                root.show_sidebar_filter = !root.show_sidebar_filter;
+                                if root.show_sidebar_filter {
+                                    root.sidebar_filter.read(cx).focus(window);
+                                } else {
+                                    root.sidebar_filter.update(cx, |i, cx| i.clear(cx));
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(tree)
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(theme.stroke)
+                    .p(SPACE_2)
+                    .child(
+                        div()
+                            .id("sidebar-settings")
+                            .flex()
+                            .items_center()
+                            .gap(SPACE_2)
+                            .h(px(32.))
+                            .px(SPACE_2)
+                            .rounded(RADIUS_SM)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(theme.surface_hover))
+                            .on_click(move |_, _, cx| {
+                                settings_state.update(cx, |s, cx| s.open_settings(cx))
+                            })
+                            .child(icon(Icon::Settings, theme.ink_muted, px(15.)))
+                            .child(
+                                div()
+                                    .text_size(TEXT_BODY)
+                                    .text_color(theme.ink)
+                                    .child("Settings"),
+                            ),
+                    ),
+            )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_group(
+        &self,
+        project_id: Option<String>,
+        name: String,
+        grants_count: usize,
+        collapsed: bool,
+        sessions: &[&SessionRecord],
+        active_session: &str,
+        chat_section_active: bool,
+        titles: &HashMap<String, String>,
+        streaming: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = *cx.theme();
+        let collapse_key = project_id
+            .clone()
+            .unwrap_or_else(|| "__general__".to_string());
+        let new_chat_pid = project_id.clone();
+        let new_chat_state = self.state.clone();
+        let grants_pid = project_id.clone();
+        let grants_name = name.clone();
+        let grants_state = self.state.clone();
+        let remove_info = project_id.clone().map(|pid| (pid, name.clone()));
+        let remove_state = self.state.clone();
+
+        let header = div()
+            .id(SharedString::from(format!("project-header-{collapse_key}")))
+            .flex()
+            .items_center()
+            .gap(SPACE_2)
+            .h(px(28.))
+            .px(SPACE_2)
+            .mt(SPACE_1)
+            .rounded(RADIUS_SM)
+            .cursor_pointer()
+            .hover(move |s| s.bg(theme.surface_hover))
+            .on_click(cx.listener({
+                let key = collapse_key.clone();
+                move |root, _, _, cx| {
+                    if !root.collapsed_projects.remove(&key) {
+                        root.collapsed_projects.insert(key.clone());
+                    }
+                    cx.notify();
+                }
+            }))
+            .child(icon(Icon::Folder, theme.ink_muted, px(14.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_size(TEXT_BODY)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.ink_muted)
+                    .child(name),
+            )
+            .when(grants_count > 0, |el| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("project-grants-{collapse_key}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(3.))
+                        .px(px(6.))
+                        .h(px(18.))
+                        .rounded_full()
+                        .bg(theme.surface_raised)
+                        .border_1()
+                        .border_color(theme.stroke)
+                        .text_size(px(11.))
+                        .text_color(theme.ink_muted)
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            grants_state.update(cx, |s, cx| {
+                                s.modal = Some(Modal::ProjectGrants {
+                                    project_id: grants_pid.clone(),
+                                    project_name: grants_name.clone(),
+                                });
+                                cx.notify();
+                            });
+                        })
+                        .child(icon(Icon::File, theme.ink_muted, px(10.)))
+                        .child(grants_count.to_string()),
+                )
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("project-new-chat-{collapse_key}")))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.))
+                    .rounded(RADIUS_SM)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(theme.surface_hover))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        new_chat_state.update(cx, |s, cx| {
+                            s.new_session_in_project(new_chat_pid.clone(), cx)
+                        });
+                    })
+                    .child(icon(Icon::Plus, theme.ink_muted, px(12.))),
+            )
+            .when_some(remove_info, |el, (pid, pname)| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("project-remove-{pid}")))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(20.))
+                        .rounded(RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(theme.surface_hover))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            remove_state.update(cx, |s, cx| {
+                                s.modal = Some(Modal::RemoveProject {
+                                    project_id: pid.clone(),
+                                    name: pname.clone(),
+                                });
+                                cx.notify();
+                            });
+                        })
+                        .child(icon(Icon::Close, theme.ink_muted, px(11.))),
+                )
+            });
+
+        let mut group = div().flex().flex_col().gap(px(1.)).child(header);
+        if !collapsed {
+            let mut list = div().flex().flex_col().pl(SPACE_3).gap(px(2.));
+            for session in sessions {
+                let selected = chat_section_active && session.id == active_session;
+                let select = self.state.clone();
+                let rename = self.state.clone();
+                let delete = self.state.clone();
+                let dialog = self.dialog_input.clone();
+                let sid = session.id.clone();
+                let title = session.title.clone();
+                let parent = session
+                    .parent_session_id
+                    .as_ref()
+                    .and_then(|p| titles.get(p))
+                    .cloned();
+                let busy = streaming.contains(&session.id);
+                let age = format_relative_age(session.updated_at);
+                list = list.child(
+                    div()
+                        .id(id("session", &session.id))
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .px(SPACE_2)
+                        .py(px(6.))
+                        .rounded(RADIUS_MD)
+                        .cursor_pointer()
+                        .when(selected, |el| {
+                            el.bg(theme.surface_raised)
+                                .border_1()
+                                .border_color(theme.stroke)
+                        })
+                        .when(!selected, |el| el.hover(move |s| s.bg(theme.surface_hover)))
+                        .on_click({
+                            let sid = sid.clone();
+                            move |_, _, cx| {
+                                select.update(cx, |s, cx| s.select_session(sid.clone(), cx))
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(TEXT_BODY)
+                                        .text_color(if selected {
+                                            theme.ink
+                                        } else {
+                                            theme.ink_muted
+                                        })
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(session.title.clone()),
+                                )
+                                .when_some(parent, |el, parent| {
+                                    el.child(caption(format!("Branched from {parent}"), cx))
+                                })
+                                .when(session.is_summarizing, |el| {
+                                    el.child(caption("Summarizing…", cx))
+                                }),
+                        )
+                        .when(busy, |el| {
+                            el.child(div().size(px(8.)).rounded_full().bg(theme.latch))
+                        })
+                        .when(!busy && !selected, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(TEXT_CAPTION)
+                                    .text_color(theme.ink_muted)
+                                    .child(age.clone()),
+                            )
+                        })
+                        .when(selected, |el| {
+                            let sid2 = sid.clone();
+                            let title2 = title.clone();
+                            el.when(!busy, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(TEXT_CAPTION)
+                                        .text_color(theme.ink_muted)
+                                        .child(age),
+                                )
+                            })
+                            .child(
+                                Button::icon(id("rename", &sid), Icon::More)
+                                    .subtle()
+                                    .small()
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        dialog.update(cx, |i, cx| i.set_text(title.clone(), cx));
+                                        dialog.read(cx).focus(window);
+                                        rename.update(cx, |s, cx| {
+                                            s.modal = Some(Modal::RenameSession {
+                                                session_id: sid.clone(),
+                                            });
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::icon(id("delete", &sid2), Icon::Trash)
+                                    .subtle()
+                                    .small()
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        delete.update(cx, |s, cx| {
+                                            s.modal = Some(Modal::DeleteSession {
+                                                session_id: sid2.clone(),
+                                                title: title2.clone(),
+                                            });
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        }),
+                );
+            }
+            group = group.child(list);
+        }
+        group
     }
 
     fn chat_pane(&mut self, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
-        let title = self.state.read(cx).active_title();
+        let state = self.state.read(cx);
+        let title = state.active_title();
+        let project_name = state.active_project_name();
+        let project_id = state.active_project_id.clone();
+        let grants_count = state.active_file_grants.len();
+        let grants_state = self.state.clone();
         let handoff_state = self.state.clone();
+        let workspace_label = if grants_count > 0 {
+            format!(
+                "{project_name} · {grants_count} {}",
+                if grants_count == 1 { "file" } else { "files" }
+            )
+        } else {
+            project_name.clone()
+        };
         div()
             .flex()
             .flex_col()
@@ -326,6 +690,38 @@ impl Root {
                             .child(marquee("docked-title", title)),
                     )
                     .child(
+                        div()
+                            .id("active-workspace-pill")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(5.))
+                            .h(CONTROL_SM)
+                            .px(SPACE_2)
+                            .rounded_full()
+                            .bg(theme.surface_sunken)
+                            .border_1()
+                            .border_color(theme.stroke)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(theme.surface_hover))
+                            .on_click(move |_, _, cx| {
+                                grants_state.update(cx, |s, cx| {
+                                    s.modal = Some(Modal::ProjectGrants {
+                                        project_id: project_id.clone(),
+                                        project_name: project_name.clone(),
+                                    });
+                                    cx.notify();
+                                });
+                            })
+                            .child(icon(Icon::Folder, theme.ink_muted, px(12.)))
+                            .child(
+                                div()
+                                    .text_size(TEXT_CAPTION)
+                                    .text_color(theme.ink_muted)
+                                    .child(workspace_label),
+                            ),
+                    )
+                    .child(
                         Button::new("open-handoff-brief", "Handoff Brief")
                             .subtle()
                             .small()
@@ -337,10 +733,6 @@ impl Root {
             )
             .child(
                 scroll_column("docked-scroll").flex_1().child(
-                    // A centred row whose column grows to 760: auto margins
-                    // alone shrank the column to its content, so a short
-                    // chat sat narrow and off-centre until a long one
-                    // widened it.
                     div().flex().justify_center().child(
                         div()
                             .flex_1()
@@ -386,12 +778,7 @@ impl Root {
             None
         };
         let main = if section == Section::Chat {
-            any(div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(self.sessions(cx))
-                .child(self.chat_pane(cx)))
+            any(self.chat_pane(cx))
         } else {
             self.library.view(section)
         };
@@ -436,16 +823,43 @@ impl Root {
                         }),
                 )
         });
-        let body = div().flex().flex_1().min_h_0().child(self.rail(cx)).child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .when_some(banner, |el, banner| el.child(banner))
-                .child(main),
-        );
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .when(!self.sidebar_collapsed, |el| el.child(self.sidebar(cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when_some(banner, |el, banner| el.child(banner))
+                    .child(main),
+            );
         frame(any(body), self, cx)
+    }
+}
+
+fn format_relative_age(updated_at: u64) -> String {
+    let ts = if updated_at > 10_000_000_000 {
+        updated_at / 1000
+    } else {
+        updated_at
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let diff = now.saturating_sub(ts);
+    if diff < 90 {
+        "now".to_string()
+    } else if diff < 3600 {
+        format!("{}m", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h", diff / 3600)
+    } else {
+        format!("{}d", diff / 86_400)
     }
 }

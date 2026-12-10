@@ -247,7 +247,10 @@ impl SettingsView {
                 self.refresh_learned_fixes(cx);
                 self.refresh_loop_heads(cx);
             }
-            Section::Workspace => self.app.update(cx, |s, cx| s.reload_workflows(cx)),
+            Section::Workspace => self.app.update(cx, |s, cx| {
+                s.reload_workflows(cx);
+                s.refresh_file_grants(cx);
+            }),
             Section::Extensions => self.load_extensions(cx),
             Section::Resources => self.refresh_vram(cx),
             Section::Search => self.load_trust(cx),

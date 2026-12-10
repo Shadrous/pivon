@@ -1,6 +1,6 @@
 # Projects Sidebar & Durable File Grants Plan
 
-> **Status:** Planned (deferred until Office MCP doc testing is complete).  
+> **Status:** Implemented & verified (unified Projects sidebar, `projects` + `file_grants` SQLite schema & v0.6.0 backup support, `PathPolicy::with_extra_read_files`, OS sandbox literal read rules, `PIVON_ALLOWED_READ_FILES` MCP propagation, and composer file-reference chips).
 > **Scope:** Multi-project workspace switching (sidebar-first, not setup-only) + persistent per-file read grants for drag-and-drop / `+` picker files across native tools and sandboxed MCPs.
 
 ---

@@ -262,9 +262,11 @@ impl Root {
                 }
             })
             .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.bg(theme.surface_hover))
-            .when(!self.state.read(cx).draft_attachments.is_empty(), |el| {
-                el.child(self.attachment_chips(cx))
-            })
+            .when(
+                !self.state.read(cx).draft_attachments.is_empty()
+                    || !self.state.read(cx).draft_file_refs.is_empty(),
+                |el| el.child(self.attachment_chips(cx)),
+            )
             .when_some(self.command_palette(cx), |el, palette| el.child(palette))
             .child(self.composer.clone())
             .child(
@@ -306,6 +308,7 @@ impl Root {
             .draft_attachments
             .iter()
             .map(|a| a.name.clone())
+            .chain(state.draft_file_refs.iter().map(|f| f.name.clone()))
             .collect();
         let chats: Vec<(String, String)> = state
             .sessions
@@ -396,17 +399,14 @@ impl Root {
         )
     }
 
-    /// `+`: attach files. Shown disabled, with a hint, when the model reads
-    /// text only. (GPUI's file picker cannot filter by type; files the model
-    /// cannot read are refused when added.)
+    /// `+`: attach media or non-media files (path references / durable read grants).
     fn attach_button(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = *cx.theme();
         let modalities = self.state.read(cx).input_modalities;
-        let enabled = modalities.any();
-        let tip: SharedString = if enabled {
-            format!("Attach {}", modalities.describe()).into()
+        let tip: SharedString = if modalities.any() {
+            format!("Attach {} or reference any document/code file", modalities.describe()).into()
         } else {
-            "This model reads text only. To attach images or audio, choose a model that reads them, such as LFM3-Omni, or Qwen3.5 with its mmproj file beside it.".into()
+            "Reference documents or code files (tools read them on demand; outside files get durable read-only access).".into()
         };
         let state = self.state.clone();
         div()
@@ -417,36 +417,26 @@ impl Root {
             .justify_center()
             .size(CONTROL_SM)
             .rounded_full()
-            .when(enabled, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(theme.surface_hover))
-                    .on_click(move |_, _, cx| {
-                        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: true,
-                            prompt: Some("Attach".into()),
-                        });
-                        let state = state.clone();
-                        cx.spawn(async move |cx| {
-                            let Ok(Ok(Some(paths))) = paths.await else {
-                                return;
-                            };
-                            let _ = state.update(cx, |s, cx| s.attach_paths(paths, cx));
-                        })
-                        .detach();
-                    })
+            .cursor_pointer()
+            .hover(move |s| s.bg(theme.surface_hover))
+            .on_click(move |_, _, cx| {
+                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: true,
+                    prompt: Some("Attach or reference files".into()),
+                });
+                let state = state.clone();
+                cx.spawn(async move |cx| {
+                    let Ok(Ok(Some(paths))) = paths.await else {
+                        return;
+                    };
+                    let _ = state.update(cx, |s, cx| s.attach_paths(paths, cx));
+                })
+                .detach();
             })
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-            .child(icon(
-                Icon::Plus,
-                if enabled {
-                    theme.ink_muted
-                } else {
-                    theme.ink_disabled
-                },
-                px(14.),
-            ))
+            .child(icon(Icon::Plus, theme.ink_muted, px(14.)))
     }
 
     /// The draft's attachments as removable chips above the text. One the
@@ -491,6 +481,59 @@ impl Root {
                     .child(
                         div()
                             .id(id("remove-attachment", &attachment.id))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.))
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(theme.stroke))
+                            .on_click(remove)
+                            .child(icon(Icon::Close, theme.ink_muted, px(10.))),
+                    )
+            }))
+            .children(state.draft_file_refs.iter().enumerate().map(|(idx, file_ref)| {
+                let remove = {
+                    let state = self.state.clone();
+                    let path = file_ref.path.clone();
+                    move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                        state.update(cx, |s, cx| s.remove_draft_file_ref(&path, cx))
+                    }
+                };
+                let tip: SharedString = if file_ref.is_outside_project {
+                    format!("{} (read-only grant)", file_ref.path.display()).into()
+                } else {
+                    file_ref.path.display().to_string().into()
+                };
+                div()
+                    .id(SharedString::from(format!("draft-file-ref-{idx}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(CONTROL_SM)
+                    .max_w(px(240.))
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .rounded_full()
+                    .bg(theme.surface_raised)
+                    .border_1()
+                    .border_color(theme.stroke)
+                    .text_size(TEXT_CAPTION)
+                    .text_color(theme.ink)
+                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                    .child(icon(Icon::File, theme.ink_muted, px(12.)))
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(file_ref.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("remove-file-ref-{idx}")))
                             .flex()
                             .flex_none()
                             .items_center()

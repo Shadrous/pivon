@@ -96,6 +96,7 @@ pub struct SandboxCommandSpec<'a> {
     pub allow_workspace_write: bool,
     pub confine_reads: bool,
     pub binary_dir: Option<&'a Path>,
+    pub extra_read_files: &'a [PathBuf],
 }
 
 /// Build an OS-sandboxed `tokio::process::Command` confined to `canonical_root`
@@ -107,6 +108,18 @@ pub fn build_sandboxed_command(
     cwd: &Path,
     allow_network: bool,
 ) -> Result<Option<(Command, SandboxTempGuard)>> {
+    build_sandboxed_command_with_grants(cmd_str, canonical_root, cwd, allow_network, &[])
+}
+
+/// Build an OS-sandboxed `tokio::process::Command` confined to `canonical_root`
+/// plus exact-file read-only grants in `extra_read_files`.
+pub fn build_sandboxed_command_with_grants(
+    cmd_str: &str,
+    canonical_root: &Path,
+    cwd: &Path,
+    allow_network: bool,
+    extra_read_files: &[PathBuf],
+) -> Result<Option<(Command, SandboxTempGuard)>> {
     let args = ["-c".to_string(), cmd_str.to_string()];
     build_sandboxed_command_with_spec(&SandboxCommandSpec {
         program: "/bin/sh",
@@ -117,6 +130,7 @@ pub fn build_sandboxed_command(
         allow_workspace_write: true,
         confine_reads: true,
         binary_dir: None,
+        extra_read_files,
     })
 }
 
@@ -191,6 +205,15 @@ pub fn build_sandboxed_command_with_spec(
                 .arg("--ro-bind")
                 .arg(spec.canonical_root)
                 .arg(spec.canonical_root);
+        }
+        if spec.confine_reads {
+            for granted in spec.extra_read_files {
+                if let Ok(canonical) = fs::canonicalize(granted) {
+                    if canonical.is_file() && !crate::path_policy::is_secret_path(&canonical) {
+                        command.arg("--ro-bind").arg(&canonical).arg(&canonical);
+                    }
+                }
+            }
         }
 
         // Mask secret files and directories inside the workspace so they cannot
@@ -277,6 +300,14 @@ fn build_macos_seatbelt_profile(spec: &SandboxCommandSpec<'_>, canonical_tmp: &P
             if let Some(bin_dir) = spec.binary_dir {
                 let bin_escaped = escape_seatbelt_string(&bin_dir.to_string_lossy());
                 profile.push_str(&format!("  (subpath \"{bin_escaped}\")\n"));
+            }
+            for granted in spec.extra_read_files {
+                if let Ok(canonical) = fs::canonicalize(granted) {
+                    if canonical.is_file() && !crate::path_policy::is_secret_path(&canonical) {
+                        let file_escaped = escape_seatbelt_string(&canonical.to_string_lossy());
+                        profile.push_str(&format!("  (literal \"{file_escaped}\")\n"));
+                    }
+                }
             }
             profile.push_str(")\n");
         }
@@ -389,5 +420,68 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[tokio::test]
+    async fn macos_sandbox_exec_allows_only_exact_granted_read_file() {
+        let Some(home) = dirs::home_dir() else {
+            return;
+        };
+        let sandbox_test_dir = home.join(format!(".pivon-sb-grant-test-{}", Uuid::new_v4()));
+        let root = sandbox_test_dir.join("root");
+        let outside = sandbox_test_dir.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let granted = outside.join("granted.txt");
+        let sibling = outside.join("sibling.txt");
+        fs::write(&granted, "granted-content").unwrap();
+        fs::write(&sibling, "sibling-secret").unwrap();
+
+        let canonical_root = fs::canonicalize(&root).unwrap();
+        let canonical_granted = fs::canonicalize(&granted).unwrap();
+        let grants = vec![canonical_granted.clone()];
+
+        // Reading granted file succeeds.
+        let (mut cmd, _guard) = build_sandboxed_command_with_grants(
+            &format!("cat '{}'", canonical_granted.display()),
+            &canonical_root,
+            &canonical_root,
+            false,
+            &grants,
+        )
+        .unwrap()
+        .expect("macos sandbox");
+        let out = cmd.output().await.unwrap();
+        assert!(out.status.success(), "reading granted file must succeed");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "granted-content");
+
+        // Writing granted file fails.
+        let (mut cmd, _guard) = build_sandboxed_command_with_grants(
+            &format!("echo mutate > '{}'", canonical_granted.display()),
+            &canonical_root,
+            &canonical_root,
+            false,
+            &grants,
+        )
+        .unwrap()
+        .expect("macos sandbox");
+        let out = cmd.output().await.unwrap();
+        assert!(!out.status.success(), "writing granted file must fail");
+
+        // Reading sibling file in same outside directory fails.
+        let (mut cmd, _guard) = build_sandboxed_command_with_grants(
+            &format!("cat '{}'", sibling.display()),
+            &canonical_root,
+            &canonical_root,
+            false,
+            &grants,
+        )
+        .unwrap()
+        .expect("macos sandbox");
+        let out = cmd.output().await.unwrap();
+        assert!(!out.status.success(), "reading sibling file must fail");
+        assert!(out.stdout.is_empty());
+
+        let _ = fs::remove_dir_all(&sandbox_test_dir);
     }
 }

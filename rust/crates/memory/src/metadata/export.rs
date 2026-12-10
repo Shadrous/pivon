@@ -1,7 +1,7 @@
 use super::{
-    explicit_memory, BackupScheduledTaskRunRecord, FullBackupPayload, MessageRecord, MetadataStore,
-    ScheduledTaskRecord, SessionRecord, SummaryRecord, TrustSufficientStatistics,
-    FULL_BACKUP_VERSION,
+    explicit_memory, BackupScheduledTaskRunRecord, FileGrantRecord, FullBackupPayload,
+    MessageRecord, MetadataStore, ProjectRecord, ScheduledTaskRecord, SessionRecord, SummaryRecord,
+    TrustSufficientStatistics, FULL_BACKUP_VERSION,
 };
 use anyhow::{Context, Result};
 use rusqlite::{Connection, TransactionBehavior};
@@ -33,6 +33,8 @@ fn read_snapshot(
     // collected. Every following query uses this same transaction.
     let sessions = query_sessions(&tx)?;
     after_sessions()?;
+    let projects = query_projects(&tx)?;
+    let file_grants = query_file_grants(&tx)?;
     let messages = query_messages(&tx)?;
     let summaries = query_summaries(&tx)?;
     let scheduled_tasks = query_scheduled_tasks(&tx)?;
@@ -55,6 +57,8 @@ fn read_snapshot(
         explicit_memories,
         explicit_memory_revisions,
         workflows: Vec::new(),
+        projects,
+        file_grants,
     };
     tx.commit()?;
     Ok(backup)
@@ -62,12 +66,32 @@ fn read_snapshot(
 
 fn query_sessions(conn: &Connection) -> Result<Vec<SessionRecord>> {
     let mut statement = conn.prepare(
-        "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
+        "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at, project_id
          FROM sessions ORDER BY updated_at DESC, id ASC",
     )?;
     let rows = statement.query_map([], super::session_from_row)?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("failed to read backup sessions")
+}
+
+fn query_projects(conn: &Connection) -> Result<Vec<ProjectRecord>> {
+    let mut statement = conn.prepare(
+        "SELECT id, name, root_path, created_at, last_opened_at
+         FROM projects ORDER BY last_opened_at DESC, id ASC",
+    )?;
+    let rows = statement.query_map([], super::projects::project_from_row)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("failed to read backup projects")
+}
+
+fn query_file_grants(conn: &Connection) -> Result<Vec<FileGrantRecord>> {
+    let mut statement = conn.prepare(
+        "SELECT id, project_id, canonical_path, access, granted_at
+         FROM file_grants ORDER BY granted_at DESC, id ASC",
+    )?;
+    let rows = statement.query_map([], super::projects::file_grant_from_row)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .context("failed to read backup file grants")
 }
 
 fn query_messages(conn: &Connection) -> Result<Vec<MessageRecord>> {

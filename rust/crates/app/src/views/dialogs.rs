@@ -54,6 +54,13 @@ impl Root {
                 error,
                 ..
             }) => self.handoff_brief_dialog(draft, loading, exporting, error, cx),
+            Some(Modal::ProjectGrants {
+                project_id,
+                project_name,
+            }) => self.project_grants_dialog(project_id, project_name, cx),
+            Some(Modal::RemoveProject { project_id, name }) => {
+                self.remove_project_dialog(project_id, name, cx)
+            }
             None => div(),
         };
         div()
@@ -580,5 +587,160 @@ impl Root {
                     }),
                 ),
         )
+    }
+
+    fn project_grants_dialog(
+        &self,
+        project_id: Option<String>,
+        project_name: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = *cx.theme();
+        let state = self.state.read(cx);
+        let root_path = project_id
+            .as_deref()
+            .and_then(|pid| state.projects.iter().find(|p| p.id == pid))
+            .map(|p| p.root_path.clone())
+            .unwrap_or_else(|| state.config.resolve_project_folder().display().to_string());
+        let grants: Vec<pivon_memory::FileGrantRecord> = state
+            .all_file_grants
+            .iter()
+            .filter(|g| g.project_id == project_id)
+            .cloned()
+            .collect();
+        let close_state = self.state.clone();
+        let grant_state = self.state.clone();
+        let grant_pid = project_id.clone();
+
+        let mut list = div().flex().flex_col().gap(SPACE_2).max_h(px(280.));
+        if grants.is_empty() {
+            list = list.child(body_muted(
+                "No outside files granted for this workspace yet. Drop any file onto the composer to grant durable read-only access.",
+                cx,
+            ));
+        } else {
+            for grant in grants {
+                let grant_id = grant.id.clone();
+                let revoke_state = self.state.clone();
+                let file_name = std::path::Path::new(&grant.canonical_path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| grant.canonical_path.clone());
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .p(SPACE_2)
+                        .rounded(RADIUS_SM)
+                        .bg(theme.surface_sunken)
+                        .child(icon(Icon::File, theme.ink_muted, px(14.)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(TEXT_BODY)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(file_name),
+                                )
+                                .child(caption(grant.canonical_path.clone(), cx)),
+                        )
+                        .child(
+                            Button::new(
+                                SharedString::from(format!("modal-revoke-{grant_id}")),
+                                "Revoke",
+                            )
+                            .subtle()
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                revoke_state.update(cx, |s, cx| {
+                                    s.revoke_file_grant(grant_id.clone(), cx)
+                                });
+                            }),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(SPACE_3)
+            .child(subtitle(format!("{project_name} — File access")))
+            .child(caption(format!("Workspace root: {root_path}"), cx))
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(SPACE_2)
+                    .child(
+                        Button::new("grant-file-picker", "Grant file…")
+                            .with_icon(Icon::Plus)
+                            .on_click(move |_, _, cx| {
+                                let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: true,
+                                    prompt: Some("Grant read-only file access".into()),
+                                });
+                                let state = grant_state.clone();
+                                let pid = grant_pid.clone();
+                                cx.spawn(async move |cx| {
+                                    let Ok(Ok(Some(paths))) = paths.await else {
+                                        return;
+                                    };
+                                    let _ = state.update(cx, |s, cx| {
+                                        s.grant_files_to_project(pid, paths, cx)
+                                    });
+                                })
+                                .detach();
+                            }),
+                    )
+                    .child(
+                        Button::new("grants-close", "Done")
+                            .accent()
+                            .on_click(move |_, _, cx| {
+                                close_state.update(cx, |s, cx| {
+                                    s.modal = None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+    }
+
+    fn remove_project_dialog(
+        &self,
+        project_id: String,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = self.state.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(SPACE_3)
+            .child(subtitle("Remove project from sidebar?"))
+            .child(body_muted(
+                format!(
+                    "“{name}” will be removed from the Projects list. Your files on disk are untouched and its conversations move to General. Outside file grants for this project are revoked."
+                ),
+                cx,
+            ))
+            .child(self.dialog_buttons(
+                Button::new("dialog-remove-project", "Remove")
+                    .critical()
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| s.remove_project(project_id.clone(), cx));
+                    }),
+                cx,
+            ))
     }
 }

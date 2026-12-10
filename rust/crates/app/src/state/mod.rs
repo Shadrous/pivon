@@ -18,7 +18,9 @@ use pivon_api::skills::{SkillCatalog, SkillManifest};
 use pivon_core::attachments::{InputModalities, MessageAttachment};
 use pivon_core::config::PivonConfig;
 use pivon_core::context::ContextStats;
-use pivon_memory::{MemoryRecord, MessageRecord, ScheduledTaskRecord, SessionRecord};
+use pivon_memory::{
+    FileGrantRecord, MemoryRecord, MessageRecord, ProjectRecord, ScheduledTaskRecord, SessionRecord,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -98,6 +100,14 @@ pub enum Modal {
         error: Option<String>,
         revision: u64,
     },
+    ProjectGrants {
+        project_id: Option<String>,
+        project_name: String,
+    },
+    RemoveProject {
+        project_id: String,
+        name: String,
+    },
 }
 
 pub enum AppEvent {
@@ -122,6 +132,10 @@ pub struct AppState {
     pub config: PivonConfig,
     pub hardware: Option<HardwareProfile>,
     pub status: StatusOverview,
+    pub projects: Vec<ProjectRecord>,
+    pub active_project_id: Option<String>,
+    pub active_file_grants: Vec<FileGrantRecord>,
+    pub all_file_grants: Vec<FileGrantRecord>,
     pub sessions: Vec<SessionRecord>,
     pub active_session: String,
     records: Vec<MessageRecord>,
@@ -166,6 +180,9 @@ pub struct AppState {
     /// Files attached to the draft (already stored), sent with the next
     /// message.
     pub draft_attachments: Vec<MessageAttachment>,
+    /// Non-media files attached as lightweight path references (durable read-only
+    /// grants when outside the active project folder).
+    pub draft_file_refs: Vec<pivon_api::projects::DraftFileReference>,
     /// What the chat model reads besides text.
     pub input_modalities: InputModalities,
     /// Verified curated Loop Head chip for the active model + engine, if any.
@@ -227,6 +244,10 @@ impl AppState {
             config: PivonConfig::default(),
             hardware: None,
             status: StatusOverview::default(),
+            projects: Vec::new(),
+            active_project_id: None,
+            active_file_grants: Vec::new(),
+            all_file_grants: Vec::new(),
             sessions: Vec::new(),
             active_session: String::new(),
             records: Vec::new(),
@@ -261,6 +282,7 @@ impl AppState {
             memory_suggestions: Vec::new(),
             preloading: false,
             draft_attachments: Vec::new(),
+            draft_file_refs: Vec::new(),
             input_modalities: InputModalities::default(),
             active_loop_head: None,
             unreadable_warned: false,
@@ -317,12 +339,24 @@ impl AppState {
             let setup = runtime::run(pivon_api::setup::get_setup_status()).await;
             let loaded = runtime::blocking(|| -> anyhow::Result<_> {
                 let hardware = pivon_api::settings::get_hardware_profile();
+                let projects = pivon_api::projects::list_projects().unwrap_or_default();
+                let all_file_grants =
+                    pivon_api::projects::list_all_file_grants().unwrap_or_default();
                 let sessions = chat::list_sessions()?;
                 let session = serialized(chat::open_empty_session)?;
                 let context = chat::get_context_stats().ok();
                 let skills = SkillCatalog::scan_snapshot();
                 let workflows = pivon_api::workflows::list_workflows().unwrap_or_default();
-                Ok((hardware, sessions, session, context, skills, workflows))
+                Ok((
+                    hardware,
+                    projects,
+                    all_file_grants,
+                    sessions,
+                    session,
+                    context,
+                    skills,
+                    workflows,
+                ))
             })
             .await;
             let status = runtime::run(desktop::status_overview()).await;
@@ -340,12 +374,25 @@ impl AppState {
                     }
                 }
                 match loaded {
-                    Ok((hardware, sessions, session, context, skills, workflows)) => {
+                    Ok((
+                        hardware,
+                        projects,
+                        all_file_grants,
+                        sessions,
+                        session,
+                        context,
+                        skills,
+                        workflows,
+                    )) => {
                         state.hardware = Some(hardware);
+                        state.projects = projects;
+                        state.all_file_grants = all_file_grants;
                         state.sessions = std::iter::once(session.clone())
                             .chain(sessions.into_iter().filter(|s| s.id != session.id))
                             .collect();
                         state.active_session = session.id;
+                        state.active_project_id = session.project_id;
+                        state.sync_active_file_grants();
                         state.records.clear();
                         state.local_items.clear();
                         state.rebuild_transcript();
@@ -574,8 +621,192 @@ impl AppState {
         .detach();
     }
 
+    fn sync_active_file_grants(&mut self) {
+        self.active_file_grants = self
+            .all_file_grants
+            .iter()
+            .filter(|g| g.project_id == self.active_project_id)
+            .cloned()
+            .collect();
+    }
+
+    pub fn active_project_name(&self) -> String {
+        self.active_project_id
+            .as_deref()
+            .and_then(|pid| self.projects.iter().find(|p| p.id == pid))
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "General".to_string())
+    }
+
+    pub fn add_project(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.selection_generation += 1;
+        let generation = self.selection_generation;
+        cx.spawn(async move |this, cx| {
+            let res = runtime::blocking(move || {
+                serialized(|| -> anyhow::Result<_> {
+                    let project = pivon_api::projects::add_project(&path)?;
+                    let projects = pivon_api::projects::list_projects()?;
+                    let session = chat::open_empty_session_in_project(Some(project.id.clone()))?;
+                    let sessions = chat::list_sessions()?;
+                    let grants = pivon_api::projects::list_all_file_grants().unwrap_or_default();
+                    Ok((project, projects, session, sessions, grants))
+                })
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| match res {
+                Ok((project, projects, session, sessions, grants)) => {
+                    state.projects = projects;
+                    state.sessions = sessions;
+                    state.all_file_grants = grants;
+                    state.section = Section::Chat;
+                    if generation == state.selection_generation {
+                        let gen = state.display_session(session.id.clone(), cx);
+                        state.load_messages(session.id, gen, cx);
+                    }
+                    state.toast(format!("Added project “{}”.", project.name), Tone::Success, cx);
+                }
+                Err(error) => state.error(format!("Could not add project: {error:#}"), cx),
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_project(&mut self, project_id: String, cx: &mut Context<Self>) {
+        let was_active = self.active_project_id.as_deref() == Some(project_id.as_str());
+        cx.spawn(async move |this, cx| {
+            let res = runtime::blocking(move || {
+                serialized(|| -> anyhow::Result<_> {
+                    pivon_api::projects::remove_project(&project_id)?;
+                    let projects = pivon_api::projects::list_projects()?;
+                    let sessions = chat::list_sessions()?;
+                    let grants = pivon_api::projects::list_all_file_grants().unwrap_or_default();
+                    Ok((projects, sessions, grants))
+                })
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                match res {
+                    Ok((projects, sessions, grants)) => {
+                        state.projects = projects;
+                        state.sessions = sessions;
+                        state.all_file_grants = grants;
+                        if was_active {
+                            state.active_project_id = None;
+                        }
+                        state.sync_active_file_grants();
+                        state.modal = None;
+                        state.toast(
+                            "Project removed from sidebar. Files on disk and conversations in General were kept.",
+                            Tone::Neutral,
+                            cx,
+                        );
+                    }
+                    Err(error) => state.error(format!("Could not remove project: {error:#}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh_file_grants(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let grants =
+                runtime::blocking(|| pivon_api::projects::list_all_file_grants().unwrap_or_default())
+                    .await;
+            let _ = this.update(cx, |state, cx| {
+                state.all_file_grants = grants;
+                state.sync_active_file_grants();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn revoke_file_grant(&mut self, grant_id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let res = runtime::blocking(move || -> anyhow::Result<_> {
+                pivon_api::projects::revoke_file_grant(&grant_id)?;
+                let grants = pivon_api::projects::list_all_file_grants()?;
+                Ok((grant_id, grants))
+            })
+            .await;
+            let _ = this.update(cx, |state, cx| {
+                match res {
+                    Ok((revoked_id, grants)) => {
+                        state.all_file_grants = grants;
+                        state.sync_active_file_grants();
+                        state
+                            .draft_file_refs
+                            .retain(|r| r.grant_id.as_deref() != Some(revoked_id.as_str()));
+                        state.toast("File read grant revoked.", Tone::Neutral, cx);
+                    }
+                    Err(error) => state.error(format!("Could not revoke grant: {error:#}"), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_draft_file_ref(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        self.draft_file_refs.retain(|r| r.path != path);
+        cx.notify();
+    }
+
+    pub fn grant_files_to_project(
+        &mut self,
+        project_id: Option<String>,
+        paths: Vec<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            if path.is_dir() {
+                self.toast(
+                    "Folders can be added via Projects (+) in the sidebar.",
+                    Tone::Neutral,
+                    cx,
+                );
+                continue;
+            }
+            let pid = project_id.clone();
+            cx.spawn(async move |this, cx| {
+                let res = runtime::blocking(move || {
+                    pivon_api::projects::grant_or_reference_file(pid.as_deref(), &path)
+                })
+                .await;
+                let _ = this.update(cx, |state, cx| match res {
+                    Ok(file_ref) => {
+                        state.refresh_file_grants(cx);
+                        if file_ref.is_outside_project {
+                            state.toast(
+                                format!("Granted read-only access to {}.", file_ref.name),
+                                Tone::Success,
+                                cx,
+                            );
+                        } else {
+                            state.toast(
+                                format!("{} is already inside this project folder.", file_ref.name),
+                                Tone::Neutral,
+                                cx,
+                            );
+                        }
+                    }
+                    Err(error) => state.error(format!("{error:#}"), cx),
+                });
+            })
+            .detach();
+        }
+    }
+
     fn display_session(&mut self, session_id: String, cx: &mut Context<Self>) -> u64 {
         self.selection_generation += 1;
+        self.active_project_id = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .and_then(|s| s.project_id.clone());
+        self.sync_active_file_grants();
         self.active_session = session_id;
         self.records.clear();
         self.local_items.clear();
@@ -585,6 +816,7 @@ impl AppState {
     }
 
     pub fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        self.section = Section::Chat;
         let generation = self.display_session(session_id.clone(), cx);
         cx.spawn(async move |this, cx| {
             let switched = runtime::blocking({
@@ -605,10 +837,19 @@ impl AppState {
     }
 
     pub fn new_session(&mut self, cx: &mut Context<Self>) {
+        let project_id = self.active_project_id.clone();
+        self.new_session_in_project(project_id, cx);
+    }
+
+    pub fn new_session_in_project(&mut self, project_id: Option<String>, cx: &mut Context<Self>) {
         self.selection_generation += 1;
         let generation = self.selection_generation;
+        self.section = Section::Chat;
         cx.spawn(async move |this, cx| {
-            let created = runtime::blocking(|| serialized(chat::open_empty_session)).await;
+            let created = runtime::blocking(move || {
+                serialized(move || chat::open_empty_session_in_project(project_id))
+            })
+            .await;
             let _ = this.update(cx, |state, cx| match created {
                 Ok(session) => {
                     state.sessions.retain(|s| s.id != session.id);
@@ -764,10 +1005,14 @@ impl AppState {
     /// Send a prompt in the displayed session. Returns false (keeping the
     /// draft) when it cannot be sent.
     pub fn submit(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
-        let prompt = prompt.trim().to_string();
+        let mut prompt = prompt.trim().to_string();
         let attachments = self.draft_attachments.clone();
-        if prompt.is_empty() && attachments.is_empty() {
+        let file_refs = self.draft_file_refs.clone();
+        if prompt.is_empty() && attachments.is_empty() && file_refs.is_empty() {
             return false;
+        }
+        if prompt.is_empty() && !file_refs.is_empty() {
+            prompt = "Please inspect the referenced file(s).".to_string();
         }
         let unreadable = pivon_api::attachments::unreadable_kinds_for_modalities(
             self.input_modalities,
@@ -803,7 +1048,15 @@ impl AppState {
             .iter()
             .any(|s| s.id == session_id && chat::is_untitled(&s.title));
         if untitled {
-            if let Some(title) = chat::title_from_message(&prompt) {
+            let title_source = if prompt == "Please inspect the referenced file(s)." {
+                file_refs
+                    .first()
+                    .map(|f| f.name.as_str())
+                    .unwrap_or(prompt.as_str())
+            } else {
+                prompt.as_str()
+            };
+            if let Some(title) = chat::title_from_message(title_source) {
                 self.rename_session(session_id.clone(), title, cx);
             }
         }
@@ -811,14 +1064,22 @@ impl AppState {
         let options = ChatOptions::from_config(&self.config);
         self.terminal_status.remove(&session_id);
         self.draft_attachments.clear();
+        self.draft_file_refs.clear();
         self.unreadable_warned = false;
+        let referenced_paths: Vec<std::path::PathBuf> =
+            file_refs.iter().map(|f| f.path.clone()).collect();
+        let mut preview = transcript::with_attachment_names(&prompt, &attachments);
+        if !file_refs.is_empty() {
+            let names: Vec<&str> = file_refs.iter().map(|f| f.name.as_str()).collect();
+            if preview.is_empty() {
+                preview = format!("[Files: {}]", names.join(", "));
+            } else {
+                preview = format!("{}\n[Files: {}]", preview, names.join(", "));
+            }
+        }
         self.streams.insert(
             session_id.clone(),
-            SessionStream::new(
-                stream_id,
-                transcript::with_attachment_names(&prompt, &attachments),
-                !self.config.disable_thinking,
-            ),
+            SessionStream::new(stream_id, preview, !self.config.disable_thinking),
         );
         if self.mode == Mode::InputBar {
             self.set_mode(Mode::Working, cx);
@@ -835,6 +1096,7 @@ impl AppState {
                     stream_id,
                     prompt,
                     attachments,
+                    referenced_paths,
                     Some(session_id),
                     options,
                     move |event| {
@@ -1277,29 +1539,97 @@ impl AppState {
         }));
     }
 
-    /// Store picked or dropped files and add them to the draft.
+    /// Store picked or dropped files and add them to the draft:
+    /// - Model-native media -> multimodal attachment store
+    /// - All other files -> durable per-file read grant + lightweight path reference chip
     pub fn attach_paths(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        const ALL_MEDIA_EXTS: &[&str] = &[
+            "png", "jpg", "jpeg", "gif", "webp", "wav", "mp3", "flac", "ogg", "m4a", "mp4", "mov",
+            "webm",
+        ];
         let allowed_extensions = pivon_api::attachments::picker_extensions(self.input_modalities);
+        let project_id = self.active_project_id.clone();
         for path in paths {
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.to_ascii_lowercase());
-            if !allowed_extensions.is_empty()
-                && !ext
-                    .as_deref()
-                    .is_some_and(|e| allowed_extensions.contains(&e))
-            {
-                let accepted = self.input_modalities.describe();
+            if path.is_dir() {
                 self.toast(
-                    format!("This model can't read that file type; it reads {accepted}."),
-                    Tone::Caution,
+                    "Folders can be added via Projects (+) in the sidebar.",
+                    Tone::Neutral,
                     cx,
                 );
                 continue;
             }
-            let job = runtime::blocking(move || pivon_api::attachments::import_file(&path));
-            self.add_attachment(job, cx);
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase());
+            let is_media = ext
+                .as_deref()
+                .is_some_and(|e| ALL_MEDIA_EXTS.contains(&e));
+            if is_media {
+                if !allowed_extensions.is_empty()
+                    && ext
+                        .as_deref()
+                        .is_some_and(|e| allowed_extensions.contains(&e))
+                {
+                    let job = runtime::blocking(move || pivon_api::attachments::import_file(&path));
+                    self.add_attachment(job, cx);
+                } else {
+                    let accepted = self.input_modalities.describe();
+                    let msg = if accepted.is_empty() {
+                        "This model reads text only. Choose a multimodal model to attach images or audio.".to_string()
+                    } else {
+                        format!("This model can't read that media type; it reads {accepted}.")
+                    };
+                    self.toast(msg, Tone::Caution, cx);
+                }
+                continue;
+            }
+
+            let pid = project_id.clone();
+            cx.spawn(async move |this, cx| {
+                let res = runtime::blocking(move || {
+                    let file_ref =
+                        pivon_api::projects::grant_or_reference_file(pid.as_deref(), &path)?;
+                    let office_enabled = if file_ref.is_office_doc {
+                        pivon_api::projects::is_office_mcp_enabled()
+                    } else {
+                        true
+                    };
+                    Ok::<_, anyhow::Error>((file_ref, office_enabled))
+                })
+                .await;
+                let _ = this.update(cx, |state, cx| match res {
+                    Ok((file_ref, office_enabled)) => {
+                        if !state.draft_file_refs.iter().any(|r| r.path == file_ref.path) {
+                            let name = file_ref.name.clone();
+                            let outside = file_ref.is_outside_project;
+                            let is_office = file_ref.is_office_doc;
+                            state.draft_file_refs.push(file_ref);
+                            if outside {
+                                state.refresh_file_grants(cx);
+                            }
+                            if is_office && !office_enabled {
+                                state.toast(
+                                    format!(
+                                        "Granted read access to {name}. Enable Office Documents in Settings → Extensions to parse Office/PDF files."
+                                    ),
+                                    Tone::Caution,
+                                    cx,
+                                );
+                            } else if outside {
+                                state.toast(
+                                    format!("Granted read-only access to {name}."),
+                                    Tone::Neutral,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => state.error(format!("{error:#}"), cx),
+                });
+            })
+            .detach();
         }
     }
 

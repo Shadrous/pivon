@@ -51,6 +51,7 @@ fn fixture_payload() -> FullBackupPayload {
             parent_session_id: None,
             title: "Imported branch".to_owned(),
             is_summarizing: true,
+            project_id: None,
             created_at: 100,
             updated_at: 400,
         }],
@@ -208,6 +209,8 @@ fn fixture_payload() -> FullBackupPayload {
             },
         ],
         workflows: Vec::new(),
+        projects: Vec::new(),
+        file_grants: Vec::new(),
     }
 }
 
@@ -919,6 +922,42 @@ fn restore_preserves_scrubbed_flag_and_clears_stale_file_batches_and_dream_state
         assert_eq!(dream_count, 0);
     }
 
+    drop(target_store);
+    remove_database_family(&stage);
+}
+
+#[test]
+fn projects_and_file_grants_round_trip_through_backup_restore() {
+    let root = TestRoot::new("backup_projects");
+    let source_store = MetadataStore::open(&root.0.join("src.db")).unwrap();
+    let project = source_store
+        .add_or_touch_project("pivon", "/tmp/pivon")
+        .unwrap();
+    let sess = source_store
+        .create_session_in_project("s-proj", None, "In project", Some(&project.id))
+        .unwrap();
+    source_store
+        .grant_file_read(Some(&project.id), "/tmp/outside/spec.pdf")
+        .unwrap();
+    source_store
+        .grant_file_read(None, "/tmp/outside/general.txt")
+        .unwrap();
+
+    let backup_json = source_store.export_full_backup_json().unwrap();
+    let target_store = MetadataStore::open(&root.0.join("dst.db")).unwrap();
+    let stage = root.0.join("stage.db");
+    stage_full_backup_json(&stage, backup_json.as_bytes()).unwrap();
+    target_store.publish_full_backup_stage(&stage).unwrap();
+
+    let projects = target_store.list_projects().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].id, project.id);
+    let restored_sess = target_store.get_session(&sess.id).unwrap().unwrap();
+    assert_eq!(restored_sess.project_id.as_deref(), Some(project.id.as_str()));
+    assert_eq!(target_store.list_file_grants(Some(&project.id)).unwrap().len(), 1);
+    assert_eq!(target_store.list_file_grants(None).unwrap().len(), 1);
+
+    drop(source_store);
     drop(target_store);
     remove_database_family(&stage);
 }

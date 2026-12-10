@@ -39,8 +39,9 @@ pub use metadata::explicit_memory::{
 };
 pub use metadata::{
     Chunk, ChunkMetadata, DocumentMetadata, EpisodicHit, FileBatchRunRecord, FileBatchStepRecord,
-    FullBackupPayload, MessageRecord, MetadataStore, ScheduledTaskRecord, SessionDeleteCounts,
-    SessionRecord, SessionTreeNode, StorageStats, SummaryRecord, ToolOutcomeStatus,
+    FileGrantRecord, FullBackupPayload, MessageRecord, MetadataStore, ProjectRecord,
+    ScheduledTaskRecord, SessionDeleteCounts, SessionRecord, SessionTreeNode, StorageStats,
+    SummaryRecord, ToolOutcomeStatus,
 };
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use sources::{is_citable_source_url, source_identity, SourceEvidence};

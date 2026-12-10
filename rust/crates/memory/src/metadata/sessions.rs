@@ -18,6 +18,17 @@ impl MetadataStore {
         parent_session_id: Option<&str>,
         title: &str,
     ) -> Result<SessionRecord> {
+        self.create_session_in_project(id, parent_session_id, title, None)
+    }
+
+    /// Create a new session record in SQLite, optionally scoped to a project.
+    pub fn create_session_in_project(
+        &self,
+        id: &str,
+        parent_session_id: Option<&str>,
+        title: &str,
+        project_id: Option<&str>,
+    ) -> Result<SessionRecord> {
         let mut conn = self.conn()?;
 
         let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -31,13 +42,29 @@ impl MetadataStore {
                 anyhow::bail!("Parent session '{}' not found", parent_session_id);
             }
         }
+        if let Some(project_id) = project_id {
+            let project_exists = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                params![project_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !project_exists {
+                anyhow::bail!("Project '{}' not found", project_id);
+            }
+        }
 
         let now = Self::now_secs();
         transaction.execute(
-            "INSERT INTO sessions (id, parent_session_id, title, is_summarizing, created_at, updated_at)
-             VALUES (?1, ?2, ?3, 0, ?4, ?5)",
-            params![id, parent_session_id, title, now as i64, now as i64],
+            "INSERT INTO sessions (id, parent_session_id, title, is_summarizing, project_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
+            params![id, parent_session_id, title, project_id, now as i64, now as i64],
         )?;
+        if let Some(project_id) = project_id {
+            transaction.execute(
+                "UPDATE projects SET last_opened_at = ?1 WHERE id = ?2",
+                params![now as i64, project_id],
+            )?;
+        }
         transaction.commit()?;
 
         Ok(SessionRecord {
@@ -45,9 +72,37 @@ impl MetadataStore {
             parent_session_id: parent_session_id.map(|s| s.to_string()),
             title: title.to_string(),
             is_summarizing: false,
+            project_id: project_id.map(|s| s.to_string()),
             created_at: now,
             updated_at: now,
         })
+    }
+
+    /// Reassign a session's project (`None` moves it to General).
+    pub fn set_session_project(&self, session_id: &str, project_id: Option<&str>) -> Result<()> {
+        let conn = self.conn()?;
+        if let Some(project_id) = project_id {
+            let project_exists = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                params![project_id],
+                |row| row.get::<_, bool>(0),
+            )?;
+            if !project_exists {
+                anyhow::bail!("Project '{}' not found", project_id);
+            }
+        }
+        let now = Self::now_secs();
+        conn.execute(
+            "UPDATE sessions SET project_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![project_id, now as i64, session_id],
+        )?;
+        if let Some(project_id) = project_id {
+            conn.execute(
+                "UPDATE projects SET last_opened_at = ?1 WHERE id = ?2",
+                params![now as i64, project_id],
+            )?;
+        }
+        Ok(())
     }
 
     /// Retrieve a session record by ID.
@@ -55,7 +110,7 @@ impl MetadataStore {
         let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
+            "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at, project_id
              FROM sessions WHERE id = ?1",
         )?;
 
@@ -72,7 +127,7 @@ impl MetadataStore {
         let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at
+            "SELECT id, parent_session_id, title, is_summarizing, created_at, updated_at, project_id
              FROM sessions ORDER BY updated_at DESC",
         )?;
 

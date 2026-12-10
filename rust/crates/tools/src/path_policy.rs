@@ -14,11 +14,27 @@ pub enum Access {
 #[derive(Debug, Clone)]
 pub struct PathPolicy {
     root: PathBuf,
+    extra_read_files: Vec<PathBuf>,
 }
 
 impl PathPolicy {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            extra_read_files: Vec::new(),
+        }
+    }
+
+    /// Attach exact-file read-only grants. Each path is re-canonicalized on
+    /// every access and never grants sibling files, parent directories, or
+    /// write access.
+    pub fn with_extra_read_files(mut self, files: Vec<PathBuf>) -> Self {
+        self.extra_read_files = files;
+        self
+    }
+
+    pub fn extra_read_files(&self) -> &[PathBuf] {
+        &self.extra_read_files
     }
 
     pub fn root(&self) -> &Path {
@@ -49,8 +65,9 @@ impl PathPolicy {
     ///
     /// - Relative paths are resolved against `self.root` (never process cwd).
     /// - Symlinks and `..` traversals are canonicalized before checking containment.
+    /// - Exact-file read grants (`extra_read_files`) allow `Access::Read` only.
     /// - Secret files (`.env*`, `.ssh`, private keys, keychains) are always denied.
-    pub fn resolve(&self, raw: &str, _access: Access) -> Result<PathBuf> {
+    pub fn resolve(&self, raw: &str, access: Access) -> Result<PathBuf> {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             bail!("Path cannot be empty.");
@@ -79,14 +96,16 @@ impl PathPolicy {
 
         // Check containment before leaking whether a secret or file exists outside root.
         if !is_within_root(&resolved, &canonical_root) {
-            bail!(
-                "Access denied: '{}' is outside the allowed project folder '{}'. \
-                 Use a path inside the project folder, or if the task genuinely requires \
-                 files outside it, tell the user which path is needed and ask them to update \
-                 the Project Folder in Settings -> Workspace (or `project_folder` in config).",
-                raw,
-                canonical_root.display()
-            );
+            let granted = access == Access::Read && self.is_granted_read_file(&resolved);
+            if !granted {
+                bail!(
+                    "Access denied: '{}' is outside the allowed project folder '{}'. \
+                     Drop the file onto the composer to grant read access, use a path inside the \
+                     project folder, or switch projects in the sidebar / Settings -> Workspace.",
+                    raw,
+                    canonical_root.display()
+                );
+            }
         }
 
         if is_secret_path(&resolved) {
@@ -101,7 +120,8 @@ impl PathPolicy {
         Ok(resolved)
     }
 
-    /// Check whether an already-resolved path is inside this policy's root and not a secret.
+    /// Check whether an already-resolved path is inside this policy's root (or an
+    /// exact granted read file) and not a secret.
     pub fn allows_existing_read(&self, path: &Path) -> bool {
         let Ok(canonical_root) = self.canonical_root() else {
             return false;
@@ -109,8 +129,56 @@ impl PathPolicy {
         let Ok(canonical) = fs::canonicalize(path) else {
             return false;
         };
-        is_within_root(&canonical, &canonical_root) && !is_secret_path(&canonical)
+        (is_within_root(&canonical, &canonical_root) || self.is_granted_read_file(&canonical))
+            && !is_secret_path(&canonical)
     }
+
+    fn is_granted_read_file(&self, resolved: &Path) -> bool {
+        self.extra_read_files.iter().any(|granted| {
+            let Ok(canonical) = fs::canonicalize(granted) else {
+                return false;
+            };
+            canonical.is_file()
+                && !is_secret_path(&canonical)
+                && paths_equal(resolved, &canonical)
+        })
+    }
+}
+
+/// Validate and canonicalize a candidate durable read-only file grant.
+///
+/// Rejects directories, missing files, device/UNC paths, and protected secrets.
+pub fn validate_file_grant_path(path: &Path) -> Result<PathBuf> {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("File path cannot be empty.");
+    }
+    if trimmed.contains('\0') {
+        bail!("File path contains an invalid NUL byte.");
+    }
+    if is_forbidden_device_or_unc_path(trimmed) {
+        bail!(
+            "Access denied: '{}' is a device or network UNC path, which is not allowed.",
+            raw
+        );
+    }
+    let canonical = fs::canonicalize(path)
+        .map_err(|e| anyhow::anyhow!("Cannot access '{}': {}", path.display(), e))?;
+    if !canonical.is_file() {
+        bail!(
+            "'{}' is not a regular file (folders can be added via Projects in the sidebar).",
+            path.display()
+        );
+    }
+    if is_secret_path(&canonical) {
+        bail!(
+            "Access denied: '{}' matches a protected secret file pattern \
+             (.env*, .ssh, private keys, keychains), which can never be granted.",
+            path.display()
+        );
+    }
+    Ok(canonical)
 }
 
 /// Returns `true` if `path` matches any protected secret directory, filename, or extension.
@@ -249,6 +317,27 @@ fn canonicalize_best_effort_depth(path: &Path, depth: u8) -> Result<PathBuf> {
         }
     }
     Ok(combined)
+}
+
+fn paths_equal(left: &Path, right: &Path) -> bool {
+    let left_components: Vec<Component<'_>> = left.components().collect();
+    let right_components: Vec<Component<'_>> = right.components().collect();
+    if left_components.len() != right_components.len() {
+        return false;
+    }
+    let case_insensitive = cfg!(any(target_os = "macos", target_os = "windows"));
+    left_components
+        .iter()
+        .zip(right_components.iter())
+        .all(|(l, r)| {
+            if case_insensitive {
+                l.as_os_str()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&r.as_os_str().to_string_lossy())
+            } else {
+                l == r
+            }
+        })
 }
 
 fn is_within_root(candidate: &Path, canonical_root: &Path) -> bool {
@@ -420,6 +509,45 @@ mod tests {
         assert!(nested_err
             .to_string()
             .contains("outside the allowed project folder"));
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn exact_file_grants_allow_read_only_and_block_siblings_writes_and_secrets() {
+        let root = temp_dir("grants-root");
+        let outside = temp_dir("grants-outside");
+        let granted = outside.join("report.txt");
+        let sibling = outside.join("sibling.txt");
+        let secret = outside.join(".env");
+        fs::write(&granted, "ok").unwrap();
+        fs::write(&sibling, "no").unwrap();
+        fs::write(&secret, "SECRET=1").unwrap();
+
+        let canonical_granted = validate_file_grant_path(&granted).unwrap();
+        assert!(validate_file_grant_path(&outside).is_err());
+        assert!(validate_file_grant_path(&secret).is_err());
+
+        let policy = PathPolicy::new(root.clone())
+            .with_extra_read_files(vec![canonical_granted.clone(), secret.clone()]);
+
+        let resolved = policy
+            .resolve(&granted.to_string_lossy(), Access::Read)
+            .expect("granted outside file must allow Read");
+        assert_eq!(resolved, canonical_granted);
+        assert!(policy.allows_existing_read(&granted));
+
+        assert!(policy
+            .resolve(&granted.to_string_lossy(), Access::Write)
+            .is_err());
+        assert!(policy
+            .resolve(&sibling.to_string_lossy(), Access::Read)
+            .is_err());
+        assert!(!policy.allows_existing_read(&sibling));
+        assert!(policy
+            .resolve(&secret.to_string_lossy(), Access::Read)
+            .is_err());
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
