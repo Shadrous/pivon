@@ -86,10 +86,11 @@ fn date_handles_next_weekday_business_days_timezones_and_omitted_op_inference() 
     assert_eq!(inferred_wd["op"], "weekday");
     assert_eq!(inferred_wd["weekday"], "Friday");
 
-    let inferred_add: Value =
-        serde_json::from_str(&execute_date_at(&json!({"days": 2}), wed).unwrap()).unwrap();
-    assert_eq!(inferred_add["op"], "add_days");
-    assert_eq!(inferred_add["date"], "2026-12-11");
+    // Ambiguous 'days' without op must error instead of guessing calendar vs business days.
+    let err_days = execute_date_at(&json!({"days": 2}), wed)
+        .unwrap_err()
+        .to_string();
+    assert!(err_days.contains("add_days") && err_days.contains("add_business_days"));
 
     let inferred_next: Value =
         serde_json::from_str(&execute_date_at(&json!({"weekday": "mon"}), wed).unwrap()).unwrap();
@@ -113,9 +114,17 @@ fn date_handles_next_weekday_business_days_timezones_and_omitted_op_inference() 
     .unwrap();
     assert_eq!(inferred_tz["op"], "convert_tz");
 
-    // Conflicting fields without op must error cleanly.
+    // Conflicting and ambiguous combinations must return validation errors.
+    assert!(execute_date_at(&json!({"from_tz": "UTC"}), wed).is_err());
     assert!(execute_date_at(&json!({"days": 2, "date2": "2026-12-14"}), wed).is_err());
     assert!(execute_date_at(&json!({"weekday": "friday", "to_tz": "UTC"}), wed).is_err());
+    assert!(execute_date_at(&json!({"op": "today", "date": "2026-12-14"}), wed).is_err());
+    assert!(execute_date_at(&json!({"op": "weekday", "days": 2}), wed).is_err());
+    assert!(execute_date_at(&json!({"op": "add_days", "days": 2, "weekday": "friday"}), wed).is_err());
+    assert!(execute_date_at(&json!({"op": "add_business_days", "days": 2, "to_tz": "UTC"}), wed).is_err());
+    assert!(execute_date_at(&json!({"op": "diff_days", "date2": "2026-12-14", "days": 1}), wed).is_err());
+    assert!(execute_date_at(&json!({"op": "next_weekday", "weekday": "friday", "days": 1}), wed).is_err());
+    assert!(execute_date_at(&json!({"op": "convert_tz", "date": "2026-12-09 12:00:00", "to_tz": "UTC", "days": 1}), wed).is_err());
 }
 
 #[tokio::test]

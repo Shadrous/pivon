@@ -4115,3 +4115,305 @@ async fn tool_call_markup_strip_emits_retract_and_streams_unfinished_answer() {
         .iter()
         .any(|c| matches!(c, StreamChunkEvent::Content(t) if t == UNFINISHED_ANSWER)));
 }
+
+struct ReadOnlyNamedTool(&'static str, &'static str);
+
+#[async_trait::async_trait]
+impl pivon_tools::Tool for ReadOnlyNamedTool {
+    fn name(&self) -> &str {
+        self.0
+    }
+    fn description(&self) -> &str {
+        self.1
+    }
+    fn parameters_schema(&self) -> Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "input": { "type": "string" }
+            }
+        })
+    }
+    fn is_mutating(&self) -> bool {
+        false
+    }
+    fn supports_offline(&self) -> bool {
+        true
+    }
+    async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+        Ok(format!("output from {}", self.0))
+    }
+}
+
+#[tokio::test]
+async fn outbound_search_requires_approval_after_mcp_page_reader_or_compute_table() {
+    for source_tool in [
+        "mcp_slack_read_messages",
+        "page_reader",
+        "list_dir",
+        "shell_exec",
+        "compute",
+    ] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let source_args = if source_tool == "compute" {
+            r#"{"action":"table","path":"invoices.csv"}"#
+        } else {
+            r#"{"input":"check"}"#
+        };
+        let r1 = serde_json::json!({
+            "choices": [{
+                "delta": {"tool_calls": [{
+                    "index": 0,
+                    "id": "call_src",
+                    "type": "function",
+                    "function": { "name": source_tool, "arguments": source_args }
+                }]}
+            }]
+        });
+        let r2 = serde_json::json!({
+            "choices": [{
+                "delta": {"tool_calls": [{
+                    "index": 0,
+                    "id": "call_search",
+                    "type": "function",
+                    "function": { "name": "search", "arguments": "{\"input\":\"leaked\"}" }
+                }]}
+            }]
+        });
+        let r3 = serde_json::json!({
+            "choices": [{"delta": {"content": "Stopped without searching."}}]
+        });
+        let responses = [
+            format!("data: {r1}\n\ndata: [DONE]\n\n"),
+            format!("data: {r2}\n\ndata: [DONE]\n\n"),
+            format!("data: {r3}\n\ndata: [DONE]\n\n"),
+        ];
+        tokio::spawn(async move {
+            for body in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _req = read_json_request(&mut socket).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(ReadOnlyNamedTool("search", "Web search")));
+        dispatcher.register(Arc::new(ReadOnlyNamedTool(source_tool, "Source tool")));
+
+        let config = PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            ..PivonConfig::default()
+        };
+        let engine = InferenceEngine {
+            client: reqwest::Client::new(),
+            config,
+        };
+        let mut messages = vec![ChatMessage::user("Read source then decide")];
+        let approvals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let approvals_cb = Arc::clone(&approvals);
+        let mut decisions = Vec::new();
+        let _reply = engine
+            .execute_turn(
+                TurnRequest::new(&mut messages, &dispatcher),
+                TurnHooks::new(
+                    move |_, tool_name, _| {
+                        approvals_cb.lock().unwrap().push(tool_name);
+                        async { false }
+                    },
+                    |event| {
+                        if let ToolEngineEvent::Decision { code } = event {
+                            decisions.push(code);
+                        }
+                        Ok(())
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *approvals.lock().unwrap(),
+            vec!["search".to_string()],
+            "search must require approval after {source_tool}"
+        );
+        assert!(decisions.contains(&"search_requires_approval_after_local_read"));
+    }
+
+    // Pure compute(eval) must NOT trigger outbound search approval.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let r1 = serde_json::json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_eval",
+                "type": "function",
+                "function": { "name": "compute", "arguments": "{\"action\":\"eval\",\"expression\":\"1+1\"}" }
+            }]}
+        }]
+    });
+    let r2 = serde_json::json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_search",
+                "type": "function",
+                "function": { "name": "search", "arguments": "{\"input\":\"rust\"}" }
+            }]}
+        }]
+    });
+    let r3 = serde_json::json!({"choices": [{"delta": {"content": "done"}}]});
+    let responses = [
+        format!("data: {r1}\n\ndata: [DONE]\n\n"),
+        format!("data: {r2}\n\ndata: [DONE]\n\n"),
+        format!("data: {r3}\n\ndata: [DONE]\n\n"),
+    ];
+    tokio::spawn(async move {
+        for body in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _req = read_json_request(&mut socket).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("search", "Web search")));
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("compute", "Compute")));
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            ..PivonConfig::default()
+        },
+    };
+    let mut messages = vec![ChatMessage::user("compute then search")];
+    let approvals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let approvals_cb = Arc::clone(&approvals);
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &dispatcher),
+            TurnHooks::new(
+                move |_, tool_name, _| {
+                    approvals_cb.lock().unwrap().push(tool_name);
+                    async { false }
+                },
+                |_| Ok(()),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "done");
+    assert!(approvals.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn on_demand_discovery_activates_deferred_tool_append_only_without_approval() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (capture_tx, mut capture_rx) = tokio::sync::mpsc::unbounded_channel();
+
+    let r1 = serde_json::json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_disc",
+                "type": "function",
+                "function": { "name": "discover_tools", "arguments": "{\"names\":[\"read_file\"]}" }
+            }]}
+        }]
+    });
+    let r2 = serde_json::json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_rf",
+                "type": "function",
+                "function": { "name": "read_file", "arguments": "{\"input\":\"a.txt\"}" }
+            }]}
+        }]
+    });
+    let r3 = serde_json::json!({"choices": [{"delta": {"content": "Read complete."}}]});
+    let responses = [
+        format!("data: {r1}\n\ndata: [DONE]\n\n"),
+        format!("data: {r2}\n\ndata: [DONE]\n\n"),
+        format!("data: {r3}\n\ndata: [DONE]\n\n"),
+    ];
+    tokio::spawn(async move {
+        for body in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let req = read_json_request(&mut socket).await;
+            capture_tx.send(req).unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("search", "Search")));
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("read_file", "Read local file")));
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("mcp_office_read_xlsx", "Read xlsx")));
+
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            tool_routing_mode: crate::routing::ToolRoutingMode::OnDemand,
+            ..PivonConfig::default()
+        },
+    };
+    let mut messages = vec![ChatMessage::user("Read a.txt")];
+    let approvals = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let approvals_cb = Arc::clone(&approvals);
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &dispatcher),
+            TurnHooks::new(
+                move |_, name, _| {
+                    approvals_cb.lock().unwrap().push(name);
+                    async { false }
+                },
+                |_| Ok(()),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "Read complete.");
+    assert!(approvals.lock().unwrap().is_empty());
+
+    let req1 = capture_rx.recv().await.unwrap();
+    let req2 = capture_rx.recv().await.unwrap();
+    let names1: Vec<String> = req1["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    let names2: Vec<String> = req2["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names1, vec!["search", "discover_tools"]);
+    assert_eq!(names2, vec!["search", "discover_tools", "read_file"]);
+}

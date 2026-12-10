@@ -40,8 +40,12 @@ fn folded_read_only_run(items: &[TranscriptItem], start: usize) -> Option<(usize
                 calls += c.len();
                 i += 1;
             }
-            TranscriptItem::ToolResult { name, .. }
-                if READ_ONLY_FOLD_TOOLS.contains(&name.as_str()) =>
+            TranscriptItem::ToolResult { name, outcome, .. }
+                if READ_ONLY_FOLD_TOOLS.contains(&name.as_str())
+                    && matches!(
+                        outcome,
+                        None | Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess)
+                    ) =>
             {
                 i += 1;
             }
@@ -279,10 +283,11 @@ impl Root {
         row
     }
 
-    fn disclosure(
+    fn disclosure_with_tone(
         &self,
         key: String,
         leading: Icon,
+        leading_color: Option<gpui::Hsla>,
         label: impl Into<SharedString>,
         body: impl FnOnce() -> AnyElement,
         cx: &mut Context<Self>,
@@ -290,6 +295,8 @@ impl Root {
         let theme = *cx.theme();
         let open = self.expanded.contains(&key);
         let toggle_key = key.clone();
+        let icon_color = leading_color.unwrap_or(theme.ink_muted);
+        let text_color = leading_color.unwrap_or(theme.ink_muted);
         div()
             .flex()
             .flex_col()
@@ -305,12 +312,12 @@ impl Root {
                     .rounded(RADIUS_SM)
                     .cursor_pointer()
                     .text_size(TEXT_CAPTION)
-                    .text_color(theme.ink_muted)
+                    .text_color(text_color)
                     .hover(move |s| s.bg(theme.surface_hover).text_color(theme.ink))
                     .on_click(
                         cx.listener(move |root, _, _, cx| root.toggle(toggle_key.clone(), cx)),
                     )
-                    .child(icon(leading, theme.ink_muted, px(14.)))
+                    .child(icon(leading, icon_color, px(14.)))
                     .child(label.into())
                     .child(icon(
                         if open {
@@ -332,6 +339,17 @@ impl Root {
                         .child(body()),
                 )
             })
+    }
+
+    fn disclosure(
+        &self,
+        key: String,
+        leading: Icon,
+        label: impl Into<SharedString>,
+        body: impl FnOnce() -> AnyElement,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        self.disclosure_with_tone(key, leading, None, label, body, cx)
     }
 
     fn thought_disclosure(
@@ -409,9 +427,12 @@ impl Root {
             .as_ref()
             .and_then(|id| self.state.read(cx).batch_undo_status.get(id).cloned());
         let output = clip(output, MAX_TOOL_OUTPUT);
-        let disclosure = self.disclosure(
+        let theme = *cx.theme();
+        let leading_color = tool_result_color(outcome, &theme);
+        let disclosure = self.disclosure_with_tone(
             key.to_string(),
             tool_result_icon(outcome),
+            leading_color,
             tool_result_label(name, outcome),
             move || any(mono(output)),
             cx,
@@ -504,20 +525,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = *cx.theme();
-        let (tone, status) = match tool.outcome {
-            Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) => (Tone::Success, "Done"),
-            Some(pivon_memory::ToolOutcomeStatus::PendingReview) => {
-                (Tone::Caution, "Pending review")
-            }
-            Some(pivon_memory::ToolOutcomeStatus::Denied) => (Tone::Critical, "Denied"),
-            Some(pivon_memory::ToolOutcomeStatus::Failed) => (Tone::Critical, "Failed"),
-            Some(pivon_memory::ToolOutcomeStatus::Cancelled) => (Tone::Neutral, "Cancelled"),
-            Some(pivon_memory::ToolOutcomeStatus::Unverified) | None => match tool.success {
-                None => (Tone::Accent, "Running"),
-                Some(true) => (Tone::Success, "Done"),
-                Some(false) => (Tone::Critical, "Failed"),
-            },
-        };
+        let (tone, status) = live_tool_badge(tool.outcome, tool.success);
         let args = serde_json::to_string_pretty(&tool.arguments).unwrap_or_default();
         let output = tool.output.clone().map(|o| clip(&o, MAX_TOOL_OUTPUT));
         let key = format!("live-tool-{stream_id}-{index}");
@@ -595,7 +603,11 @@ impl Root {
                         ))),
                 )
                 .child(body_muted(
-                    "This action changes files, settings or other state. Review it before it runs.",
+                    if matches!(approval.tool_name.as_str(), "search" | "web_search") {
+                        "This web search runs after reading local or external content. Review the query before sending."
+                    } else {
+                        "This action changes files, settings or other state. Review it before it runs."
+                    },
                     cx,
                 ))
                 .child(
@@ -1019,6 +1031,42 @@ fn tool_request_label(calls: &[ToolCallView]) -> String {
     }
 }
 
+fn live_tool_badge(
+    outcome: Option<pivon_memory::ToolOutcomeStatus>,
+    success: Option<bool>,
+) -> (Tone, &'static str) {
+    match outcome {
+        Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) => (Tone::Success, "Done"),
+        Some(pivon_memory::ToolOutcomeStatus::PendingReview) => (Tone::Caution, "Pending review"),
+        Some(pivon_memory::ToolOutcomeStatus::Denied) => (Tone::Critical, "Denied"),
+        Some(pivon_memory::ToolOutcomeStatus::Failed) => (Tone::Critical, "Failed"),
+        Some(pivon_memory::ToolOutcomeStatus::Cancelled) => (Tone::Neutral, "Cancelled"),
+        Some(pivon_memory::ToolOutcomeStatus::Unverified) => (Tone::Caution, "Unverified"),
+        None => match success {
+            None => (Tone::Accent, "Running"),
+            Some(true) => (Tone::Success, "Done"),
+            Some(false) => (Tone::Critical, "Failed"),
+        },
+    }
+}
+
+fn tool_result_color(
+    outcome: Option<pivon_memory::ToolOutcomeStatus>,
+    theme: &Theme,
+) -> Option<gpui::Hsla> {
+    match outcome {
+        Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) | None => None,
+        Some(
+            pivon_memory::ToolOutcomeStatus::PendingReview
+            | pivon_memory::ToolOutcomeStatus::Unverified,
+        ) => Some(theme.caution),
+        Some(
+            pivon_memory::ToolOutcomeStatus::Denied | pivon_memory::ToolOutcomeStatus::Failed,
+        ) => Some(theme.critical),
+        Some(pivon_memory::ToolOutcomeStatus::Cancelled) => Some(theme.ink_muted),
+    }
+}
+
 fn tool_result_icon(outcome: Option<pivon_memory::ToolOutcomeStatus>) -> Icon {
     match outcome {
         Some(pivon_memory::ToolOutcomeStatus::VerifiedSuccess) => Icon::Check,
@@ -1038,7 +1086,8 @@ fn tool_result_label(name: &str, outcome: Option<pivon_memory::ToolOutcomeStatus
         Some(pivon_memory::ToolOutcomeStatus::Denied) => format!("{base} (Denied)"),
         Some(pivon_memory::ToolOutcomeStatus::Failed) => format!("{base} (Failed)"),
         Some(pivon_memory::ToolOutcomeStatus::Cancelled) => format!("{base} (Cancelled)"),
-        Some(pivon_memory::ToolOutcomeStatus::Unverified) | None => format!("{base} result"),
+        Some(pivon_memory::ToolOutcomeStatus::Unverified) => format!("{base} (Unverified)"),
+        None => format!("{base} result"),
     }
 }
 
@@ -1091,5 +1140,36 @@ mod batch_ui_tests {
         });
         assert!(!file_batch_preview_blocked("file_batch", &ok));
         assert!(!file_batch_preview_blocked("write_file", &failed));
+    }
+
+    #[test]
+    fn outcome_badges_and_folding_never_hide_failures_or_denials() {
+        use pivon_memory::ToolOutcomeStatus;
+        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::VerifiedSuccess), Some(true)), (Tone::Success, "Done")));
+        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::PendingReview), Some(true)), (Tone::Caution, "Pending review")));
+        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Denied), Some(false)), (Tone::Critical, "Denied")));
+        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Failed), Some(false)), (Tone::Critical, "Failed")));
+        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Cancelled), Some(false)), (Tone::Neutral, "Cancelled")));
+        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Unverified), Some(true)), (Tone::Caution, "Unverified")));
+        assert_eq!(tool_result_label("write_file", Some(ToolOutcomeStatus::Denied)), "Write file (Denied)");
+        assert_eq!(tool_result_label("read_file", Some(ToolOutcomeStatus::Unverified)), "Read file (Unverified)");
+
+        let items = vec![
+            TranscriptItem::ToolRequest {
+                id: "1".into(),
+                calls: vec![
+                    ToolCallView { id: "c1".into(), name: "read_file".into(), arguments: "{}".into() },
+                    ToolCallView { id: "c2".into(), name: "read_file".into(), arguments: "{}".into() },
+                    ToolCallView { id: "c3".into(), name: "read_file".into(), arguments: "{}".into() },
+                ],
+            },
+            TranscriptItem::ToolResult {
+                name: "read_file".into(),
+                output: "denied".into(),
+                outcome: Some(ToolOutcomeStatus::Denied),
+            },
+        ];
+        // The request has 3 calls, but the Denied ToolResult is NOT folded into it.
+        assert_eq!(folded_read_only_run(&items, 0), Some((1, 3)));
     }
 }

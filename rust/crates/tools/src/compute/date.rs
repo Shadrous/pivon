@@ -11,6 +11,7 @@ pub fn execute_date(args: &Value) -> Result<String> {
 
 pub(crate) fn execute_date_at(args: &Value, host_today: NaiveDate) -> Result<String> {
     let op = resolve_date_op(args)?;
+    validate_date_fields(&op, args)?;
 
     let anchor_date = match optional_str(args, "date") {
         Some(raw) => parse_naive_date(raw)?,
@@ -104,10 +105,20 @@ fn resolve_date_op(args: &Value) -> Result<String> {
         return Ok(op.to_ascii_lowercase());
     }
     let has_to_tz = optional_str(args, "to_tz").is_some();
+    let has_from_tz = optional_str(args, "from_tz").is_some();
     let has_date2 = optional_str(args, "date2").is_some();
     let has_weekday = optional_str(args, "weekday").is_some();
     let has_days = args.get("days").is_some_and(|v| !v.is_null());
     let has_date = optional_str(args, "date").is_some();
+
+    if has_from_tz && !has_to_tz {
+        bail!("ambiguous date arguments: 'from_tz' requires 'to_tz' and op='convert_tz'");
+    }
+    if has_days && !has_to_tz && !has_date2 && !has_weekday {
+        bail!(
+            "ambiguous date arguments: 'days' without 'op' could mean calendar 'add_days' or 'add_business_days'; specify 'op' explicitly"
+        );
+    }
 
     let mut inferred = Vec::new();
     if has_to_tz {
@@ -129,6 +140,27 @@ fn resolve_date_op(args: &Value) -> Result<String> {
         [single] => Ok((*single).to_string()),
         _ => bail!("conflicting date arguments without 'op'; specify 'op' explicitly"),
     }
+}
+
+fn validate_date_fields(op: &str, args: &Value) -> Result<()> {
+    let has = |key: &str| args.get(key).is_some_and(|v| !v.is_null() && v.as_str() != Some(""));
+    let allowed: &[&str] = match op {
+        "today" => &[],
+        "weekday" => &["date"],
+        "next_weekday" => &["date", "weekday"],
+        "add_days" | "add_business_days" => &["date", "days"],
+        "diff_days" => &["date", "date2"],
+        "convert_tz" => &["date", "from_tz", "to_tz"],
+        _ => return Ok(()),
+    };
+    for field in ["date", "date2", "days", "weekday", "from_tz", "to_tz"] {
+        if has(field) && !allowed.contains(&field) {
+            bail!(
+                "conflicting date argument '{field}' for op='{op}'; remove '{field}' or change 'op'"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn optional_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {

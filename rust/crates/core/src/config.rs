@@ -352,10 +352,13 @@ pub struct PivonConfig {
     #[serde(default = "default_max_tool_turns")]
     pub max_tool_turns: usize,
 
-    /// Offer each request only the tool schemas its message points at
-    /// (`core/src/routing.rs`); small talk and arithmetic get no tools.
+    /// Route tool schemas using `core/src/routing.rs` (direct all-policy tools
+    /// by default, or on-demand discovery via `tool_routing_mode`).
     #[serde(default = "default_true")]
     pub tool_routing: bool,
+    /// How `route_tools_with_mode` exposes deferred native and external tools.
+    #[serde(default)]
+    pub tool_routing_mode: crate::routing::ToolRoutingMode,
     /// Tool-Gated Selective N=2 Verification: rewind a single failed
     /// deterministic argument/schema tool turn out of context and retry once
     /// with a brief failure constraint on the same single KV slot.
@@ -651,6 +654,7 @@ impl Default for PivonConfig {
             conversation_memory_learning_enabled: true,
             max_tool_turns: default_max_tool_turns(),
             tool_routing: true,
+            tool_routing_mode: crate::routing::ToolRoutingMode::default(),
             selective_verification: true,
             safe_mode: false,
             embedding_model_file: default_embedding_model(),

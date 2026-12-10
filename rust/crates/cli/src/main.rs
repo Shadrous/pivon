@@ -133,10 +133,58 @@ fn cli_memory_action_args(action: &str, mut args: Value) -> Result<Value> {
     Ok(args)
 }
 
+fn approval_prompt_heading(tool_name: &str) -> String {
+    if matches!(tool_name, "search" | "web_search") {
+        format!(
+            "Assistant wants to run outbound web search '{}' after reading local/external content",
+            tool_name
+        )
+    } else {
+        format!("Assistant wants to run mutating tool '{}'", tool_name)
+    }
+}
+
+fn format_tool_finished_line(
+    tool_name: &str,
+    output: &str,
+    outcome: pivon_memory::ToolOutcomeStatus,
+) -> String {
+    let outcome_label = match outcome {
+        pivon_memory::ToolOutcomeStatus::VerifiedSuccess => "verified",
+        pivon_memory::ToolOutcomeStatus::PendingReview => "pending review",
+        pivon_memory::ToolOutcomeStatus::Denied => "denied",
+        pivon_memory::ToolOutcomeStatus::Failed => "failed",
+        pivon_memory::ToolOutcomeStatus::Cancelled => "cancelled",
+        pivon_memory::ToolOutcomeStatus::Unverified => "unverified",
+    };
+    match outcome {
+        pivon_memory::ToolOutcomeStatus::VerifiedSuccess => format!(
+            "\x1b[32m📋 [Tool Result - {} ({})] ({} chars)\x1b[0m",
+            tool_name,
+            outcome_label,
+            output.len()
+        ),
+        pivon_memory::ToolOutcomeStatus::PendingReview => format!(
+            "\x1b[33m⏳ [Tool Result - {} ({})]\x1b[0m\n{}",
+            tool_name, outcome_label, output
+        ),
+        pivon_memory::ToolOutcomeStatus::Denied
+        | pivon_memory::ToolOutcomeStatus::Failed
+        | pivon_memory::ToolOutcomeStatus::Cancelled => format!(
+            "\x1b[31m❌ [Tool Result - {} ({})]\x1b[0m\n{}",
+            tool_name, outcome_label, output
+        ),
+        pivon_memory::ToolOutcomeStatus::Unverified => format!(
+            "\x1b[33m⚠️ [Tool Result - {} ({})]\x1b[0m\n{}",
+            tool_name, outcome_label, output
+        ),
+    }
+}
+
 fn prompt_cli_approval(tool_name: &str, args: &Value) -> bool {
     println!(
-        "\n\x1b[33m❓ [Permission Request] Assistant wants to run mutating tool '{}'\x1b[0m",
-        tool_name
+        "\n\x1b[33m❓ [Permission Request] {}\x1b[0m",
+        approval_prompt_heading(tool_name)
     );
     println!("   \x1b[90mArguments: {}\x1b[0m", args);
     print!("   \x1b[1mApprove execution? [y/N]: \x1b[0m");
@@ -183,57 +231,13 @@ async fn execute_cli_turn(prompt: &str, context_manager: &Mutex<ContextManager>)
             StreamEvent::ToolFinished {
                 tool_name,
                 output,
-                success,
                 outcome,
                 ..
             } => {
-                let outcome_label = match outcome {
-                    pivon_memory::ToolOutcomeStatus::VerifiedSuccess => "verified",
-                    pivon_memory::ToolOutcomeStatus::PendingReview => "pending review",
-                    pivon_memory::ToolOutcomeStatus::Denied => "denied",
-                    pivon_memory::ToolOutcomeStatus::Failed => "failed",
-                    pivon_memory::ToolOutcomeStatus::Cancelled => "cancelled",
-                    pivon_memory::ToolOutcomeStatus::Unverified => "unverified",
-                };
-                match outcome {
-                    pivon_memory::ToolOutcomeStatus::VerifiedSuccess => {
-                        println!(
-                            "\x1b[32m📋 [Tool Result - {} ({})] ({} chars)\x1b[0m",
-                            tool_name,
-                            outcome_label,
-                            output.len()
-                        );
-                    }
-                    pivon_memory::ToolOutcomeStatus::PendingReview => {
-                        println!(
-                            "\x1b[33m⏳ [Tool Result - {} ({})]\x1b[0m\n{}",
-                            tool_name, outcome_label, output
-                        );
-                    }
-                    pivon_memory::ToolOutcomeStatus::Denied
-                    | pivon_memory::ToolOutcomeStatus::Failed
-                    | pivon_memory::ToolOutcomeStatus::Cancelled => {
-                        println!(
-                            "\x1b[31m❌ [Tool Result - {} ({})]\x1b[0m\n{}",
-                            tool_name, outcome_label, output
-                        );
-                    }
-                    pivon_memory::ToolOutcomeStatus::Unverified => {
-                        if success {
-                            println!(
-                                "\x1b[32m📋 [Tool Result - {} ({})] ({} chars)\x1b[0m",
-                                tool_name,
-                                outcome_label,
-                                output.len()
-                            );
-                        } else {
-                            println!(
-                                "\x1b[31m❌ [Tool Result - {} ({})]\x1b[0m\n{}",
-                                tool_name, outcome_label, output
-                            );
-                        }
-                    }
-                }
+                println!(
+                    "{}",
+                    format_tool_finished_line(&tool_name, &output, outcome)
+                );
             }
             StreamEvent::Error { message } => {
                 if let Ok(mut guard) = stream_error_cb.lock() {

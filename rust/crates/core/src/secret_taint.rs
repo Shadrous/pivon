@@ -68,7 +68,17 @@ pub fn args_contain_secret(args: &Value, secrets: &[String]) -> bool {
 pub fn is_untrusted_source_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "page_reader" | "search" | "web_search" | "ripgrep_search" | "read_result"
+        "read_file"
+            | "page_reader"
+            | "search"
+            | "web_search"
+            | "ripgrep_search"
+            | "list_dir"
+            | "read_result"
+            | "knowledge_search"
+            | "recall_history"
+            | "read_skills"
+            | "shell_exec"
     ) || !crate::routing::is_known_native_tool(name)
 }
 

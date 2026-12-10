@@ -116,6 +116,28 @@ fn cli_memory_command_rejects_conflicting_action_and_nonobject_args() {
     assert!(cli_memory_action_args("unknown", serde_json::json!({})).is_err());
 }
 
+#[test]
+fn cli_tool_outcome_and_search_approval_formatting_are_explicit() {
+    use pivon_memory::ToolOutcomeStatus;
+
+    assert!(approval_prompt_heading("search").contains("outbound web search"));
+    assert!(approval_prompt_heading("write_file").contains("mutating tool"));
+
+    assert!(format_tool_finished_line("read_file", "ok", ToolOutcomeStatus::VerifiedSuccess)
+        .contains("verified"));
+    assert!(format_tool_finished_line("memory", "cand", ToolOutcomeStatus::PendingReview)
+        .contains("pending review"));
+    assert!(format_tool_finished_line("write_file", "rejected", ToolOutcomeStatus::Denied)
+        .contains("denied"));
+    assert!(format_tool_finished_line("shell_exec", "boom", ToolOutcomeStatus::Failed)
+        .contains("failed"));
+    assert!(format_tool_finished_line("shell_exec", "stop", ToolOutcomeStatus::Cancelled)
+        .contains("cancelled"));
+    let unverified =
+        format_tool_finished_line("mcp_ext", "raw", ToolOutcomeStatus::Unverified);
+    assert!(unverified.contains("unverified") && unverified.contains("⚠️"));
+}
+
 #[tokio::test]
 async fn cli_consolidated_memory_actions_preserve_scoped_crud() {
     let store = MetadataStore::open_in_memory().unwrap();
