@@ -192,7 +192,7 @@ fn match_provider_token(text: &str, start: usize) -> Option<(&str, usize)> {
 
 fn match_bearer_token(text: &str, start: usize) -> Option<(&str, usize)> {
     let rest = &text[start..];
-    if rest.len() < 7 || !rest[..6].eq_ignore_ascii_case("bearer") {
+    if rest.len() < 7 || !rest.as_bytes()[..6].eq_ignore_ascii_case(b"bearer") {
         return None;
     }
     let after_kw = &rest[6..];
@@ -223,7 +223,7 @@ fn match_assignment_secret(text: &str, start: usize) -> Option<(&str, usize)> {
     let rest = &text[start..];
     let matched_key = KEYS.iter().find(|key| {
         rest.len() > key.len()
-            && rest[..key.len()].eq_ignore_ascii_case(key)
+            && rest.as_bytes()[..key.len()].eq_ignore_ascii_case(key.as_bytes())
             && !is_token_boundary_forbidden(rest.as_bytes()[key.len()])
     })?;
     let mut pos = start + matched_key.len();
@@ -263,6 +263,12 @@ mod tests {
         assert!(secrets.contains(&"sk-proj-abc1234567890xyz".to_string()), "{secrets:?}");
         assert!(secrets.contains(&"supersecretvalue99".to_string()), "{secrets:?}");
         assert!(!secrets.iter().any(|s| s.contains("sk-123")));
+    }
+
+    #[test]
+    fn scans_multilingual_text_without_slicing_through_characters() {
+        let text = "Garde en tête le nom du fichier. 日本語 passWord=supersecretvalue99.";
+        assert_eq!(scan_secrets_in_text(text), ["supersecretvalue99"]);
     }
 
     #[test]

@@ -704,6 +704,16 @@ impl ContextManager {
         context: &SessionContext,
         tools_schema: Option<&Value>,
     ) -> Result<AssembledContext> {
+        self.assemble_context_with_counter(context, tools_schema, &self.token_counter)
+    }
+
+    /// Reuse the submission's measured schema cost through tool follow-ups.
+    pub fn assemble_context_with_counter(
+        &self,
+        context: &SessionContext,
+        tools_schema: Option<&Value>,
+        token_counter: &TokenCounter,
+    ) -> Result<AssembledContext> {
         let session = self.require_session(context)?;
         let leaf_id = context.leaf_id.as_deref();
 
@@ -735,13 +745,20 @@ impl ContextManager {
         let environment = (self.environment_provider)();
         let system_prompt = refresh_host_environment_block(&self.system_prompt, &environment);
 
+        // A measured window belongs to a single submission with a fixed
+        // thinking level. Keep its full active reserve instead of reserving
+        // another preset's ceiling. The engine rechecks each final payload.
+        let mut budget = self.budget.clone();
+        if let Some(measured) = token_counter.measurement(tools_schema) {
+            budget.generation_reserve = measured.reserve;
+        }
         let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
             system_prompt: &system_prompt,
             injected_memory: &injected_mem,
             summaries: &summaries,
             branch_messages: &branch_messages,
-            budget: &self.budget,
-            token_counter: &self.token_counter,
+            budget: &budget,
+            token_counter,
             tools_schema,
             session_id: &context.session_id,
             project_root: project_root.as_deref(),
@@ -839,7 +856,11 @@ impl ContextManager {
             request_total_tokens: accounting.request_total_tokens,
             request_fits_context: accounting.fits_context,
             system_tokens: accounting.system_tokens,
-            tool_schema_tokens: accounting.tool_schema_tokens,
+            // The tokenizer returns one total. Attribute the residual to
+            // schemas for display while preserving raw estimates in metrics.
+            tool_schema_tokens: accounting.assembled_tokens.saturating_sub(
+                accounting.estimated_input_tokens.saturating_sub(accounting.tool_schema_tokens),
+            ),
             skills_tokens: accounting.skills_tokens,
             convo_tokens: accounting.convo_tokens,
             summary_tokens: accounting.summary_tokens,

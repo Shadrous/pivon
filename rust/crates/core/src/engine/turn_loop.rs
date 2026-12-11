@@ -73,6 +73,7 @@ struct PreparedTurnRequest {
     prepared_messages: Vec<ChatMessage>,
     answer_now: bool,
     thinking_this_turn: bool,
+    accounting: ContextAccounting,
 }
 
 struct StreamedTurnCompletion {
@@ -94,6 +95,7 @@ struct AdmittedToolCalls {
     cancelled_calls: Vec<(usize, String, String)>,
     skipped_calls: Vec<ToolExecutionRecord>,
     call_arguments: HashMap<String, Value>,
+    raw_call_arguments: HashMap<String, String>,
     cancellation_observed: bool,
 }
 
@@ -150,13 +152,16 @@ impl InferenceEngine {
                 )?;
                 state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
             }
-            let prepared = self.prepare_turn_request(
+            let mut prepared =
+                self.prepare_turn_request(turn, messages, &mut state, &mut hooks.on_event)?;
+            self.check_capacity(
                 turn,
-                messages,
-                &mut state,
-                &mut hooks.on_event,
+                &mut prepared,
+                &state,
+                cancel_token.as_ref(),
                 &mut hooks.on_request,
-            )?;
+            )
+            .await?;
 
             let mut streamed = self
                 .stream_model_completion(
@@ -287,17 +292,15 @@ impl InferenceEngine {
     }
 
     /// Stage 1: Prepare context, transient notes, reasoning carry, media, and request accounting.
-    fn prepare_turn_request<E, A>(
+    fn prepare_turn_request<E>(
         &self,
         turn: usize,
         messages: &[ChatMessage],
         state: &mut TurnLoopState,
         on_event: &mut E,
-        on_request: &mut A,
     ) -> Result<PreparedTurnRequest>
     where
         E: FnMut(ToolEngineEvent) -> Result<()>,
-        A: FnMut(ContextAccounting),
     {
         info!("Inference turn {}/{}", turn + 1, self.config.max_tool_turns);
         let answer_now = turn > 0
@@ -338,52 +341,35 @@ impl InferenceEngine {
         attach_tool_turn_reasoning(&mut prepared_messages, &state.tool_turn_reasoning);
         attach_media_parts(&mut prepared_messages, &state.attachment_store);
 
+        let thinking_this_turn = !self.config.disable_thinking && !state.thinking_off_now;
         let accounting = ContextAccounting::for_request(
             &prepared_messages,
-            state.tools_schema.as_ref(),
+            state.tools_schema.as_ref().filter(|_| !state.rescue_turn),
             &state.token_counter,
             &state.semantic_accounting,
             self.config.context_length,
-            self.config.effective_max_tokens(),
+            if thinking_this_turn {
+                self.config.effective_max_tokens()
+            } else {
+                self.config.max_tokens.max(1)
+            },
         );
-        on_request(accounting.clone());
-        if !accounting.fits_context {
-            anyhow::bail!(
-                "Context capacity exceeded at inference turn {}: request input {} + response reserve {} = {} > {} tokens",
-                turn + 1,
-                accounting.assembled_tokens,
-                accounting.generation_reserve,
-                accounting.request_total_tokens,
-                accounting.total_context,
-            );
-        }
-
-        let thinking_this_turn = !self.config.disable_thinking && !state.thinking_off_now;
         state.thinking_off_now = false;
 
         Ok(PreparedTurnRequest {
             prepared_messages,
             answer_now,
             thinking_this_turn,
+            accounting,
         })
     }
 
-    /// Stage 2: Send HTTP request, stream SSE completion, enforce watchdogs,
-    /// and record ModelRequest outcome once at the HTTP attempt boundary.
-    async fn stream_model_completion<E, C>(
-        &self,
-        turn: usize,
-        prepared: &PreparedTurnRequest,
-        state: &mut TurnLoopState,
-        cancel_token: Option<&CancellationToken>,
-        on_event: &mut E,
-        on_chunk: &mut C,
-    ) -> Result<StreamedTurnCompletion>
-    where
-        E: FnMut(ToolEngineEvent) -> Result<()>,
-        C: FnMut(StreamChunkEvent),
-    {
-        let req_body = ChatCompletionRequest {
+    fn request_body<'a>(
+        &'a self,
+        prepared: &'a PreparedTurnRequest,
+        state: &TurnLoopState,
+    ) -> ChatCompletionRequest<'a> {
+        ChatCompletionRequest {
             model: &self.config.model_file,
             messages: &prepared.prepared_messages,
             extra: if prepared.thinking_this_turn {
@@ -391,11 +377,7 @@ impl InferenceEngine {
             } else {
                 self.config.sampling_request_fields()
             },
-            max_tokens: if prepared.thinking_this_turn {
-                self.config.effective_max_tokens()
-            } else {
-                self.config.max_tokens.max(1)
-            },
+            max_tokens: prepared.accounting.generation_reserve,
             chat_template_kwargs: if prepared.thinking_this_turn {
                 self.config.chat_template_kwargs()
             } else {
@@ -418,7 +400,76 @@ impl InferenceEngine {
                 _ => None,
             },
             cache_prompt: None,
-        };
+        }
+    }
+
+    async fn check_capacity(
+        &self,
+        turn: usize,
+        prepared: &mut PreparedTurnRequest,
+        state: &TurnLoopState,
+        cancel: Option<&CancellationToken>,
+        on_request: &mut impl FnMut(ContextAccounting),
+    ) -> Result<()> {
+        let estimate = &prepared.accounting;
+        let text_only = prepared.prepared_messages.iter().all(|m| {
+            m.media.attachments.is_empty() && m.media.parts.is_empty() && m.media.tokens == 0
+        });
+        // Only retry an estimated overflow attributable to tools. Never send
+        // media to text tokenization or discount the response reserve.
+        if !estimate.fits_context
+            && estimate.tool_schema_tokens > 0
+            && text_only
+            && estimate
+                .request_total_tokens
+                .saturating_sub(estimate.tool_schema_tokens)
+                <= estimate.total_context
+        {
+            let body = self.request_body(prepared, state);
+            let measured = if let Some(cancel) = cancel {
+                tokio::select! {
+                    value = self.count_prompt(&body) => value,
+                    _ = cancel.cancelled() => anyhow::bail!("Inference cancelled by user."),
+                }
+            } else {
+                self.count_prompt(&body).await
+            };
+            if let Some(input) = measured {
+                prepared.accounting.apply_prompt_count(input);
+            }
+        }
+        let accounting = &prepared.accounting;
+        on_request(accounting.clone());
+        if !accounting.fits_context {
+            anyhow::bail!(
+                "Context capacity exceeded at inference turn {}: request input {} + response reserve {} = {} > {} tokens",
+                turn + 1,
+                accounting.assembled_tokens,
+                accounting.generation_reserve,
+                accounting.request_total_tokens,
+                accounting.total_context,
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Stage 2: Send HTTP request, stream SSE completion, enforce watchdogs,
+    /// and record ModelRequest outcome once at the HTTP attempt boundary.
+    async fn stream_model_completion<E, C>(
+        &self,
+        turn: usize,
+        prepared: &PreparedTurnRequest,
+        state: &mut TurnLoopState,
+        cancel_token: Option<&CancellationToken>,
+        on_event: &mut E,
+        on_chunk: &mut C,
+    ) -> Result<StreamedTurnCompletion>
+    where
+        E: FnMut(ToolEngineEvent) -> Result<()>,
+        C: FnMut(StreamChunkEvent),
+    {
+        let req_body = self.request_body(prepared, state);
 
         if let Some(diagnostic) = &state.diagnostic {
             diagnostic.record_turn_index(turn + 1)?;
@@ -451,6 +502,8 @@ impl InferenceEngine {
                     state.diagnostic.as_deref(),
                     on_event,
                     turn,
+                    &prepared.accounting,
+                    req_body.tools.as_ref(),
                     request_started,
                     None,
                     None,
@@ -464,6 +517,8 @@ impl InferenceEngine {
                     state.diagnostic.as_deref(),
                     on_event,
                     turn,
+                    &prepared.accounting,
+                    req_body.tools.as_ref(),
                     request_started,
                     None,
                     None,
@@ -483,6 +538,8 @@ impl InferenceEngine {
                 state.diagnostic.as_deref(),
                 on_event,
                 turn,
+                &prepared.accounting,
+                req_body.tools.as_ref(),
                 request_started,
                 None,
                 None,
@@ -545,6 +602,8 @@ impl InferenceEngine {
                         state.diagnostic.as_deref(),
                         on_event,
                         turn,
+                        &prepared.accounting,
+                        req_body.tools.as_ref(),
                         request_started,
                         stream_usage.as_ref(),
                         stream_timings.as_ref(),
@@ -628,6 +687,8 @@ impl InferenceEngine {
             state.diagnostic.as_deref(),
             on_event,
             turn,
+            &prepared.accounting,
+            req_body.tools.as_ref(),
             request_started,
             stream_usage.as_ref(),
             stream_timings.as_ref(),
@@ -711,8 +772,14 @@ impl InferenceEngine {
             detected_tool_calls = try_extract_embedded_tool_call(full_response, dispatcher);
         }
 
+        let mut raw_call_arguments = HashMap::new();
         if let Some(calls) = detected_tool_calls.as_mut() {
             ensure_unique_tool_call_ids(calls);
+            raw_call_arguments.extend(
+                calls
+                    .iter()
+                    .map(|call| (call.id.clone(), call.function.arguments.clone())),
+            );
             apply_learned_fixes_to_calls(calls, dispatcher, &self.config);
             repair_tool_call_arguments(calls, dispatcher);
         }
@@ -790,6 +857,7 @@ impl InferenceEngine {
                 on_event(ToolEngineEvent::CallingTool {
                     call_id: &call.id,
                     name: &tool_name,
+                    raw_arguments: raw_call_arguments[&call.id].as_str(),
                     arguments: &args_val,
                 })?;
             }
@@ -900,6 +968,7 @@ impl InferenceEngine {
             cancelled_calls,
             skipped_calls,
             call_arguments,
+            raw_call_arguments,
             cancellation_observed,
         }))
     }
@@ -1093,6 +1162,7 @@ impl InferenceEngine {
                         on_event(ToolEngineEvent::CallingTool {
                             call_id: &call_id,
                             name: &tool_name,
+                            raw_arguments: admitted.raw_call_arguments[&call_id].as_str(),
                             arguments: args,
                         })?;
                     }
@@ -1385,6 +1455,8 @@ fn record_attempt_outcome<E>(
     diagnostic: Option<&NativeDiagnostic>,
     on_event: &mut E,
     turn: usize,
+    accounting: &ContextAccounting,
+    tools: Option<&Value>,
     request_started: std::time::Instant,
     stream_usage: Option<&ChatStreamUsage>,
     stream_timings: Option<&ChatStreamTimings>,
@@ -1394,13 +1466,24 @@ fn record_attempt_outcome<E>(
 where
     E: FnMut(ToolEngineEvent) -> Result<()>,
 {
-    let request_metrics = ModelRequestMetrics::from_stream(
+    let mut request_metrics = ModelRequestMetrics::from_stream(
         turn + 1,
         stream_usage,
         stream_timings,
         request_started.elapsed().as_millis() as u64,
         outcome,
     );
+    request_metrics.tools_offered = tools
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+        .collect();
+    request_metrics.estimated_tool_tokens = accounting.tool_schema_tokens;
+    request_metrics.estimated_system_tokens = accounting.system_tokens;
+    request_metrics.estimated_history_tokens = accounting.convo_tokens;
+    request_metrics.estimated_input_tokens = accounting.estimated_input_tokens;
+    request_metrics.tokenized_input_tokens = accounting.tokenized_input_tokens;
     let event_res = on_event(ToolEngineEvent::ModelRequest {
         metrics: &request_metrics,
     });

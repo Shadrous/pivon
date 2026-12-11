@@ -58,7 +58,10 @@ pub struct ContextAccounting {
     pub explicit_memory_records: usize,
     pub injected_memory_chunks: usize,
     pub included_history_messages: usize,
-    /// Input tokens estimated for the final request payload, including tools
+    /// Original estimate retained for calibration against the local tokenizer.
+    pub estimated_input_tokens: usize,
+    pub tokenized_input_tokens: Option<usize>,
+    /// Input tokens used for admission, including tools
     /// and framing but excluding the response reserve.
     pub assembled_tokens: usize,
     /// Input plus the effective response reserve.
@@ -68,6 +71,13 @@ pub struct ContextAccounting {
 }
 
 impl ContextAccounting {
+    pub(crate) fn apply_prompt_count(&mut self, input: usize) {
+        self.tokenized_input_tokens = Some(input);
+        self.assembled_tokens = input;
+        self.request_total_tokens = input.saturating_add(self.generation_reserve);
+        self.fits_context = self.request_total_tokens <= self.total_context;
+    }
+
     /// Account for the exact messages and tool schema that are about to cross
     /// the HTTP boundary. `semantic` carries the summary/RAG partitions from
     /// context assembly; those blocks live inside the final system message.
@@ -156,6 +166,8 @@ impl ContextAccounting {
             explicit_memory_records,
             injected_memory_chunks: semantic.injected_memory_chunks,
             included_history_messages,
+            estimated_input_tokens: assembled_tokens,
+            tokenized_input_tokens: None,
             assembled_tokens,
             request_total_tokens,
             fits_context: request_total_tokens <= total_context,

@@ -4622,3 +4622,87 @@ async fn connect_if_ready_returns_engine_when_ready() {
     let connected = InferenceEngine::connect_if_ready(&config).await.unwrap();
     assert!(connected.is_some());
 }
+
+#[tokio::test]
+async fn schema_planning_reuses_only_matching_schema_on_managed_loopback() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let mut engine = stop_test_engine(listener.local_addr().unwrap().port(), "schema-planning");
+    let tools = json!([{"type":"function","function":{"name":"fixture","description":"long description ".repeat(3000)}}]);
+    let fallback = TokenCounter::default().estimate_tools(Some(&tools));
+    engine.config.engine.kind = crate::engines::EngineKind::OpenaiCompatible;
+    assert!(engine.count_prompt(&json!({})).await.is_none());
+    engine.config.engine.kind = crate::engines::EngineKind::LlamaCpp;
+    engine.config.server_host = "example.org".into();
+    assert!(engine.count_prompt(&json!({})).await.is_none());
+    engine.config.server_host = "127.0.0.1".into();
+    let server = tokio::spawn(async move {
+        for _ in 0..4 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_json_request(&mut socket).await;
+            let result = if request.get("messages").is_some() {
+                json!({"prompt":if request.get("tools").is_some() {"full"} else {"plain"}})
+            } else {
+                assert_eq!(request["parse_special"], true);
+                assert_eq!(request["add_special"], true);
+                json!({"tokens":vec![1; if request["content"] == "full" {100} else {10}]})
+            }
+            .to_string();
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{result}",
+                result.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    let counter = engine.planning_counter(Some(&tools)).await;
+    assert_eq!(counter.estimate_tools(Some(&tools)), 90);
+    let manager = crate::context::ContextManager::new(
+        MetadataStore::open_in_memory().unwrap(),
+        &engine.config,
+    );
+    manager
+        .create_session(Some("Schema budget"), None, None)
+        .unwrap();
+    manager.record_user_message("Read a.txt").unwrap();
+    let session = manager.bind_session(None).unwrap();
+    assert!(manager.assemble_context_in(&session, Some(&tools)).is_err());
+    let assembled = manager
+        .assemble_context_with_counter(&session, Some(&tools), &counter)
+        .unwrap();
+    assert_eq!(
+        assembled.accounting.generation_reserve,
+        engine.config.effective_max_tokens()
+    );
+    assert_eq!(assembled.accounting.tool_schema_tokens, 90);
+    assert!(assembled.accounting.fits_context);
+    server.await.unwrap();
+    let other = json!([{"name":"other"}]);
+    assert_eq!(
+        counter.estimate_tools(Some(&other)),
+        TokenCounter::default().estimate_tools(Some(&other))
+    );
+    assert_eq!(
+        engine
+            .planning_counter(Some(&tools))
+            .await
+            .estimate_tools(Some(&tools)),
+        fallback
+    );
+}
+
+#[test]
+fn template_count_preserves_original_estimate_and_generation_reserve() {
+    let mut accounting = ContextAccounting {
+        total_context: 16384,
+        generation_reserve: 4096,
+        estimated_input_tokens: 14636,
+        ..Default::default()
+    };
+    accounting.apply_prompt_count(12288);
+    assert!(accounting.fits_context);
+    assert_eq!(accounting.request_total_tokens, 16384);
+    assert_eq!(accounting.estimated_input_tokens, 14636);
+    accounting.apply_prompt_count(12289);
+    assert!(!accounting.fits_context);
+    assert_eq!(accounting.generation_reserve, 4096);
+}

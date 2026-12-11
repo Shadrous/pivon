@@ -733,11 +733,13 @@ fn production_tool_event_mapping_preserves_ids_on_reverse_completion() {
         stream_event_for_tool_engine_event(&ToolEngineEvent::CallingTool {
             call_id: "call-a",
             name: "read_file",
+            raw_arguments: "{}",
             arguments: &first_args,
         }),
         stream_event_for_tool_engine_event(&ToolEngineEvent::CallingTool {
             call_id: "call-b",
             name: "read_file",
+            raw_arguments: "{}",
             arguments: &second_args,
         }),
         stream_event_for_tool_engine_event(&ToolEngineEvent::ToolResult {

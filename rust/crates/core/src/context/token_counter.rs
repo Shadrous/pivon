@@ -3,12 +3,34 @@ use serde_json::Value;
 
 /// Fast, model-agnostic multilingual token estimator.
 #[derive(Debug, Clone, Default)]
-pub struct TokenCounter;
+pub struct TokenCounter {
+    measured: Option<MeasuredSchema>,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct MeasuredSchema {
+    schema: Value,
+    tokens: usize,
+    pub(super) reserve: usize,
+}
 
 impl TokenCounter {
     /// Create a new `TokenCounter`. Endpoint parameters are retained for call-site compatibility.
     pub fn new(_server_host: impl Into<String>, _server_port: u16) -> Self {
-        Self
+        Self::default()
+    }
+
+    pub(crate) fn with_schema_cost(mut self, schema: &Value, cost: usize, reserve: usize) -> Self {
+        self.measured = Some(MeasuredSchema {
+            schema: schema.clone(),
+            tokens: cost,
+            reserve,
+        });
+        self
+    }
+
+    pub(super) fn measurement(&self, schema: Option<&Value>) -> Option<&MeasuredSchema> {
+        self.measured.as_ref().filter(|m| Some(&m.schema) == schema)
     }
 
     /// Fast, universal, multilingual token estimator.
@@ -126,6 +148,9 @@ impl TokenCounter {
     pub fn estimate_tools(&self, tools_schema: Option<&Value>) -> usize {
         match tools_schema {
             Some(schema) => {
+                if let Some(measured) = self.measurement(tools_schema) {
+                    return measured.tokens;
+                }
                 let schema_str = schema.to_string();
                 self.estimate_text(&schema_str) + 16
             }

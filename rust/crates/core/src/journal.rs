@@ -150,6 +150,7 @@ mod tests {
         builder.observe(&ToolEngineEvent::CallingTool {
             call_id: "1",
             name: "schedule_task",
+            raw_arguments: "{}",
             arguments: &json!({"description": "call Ayşe", "schedule_expr": "18:00"}),
         });
         builder.observe(&ToolEngineEvent::ToolResult {
@@ -210,6 +211,7 @@ mod tests {
                 prompt_ms: None,
                 predicted_ms: None,
                 elapsed_ms: 100,
+                ..Default::default()
             },
         });
         builder.observe(&ToolEngineEvent::ModelRequest {
@@ -223,6 +225,7 @@ mod tests {
                 prompt_ms: None,
                 predicted_ms: None,
                 elapsed_ms: 80,
+                ..Default::default()
             },
         });
         let record = builder.finish("answered");

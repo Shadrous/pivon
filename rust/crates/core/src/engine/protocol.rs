@@ -343,6 +343,18 @@ pub struct ModelRequestMetrics {
     pub prompt_ms: Option<f64>,
     pub predicted_ms: Option<f64>,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub tools_offered: Vec<String>,
+    #[serde(default)]
+    pub estimated_tool_tokens: usize,
+    #[serde(default)]
+    pub estimated_system_tokens: usize,
+    #[serde(default)]
+    pub estimated_history_tokens: usize,
+    #[serde(default)]
+    pub estimated_input_tokens: usize,
+    #[serde(default)]
+    pub tokenized_input_tokens: Option<usize>,
 }
 
 impl ModelRequestMetrics {
@@ -387,6 +399,7 @@ impl ModelRequestMetrics {
             prompt_ms: timings.and_then(|t| t.prompt_ms),
             predicted_ms: timings.and_then(|t| t.predicted_ms),
             elapsed_ms,
+            ..Self::default()
         }
     }
 }
@@ -431,6 +444,7 @@ pub enum ToolEngineEvent<'a> {
     CallingTool {
         call_id: &'a str,
         name: &'a str,
+        raw_arguments: &'a str,
         arguments: &'a Value,
     },
     ToolResult {

@@ -711,6 +711,7 @@ fn stream_event_for_tool_engine_event(event: &ToolEngineEvent<'_>) -> Option<Str
             call_id,
             name,
             arguments,
+            ..
         } => Some(StreamEvent::ToolStarted {
             tool_call_id: (*call_id).to_string(),
             tool_name: (*name).to_string(),
@@ -1022,11 +1023,65 @@ pub(crate) async fn send_message_stream_to_emitter(
         begin_debug_snapshot(stream_id, &session_id);
     }
 
-    // 3. Assemble sliding window context
+    // 3. Check if cancellation fired early
+    if cancel_token.is_cancelled() {
+        emit_terminal_event(&emitter, &terminal_emitted, StreamEvent::Cancelled);
+        return Ok("Inference cancelled.".to_string());
+    }
+
+    // 4. In production/test: execute or wake daemon and stream
+    let health_path = config.engine.kind.health_path();
+    let probe_host = if config.server_host.contains(':') && !config.server_host.starts_with('[') {
+        format!("[{}]", config.server_host)
+    } else {
+        config.server_host.clone()
+    };
+    let is_server_reachable = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok()
+        .map(|client| {
+            let req = client.get(format!(
+                "http://{}:{}{}",
+                probe_host, config.server_port, health_path
+            ));
+            if config.engine.kind.is_managed() {
+                req.bearer_auth(pivon_core::process::managed_engine_api_key())
+            } else {
+                req
+            }
+        });
+    let is_server_reachable = match is_server_reachable {
+        Some(req) => req
+            .send()
+            .await
+            .map(|r| r.status().is_success())
+            .unwrap_or(false),
+        None => false,
+    };
+
+    if !is_server_reachable && crate::system::is_daemon_sleeping() {
+        let _ = crate::system::trigger_wake().await;
+    }
+
+    // `InferenceEngine::load` owns cold-start recovery: it reuses a healthy
+    // server or spawns llama-server and waits for /health. Do not gate it on
+    // the preflight probe, otherwise every first request fails before the
+    // process supervisor gets a chance to start the engine.
+    let engine = InferenceEngine::load(&config).await?;
+
+    let planning_counter = tokio::select! {
+        counter = engine.planning_counter(tools_schema.as_ref()) => counter,
+        _ = cancel_token.cancelled() => {
+            emit_terminal_event(&emitter, &terminal_emitted, StreamEvent::Cancelled);
+            return Ok("Inference cancelled.".to_string());
+        }
+    };
+    // 5. Assemble sliding window context
     let assembled = {
         let context = stream_context.lock().unwrap().clone();
         let guard = mgr.lock().unwrap();
-        guard.assemble_context_in(&context, tools_schema.as_ref())?
+        guard.assemble_context_with_counter(&context, tools_schema.as_ref(), &planning_counter)?
     };
 
     let initial_accounting = assembled.accounting.clone();
@@ -1067,53 +1122,6 @@ pub(crate) async fn send_message_stream_to_emitter(
             user.content = Some(format!("{block}\n\n{text}"));
         }
     }
-
-    // 4. Check if cancellation fired early
-    if cancel_token.is_cancelled() {
-        emit_terminal_event(&emitter, &terminal_emitted, StreamEvent::Cancelled);
-        return Ok("Inference cancelled.".to_string());
-    }
-
-    // 5. In production/test: execute or wake daemon and stream
-    let health_path = config.engine.kind.health_path();
-    let probe_host = if config.server_host.contains(':') && !config.server_host.starts_with('[') {
-        format!("[{}]", config.server_host)
-    } else {
-        config.server_host.clone()
-    };
-    let is_server_reachable = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(2))
-        .build()
-        .ok()
-        .map(|client| {
-            let req = client.get(format!(
-                "http://{}:{}{}",
-                probe_host, config.server_port, health_path
-            ));
-            if config.engine.kind.is_managed() {
-                req.bearer_auth(pivon_core::process::managed_engine_api_key())
-            } else {
-                req
-            }
-        });
-    let is_server_reachable = match is_server_reachable {
-        Some(req) => req
-            .send()
-            .await
-            .map(|r| r.status().is_success())
-            .unwrap_or(false),
-        None => false,
-    };
-
-    if !is_server_reachable && crate::system::is_daemon_sleeping() {
-        let _ = crate::system::trigger_wake().await;
-    }
-
-    // `InferenceEngine::load` owns cold-start recovery: it reuses a healthy
-    // server or spawns llama-server and waits for /health. Do not gate it on
-    // the preflight probe, otherwise every first request fails before the
-    // process supervisor gets a chance to start the engine.
-    let engine = InferenceEngine::load(&config).await?;
 
     let tool_cancel = cancel_token.clone();
     let approval_emitter = emitter.clone();
@@ -1216,6 +1224,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                             call_id,
                             name,
                             arguments,
+                            ..
                         } => {
                             record_debug_tool(stream_id, call_id, name, arguments, None);
                         }
@@ -1283,7 +1292,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                             .lock()
                             .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
                         let mut assembled =
-                            guard.assemble_context_in(&context, tools_schema.as_ref())?;
+                            guard.assemble_context_with_counter(&context, tools_schema.as_ref(), &planning_counter)?;
                         if let Some(ref block) = referenced_files_block {
                             if let Some(user_idx) = assembled
                                 .messages
