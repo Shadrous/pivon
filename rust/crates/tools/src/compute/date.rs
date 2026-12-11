@@ -255,6 +255,11 @@ fn count_business_days_between(start: NaiveDate, end: NaiveDate) -> i64 {
 
 fn convert_timezone(raw_dt: &str, from_tz: Option<&str>, to_tz: Tz) -> Result<String> {
     let converted = if let Ok(dt) = DateTime::parse_from_rfc3339(raw_dt) {
+        if from_tz.is_some() {
+            bail!(
+                "timestamp '{raw_dt}' already carries an explicit timezone offset; omit from_tz or pass a naive timestamp"
+            );
+        }
         dt.with_timezone(&to_tz)
     } else {
         let naive = NaiveDateTime::parse_from_str(raw_dt, "%Y-%m-%d %H:%M:%S")

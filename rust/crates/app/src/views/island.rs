@@ -87,10 +87,11 @@ pub fn activity(state: &AppState) -> Option<Activity> {
             pip: Pip::Error,
         });
     }
-    let Some(stream) = state
-        .streams
-        .values()
-        .find(|s| s.approval.is_some() || s.generating)
+    // An approval anywhere outranks mere activity elsewhere, so the pill
+    // says "Needs you" for the session actually waiting on the user.
+    let approval_stream = state.streams.values().find(|s| s.approval.is_some());
+    let Some(stream) =
+        approval_stream.or_else(|| state.streams.values().find(|s| s.generating))
     else {
         return state.preloading.then(|| Activity {
             label: "Loading model".into(),

@@ -19,9 +19,9 @@ use anyhow::{Context, Result};
 use pivon_core::config::PivonConfig;
 use pivon_core::RuntimeCoordinator;
 use pivon_memory::MetadataStore;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
-use tracing::info;
+use tracing::{info, warn};
 
 /// Master Daemon Coordinator managing hardware telemetry, sleep/wake transitions, background watchdog, and task scheduling.
 pub struct PivonDaemon {
@@ -31,18 +31,22 @@ pub struct PivonDaemon {
     dreamer: Arc<Dreamer>,
     journal: Arc<AppJournal>,
     shutdown_token: CancellationToken,
-    watchdog_handle: Option<tokio::task::JoinHandle<()>>,
-    scheduler_handle: Option<tokio::task::JoinHandle<()>>,
+    // Interior-mutable so shutdown can take and await the handles from a
+    // shared (Arc) reference without holding an outer lock across an await.
+    watchdog_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    scheduler_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl PivonDaemon {
     /// Construct a new PivonDaemon coordinator instance.
+    #[cfg(test)]
     pub fn new(poll_interval_ms: u64, inactivity_timeout_secs: u64) -> Result<Self> {
         let config = PivonConfig::default();
         Self::new_with_config(poll_interval_ms, inactivity_timeout_secs, &config)
     }
 
     /// Construct a daemon coordinator from the live application configuration.
+    #[cfg(test)]
     pub fn new_with_config(
         poll_interval_ms: u64,
         inactivity_timeout_secs: u64,
@@ -56,6 +60,7 @@ impl PivonDaemon {
     /// Read-only API tests use an in-memory store so hardware status queries
     /// cannot create or mutate a persistent database. Production callers pass
     /// `None` to use the configured durable store.
+    #[cfg(test)]
     pub fn new_with_config_and_store(
         poll_interval_ms: u64,
         inactivity_timeout_secs: u64,
@@ -126,8 +131,8 @@ impl PivonDaemon {
             dreamer,
             journal,
             shutdown_token,
-            watchdog_handle: None,
-            scheduler_handle: None,
+            watchdog_handle: Mutex::new(None),
+            scheduler_handle: Mutex::new(None),
         })
     }
 
@@ -163,7 +168,12 @@ impl PivonDaemon {
 
     /// Start the background resource monitor, auto-sleep watchdog, and scheduled task loop.
     pub fn start(&mut self, config: &PivonConfig) {
-        if self.watchdog_handle.is_some() {
+        if self
+            .watchdog_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
             info!("Daemon watchdog is already running.");
             return;
         }
@@ -186,23 +196,103 @@ impl PivonDaemon {
                 self.shutdown_token.clone(),
                 Some(self.dreamer.clone()),
             );
-        self.watchdog_handle = handle;
+        *self
+            .watchdog_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = handle;
 
         let sched_handle = self.task_scheduler.clone().start();
-        self.scheduler_handle = sched_handle;
+        *self
+            .scheduler_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = sched_handle;
 
         info!("Daemon and task scheduler started successfully.");
     }
 
+    fn take_watchdog_handle(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.watchdog_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
+    fn take_scheduler_handle(&self) -> Option<tokio::task::JoinHandle<()>> {
+        self.scheduler_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+    }
+
     /// Stop the background watchdog and scheduler tasks.
     pub fn stop(&mut self) {
+        self.stop_handles();
+    }
+
+    /// Stop the background watchdog and scheduler tasks from a shared
+    /// reference (see stop_async_shared).
+    pub fn stop_shared(&self) {
+        self.stop_handles();
+    }
+
+    fn stop_handles(&self) {
         self.shutdown_token.cancel();
         self.task_scheduler.stop();
-        if let Some(handle) = self.watchdog_handle.take() {
+        if let Some(handle) = self.take_watchdog_handle() {
             handle.abort();
         }
-        if let Some(handle) = self.scheduler_handle.take() {
+        if let Some(handle) = self.take_scheduler_handle() {
             handle.abort();
+        }
+        self.journal.record_event(
+            JournalEventType::DaemonStopped,
+            "Pivon daemon watchdog service stopped.",
+        );
+        info!("Daemon stopped.");
+    }
+
+    /// Stop the background watchdog and scheduler tasks, awaiting each
+    /// handle with a bounded timeout so a graceful shutdown does not abort
+    /// a task that is already finishing. Only aborts (with a warning) when
+    /// a handle does not finish within the timeout.
+    pub async fn stop_async(&mut self) {
+        self.stop_handles_async().await;
+    }
+
+    /// Stop the background watchdog and scheduler tasks, awaiting handles,
+    /// from a shared Arc reference. This is the form callers on a spawned
+    /// (must-be-Send) shutdown path use: the clone of the Arc is moved
+    /// into the future, so no lock guard is ever held across an await.
+    pub async fn stop_async_shared(self: Arc<Self>) {
+        self.stop_handles_async().await;
+    }
+
+    async fn stop_handles_async(&self) {
+        self.shutdown_token.cancel();
+        self.task_scheduler.stop();
+        if let Some(mut handle) = self.take_watchdog_handle() {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    warn!("Daemon watchdog task ended with an error during shutdown: {error}");
+                }
+                Err(_) => {
+                    warn!("Daemon watchdog did not stop within 5s; aborting it.");
+                    handle.abort();
+                }
+            }
+        }
+        if let Some(mut handle) = self.take_scheduler_handle() {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), &mut handle).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    warn!("Daemon scheduler task ended with an error during shutdown: {error}");
+                }
+                Err(_) => {
+                    warn!("Daemon scheduler did not stop within 5s; aborting it.");
+                    handle.abort();
+                }
+            }
         }
         self.journal.record_event(
             JournalEventType::DaemonStopped,

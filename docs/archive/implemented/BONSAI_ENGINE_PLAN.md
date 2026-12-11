@@ -1,5 +1,7 @@
 # Bonsai Ternary `llama.cpp` Engine & 27B Bonsai 2.5 Plan
 
+> Archived implementation plan. For the current runtime contract, see [AGENTS.md](../../../AGENTS.md).
+
 > **Status:** Implemented & verified (live smoke-tested on M1 16 GB Mac with `Ternary-Bonsai-2.5-27B-PTQ1_0.gguf`).  
 > **Goal:** Add PrismML's ternary `llama.cpp` fork (`PrismML-Eng/llama.cpp`) as a low-maintenance third managed engine (`EngineKind::BonsaiLlama`) and add SHA-256-pinned **Ternary Bonsai 2.5 27B** presets to Pivon's curated model catalog.
 

@@ -28,7 +28,7 @@ impl Tool for RipgrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search for a pattern or regular expression across text files in a directory."
+        "Search for a pattern or regular expression across text files in a directory. Skips dot-prefixed hidden entries, 'target', 'node_modules', 'bin', and protected secret paths."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -91,10 +91,11 @@ impl Tool for RipgrepTool {
             .map_err(|e| anyhow::anyhow!("Invalid regular expression '{}': {}", pattern, e))?;
 
         let mut matches = Vec::new();
+        let mut skipped_dirs = false;
 
         // Perform walkdir search (never follow symlinks that could escape root,
         // and skip protected secret files).
-        for entry in WalkDir::new(&search_path)
+        let walk = WalkDir::new(&search_path)
             .follow_links(false)
             .into_iter()
             .filter_entry(|e| {
@@ -103,14 +104,17 @@ impl Tool for RipgrepTool {
                 }
                 let name = e.file_name().to_string_lossy();
                 // Skip common noise directories and protected secret paths
-                !name.starts_with('.')
+                let allowed = !name.starts_with('.')
                     && name != "target"
                     && name != "node_modules"
                     && name != "bin"
-                    && !is_secret_path(e.path())
-            })
-            .filter_map(|e| e.ok())
-        {
+                    && !is_secret_path(e.path());
+                if !allowed && e.file_type().is_dir() {
+                    skipped_dirs = true;
+                }
+                allowed
+            });
+        for entry in walk.filter_map(|e| e.ok()) {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -169,10 +173,16 @@ impl Tool for RipgrepTool {
         }
 
         if matches.is_empty() {
-            Ok(format!(
+            let mut msg = format!(
                 "No matches found for pattern '{}' in '{}'",
                 pattern, search_path_str
-            ))
+            );
+            if skipped_dirs {
+                msg.push_str(
+                    " (note: skipped hidden, 'target', 'node_modules', 'bin', or protected directories)",
+                );
+            }
+            Ok(msg)
         } else {
             let total = matches.len();
             let mut output = crate::pre_extract::compact_ripgrep_matches(&matches, 8);

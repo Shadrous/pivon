@@ -20,12 +20,12 @@ mod scheduler;
 pub(crate) mod schema;
 mod sessions;
 
-pub use admission::ProfileMaintenanceGuard;
 use admission::ProfileAdmissionLock;
 pub use episodic::EpisodicHit;
 pub use file_batches::{FileBatchRunRecord, FileBatchStepRecord};
 use maintenance::{escape_like_pattern, reject_pending_conversation_candidates};
 use schema::enable_wal_with_retry;
+pub use sessions::result_handle_prefix;
 
 /// A stored document record in the metadata database.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +284,7 @@ pub struct VectorPublicationState {
 #[derive(Clone)]
 pub struct MetadataStore {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    #[allow(dead_code)]
     profile_admission: Option<Arc<ProfileAdmissionLock>>,
     #[cfg(any(test, feature = "test-helpers"))]
     process_query_failure: Arc<AtomicBool>,
@@ -297,14 +298,11 @@ impl MetadataStore {
                 .with_context(|| format!("Failed to create database directory: {:?}", parent))?;
         }
 
-        // Establish cross-process ownership before SQLite opens the profile.
-        // A restore promotion can then never race an owner that has opened the
-        // database but has not yet joined shared admission.
+        // Establish shared cross-process ownership before SQLite opens the profile.
         let profile_admission = ProfileAdmissionLock::open(path)?;
         let conn = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite database at {:?}", path))?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        profile_admission.install_write_quarantine(&conn);
 
         let store = Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -332,41 +330,6 @@ impl MetadataStore {
 
         store.init_schema()?;
         Ok(store)
-    }
-
-    /// Promote this process owner's shared profile lock to exclusive
-    /// maintenance admission. In-memory stores have no cross-process owner.
-    pub fn try_exclusive_profile_admission(&self) -> Result<Option<ProfileMaintenanceGuard>> {
-        self.profile_admission
-            .as_ref()
-            .map(|lock| lock.try_promote(self.conn.clone()))
-            .transpose()
-    }
-
-    #[cfg(any(test, feature = "test-helpers"))]
-    #[doc(hidden)]
-    pub fn fail_next_profile_admission_reacquire_for_test(&self) {
-        if let Some(lock) = &self.profile_admission {
-            lock.fail_next_reacquire.store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[cfg(any(test, feature = "test-helpers"))]
-    #[doc(hidden)]
-    pub fn fail_next_profile_query_only_enable_for_test(&self) {
-        if let Some(lock) = &self.profile_admission {
-            lock.fail_next_query_only_update
-                .store(true, Ordering::SeqCst);
-        }
-    }
-
-    #[cfg(any(test, feature = "test-helpers"))]
-    #[doc(hidden)]
-    pub fn fail_next_profile_read_only_fallback_for_test(&self) {
-        if let Some(lock) = &self.profile_admission {
-            lock.fail_next_read_only_fallback
-                .store(true, Ordering::SeqCst);
-        }
     }
 
     #[cfg(any(test, feature = "test-helpers"))]

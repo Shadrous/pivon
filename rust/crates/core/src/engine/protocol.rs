@@ -477,6 +477,14 @@ impl GenerationGuard {
             _lease: ProcessRegistry::global().acquire_inference_lease().await?,
         })
     }
+
+    pub(super) async fn new_background() -> Result<Self> {
+        Ok(Self {
+            _lease: ProcessRegistry::global()
+                .acquire_background_inference_lease()
+                .await?,
+        })
+    }
 }
 
 /// Event emitted during detailed streaming inference.

@@ -190,6 +190,7 @@ pub(crate) struct AssemblyInput<'a> {
     pub(crate) token_counter: &'a TokenCounter,
     pub(crate) tools_schema: Option<&'a Value>,
     pub(crate) session_id: &'a str,
+    pub(crate) project_root: Option<&'a str>,
     pub(crate) explicit_memories: &'a [MemoryRecord],
     /// What the loaded model reads besides text and what it costs.
     pub(crate) model_input: &'a ModelInput,
@@ -222,6 +223,7 @@ impl SlidingWindow {
             token_counter,
             tools_schema,
             session_id: "",
+            project_root: None,
             explicit_memories: &[],
             model_input: &ModelInput::default(),
         })
@@ -239,6 +241,7 @@ impl SlidingWindow {
             token_counter,
             tools_schema,
             session_id,
+            project_root,
             explicit_memories,
             model_input,
         } = input;
@@ -316,6 +319,7 @@ impl SlidingWindow {
         let rendered_memories = crate::context::explicit_memory::render_memories(
             explicit_memories,
             session_id,
+            project_root,
             memory_allowance,
             |text| {
                 let mut message = ChatMessage::user(text);
@@ -644,13 +648,26 @@ impl SlidingWindow {
         if trimmed.is_empty() {
             return None;
         }
-        if trimmed.chars().count() <= MAX_LIVE_SUMMARY_CHARS {
+        let total_chars = trimmed.chars().count();
+        if total_chars <= MAX_LIVE_SUMMARY_CHARS {
             Some(trimmed.to_string())
         } else {
-            let mut bounded: String = trimmed.chars().take(MAX_LIVE_SUMMARY_CHARS).collect();
-            bounded
-                .push_str("\n[Earlier summary truncated; use recall_history for older details.]");
-            Some(bounded)
+            let skip = total_chars - MAX_LIVE_SUMMARY_CHARS;
+            let start_byte = trimmed
+                .char_indices()
+                .nth(skip)
+                .map_or(trimmed.len(), |(idx, _)| idx);
+            let tail_slice = &trimmed[start_byte..];
+            let clean_tail = tail_slice
+                .find('\n')
+                .and_then(|nl| {
+                    let after = tail_slice[nl + 1..].trim_start_matches('\n');
+                    (!after.is_empty()).then_some(after)
+                })
+                .unwrap_or(tail_slice);
+            Some(format!(
+                "[Earlier summary truncated; use recall_history for older details.]\n{clean_tail}"
+            ))
         }
     }
 

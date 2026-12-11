@@ -128,6 +128,7 @@ fn old_attachments_go_before_old_text() {
             token_counter: &TokenCounter::new("127.0.0.1", 1),
             tools_schema: None,
             session_id: "s",
+            project_root: None,
             explicit_memories: &[],
             model_input: input,
         })
@@ -476,6 +477,26 @@ fn format_summary_block_selects_latest_l2_and_appends_trailing_l1() {
     assert!(formatted.contains("Latest: added Redis cache."));
     assert!(!formatted.contains("Old L2: use SQLite."));
     assert!(!formatted.contains("Decision: use SQLite."));
+}
+
+#[test]
+fn format_summary_block_truncation_keeps_newest_tail_at_newline_boundary() {
+    let old_line = format!("Old detail {}\n", "x".repeat(600));
+    let newest_line = "Newest decision: ship the fix.";
+    let summaries = vec![
+        summary(
+            "l1-1",
+            1,
+            Some("m1"),
+            Some("m2"),
+            &format!("{}{newest_line}", old_line.repeat(5)),
+            10,
+        ),
+    ];
+
+    let formatted = SlidingWindow::format_summary_block(&summaries).unwrap();
+    assert!(formatted.starts_with("[Earlier summary truncated; use recall_history for older details.]\n"));
+    assert!(formatted.ends_with(newest_line), "{formatted}");
 }
 
 #[test]

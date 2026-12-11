@@ -3,7 +3,6 @@ use super::admission::*;
 use super::*;
 use rusqlite::params;
 use std::fs::OpenOptions;
-use std::sync::Barrier;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(any(
@@ -79,243 +78,6 @@ fn scheduled_test_db(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
-fn profile_admission_rejects_independent_owners_and_serializes_promoters() {
-    let (root, path) = scheduled_test_db("profile-admission");
-    let first = MetadataStore::open(&path).unwrap();
-    let second = MetadataStore::open(&path).unwrap();
-    let gate = Arc::new(Barrier::new(3));
-
-    let (first_promoted, second_promoted) = std::thread::scope(|scope| {
-        let first_gate = gate.clone();
-        let first_store = &first;
-        let first = scope.spawn(move || {
-            first_gate.wait();
-            first_store
-                .try_exclusive_profile_admission()
-                .map(|guard| guard.is_some())
-        });
-        let second_gate = gate.clone();
-        let second_store = &second;
-        let second = scope.spawn(move || {
-            second_gate.wait();
-            second_store
-                .try_exclusive_profile_admission()
-                .map(|guard| guard.is_some())
-        });
-        gate.wait();
-        (first.join().unwrap(), second.join().unwrap())
-    });
-    assert!(!matches!(first_promoted, Ok(true)));
-    assert!(!matches!(second_promoted, Ok(true)));
-
-    drop(second);
-    let guard = first
-        .try_exclusive_profile_admission()
-        .unwrap()
-        .expect("the sole remaining owner can promote");
-    drop(guard);
-    drop(first);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn profile_admission_child_process_owner_blocks_restore_promotion() {
-    const DATABASE_ENV: &str = "PIVON_PROFILE_LOCK_CHILD_DATABASE";
-    const READY_ENV: &str = "PIVON_PROFILE_LOCK_CHILD_READY";
-    const RELEASE_ENV: &str = "PIVON_PROFILE_LOCK_CHILD_RELEASE";
-
-    if let (Ok(database), Ok(ready), Ok(release)) = (
-        std::env::var(DATABASE_ENV),
-        std::env::var(READY_ENV),
-        std::env::var(RELEASE_ENV),
-    ) {
-        let store = MetadataStore::open(Path::new(&database)).unwrap();
-        fs::write(&ready, b"ready").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !Path::new(&release).exists() {
-            assert!(
-                Instant::now() < deadline,
-                "parent did not release child owner"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        drop(store);
-        return;
-    }
-
-    let (root, database) = scheduled_test_db("profile-admission-child");
-    let ready = root.join("child.ready");
-    let release = root.join("child.release");
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .arg("--exact")
-        .arg("metadata::tests::profile_admission_child_process_owner_blocks_restore_promotion")
-        .arg("--nocapture")
-        .env(DATABASE_ENV, &database)
-        .env(READY_ENV, &ready)
-        .env(RELEASE_ENV, &release)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !ready.exists() {
-        if let Some(status) = child.try_wait().unwrap() {
-            panic!("profile-lock child exited before acquiring its store: {status}");
-        }
-        if Instant::now() >= deadline {
-            let _ = fs::write(&release, b"release");
-            let _ = child.wait();
-            panic!("profile-lock child did not acquire its store in time");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-
-    let owner = MetadataStore::open(&database).unwrap();
-    let blocked = owner.try_exclusive_profile_admission();
-    fs::write(&release, b"release").unwrap();
-    let child_status = child.wait().unwrap();
-    assert!(
-        child_status.success(),
-        "profile-lock child failed: {child_status}"
-    );
-    assert!(
-        blocked.is_err(),
-        "a live child process must block restore admission"
-    );
-
-    let guard = owner
-        .try_exclusive_profile_admission()
-        .unwrap()
-        .expect("promotion should succeed after the child owner exits");
-    drop(guard);
-    drop(owner);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn profile_admission_clones_do_not_block_their_shared_owner() {
-    let (root, path) = scheduled_test_db("profile-admission-clone");
-    let store = MetadataStore::open(&path).unwrap();
-    let runtime_policy_clone = store.clone();
-    let guard = runtime_policy_clone
-        .try_exclusive_profile_admission()
-        .unwrap()
-        .expect("a clone shares the existing OS lock handle");
-    drop(guard);
-    drop(runtime_policy_clone);
-    drop(store);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn profile_admission_shared_reacquire_failure_is_read_only_and_recoverable() {
-    let (root, path) = scheduled_test_db("profile-admission-reacquire");
-    let store = MetadataStore::open(&path).unwrap();
-    store.fail_next_profile_admission_reacquire_for_test();
-    let mut guard = store
-        .try_exclusive_profile_admission()
-        .unwrap()
-        .expect("file-backed store has profile admission");
-    let error = guard
-        .finish()
-        .expect_err("injected reacquisition failure must be reported");
-    assert!(error.to_string().contains("admission was lost"));
-    let query_only = store
-        .conn
-        .lock()
-        .unwrap()
-        .query_row("PRAGMA query_only", [], |row| row.get::<_, i64>(0))
-        .unwrap();
-    assert_eq!(query_only, 1, "the lost owner must remain fail-closed");
-
-    let mut recovered = store
-        .try_exclusive_profile_admission()
-        .unwrap()
-        .expect("a later attempt should reacquire shared ownership before promotion");
-    recovered.finish().unwrap();
-    let query_only = store
-        .conn
-        .lock()
-        .unwrap()
-        .query_row("PRAGMA query_only", [], |row| row.get::<_, i64>(0))
-        .unwrap();
-    assert_eq!(query_only, 0);
-    drop(recovered);
-    drop(guard);
-    drop(store);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn failed_query_only_transition_replaces_connection_with_read_only_database() {
-    let (root, path) = scheduled_test_db("profile-admission-read-only");
-    let store = MetadataStore::open(&path).unwrap();
-    store.fail_next_profile_query_only_enable_for_test();
-    let mut guard = store
-        .try_exclusive_profile_admission()
-        .unwrap()
-        .expect("file-backed store has profile admission");
-    let error = guard
-        .finish()
-        .expect_err("read-only fallback must surface uncertain runtime refresh");
-    assert!(error.to_string().contains("read-only"));
-    assert_eq!(
-        *store
-            .profile_admission
-            .as_ref()
-            .unwrap()
-            .mode
-            .lock()
-            .unwrap(),
-        ProfileAdmissionMode::SharedReadOnly
-    );
-    assert!(store
-        .create_session("must-not-write", None, "must remain blocked", None)
-        .is_err());
-    let reopened = MetadataStore::open(&path).unwrap();
-    assert!(reopened.get_session("must-not-write").unwrap().is_none());
-    drop(reopened);
-    drop(guard);
-    drop(store);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn failed_read_only_fallback_quarantines_all_sql_until_recovery() {
-    let (root, path) = scheduled_test_db("profile-admission-fail-closed");
-    let store = MetadataStore::open(&path).unwrap();
-    store.fail_next_profile_query_only_enable_for_test();
-    store.fail_next_profile_read_only_fallback_for_test();
-    let mut guard = store
-        .try_exclusive_profile_admission()
-        .unwrap()
-        .expect("file-backed store has profile admission");
-    let error = guard
-        .finish()
-        .expect_err("failed query-only and read-only fallback must be surfaced");
-    assert!(error.to_string().contains("read-only fallback failed"));
-    assert_eq!(
-        *store
-            .profile_admission
-            .as_ref()
-            .unwrap()
-            .mode
-            .lock()
-            .unwrap(),
-        ProfileAdmissionMode::Exclusive,
-        "do not release profile admission when the owner cannot establish read-only mode"
-    );
-    assert!(store
-        .create_session("must-not-write", None, "must remain blocked", None)
-        .is_err());
-    assert!(store.list_sessions().is_err());
-    drop(guard);
-    drop(store);
-    std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
 fn profile_open_lock_wait_is_bounded() {
     let (root, path) = scheduled_test_db("profile-admission-bounded");
     let (_, lock_path) = profile_admission_paths(&path).unwrap();
@@ -339,7 +101,7 @@ fn profile_open_lock_wait_is_bounded() {
         Duration::from_millis(30),
     )
     .expect_err("an exclusive owner must bound shared acquisition");
-    assert!(error.to_string().contains("undergoing restore"));
+    assert!(error.to_string().contains("profile maintenance lock"));
     assert!(started.elapsed() < Duration::from_secs(1));
     fs2::FileExt::unlock(&owner).unwrap();
     drop(contender);
@@ -802,8 +564,8 @@ fn scheduled_task_history_query_bounds_imported_rows_to_latest_in_display_order(
         .unwrap();
     let total = MAX_SCHEDULED_RUN_HISTORY as u64 + 17;
 
-    // Import/restore can insert rows without the normal completion-time
-    // retention pass, so seed the database directly to exercise the read bound.
+    // Seed rows directly to exercise the read bound without running the
+    // completion-time retention pass.
     {
         let conn = store.conn.lock().unwrap();
         for occurrence in 1..=total {
@@ -968,12 +730,12 @@ fn test_session_crud_and_summarizing_flag() {
     assert_eq!(s1.title, "First Session");
     assert!(!s1.is_summarizing);
 
-    // Toggle summarizing flag
-    store.set_session_summarizing("sess_1", true).unwrap();
+    // Toggle summarizing flag via fenced claim/release
+    assert!(store.try_claim_session_summarizing("sess_1", 1).unwrap());
     let fetched = store.get_session("sess_1").unwrap().unwrap();
     assert!(fetched.is_summarizing);
 
-    store.set_session_summarizing("sess_1", false).unwrap();
+    assert!(store.release_session_summarizing("sess_1", 1).unwrap());
     let fetched2 = store.get_session("sess_1").unwrap().unwrap();
     assert!(!fetched2.is_summarizing);
 
@@ -1540,4 +1302,114 @@ fn test_storage_stats_and_data_export_flow() {
     assert_eq!(stats_after_clear.summary_count, 0);
     // Trust domains should still be retained after session history clear
     assert_eq!(stats_after_clear.trust_domain_count, seed_count);
+}
+
+#[test]
+fn reset_trust_scores_preserves_domain_preferences_and_seeds_canonical_columns() {
+    let store = MetadataStore::open_in_memory().unwrap();
+    let trust = crate::TrustStore::from_metadata_store(&store).unwrap();
+
+    trust
+        .set_domain_preference("https://doc.rust-lang.org/std/", Some(1))
+        .unwrap();
+    trust
+        .set_domain_preference("lowtrust.example", Some(-1))
+        .unwrap();
+    trust.record_rating("doc.rust-lang.org", 1.0).unwrap();
+
+    let count = store.reset_trust_scores_to_curated().unwrap();
+    assert!(count > 30);
+
+    // User domain preferences must survive trust score reset.
+    let prefs = trust.list_domain_preferences().unwrap();
+    assert_eq!(prefs.len(), 2);
+    assert_eq!(
+        trust
+            .get_domain_preference("doc.rust-lang.org")
+            .unwrap()
+            .map(|p| p.preference),
+        Some(1)
+    );
+    assert_eq!(
+        trust
+            .get_domain_preference("lowtrust.example")
+            .unwrap()
+            .map(|p| p.preference),
+        Some(-1)
+    );
+
+    // Canonical seed columns must be populated accurately.
+    let conn = store.conn.lock().unwrap();
+    let (trust_score, total_ratings, feedback_sum, feedback_count, prior_score, prior_weight, version): (
+        f64,
+        i64,
+        f64,
+        i64,
+        f64,
+        f64,
+        i64,
+    ) = conn
+        .query_row(
+            "SELECT trust_score, total_ratings, feedback_sum, feedback_count,
+                    prior_score, prior_weight, statistics_version
+             FROM source_trust WHERE domain = 'doc.rust-lang.org'",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(trust_score, 10.0);
+    assert_eq!(total_ratings, 0);
+    assert_eq!(feedback_sum, 0.0);
+    assert_eq!(feedback_count, 0);
+    assert_eq!(prior_score, 10.0);
+    assert_eq!(prior_weight, 50.0);
+    assert_eq!(version, 1);
+}
+
+#[test]
+fn export_session_json_isolates_active_strict_branch() {
+    let store = MetadataStore::open_in_memory().unwrap();
+    store
+        .create_session("sess_branch_export", None, "Branch Export", None)
+        .unwrap();
+
+    let mk = |id: &str, parent: Option<&str>, content: &str, created_at: u64| MessageRecord {
+        id: id.to_string(),
+        session_id: "sess_branch_export".to_string(),
+        parent_message_id: parent.map(str::to_string),
+        role: "user".to_string(),
+        content: Some(content.to_string()),
+        name: None,
+        tool_call_id: None,
+        tool_calls_json: None,
+        sources_json: None,
+        attachments_json: None,
+        tool_outcome: None,
+        scrubbed: false,
+        token_count: 5,
+        created_at,
+    };
+
+    store.add_session_message(&mk("root", None, "ROOT_MSG", 1)).unwrap();
+    store
+        .add_session_message(&mk("sib", Some("root"), "SIBLING_BRANCH_MSG", 2))
+        .unwrap();
+    store
+        .add_session_message(&mk("active", Some("root"), "ACTIVE_BRANCH_MSG", 3))
+        .unwrap();
+
+    let exported = store.export_session_json("sess_branch_export").unwrap();
+    assert!(exported.contains("ROOT_MSG"));
+    assert!(exported.contains("ACTIVE_BRANCH_MSG"));
+    assert!(!exported.contains("SIBLING_BRANCH_MSG"));
 }

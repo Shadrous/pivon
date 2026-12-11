@@ -19,6 +19,19 @@ pub struct McpToolCallResult {
     pub is_error: bool,
 }
 
+const MAX_OTHER_PREVIEW_CHARS: usize = 2_000;
+
+fn format_bounded_json_preview(val: &Value, max_chars: usize) -> String {
+    let raw = val.to_string();
+    let mut chars = raw.chars();
+    let preview: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{preview}... [truncated]")
+    } else {
+        preview
+    }
+}
+
 impl McpToolCallResult {
     /// Format text content into a single string for tool output.
     pub fn to_output_string(&self) -> String {
@@ -44,7 +57,10 @@ impl McpToolCallResult {
                     output.push_str(&format!("[Resource: {:?}]\n", resource));
                 }
                 McpContentItem::Other(val) => {
-                    output.push_str(&format!("{}\n", val));
+                    output.push_str(&format!(
+                        "{}\n",
+                        format_bounded_json_preview(val, MAX_OTHER_PREVIEW_CHARS)
+                    ));
                 }
             }
         }
@@ -61,6 +77,7 @@ pub enum McpContentItem {
     },
     Image {
         data: String,
+        #[serde(rename = "mimeType", alias = "mime_type")]
         mime_type: String,
     },
     Resource {
@@ -147,5 +164,53 @@ mod tests {
             is_error: false,
         };
         assert_eq!(res.to_output_string(), "Hello from tool\nSecond line");
+    }
+
+    #[test]
+    fn test_image_content_item_mime_type_round_trip() {
+        let raw = r#"{"type":"image","data":"abc","mimeType":"image/png"}"#;
+        let item: McpContentItem = serde_json::from_str(raw).unwrap();
+        match &item {
+            McpContentItem::Image { data, mime_type } => {
+                assert_eq!(data, "abc");
+                assert_eq!(mime_type, "image/png");
+            }
+            other => panic!("expected Image variant, got {:?}", other),
+        }
+
+        let round_trip = serde_json::to_value(&item).unwrap();
+        assert_eq!(
+            round_trip,
+            serde_json::json!({
+                "type": "image",
+                "data": "abc",
+                "mimeType": "image/png"
+            })
+        );
+
+        let snake_case = r#"{"type":"image","data":"xyz","mime_type":"image/jpeg"}"#;
+        let item_alias: McpContentItem = serde_json::from_str(snake_case).unwrap();
+        match item_alias {
+            McpContentItem::Image { data, mime_type } => {
+                assert_eq!(data, "xyz");
+                assert_eq!(mime_type, "image/jpeg");
+            }
+            other => panic!("expected Image variant, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_other_content_item_output_is_bounded() {
+        let huge = "a".repeat(5_000);
+        let res = McpToolCallResult {
+            content: vec![McpContentItem::Other(serde_json::json!({
+                "type": "custom",
+                "payload": huge
+            }))],
+            is_error: false,
+        };
+        let out = res.to_output_string();
+        assert!(out.ends_with("... [truncated]"));
+        assert!(out.chars().count() <= MAX_OTHER_PREVIEW_CHARS + "... [truncated]".len());
     }
 }

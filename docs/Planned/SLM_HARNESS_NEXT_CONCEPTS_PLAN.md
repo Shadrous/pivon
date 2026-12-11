@@ -49,7 +49,7 @@ The runtime offers decimal arithmetic, structured calendar operations, and confi
 
 - **Concept Design:**
   - Reuse the already-loaded in-process ONNX MiniLM embedder (`core/src/minilm.rs`): embed each MCP server's summary + tool descriptions once on server registration.
-  - Route MCP servers as dynamic tool groups with monotonic multi-turn retention (so once an MCP server enters a conversation, its schemas stay pinned for KV prefix reuse; plus explicit trigger when a user attaches/grants a matching file extension like `.xlsx`/`.docx`/`.pdf` from `PROJECTS_AND_FILE_GRANTS_PLAN.md`).
+  - Route MCP servers as dynamic tool groups with monotonic multi-turn retention (so once an MCP server enters a conversation, its schemas stay pinned for KV prefix reuse; plus explicit trigger when a user attaches/grants a matching file extension like `.xlsx`/`.docx`/`.pdf` from [archived Projects plan](../archive/implemented/PROJECTS_AND_FILE_GRANTS_PLAN.md)).
   - Keep a tiny escape hatch (or always-on compact server index line) only if recall tests show missed MCP intents.
 - **Measurable Exit Gate:** With 20+ dummy/curated MCP tools registered, `cases.toml` and `hard.toml` maintain `100%` router recall and match zero-MCP baseline latency within `<10%`.
 
@@ -94,7 +94,7 @@ Structured tool outcomes now reach the CLI and desktop. The secret-echo guard an
   - **Schema-recovery gap beyond key renames:** `learned_fixes.rs` learns tool/key aliases (`file_path → path`), but cannot catch recurring semantic schema errors like `Qwen3.5-4B` repeatedly calling `memory(scope="project")` without `project_root` (`hard_memory_surgical_update`, 1/3).
   - **Single-answer eval ceiling:** Fixed-answer suites can pass by model prior luck.
 - **Concept Design:**
-  - **Context-aware deterministic repair (`tools/src/repair.rs`):** Auto-fill `project_root` from the active session's project when a model specifies `scope="project"` without duplicating the path (aligns directly with `PROJECTS_AND_FILE_GRANTS_PLAN.md`).
+  - **Context-aware deterministic repair (`tools/src/repair.rs`):** Auto-fill `project_root` from the active session's project when a model specifies `scope="project"` without duplicating the path (aligns directly with [archived Projects plan](../archive/implemented/PROJECTS_AND_FILE_GRANTS_PLAN.md)).
   - **Paired Counterfactual Eval Suite (`pivon-evals/suites/counterfactual.toml`):** Add 10–15 paired A/B cases where the *exact same user prompt* runs against two opposing local notes/configs/rules (A vs. B) and strict `pair_acc` requires exact opposite grounded outputs. This gives Pivon an un-gameable truthfulness/grounding meter for every future harness change.
 - **Measurable Exit Gate:** `hard_memory_surgical_update` `3/3`, and a frozen counterfactual baseline recorded for `LFM3-1.7B` and `Qwen3.5-4B`.
 
@@ -110,4 +110,4 @@ Structured tool outcomes now reach the CLI and desktop. The secret-echo guard an
 | **4** | **Concept 5: Measure foreground prefix reuse** | Small | Measure warm follow-up latency and cache hits after a background pass. |
 | **5** | **Concept 3: MiniLM semantic MCP routing** | Medium | Becomes critical as soon as users enable 2+ MCP servers (`office-docs` + others). |
 | **6** | **Concept 7: Schema recovery and counterfactual evals** | Small–Medium | Checks grounded answers across paired local inputs. |
-| **7** | **Concept 6: Compiled Rust+SLM micro-workflows** | Larger | Builds naturally once Projects (`PROJECTS_AND_FILE_GRANTS_PLAN.md`) + `compute` + `file_batch` are all in place; unlocks the true daily-driver automation ceiling. |
+| **7** | **Concept 6: Compiled Rust+SLM micro-workflows** | Larger | Builds naturally once Projects ([archived Projects plan](../archive/implemented/PROJECTS_AND_FILE_GRANTS_PLAN.md)) + `compute` + `file_batch` are all in place; unlocks the true daily-driver automation ceiling. |

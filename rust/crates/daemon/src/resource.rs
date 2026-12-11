@@ -37,10 +37,7 @@ pub struct ResourceMonitor {
 }
 
 fn llama_pid() -> Option<u32> {
-    match ProcessRegistry::global().get_server_process().try_lock() {
-        Ok(guard) => guard.as_ref().and_then(|process| process.pid()),
-        Err(_) => None,
-    }
+    ProcessRegistry::global().live_server_pid()
 }
 
 impl ResourceMonitor {

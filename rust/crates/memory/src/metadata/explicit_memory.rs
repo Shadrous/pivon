@@ -80,7 +80,6 @@ pub enum MemoryProvenance {
     #[default]
     ExplicitUser,
     Conversation,
-    Import,
 }
 
 impl MemoryProvenance {
@@ -88,15 +87,13 @@ impl MemoryProvenance {
         match self {
             Self::ExplicitUser => "explicit_user",
             Self::Conversation => "conversation",
-            Self::Import => "import",
         }
     }
 
     fn from_db(value: &str) -> Result<Self> {
         match value {
-            "explicit_user" => Ok(Self::ExplicitUser),
+            "explicit_user" | "import" => Ok(Self::ExplicitUser),
             "conversation" => Ok(Self::Conversation),
-            "import" => Ok(Self::Import),
             _ => bail!("stored memory has unknown provenance"),
         }
     }
@@ -935,6 +932,14 @@ mod tests {
         assert_eq!(
             store.list_memories(MemoryFilter::default()).unwrap()[0].id,
             record.id
+        );
+    }
+
+    #[test]
+    fn legacy_import_provenance_maps_to_explicit_user() {
+        assert_eq!(
+            MemoryProvenance::from_db("import").unwrap(),
+            MemoryProvenance::ExplicitUser
         );
     }
 }

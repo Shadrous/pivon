@@ -9,9 +9,6 @@ use serde::{Deserialize, Serialize};
 pub enum PaletteKind {
     Command,
     Workflow,
-    Skill,
-    Attachment,
-    Chat,
 }
 
 impl PaletteKind {
@@ -19,9 +16,6 @@ impl PaletteKind {
         match self {
             Self::Command => "Command",
             Self::Workflow => "Workflow",
-            Self::Skill => "Skill",
-            Self::Attachment => "File",
-            Self::Chat => "Chat",
         }
     }
 }
@@ -57,9 +51,9 @@ pub fn parse_workflow_command(input: &str) -> Option<(&str, &str)> {
 pub fn suggest_palette_items(
     query: &str,
     workflows: &[WorkflowRecord],
-    skills: &[(String, String)],
-    attachments: &[String],
-    recent_chats: &[(String, String)],
+    _skills: &[(String, String)],
+    _attachments: &[String],
+    _recent_chats: &[(String, String)],
     limit: usize,
 ) -> Vec<PaletteItem> {
     let q = query
@@ -108,30 +102,6 @@ pub fn suggest_palette_items(
             description: wf.title.clone(),
         });
     }
-    for (name, desc) in skills {
-        push(PaletteItem {
-            kind: PaletteKind::Skill,
-            insert_text: format!("/{name} "),
-            title: name.clone(),
-            description: desc.clone(),
-        });
-    }
-    for file in attachments {
-        push(PaletteItem {
-            kind: PaletteKind::Attachment,
-            insert_text: format!("@{file} "),
-            title: file.clone(),
-            description: "Attached file in current context".into(),
-        });
-    }
-    for (id, title) in recent_chats {
-        push(PaletteItem {
-            kind: PaletteKind::Chat,
-            insert_text: format!("@chat:{id} "),
-            title: title.clone(),
-            description: "Reference another local chat".into(),
-        });
-    }
 
     candidates.sort_by(|a, b| {
         a.0.cmp(&b.0).then_with(|| {
@@ -166,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn suggests_workflows_skills_files_and_chats_in_ranked_order() {
+    fn suggests_only_commands_and_workflows_in_ranked_order() {
         let wf = WorkflowRecord {
             id: "1".into(),
             name: "rust-triage".into(),
@@ -188,10 +158,12 @@ mod tests {
             &[("c1".into(), "Rust architecture chat".into())],
             10,
         );
-        assert_eq!(items.len(), 4);
-        assert!(items.iter().any(|i| i.kind == PaletteKind::Skill));
-        assert!(items.iter().any(|i| i.kind == PaletteKind::Workflow));
-        assert!(items.iter().any(|i| i.kind == PaletteKind::Attachment));
-        assert!(items.iter().any(|i| i.kind == PaletteKind::Chat));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, PaletteKind::Workflow);
+        assert_eq!(items[0].title, "rust-triage");
+
+        let cmd_items = suggest_palette_items("/wf", &[], &[], &[], &[], 10);
+        assert_eq!(cmd_items.len(), 1);
+        assert_eq!(cmd_items[0].kind, PaletteKind::Command);
     }
 }

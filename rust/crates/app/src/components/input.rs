@@ -1,6 +1,6 @@
 //! Text field with IME support, selection, clipboard and soft wrapping.
 //! Single-line fields submit on Enter; multi-line fields insert a newline
-//! with Shift+Enter and submit on Enter.
+//! with Shift+Enter and submit on Enter unless `enter_inserts_newline()` was set.
 
 use crate::theme::{ActiveTheme, CONTROL_MD, RADIUS_SM, SPACE_3, TEXT_BODY};
 use gpui::{
@@ -82,6 +82,7 @@ pub struct TextInput {
     content: String,
     placeholder: SharedString,
     multiline: bool,
+    submit_on_enter: bool,
     /// No box of its own: it sits inside a composer that draws the frame.
     bare: bool,
     min_lines: usize,
@@ -111,6 +112,7 @@ impl TextInput {
             content: String::new(),
             placeholder: placeholder.into(),
             multiline: false,
+            submit_on_enter: true,
             bare: false,
             min_lines: 1,
             max_lines: 1,
@@ -128,6 +130,13 @@ impl TextInput {
         self.multiline = true;
         self.min_lines = min_lines.max(1);
         self.max_lines = max_lines.max(self.min_lines);
+        self
+    }
+
+    /// Enter inserts a newline instead of submitting (multi-line fields
+    /// such as the system prompt and editable previews).
+    pub fn enter_inserts_newline(mut self) -> Self {
+        self.submit_on_enter = false;
         self
     }
 
@@ -373,8 +382,12 @@ impl TextInput {
         }
     }
 
-    fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(InputEvent::Submit);
+    fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.multiline && !self.submit_on_enter {
+            self.replace_text_in_range(None, "\n", window, cx);
+        } else {
+            cx.emit(InputEvent::Submit);
+        }
     }
 
     fn newline(&mut self, _: &Newline, window: &mut Window, cx: &mut Context<Self>) {

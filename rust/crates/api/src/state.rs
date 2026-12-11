@@ -45,7 +45,7 @@ pub struct ApiState {
     pub(crate) mcp_policy_hook_registered: OnceLock<()>,
 
     // Background daemon & scheduler
-    pub(crate) daemon: OnceLock<Mutex<PivonDaemon>>,
+    pub(crate) daemon: OnceLock<Arc<PivonDaemon>>,
     pub(crate) daemon_init: Mutex<()>,
 
     // Engine install operations

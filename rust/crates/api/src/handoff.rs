@@ -503,7 +503,7 @@ pub fn get_message_provenance(
     let total = branch.len();
     for (idx, msg) in branch.iter().enumerate() {
         if msg.id == message_id {
-            let scrubbed = msg.content.is_none();
+            let scrubbed = msg.scrubbed;
             return Ok(Some(MessageProvenanceDetail {
                 message_id: msg.id.clone(),
                 session_id: msg.session_id.clone(),

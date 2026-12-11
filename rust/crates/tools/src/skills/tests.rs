@@ -598,3 +598,75 @@ async fn install_skill_accepts_repo_alias_and_detects_local_capability() {
     assert!(msg.contains("Successfully installed skill"));
     assert!(target_root.join("local-skill/SKILL.md").is_file());
 }
+
+#[test]
+fn find_stored_skill_rejects_blank_and_ranks_deterministically() {
+    let mk = |name: &str, dir: &str| StoredSkill {
+        name: name.to_string(),
+        display_name: dir.to_string(),
+        description: String::new(),
+        location: PathBuf::from(format!("/tmp/skills/{dir}/SKILL.md")),
+        install_path: PathBuf::from(format!("/tmp/skills/{dir}")),
+        version: None,
+        author: None,
+        source: None,
+        can_update: false,
+        can_remove: false,
+    };
+    let skills = vec![
+        mk("my-rust-helper", "my-rust-helper"),
+        mk("rust-z", "rust-z"),
+        mk("rust-a", "rust-a"),
+        mk("rust", "rust"),
+    ];
+    assert!(find_stored_skill(&skills, "   ").is_none());
+    assert_eq!(find_stored_skill(&skills, "rust").unwrap().name, "rust");
+
+    let prefix_only = vec![
+        mk("my-rust-helper", "my-rust-helper"),
+        mk("rust-z", "rust-z"),
+        mk("rust-a", "rust-a"),
+    ];
+    assert_eq!(
+        find_stored_skill(&prefix_only, "rust").unwrap().name,
+        "rust-a"
+    );
+}
+
+#[test]
+fn discover_skills_skips_dot_directories_and_non_removable_custom_roots() {
+    let root = unique_test_root("discover-dot-skip");
+    let valid_dir = root.path.join("alpha");
+    let dot_dir = root.path.join(".pivon-stage-1");
+    fs::create_dir_all(&valid_dir).unwrap();
+    fs::create_dir_all(&dot_dir).unwrap();
+    fs::write(
+        valid_dir.join("SKILL.md"),
+        "---\nname: alpha\ndescription: visible\n---\n\n# Alpha\n",
+    )
+    .unwrap();
+    fs::write(
+        dot_dir.join("SKILL.md"),
+        "---\nname: staged\ndescription: hidden\n---\n\n# Hidden\n",
+    )
+    .unwrap();
+
+    let discovered = discover_skills(Some(std::slice::from_ref(&root.path)));
+    assert_eq!(discovered.len(), 1);
+    assert_eq!(discovered[0].name, "alpha");
+    assert!(!is_removable_skill_path(&valid_dir));
+
+    let stored = discovered_stored_skills(Some(std::slice::from_ref(&root.path)));
+    assert_eq!(stored.len(), 1);
+    assert!(!stored[0].can_remove);
+}
+
+#[test]
+fn install_skill_schema_allows_either_repo_or_url_or_source() {
+    let installer = SkillInstallTool::default();
+    let schema = installer.parameters_schema();
+    assert!(schema.get("required").is_none());
+    assert!(installer
+        .description()
+        .contains("Provide either 'repo_or_url' or 'source'"));
+}

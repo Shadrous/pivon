@@ -2,7 +2,6 @@ use crate::Tool;
 use async_trait::async_trait;
 use pivon_memory::RagPipeline;
 use serde_json::json;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Tool for querying the local indexed knowledge base.
@@ -43,7 +42,7 @@ impl Tool for KnowledgeSearchTool {
                 },
                 "top_k": {
                     "type": "integer",
-                    "description": "Maximum number of matched snippets to return (default: 5)."
+                    "description": "Maximum number of matched snippets to return (default: 5, range: 1..=20)."
                 },
                 "min_score": {
                     "type": "number",
@@ -63,8 +62,12 @@ impl Tool for KnowledgeSearchTool {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'query' parameter"))?;
 
-        let top_k = args["top_k"].as_u64().unwrap_or(5) as usize;
-        let min_score = args["min_score"].as_f64().unwrap_or(0.15) as f32;
+        let top_k = args["top_k"].as_u64().unwrap_or(5).clamp(1, 20) as usize;
+        let min_score = args["min_score"]
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.15)
+            .clamp(0.0, 1.0) as f32;
 
         let pipeline = self
             .pipeline
@@ -100,81 +103,6 @@ impl Tool for KnowledgeSearchTool {
     }
 }
 
-/// Tool to index a workspace or folder into the local RAG knowledge base.
-#[derive(Default)]
-pub struct IndexFolderTool {
-    pipeline: Option<Arc<RagPipeline>>,
-}
-
-impl IndexFolderTool {
-    pub fn new(pipeline: Arc<RagPipeline>) -> Self {
-        Self {
-            pipeline: Some(pipeline),
-        }
-    }
-}
-
-#[async_trait]
-impl Tool for IndexFolderTool {
-    fn name(&self) -> &str {
-        "index_folder"
-    }
-
-    fn description(&self) -> &str {
-        "Index a directory into the local RAG knowledge base. Automatically chunks text/code files and extracts CPU embeddings."
-    }
-
-    fn parameters_schema(&self) -> serde_json::Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path to the directory to index."
-                }
-            },
-            "required": ["path"]
-        })
-    }
-
-    fn is_mutating(&self) -> bool {
-        true
-    }
-
-    async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
-        let path_str = args["path"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Missing 'path' parameter"))?;
-
-        let path = Path::new(path_str);
-        if !path.exists() {
-            anyhow::bail!("Path does not exist: {}", path_str);
-        }
-
-        let pipeline = self
-            .pipeline
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("RAG storage is not configured for this runtime"))?;
-        let stats = pipeline.index_directory(path).await?;
-
-        Ok(format!(
-            "Indexed '{}': {} file(s) indexed ({} chunks created), {} file(s) unchanged/skipped, {} failed in {}ms. Total active vectors: {}.{}",
-            path_str,
-            stats.files_indexed,
-            stats.chunks_created,
-            stats.files_skipped,
-            stats.files_failed,
-            stats.elapsed_ms,
-            pipeline.vector_count(),
-            if stats.failures.is_empty() {
-                String::new()
-            } else {
-                format!(" Failures: {}", stats.failures.join("; "))
-            }
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,23 +126,22 @@ mod tests {
         let pipeline =
             Arc::new(RagPipeline::new(None, None, embedder, ChunkerConfig::default()).unwrap());
 
-        let index_tool = IndexFolderTool::new(pipeline.clone());
+        let stats = pipeline.index_directory(&temp_dir).await.unwrap();
+        assert_eq!(stats.files_indexed, 1);
+
         let search_tool = KnowledgeSearchTool::new(pipeline.clone());
-
-        // 1. Run index tool
-        let index_res = index_tool
-            .execute(json!({ "path": temp_dir.to_str().unwrap() }))
-            .await
-            .unwrap();
-        assert!(index_res.contains("Indexed"));
-        assert!(index_res.contains("1 file(s) indexed"));
-
-        // 2. Run search tool
         let search_res = search_tool
             .execute(json!({ "query": "InferenceEngine struct run", "top_k": 3 }))
             .await
             .unwrap();
         assert!(search_res.contains("InferenceEngine"));
+
+        // Verify top_k and min_score clamping do not panic or error on out-of-range inputs.
+        let clamped_res = search_tool
+            .execute(json!({ "query": "InferenceEngine", "top_k": 500, "min_score": -10.0 }))
+            .await
+            .unwrap();
+        assert!(clamped_res.contains("InferenceEngine"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

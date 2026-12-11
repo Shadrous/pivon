@@ -69,9 +69,7 @@ pub fn is_untrusted_source_tool(name: &str) -> bool {
     matches!(
         name,
         "read_file"
-            | "page_reader"
             | "search"
-            | "web_search"
             | "ripgrep_search"
             | "list_dir"
             | "read_result"
@@ -86,15 +84,24 @@ pub fn is_untrusted_source_tool(name: &str) -> bool {
 pub fn is_exfil_sink_tool(name: &str, args: &Value, is_mutating: bool) -> bool {
     if matches!(
         name,
-        "search" | "web_search" | "page_reader" | "write_file" | "file_batch" | "shell_exec"
+        "search" | "write_file" | "file_batch" | "shell_exec" | "schedule_task" | "install_skill"
     ) {
         return true;
+    }
+    if name == "find_skills" {
+        return args.get("search_online").and_then(Value::as_bool) != Some(false);
     }
     if name == "memory" {
         return matches!(
             args.get("action").and_then(Value::as_str),
             Some("remember" | "update")
         );
+    }
+    if name == "compute" {
+        return args
+            .get("action")
+            .and_then(Value::as_str)
+            .is_some_and(|action| action.eq_ignore_ascii_case("table"));
     }
     !crate::routing::is_known_native_tool(name) && is_mutating
 }
@@ -282,6 +289,34 @@ mod tests {
         assert!(!args_contain_secret(
             &json!({"action": "remember", "text": "User prefers dark mode"}),
             &secrets
+        ));
+    }
+
+    #[test]
+    fn classifies_exfil_sink_tools_accurately() {
+        assert!(is_exfil_sink_tool("search", &json!({}), false));
+        assert!(is_exfil_sink_tool("schedule_task", &json!({}), true));
+        assert!(is_exfil_sink_tool("install_skill", &json!({}), true));
+        assert!(is_exfil_sink_tool("find_skills", &json!({}), false));
+        assert!(is_exfil_sink_tool(
+            "find_skills",
+            &json!({"search_online": true}),
+            false
+        ));
+        assert!(!is_exfil_sink_tool(
+            "find_skills",
+            &json!({"search_online": false}),
+            false
+        ));
+        assert!(is_exfil_sink_tool(
+            "compute",
+            &json!({"action": "table"}),
+            false
+        ));
+        assert!(!is_exfil_sink_tool(
+            "compute",
+            &json!({"action": "eval"}),
+            false
         ));
     }
 }

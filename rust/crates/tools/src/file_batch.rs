@@ -9,7 +9,8 @@
 //!   the batch ran while safely reverting untouched steps.
 
 use crate::path_policy::{Access, PathPolicy};
-use crate::{Tool, ToolCapability};
+use crate::read_result::ResultScopeHandle;
+use crate::{Tool, ToolCapability, ToolExecutionResult};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use pivon_memory::{FileBatchRunRecord, FileBatchStepRecord, MetadataStore};
@@ -131,10 +132,19 @@ fn now_secs() -> u64 {
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
-    let bytes = fs::read(path)
-        .with_context(|| format!("failed to read '{}' for hashing", path.display()))?;
+    let file = fs::File::open(path)
+        .with_context(|| format!("failed to open '{}' for hashing", path.display()))?;
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
     let mut hasher = Sha256::new();
-    hasher.update(&bytes);
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut buf)
+            .with_context(|| format!("failed to read '{}' for hashing", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
     Ok(format!("{:x}", hasher.finalize()))
 }
 
@@ -256,7 +266,10 @@ fn copy_no_clobber(src: &Path, dst: &Path) -> Result<()> {
             fs::create_dir_all(parent)?;
         }
     }
-    let bytes = fs::read(src)?;
+    let mut reader = std::io::BufReader::with_capacity(
+        64 * 1024,
+        fs::File::open(src).with_context(|| format!("Failed to open '{}'", src.display()))?,
+    );
     let mut out = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -271,8 +284,11 @@ fn copy_no_clobber(src: &Path, dst: &Path) -> Result<()> {
                 anyhow::anyhow!("Failed to create '{}': {}", dst.display(), e)
             }
         })?;
-    std::io::Write::write_all(&mut out, &bytes)?;
-    out.sync_all()?;
+    if let Err(err) = std::io::copy(&mut reader, &mut out).and_then(|_| out.sync_all()) {
+        drop(out);
+        let _ = fs::remove_file(dst);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -459,7 +475,21 @@ fn execute_batch_inner(
         #[cfg(not(test))]
         let _ = crash_point;
 
-        let src_hash = sha256_file(&step.src_path)?;
+        let src_hash = match sha256_file(&step.src_path) {
+            Ok(hash) => hash,
+            Err(err) => {
+                store.update_file_batch_step(
+                    &batch_id,
+                    step.step_index,
+                    "failed",
+                    None,
+                    None,
+                    Some(&err.to_string()),
+                )?;
+                failed += 1;
+                continue;
+            }
+        };
         store.update_file_batch_step(
             &batch_id,
             step.step_index,
@@ -486,16 +516,30 @@ fn execute_batch_inner(
                     interrupted = true;
                     break;
                 }
-                let dst_hash = sha256_file(&step.dst_path)?;
-                store.update_file_batch_step(
-                    &batch_id,
-                    step.step_index,
-                    "applied",
-                    Some(&src_hash),
-                    Some(&dst_hash),
-                    None,
-                )?;
-                applied += 1;
+                match sha256_file(&step.dst_path) {
+                    Ok(dst_hash) => {
+                        store.update_file_batch_step(
+                            &batch_id,
+                            step.step_index,
+                            "applied",
+                            Some(&src_hash),
+                            Some(&dst_hash),
+                            None,
+                        )?;
+                        applied += 1;
+                    }
+                    Err(err) => {
+                        store.update_file_batch_step(
+                            &batch_id,
+                            step.step_index,
+                            "failed",
+                            Some(&src_hash),
+                            None,
+                            Some(&err.to_string()),
+                        )?;
+                        failed += 1;
+                    }
+                }
             }
             Err(err) => {
                 store.update_file_batch_step(
@@ -624,7 +668,15 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
             continue;
         }
 
-        let current_hash = sha256_file(dst)?;
+        let current_hash = match sha256_file(dst) {
+            Ok(hash) => hash,
+            Err(err) => {
+                let msg = format!("Failed to hash '{}' during undo: {err}", step.dst_path);
+                skipped_conflicts.push(msg.clone());
+                record_undo(step.step_index, &step.status, Some(&msg))?;
+                continue;
+            }
+        };
         if expected_dst_hash != Some(current_hash.as_str()) {
             // File was modified externally after our batch ran — preserve it!
             let note = format!(
@@ -647,12 +699,56 @@ pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoRepo
                     record_undo(step.step_index, "applied", Some(&msg))?;
                     continue;
                 }
-                move_no_clobber(dst, src)?;
+                if let Err(err) = move_no_clobber(dst, src) {
+                    let msg = format!(
+                        "Failed to restore '{}' to '{}': {err}",
+                        step.dst_path, step.src_path
+                    );
+                    skipped_conflicts.push(msg.clone());
+                    record_undo(step.step_index, &step.status, Some(&msg))?;
+                    continue;
+                }
                 record_undo(step.step_index, "reverted", None)?;
                 reverted += 1;
             }
             "copy" => {
-                fs::remove_file(dst)?;
+                if !src.exists() {
+                    let msg = format!(
+                        "Preserved '{}' because original source '{}' no longer exists",
+                        step.dst_path, step.src_path
+                    );
+                    skipped_conflicts.push(msg.clone());
+                    record_undo(step.step_index, &step.status, Some(&msg))?;
+                    continue;
+                }
+                match sha256_file(src) {
+                    Ok(current_src_hash)
+                        if step.src_sha256.as_deref() == Some(current_src_hash.as_str()) => {}
+                    Ok(_) => {
+                        let msg = format!(
+                            "Preserved '{}' because original source '{}' changed after copy",
+                            step.dst_path, step.src_path
+                        );
+                        skipped_conflicts.push(msg.clone());
+                        record_undo(step.step_index, &step.status, Some(&msg))?;
+                        continue;
+                    }
+                    Err(err) => {
+                        let msg = format!(
+                            "Preserved '{}' because original source '{}' could not be verified: {err}",
+                            step.dst_path, step.src_path
+                        );
+                        skipped_conflicts.push(msg.clone());
+                        record_undo(step.step_index, &step.status, Some(&msg))?;
+                        continue;
+                    }
+                }
+                if let Err(err) = fs::remove_file(dst) {
+                    let msg = format!("Failed to remove copy '{}': {err}", step.dst_path);
+                    skipped_conflicts.push(msg.clone());
+                    record_undo(step.step_index, &step.status, Some(&msg))?;
+                    continue;
+                }
                 record_undo(step.step_index, "reverted", None)?;
                 reverted += 1;
             }
@@ -727,6 +823,8 @@ pub struct FileBatchTool {
     store: MetadataStore,
     path_policy: Option<Arc<PathPolicy>>,
     approved_plans: Option<ApprovedBatchPlanHandle>,
+    session_id: Option<String>,
+    result_scope: Option<ResultScopeHandle>,
 }
 
 impl FileBatchTool {
@@ -739,7 +837,28 @@ impl FileBatchTool {
             store,
             path_policy,
             approved_plans,
+            session_id: None,
+            result_scope: None,
         }
+    }
+
+    pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
+        self.session_id = session_id;
+        self
+    }
+
+    pub fn with_result_scope(mut self, result_scope: Option<ResultScopeHandle>) -> Self {
+        self.result_scope = result_scope;
+        self
+    }
+
+    fn effective_session_id(&self) -> Option<String> {
+        self.session_id.clone().or_else(|| {
+            self.result_scope
+                .as_ref()
+                .and_then(ResultScopeHandle::current)
+                .map(|scope| scope.session_id)
+        })
     }
 }
 
@@ -778,6 +897,10 @@ impl Tool for FileBatchTool {
     }
 
     async fn execute(&self, args: Value) -> Result<String> {
+        self.execute_result(args).await.map(|r| r.output)
+    }
+
+    async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
         let plan_key = approval_plan_key(&args);
         let preview = match self.approved_plans.as_ref() {
             Some(handle) => {
@@ -796,7 +919,12 @@ impl Tool for FileBatchTool {
                 plan_batch(&ops, self.path_policy.as_deref(), on_collision)?
             }
         };
-        let report = execute_batch(&self.store, None, &preview)?;
+        let store = self.store.clone();
+        let session_id = self.effective_session_id();
+        let report =
+            tokio::task::spawn_blocking(move || execute_batch(&store, session_id, &preview))
+                .await
+                .context("file_batch worker task panicked")??;
 
         let mut lines = vec![format!(
             "Batch {} ({}): {} applied, {} skipped, {} failed.",
@@ -821,7 +949,15 @@ impl Tool for FileBatchTool {
         if report.failed > 0 && report.applied == 0 {
             bail!("{summary}");
         }
-        Ok(summary)
+        Ok(ToolExecutionResult {
+            output: summary,
+            exit_code: if report.failed > 0 {
+                Some(1)
+            } else {
+                Some(0)
+            },
+            sources: Vec::new(),
+        })
     }
 }
 
@@ -1249,6 +1385,82 @@ mod tests {
         assert!(
             !root.join("archive/report.txt").exists(),
             "destination must not be created without fresh approval"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn missing_source_mid_batch_records_failed_and_copy_undo_verifies_source() {
+        let root = std::env::temp_dir().join(format!(
+            "pivon_file_batch_safety_{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(root.join("inbox")).unwrap();
+        fs::create_dir_all(root.join("archive")).unwrap();
+        fs::write(root.join("inbox/a.txt"), "alpha\n").unwrap();
+        fs::write(root.join("inbox/b.txt"), "beta\n").unwrap();
+
+        let store = MetadataStore::open_in_memory().unwrap();
+        let policy = Arc::new(PathPolicy::new(root.clone()));
+
+        // Preview two copies, then remove b.txt before execution.
+        let ops = vec![
+            BatchOperationSpec {
+                op: BatchOpKind::Copy,
+                src: "inbox/a.txt".into(),
+                dst: "archive/a.txt".into(),
+            },
+            BatchOperationSpec {
+                op: BatchOpKind::Copy,
+                src: "inbox/b.txt".into(),
+                dst: "archive/b.txt".into(),
+            },
+        ];
+        let preview = plan_batch(&ops, Some(&policy), CollisionPolicy::Fail).unwrap();
+        fs::remove_file(root.join("inbox/b.txt")).unwrap();
+
+        let report = execute_batch(&store, Some("sess-1".into()), &preview).unwrap();
+        assert_eq!(report.status, "partially_applied");
+        assert_eq!(report.applied, 1);
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.steps[0].status, "applied");
+        assert_eq!(report.steps[1].status, "failed");
+
+        // Also test FileBatchTool partial failure exit_code=1 and session_id recording.
+        fs::write(root.join("inbox/c.txt"), "gamma\n").unwrap();
+        fs::write(root.join("inbox/d.txt"), "delta\n").unwrap();
+        let tool_args = json!({
+            "operations": [
+                {"op": "copy", "src": "inbox/c.txt", "dst": "archive/c.txt"},
+                {"op": "copy", "src": "inbox/d.txt", "dst": "archive/d.txt"}
+            ]
+        });
+        let (_, tool_preview) = preview_file_batch_args(&tool_args, Some(&policy));
+        let plans = ApprovedBatchPlanHandle::default();
+        plans.stage(approval_plan_key(&tool_args), tool_preview.unwrap());
+        fs::remove_file(root.join("inbox/d.txt")).unwrap();
+
+        let tool = FileBatchTool::new(store.clone(), Some(policy.clone()), Some(plans))
+            .with_session_id(Some("sess-tool".into()));
+        let res = tool.execute_result(tool_args).await.unwrap();
+        assert_eq!(res.exit_code, Some(1));
+        assert!(res.output.contains("partially_applied"));
+
+        // Mutate original source c.txt after copy; undo must preserve archive/c.txt.
+        fs::write(root.join("inbox/c.txt"), "gamma modified\n").unwrap();
+        let batches = store.list_file_batches(10).unwrap();
+        assert_eq!(batches.len(), 2);
+        let tool_batch = batches
+            .iter()
+            .find(|b| b.session_id.as_deref() == Some("sess-tool"))
+            .expect("sess-tool batch must be recorded");
+        let undo = undo_batch(&store, &tool_batch.batch_id).unwrap();
+        assert_eq!(undo.reverted, 0);
+        assert_eq!(undo.skipped_conflicts.len(), 1);
+        assert_eq!(
+            fs::read_to_string(root.join("archive/c.txt")).unwrap(),
+            "gamma\n"
         );
 
         let _ = fs::remove_dir_all(&root);

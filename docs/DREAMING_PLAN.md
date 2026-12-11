@@ -78,7 +78,7 @@ Each pass is idempotent, resumable, and strictly capped per cycle:
 
 - **SQLite (`memory/src/metadata/schema.rs`):**
   - `dream_state(key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL)` — tracks last processed message/memory watermarks and last cycle timestamp.
-  - Add nullable `supersedes_memory_id TEXT` column to `explicit_memories` (nullable, backward-compatible with v0.6 backups via `#[serde(default)]`).
+  - Add nullable `supersedes_memory_id TEXT` column to `explicit_memories` (nullable).
 - **Config (`core/src/config.rs`):**
   - `dream_enabled: bool` (default `true`)
   - `dream_idle_secs: u64` (default `60`)

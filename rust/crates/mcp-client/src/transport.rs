@@ -4,12 +4,13 @@ use async_trait::async_trait;
 use pivon_tools::sandbox::{
     build_sandboxed_command_with_spec, SandboxCommandSpec, SandboxTempGuard,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, Mutex};
@@ -44,6 +45,17 @@ pub struct StdioProcessTransport {
     pending_requests: Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     next_id: AtomicU64,
     _sandbox_guard: Option<SandboxTempGuard>,
+}
+
+const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 30;
+const TOOL_CALL_TIMEOUT_SECS: u64 = 120;
+
+fn request_timeout_for_method(method: &str) -> Duration {
+    let secs = match method {
+        "tools/call" => TOOL_CALL_TIMEOUT_SECS,
+        _ => DEFAULT_REQUEST_TIMEOUT_SECS,
+    };
+    Duration::from_secs(secs)
 }
 
 impl StdioProcessTransport {
@@ -154,6 +166,62 @@ impl StdioProcessTransport {
             _sandbox_guard: sandbox_guard,
         })
     }
+
+    async fn request_with_timeout(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let req = JsonRpcRequest::new(id, method, params);
+        let serialized = serde_json::to_string(&req)? + "\n";
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut lock = self
+                .pending_requests
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP pending request lock poisoned"))?;
+            lock.insert(id, tx);
+        }
+        let _guard = PendingRequestGuard {
+            id,
+            pending: &self.pending_requests,
+        };
+
+        {
+            let mut stdin = self.stdin.lock().await;
+            stdin
+                .write_all(serialized.as_bytes())
+                .await
+                .context("Failed to write request to MCP server stdin")?;
+            stdin
+                .flush()
+                .await
+                .context("Failed to flush MCP server stdin")?;
+        }
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => {
+                anyhow::bail!("MCP server closed response channel unexpectedly")
+            }
+            Err(_) => {
+                let _ = self
+                    .notify(
+                        "notifications/cancelled",
+                        Some(json!({"requestId": id, "reason": "timeout"})),
+                    )
+                    .await;
+                anyhow::bail!(
+                    "MCP request '{}' timed out after {}s",
+                    method,
+                    timeout.as_secs()
+                )
+            }
+        }
+    }
 }
 
 fn build_mcp_sandbox_command(
@@ -232,45 +300,8 @@ impl Drop for PendingRequestGuard<'_> {
 #[async_trait]
 impl McpTransport for StdioProcessTransport {
     async fn request(&self, method: &str, params: Option<Value>) -> Result<Value> {
-        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
-        let req = JsonRpcRequest::new(id, method, params);
-        let serialized = serde_json::to_string(&req)? + "\n";
-
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut lock = self
-                .pending_requests
-                .lock()
-                .map_err(|_| anyhow::anyhow!("MCP pending request lock poisoned"))?;
-            lock.insert(id, tx);
-        }
-        let _guard = PendingRequestGuard {
-            id,
-            pending: &self.pending_requests,
-        };
-
-        {
-            let mut stdin = self.stdin.lock().await;
-            stdin
-                .write_all(serialized.as_bytes())
-                .await
-                .context("Failed to write request to MCP server stdin")?;
-            stdin
-                .flush()
-                .await
-                .context("Failed to flush MCP server stdin")?;
-        }
-
-        // Wait with 30s timeout
-        match tokio::time::timeout(std::time::Duration::from_secs(30), rx).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => {
-                anyhow::bail!("MCP server closed response channel unexpectedly")
-            }
-            Err(_) => {
-                anyhow::bail!("MCP request '{}' timed out after 30s", method)
-            }
-        }
+        let timeout = request_timeout_for_method(method);
+        self.request_with_timeout(method, params, timeout).await
     }
 
     async fn notify(&self, method: &str, params: Option<Value>) -> Result<()> {
@@ -483,5 +514,66 @@ mod tests {
             "dropped request future must clean up pending_requests"
         );
         sleeping.shutdown();
+    }
+
+    #[test]
+    fn request_timeout_scales_for_tool_calls() {
+        assert_eq!(
+            request_timeout_for_method("tools/call"),
+            Duration::from_secs(120)
+        );
+        assert_eq!(
+            request_timeout_for_method("initialize"),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            request_timeout_for_method("tools/list"),
+            Duration::from_secs(30)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_transport_sends_cancelled_notification_on_timeout() {
+        let capture_path = std::env::temp_dir().join(format!(
+            "mcp_timeout_cancel_{}_{}.log",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let script = format!("cat > \"{}\"", capture_path.display());
+        let transport = StdioProcessTransport::spawn_with_sandbox(
+            "/bin/sh",
+            &["-c".to_string(), script],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+        let err = transport
+            .request_with_timeout("tools/call", Some(json!({"name": "slow"})), Duration::from_millis(40))
+            .await
+            .expect_err("request must time out");
+        assert!(err.to_string().contains("timed out"));
+
+        // Give the child process a brief moment to flush redirected stdin to disk before shutdown.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        transport.shutdown();
+
+        let captured = std::fs::read_to_string(&capture_path).unwrap_or_default();
+        let _ = std::fs::remove_file(&capture_path);
+        let lines: Vec<Value> = captured
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        assert!(
+            lines.iter().any(|msg| {
+                msg["method"] == "notifications/cancelled"
+                    && msg["params"]["requestId"] == json!(1)
+                    && msg["params"]["reason"] == "timeout"
+            }),
+            "expected notifications/cancelled in captured stdin, got: {:?}",
+            lines
+        );
     }
 }

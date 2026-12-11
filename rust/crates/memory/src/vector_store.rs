@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Magic bytes header identifying TurboVec binary files on disk.
 const TURBOVEC_MAGIC_V3: &[u8; 6] = b"TVEC03";
+const MAX_VECTOR_PAYLOAD_BYTES: usize = 1 << 20;
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn read_u8(reader: &mut impl Read) -> std::io::Result<u8> {
@@ -101,6 +102,14 @@ fn replace_durable_file(temp_path: &Path, target_path: &Path) -> std::io::Result
 pub enum QuantizationLevel {
     /// 4-bit scalar quantization: 2 values per byte (8x compression).
     SQ4 = 4,
+}
+
+impl QuantizationLevel {
+    fn expected_payload_len(self, dimension: usize) -> usize {
+        match self {
+            Self::SQ4 => dimension.div_ceil(2),
+        }
+    }
 }
 
 impl TryFrom<u8> for QuantizationLevel {
@@ -508,6 +517,15 @@ impl TurboVecIndex {
         };
 
         // 3. Read entries
+        let expected_len = quant_level.expected_payload_len(dimension);
+        if expected_len > MAX_VECTOR_PAYLOAD_BYTES {
+            anyhow::bail!(
+                "Corrupted TurboVec header: expected vector payload length {} exceeds maximum allowed {} bytes (dimension {})",
+                expected_len,
+                MAX_VECTOR_PAYLOAD_BYTES,
+                dimension
+            );
+        }
         let mut entries = Vec::with_capacity(count);
 
         for _ in 0..count {
@@ -521,6 +539,24 @@ impl TurboVecIndex {
             let norm = read_f32_le(&mut reader)?;
 
             let data_len = read_u32_le(&mut reader)? as usize;
+            if data_len > MAX_VECTOR_PAYLOAD_BYTES {
+                anyhow::bail!(
+                    "Corrupted TurboVec entry '{}': payload length {} exceeds maximum allowed {} bytes",
+                    id,
+                    data_len,
+                    MAX_VECTOR_PAYLOAD_BYTES
+                );
+            }
+            if data_len != expected_len {
+                anyhow::bail!(
+                    "Corrupted TurboVec entry '{}': payload length {} does not match expected {} bytes for {:?} dimension {}",
+                    id,
+                    data_len,
+                    expected_len,
+                    quant_level,
+                    dimension
+                );
+            }
             let mut data = vec![0u8; data_len];
             reader.read_exact(&mut data)?;
 
@@ -616,6 +652,49 @@ mod tests {
 
         let results = loaded.search(&v1, 1, 0.0);
         assert_eq!(results[0].0, "chunk_1");
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_turbovec_load_rejects_corrupted_payload_lengths() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "pivon_test_tvec_corrupt_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let index_path = temp_dir.join("corrupt.tvec");
+        let mut index = TurboVecIndex::new(32, QuantizationLevel::SQ4);
+        let v1 = generate_test_vector(32, 0.5);
+        index.add("c1", &v1).unwrap();
+        index.save_to_disk(&index_path).unwrap();
+
+        let original_bytes = fs::read(&index_path).unwrap();
+        // data_len is stored immediately before the 16-byte SQ4 payload of "c1".
+        let data_len_offset = original_bytes.len() - 16 - 4;
+        assert_eq!(
+            u32::from_le_bytes(
+                original_bytes[data_len_offset..data_len_offset + 4]
+                    .try_into()
+                    .unwrap()
+            ),
+            16
+        );
+
+        let mut mismatched = original_bytes.clone();
+        mismatched[data_len_offset..data_len_offset + 4].copy_from_slice(&8u32.to_le_bytes());
+        fs::write(&index_path, &mismatched).unwrap();
+        let err = TurboVecIndex::load_from_disk(&index_path).unwrap_err();
+        assert!(err.to_string().contains("Corrupted TurboVec entry"));
+
+        let mut oversized = original_bytes;
+        let too_large = (MAX_VECTOR_PAYLOAD_BYTES as u32) + 1;
+        oversized[data_len_offset..data_len_offset + 4].copy_from_slice(&too_large.to_le_bytes());
+        fs::write(&index_path, &oversized).unwrap();
+        let err = TurboVecIndex::load_from_disk(&index_path).unwrap_err();
+        assert!(err.to_string().contains("exceeds maximum allowed"));
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

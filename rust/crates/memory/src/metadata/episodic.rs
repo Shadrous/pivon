@@ -897,6 +897,31 @@ impl MetadataStore {
         limit: usize,
         exclude_message_id: Option<&str>,
     ) -> Result<Vec<EpisodicHit>> {
+        self.search_episodic_history_excluding_with_model(
+            session_id,
+            leaf_message_id,
+            query,
+            query_embedding,
+            limit,
+            exclude_message_id,
+            None,
+        )
+    }
+
+    /// Hybrid (FTS5 lexical + MiniLM semantic) search strictly scoped to the
+    /// active branch lineage, optionally excluding a specific message ID and
+    /// validating stored vector identity against `expected_embedding_model`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_episodic_history_excluding_with_model(
+        &self,
+        session_id: &str,
+        leaf_message_id: Option<&str>,
+        query: &str,
+        query_embedding: Option<&[f32]>,
+        limit: usize,
+        exclude_message_id: Option<&str>,
+        expected_embedding_model: Option<&str>,
+    ) -> Result<Vec<EpisodicHit>> {
         let query = query.trim();
         if query.is_empty() || limit == 0 {
             return Ok(Vec::new());
@@ -1007,18 +1032,19 @@ impl MetadataStore {
                     "SELECT message_id, bm25(episodic_turns_fts) AS rank
                      FROM episodic_turns_fts
                      WHERE session_id = ?1 AND episodic_turns_fts MATCH ?2
-                     ORDER BY rank ASC
-                     LIMIT 64",
+                     ORDER BY rank ASC",
                 )?;
-                let rows = stmt
-                    .query_map(params![session_id, fts_query], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                for (mid, rank) in rows {
+                let rows = stmt.query_map(params![session_id, fts_query], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?))
+                })?;
+                for row in rows {
+                    let (mid, rank) = row?;
                     if lineage_index.contains_key(&mid) {
                         // BM25 in SQLite is negative (more negative = better match).
                         lexical_ranked.push((mid, -rank));
+                        if lexical_ranked.len() >= 64 {
+                            break;
+                        }
                     }
                 }
             }
@@ -1048,20 +1074,39 @@ impl MetadataStore {
         let lexical_ids: HashSet<&str> = lexical_ranked.iter().map(|(id, _)| id.as_str()).collect();
         let mut semantic_ranked: Vec<(String, f32)> = Vec::new();
         if let Some(q_emb) = query_embedding.filter(|v| !v.is_empty()) {
+            let expected_dim = q_emb.len() as i64;
+            let mut skipped_mismatched = 0usize;
             let conn = self.conn()?;
             let mut stmt = conn.prepare(
-                "SELECT message_id, embedding FROM episodic_turns
+                "SELECT message_id, embedding, embedding_dim, embedding_model
+                 FROM episodic_turns
                  WHERE session_id = ?1 AND embedding IS NOT NULL",
             )?;
             let rows = stmt.query_map(params![session_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
             })?;
             for row in rows {
-                let (mid, blob) = row?;
+                let (mid, blob, embedding_dim, embedding_model) = row?;
                 if !lineage_index.contains_key(&mid) {
                     continue;
                 }
+                let dim_mismatch = embedding_dim != Some(expected_dim);
+                let model_mismatch = expected_embedding_model
+                    .is_some_and(|m| embedding_model.as_deref() != Some(m));
+                if dim_mismatch || model_mismatch {
+                    skipped_mismatched += 1;
+                    continue;
+                }
                 if let Some(vec) = decode_f32_le(&blob) {
+                    if vec.len() != q_emb.len() {
+                        skipped_mismatched += 1;
+                        continue;
+                    }
                     let sim = cosine_similarity(q_emb, &vec);
                     let floor = if lexical_ids.contains(mid.as_str()) {
                         SEMANTIC_FLOOR_CORROBORATED
@@ -1072,6 +1117,15 @@ impl MetadataStore {
                         semantic_ranked.push((mid, sim));
                     }
                 }
+            }
+            if skipped_mismatched > 0 {
+                tracing::warn!(
+                    session_id = %session_id,
+                    skipped = skipped_mismatched,
+                    expected_dim = q_emb.len(),
+                    expected_model = expected_embedding_model.unwrap_or("<any>"),
+                    "Skipped episodic turns with mismatched embedding dimension or model; run rebuild_episodic_index to refresh stored vectors"
+                );
             }
             semantic_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
         }
@@ -2355,5 +2409,107 @@ mod tests {
             )
             .unwrap();
         assert!(indexed_text.starts_with("[Verified tool: write_file]"));
+    }
+
+    #[test]
+    fn semantic_search_skips_mismatched_embedding_dim_and_model() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("s1", None, "Embedding Identity", None)
+            .unwrap();
+
+        let m_wrong_dim = add_turn(
+            &store,
+            "s1",
+            "m_wrong_dim",
+            None,
+            "user",
+            "Alpha note stored with wrong vector dimension.",
+        );
+        let m_wrong_model = add_turn(
+            &store,
+            "s1",
+            "m_wrong_model",
+            Some(&m_wrong_dim.id),
+            "user",
+            "Beta note stored with stale embedding model.",
+        );
+        let m_match = add_turn(
+            &store,
+            "s1",
+            "m_match",
+            Some(&m_wrong_model.id),
+            "user",
+            "Gamma note stored with current embedding model.",
+        );
+
+        store
+            .index_episodic_turn(&m_wrong_dim, Some((&[1.0, 0.0], "minilm-v2")))
+            .unwrap();
+        store
+            .index_episodic_turn(&m_wrong_model, Some((&[1.0, 0.0, 0.0], "legacy-embedder")))
+            .unwrap();
+        store
+            .index_episodic_turn(&m_match, Some((&[1.0, 0.0, 0.0], "minilm-v2")))
+            .unwrap();
+
+        let hits = store
+            .search_episodic_history_excluding_with_model(
+                "s1",
+                Some(&m_match.id),
+                "unrelated paraphrase query",
+                Some(&[1.0, 0.0, 0.0]),
+                5,
+                None,
+                Some("minilm-v2"),
+            )
+            .unwrap();
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_id, "m_match");
+        assert!(hits[0].matched_semantic);
+    }
+
+    #[test]
+    fn fts5_search_collects_lineage_hits_beyond_64_sibling_branch_matches() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("s1", None, "FTS Branch Filtering", None)
+            .unwrap();
+
+        let root = add_turn(&store, "s1", "root", None, "user", "Session root turn.");
+
+        // 70 sibling-branch messages with pure keyword density so they rank ahead
+        // of the active branch turn in global session BM25 order.
+        let mut sibling_parent = root.id.clone();
+        for i in 0..70 {
+            let msg = add_turn(
+                &store,
+                "s1",
+                &format!("sib_{i}"),
+                Some(&sibling_parent),
+                "user",
+                "KestrelBranchMarker",
+            );
+            store.index_episodic_turn(&msg, None).unwrap();
+            sibling_parent = msg.id;
+        }
+
+        // Active branch turn with extra filler so its BM25 rank is below all 70 siblings.
+        let active = add_turn(
+            &store,
+            "s1",
+            "active_target",
+            Some(&root.id),
+            "user",
+            "KestrelBranchMarker surrounded by many additional contextual words and trailing details.",
+        );
+        store.index_episodic_turn(&active, None).unwrap();
+
+        let hits = store
+            .search_episodic_history("s1", Some(&active.id), "KestrelBranchMarker", None, 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_id, "active_target");
     }
 }

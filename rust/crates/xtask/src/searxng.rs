@@ -72,11 +72,31 @@ pub async fn prepare_searxng(repo_root: &Path, options: &SearxngOptions) -> Resu
     prepare_searxng_unix(repo_root, platform, entry, &output_dir).await
 }
 
+pub(crate) fn searxng_windows_target(repo_root: &Path, options: &SearxngOptions) -> PathBuf {
+    if let Some(output) = &options.output {
+        return output.clone();
+    }
+    repo_root
+        .join("rust")
+        .join("target")
+        .join(&options.profile)
+        .join("bin")
+        .join("searxng")
+}
+
 fn prepare_searxng_windows(
     repo_root: &Path,
     entry: &SearxngPlatformLock,
     options: &SearxngOptions,
 ) -> Result<()> {
+    let target = searxng_windows_target(repo_root, options);
+    if !options.force && target.join("RUNTIME_MANIFEST.json").is_file() {
+        println!(
+            "Bundled SearXNG runtime already staged at {} (skipping; use --force to rebuild)",
+            target.display()
+        );
+        return Ok(());
+    }
     let script = entry
         .assembly_script
         .as_deref()
@@ -90,8 +110,11 @@ fn prepare_searxng_windows(
         .arg(&script_path);
     if let Some(output) = &options.output {
         command.arg("-OutputPath").arg(output);
-    } else {
+    } else if options.profile == "debug" {
         command.arg("-StageDebug");
+    } else {
+        // "release" (validated in main.rs): <repo_root>/rust/target/release/bin/searxng
+        command.arg("-OutputPath").arg(&target);
     }
     let status = command
         .current_dir(repo_root)

@@ -30,7 +30,7 @@ pub use hardware_diagnostics::{
 };
 pub use memory::MemoryTool;
 pub use path_policy::{Access, PathPolicy};
-pub use rag::{IndexFolderTool, KnowledgeSearchTool};
+pub use rag::KnowledgeSearchTool;
 pub use sandbox::{shell_sandbox_status, ShellSandboxStatus};
 pub use schedule::{
     create_scheduled_task, CancelScheduledTaskTool, CreateScheduledTaskRequest,
@@ -327,6 +327,11 @@ pub trait Tool: Send + Sync {
         Ok(self.is_mutating())
     }
 
+    /// Optional human-readable warning or summary shown on approval prompts.
+    fn approval_summary(&self, _args: &serde_json::Value) -> Option<String> {
+        None
+    }
+
     /// Return the capability required for this argument set.
     ///
     /// Argument-dependent tools can expose a local-only mode while retaining
@@ -391,6 +396,8 @@ pub struct NativeToolContext {
     pub result_scope: Option<read_result::ResultScopeHandle>,
     pub approved_batch_plans: Option<file_batch::ApprovedBatchPlanHandle>,
     pub query_embedder: Option<recall_history::QueryEmbedderFn>,
+    pub embedding_model_id: Option<String>,
+    pub session_id: Option<String>,
 }
 
 impl NativeToolContext {
@@ -410,6 +417,8 @@ impl NativeToolContext {
             result_scope: None,
             approved_batch_plans: None,
             query_embedder: None,
+            embedding_model_id: None,
+            session_id: None,
         }
     }
 
@@ -444,6 +453,16 @@ impl NativeToolContext {
         query_embedder: Option<recall_history::QueryEmbedderFn>,
     ) -> Self {
         self.query_embedder = query_embedder;
+        self
+    }
+
+    pub fn with_embedding_model_id(mut self, model_id: Option<String>) -> Self {
+        self.embedding_model_id = model_id;
+        self
+    }
+
+    pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
+        self.session_id = session_id;
         self
     }
 }
@@ -494,7 +513,6 @@ pub fn default_native_tools_with_policy(
     let mut tools = base_file_and_skill_tools(path_policy.clone());
     tools.extend([
         Arc::new(SearchTool::with_default_trust_weight(trust_weight)) as Arc<dyn Tool>,
-        Arc::new(KnowledgeSearchTool::unconfigured()) as Arc<dyn Tool>,
         Arc::new(ScheduleTaskTool::default()) as Arc<dyn Tool>,
         Arc::new(ListScheduledTasksTool::default()) as Arc<dyn Tool>,
         Arc::new(CancelScheduledTaskTool::default()) as Arc<dyn Tool>,
@@ -528,16 +546,23 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
         context.metadata_store.clone(),
         context.result_scope.clone(),
     )));
-    tools.push(Arc::new(recall_history::RecallHistoryTool::new(
-        context.metadata_store.clone(),
-        context.result_scope.clone(),
-        context.query_embedder.clone(),
-    )));
-    tools.push(Arc::new(file_batch::FileBatchTool::new(
-        context.metadata_store.clone(),
-        context.path_policy.clone(),
-        context.approved_batch_plans.clone(),
-    )));
+    tools.push(Arc::new(
+        recall_history::RecallHistoryTool::new(
+            context.metadata_store.clone(),
+            context.result_scope.clone(),
+            context.query_embedder.clone(),
+        )
+        .with_embedding_model_id(context.embedding_model_id.clone()),
+    ));
+    tools.push(Arc::new(
+        file_batch::FileBatchTool::new(
+            context.metadata_store.clone(),
+            context.path_policy.clone(),
+            context.approved_batch_plans.clone(),
+        )
+        .with_session_id(context.session_id.clone())
+        .with_result_scope(context.result_scope.clone()),
+    ));
     tools.push(Arc::new(ComputeTool::with_context(
         context.path_policy.clone(),
         context.metadata_store.clone(),
@@ -603,14 +628,14 @@ mod tests {
             .iter()
             .filter_map(|definition| definition["function"]["name"].as_str())
             .collect();
-        for expected in [
-            "search",
-            "knowledge_search",
-            "memory",
-            "hardware_diagnostics",
-        ] {
+        for expected in ["search", "memory", "hardware_diagnostics"] {
             assert!(names.contains(&expected), "missing {expected} schema");
         }
+        assert!(
+            !names.contains(&"knowledge_search"),
+            "unconfigured knowledge_search must be omitted from default_native_tools_with_policy"
+        );
+        assert_eq!(KnowledgeSearchTool::default().name(), "knowledge_search");
         for retired in [
             "web_search",
             "deep_search",
@@ -755,6 +780,10 @@ mod tests {
             installer.capability(&json!({ "repo_or_url": "owner/repository" })),
             ToolCapability::PublicNetwork
         );
-        assert!(!installer.supports_offline());
+        assert_eq!(
+            installer.capability(&json!({ "source": { "kind": "local", "path": "." } })),
+            ToolCapability::LocalOnly
+        );
+        assert!(installer.supports_offline());
     }
 }

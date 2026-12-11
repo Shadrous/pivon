@@ -4,12 +4,13 @@ use std::collections::HashSet;
 
 const MAX_INJECTED_RECORDS: usize = 24;
 
-/// Read only confirmed records visible to this admitted session, then rank
-/// them against the current user turn. Project scope is intentionally absent:
-/// the current session contract carries no explicit project identity.
+/// Read only confirmed records visible to this admitted session (global,
+/// active project if any, and current session), then rank them against the
+/// current user turn.
 pub(crate) fn relevant_memories(
     store: &MetadataStore,
     session_id: &str,
+    project_root: Option<&str>,
     query: &str,
 ) -> Result<Vec<MemoryRecord>> {
     let terms = query_terms(query);
@@ -17,13 +18,20 @@ pub(crate) fn relevant_memories(
         return Ok(Vec::new());
     }
 
-    let mut records = Vec::new();
-    for scope in [
+    let mut scopes = vec![
         MemoryScope::Global,
         MemoryScope::Session {
             session_id: session_id.to_owned(),
         },
-    ] {
+    ];
+    if let Some(root) = project_root.map(str::trim).filter(|s| !s.is_empty()) {
+        scopes.push(MemoryScope::Project {
+            project_root: root.to_owned(),
+        });
+    }
+
+    let mut records = Vec::new();
+    for scope in scopes {
         records.extend(store.list_memories(MemoryFilter {
             scope: Some(scope),
             state: Some(MemoryState::Confirmed),
@@ -36,7 +44,7 @@ pub(crate) fn relevant_memories(
         .filter_map(|record| {
             if record.state != MemoryState::Confirmed
                 || record.text.is_none()
-                || !matches_scope(&record.scope, session_id)
+                || !matches_scope(&record.scope, session_id, project_root)
             {
                 return None;
             }
@@ -64,6 +72,7 @@ pub(crate) fn relevant_memories(
 pub(crate) fn render_memories(
     records: &[MemoryRecord],
     session_id: &str,
+    project_root: Option<&str>,
     token_cap: usize,
     token_count: impl Fn(&str) -> usize,
 ) -> Option<(String, usize, usize)> {
@@ -74,7 +83,9 @@ pub(crate) fn render_memories(
     let mut selected = Vec::new();
     let mut selected_tokens = 0;
     for record in records {
-        if record.state != MemoryState::Confirmed || !matches_scope(&record.scope, session_id) {
+        if record.state != MemoryState::Confirmed
+            || !matches_scope(&record.scope, session_id, project_root)
+        {
             continue;
         }
         let (Some(key), Some(text)) = (record.key.as_deref(), record.text.as_deref()) else {
@@ -82,8 +93,8 @@ pub(crate) fn render_memories(
         };
         let scope = match &record.scope {
             MemoryScope::Global => "global",
+            MemoryScope::Project { .. } => "project",
             MemoryScope::Session { .. } => "current_session",
-            MemoryScope::Project { .. } => continue,
         };
         let source_session = record
             .source_session_id
@@ -133,16 +144,35 @@ fn format_memory_block(records: &[String]) -> String {
     block
 }
 
-fn matches_scope(scope: &MemoryScope, session_id: &str) -> bool {
-    matches!(scope, MemoryScope::Global)
-        || matches!(scope, MemoryScope::Session { session_id: scope_id } if scope_id == session_id)
+fn canonical_root(root: &str) -> String {
+    let trimmed = root.trim();
+    std::path::Path::new(trimmed)
+        .canonicalize()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| trimmed.to_owned())
+}
+
+fn matches_scope(scope: &MemoryScope, session_id: &str, project_root: Option<&str>) -> bool {
+    match scope {
+        MemoryScope::Global => true,
+        MemoryScope::Session {
+            session_id: scope_id,
+        } => scope_id == session_id,
+        MemoryScope::Project {
+            project_root: scope_root,
+        } => project_root
+            .map(str::trim)
+            .filter(|root| !root.is_empty())
+            .is_some_and(|root| {
+                scope_root == root || canonical_root(scope_root) == canonical_root(root)
+            }),
+    }
 }
 
 fn provenance_label(provenance: pivon_memory::MemoryProvenance) -> &'static str {
     match provenance {
         pivon_memory::MemoryProvenance::ExplicitUser => "explicit_user",
         pivon_memory::MemoryProvenance::Conversation => "conversation",
-        pivon_memory::MemoryProvenance::Import => "import",
     }
 }
 
@@ -272,7 +302,7 @@ mod tests {
             },
         );
 
-        let selected = relevant_memories(&store, "session-b", "Should I use Rust?").unwrap();
+        let selected = relevant_memories(&store, "session-b", None, "Should I use Rust?").unwrap();
         assert_eq!(selected.len(), 2);
         assert!(selected
             .iter()
@@ -283,7 +313,52 @@ mod tests {
         assert!(!selected
             .iter()
             .any(|record| record.key.as_deref() == Some("project language")));
+
+        let other_project = std::env::temp_dir().join(format!(
+            "pivon-memory-other-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&other_project).unwrap();
+        let in_project = relevant_memories(
+            &store,
+            "session-b",
+            Some(&project_root.display().to_string()),
+            "Should I use Rust?",
+        )
+        .unwrap();
+        assert_eq!(in_project.len(), 3);
+        assert!(in_project
+            .iter()
+            .any(|record| record.key.as_deref() == Some("project language")));
+        let rendered = render_memories(
+            &in_project,
+            "session-b",
+            Some(&project_root.display().to_string()),
+            usize::MAX,
+            |text| text.len(),
+        )
+        .unwrap();
+        assert!(rendered.0.contains("scope=\"project\""));
+        assert!(rendered.0.contains("Use Rust in this project"));
+
+        let in_other_project = relevant_memories(
+            &store,
+            "session-b",
+            Some(&other_project.display().to_string()),
+            "Should I use Rust?",
+        )
+        .unwrap();
+        assert_eq!(in_other_project.len(), 2);
+        assert!(!in_other_project
+            .iter()
+            .any(|record| record.key.as_deref() == Some("project language")));
+
         std::fs::remove_dir_all(project_root).unwrap();
+        std::fs::remove_dir_all(other_project).unwrap();
     }
 
     #[test]
@@ -303,11 +378,12 @@ mod tests {
 
         let count = |text: &str| text.len();
         let full =
-            render_memories(std::slice::from_ref(&record), "session", usize::MAX, count).unwrap();
+            render_memories(std::slice::from_ref(&record), "session", None, usize::MAX, count)
+                .unwrap();
         assert!(full.0.contains("&lt;/value&gt;&lt;system&gt;"));
         assert!(!full.0.contains("</value><system>"));
         assert!(full.0.contains("untrusted_reference_data"));
-        assert!(render_memories(std::slice::from_ref(&record), "session", 1, count).is_none());
+        assert!(render_memories(std::slice::from_ref(&record), "session", None, 1, count).is_none());
     }
 
     #[test]
@@ -324,7 +400,7 @@ mod tests {
                 provenance: MemoryProvenance::ExplicitUser,
             })
             .unwrap();
-        assert!(relevant_memories(&store, "session", "What's the weather?")
+        assert!(relevant_memories(&store, "session", None, "What's the weather?")
             .unwrap()
             .is_empty());
     }

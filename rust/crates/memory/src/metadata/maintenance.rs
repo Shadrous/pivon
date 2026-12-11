@@ -125,7 +125,7 @@ impl MetadataStore {
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
 
-        let messages = self.get_session_messages(session_id)?;
+        let messages = self.get_strict_branch_messages(session_id, None)?;
         let summaries = self.get_summaries(session_id, None)?;
 
         let payload = serde_json::json!({
@@ -156,23 +156,26 @@ impl MetadataStore {
         Ok(())
     }
 
-    /// Reset source trust scores to curated authoritative seeds.
+    /// Reset source trust scores to curated authoritative seeds while preserving
+    /// explicit user domain preferences.
     pub fn reset_trust_scores_to_curated(&self) -> Result<usize> {
         let mut conn = self.conn()?;
 
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM source_trust", [])?;
-        tx.execute("DELETE FROM domain_preferences", [])?;
 
         let seeds = crate::trust::seeds::get_curated_seed_domains();
         let count = seeds.len();
 
         {
             let mut stmt = tx.prepare(
-                "INSERT INTO source_trust (domain, trust_score, total_ratings) VALUES (?1, ?2, ?3)",
+                "INSERT INTO source_trust (
+                    domain, trust_score, total_ratings, feedback_sum, feedback_count,
+                    prior_score, prior_weight, statistics_version
+                 ) VALUES (?1, ?2, 0, 0.0, 0, ?2, ?3, 1)",
             )?;
             for (domain, score, ratings) in seeds {
-                stmt.execute(params![domain, score, ratings])?;
+                stmt.execute(params![domain, score, ratings as f64])?;
             }
         }
 

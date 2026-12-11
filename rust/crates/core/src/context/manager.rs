@@ -281,7 +281,7 @@ impl ContextManager {
     /// Replace the user-editable system prompt without rebuilding persistence.
     pub fn update_system_prompt(&mut self, config: &PivonConfig) {
         self.system_prompt = config.build_grounded_system_prompt();
-        self.budget.explicit_memory_token_cap = config.explicit_memory_token_cap;
+        self.budget = ContextBudget::from_config(config);
         let env_config = config.clone();
         self.environment_provider = Arc::new(move || env_config.host_environment());
         self.model_config = config.clone();
@@ -719,8 +719,19 @@ impl ContextManager {
             .find(|message| message.role == "user")
             .and_then(|message| message.content.as_deref())
             .unwrap_or_default();
-        let explicit_memories =
-            relevant_memories(&self.metadata_store, &context.session_id, latest_user)?;
+        let project_root = match session.project_id.as_deref() {
+            Some(project_id) => self
+                .metadata_store
+                .get_project(project_id)?
+                .map(|project| project.root_path),
+            None => None,
+        };
+        let explicit_memories = relevant_memories(
+            &self.metadata_store,
+            &context.session_id,
+            project_root.as_deref(),
+            latest_user,
+        )?;
         let environment = (self.environment_provider)();
         let system_prompt = refresh_host_environment_block(&self.system_prompt, &environment);
 
@@ -733,6 +744,7 @@ impl ContextManager {
             token_counter: &self.token_counter,
             tools_schema,
             session_id: &context.session_id,
+            project_root: project_root.as_deref(),
             explicit_memories: &explicit_memories,
             model_input: &crate::attachments::model_input(&self.model_config),
         })?;

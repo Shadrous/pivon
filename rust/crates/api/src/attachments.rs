@@ -17,6 +17,18 @@ fn drafts() -> &'static Mutex<HashMap<String, usize>> {
     DRAFTS.get_or_init(Default::default)
 }
 
+/// Process-wide mutex serializing attachment imports (which pin the draft
+/// before releasing it) against unreferenced-file sweeps, so a sweep can
+/// never delete a file a concurrent import is still pinning.
+fn gc_mutex() -> &'static Mutex<()> {
+    static GC_MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
+    GC_MUTEX.get_or_init(|| Mutex::new(()))
+}
+
+fn gc_lock() -> std::sync::MutexGuard<'static, ()> {
+    gc_mutex().lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn store() -> PathBuf {
     if let Some(coordinator) = crate::state::api_state().runtime_coordinator.get() {
         return coordinator
@@ -72,6 +84,7 @@ pub fn release_drafts(ids: &[String]) {
 
 /// Store a file the user picked or dropped.
 pub fn import_file(path: &Path) -> Result<MessageAttachment> {
+    let _gc = gc_lock();
     let attachment = attachments::import_file(&store(), path)?;
     remember_draft(&attachment);
     Ok(attachment)
@@ -79,6 +92,7 @@ pub fn import_file(path: &Path) -> Result<MessageAttachment> {
 
 /// Store pasted bytes (an image from the clipboard, say) under `name`.
 pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<MessageAttachment> {
+    let _gc = gc_lock();
     let attachment = attachments::import(&store(), name, bytes)?;
     remember_draft(&attachment);
     Ok(attachment)
@@ -155,7 +169,13 @@ pub fn check_fits(
 }
 
 /// Sent attachments are referenced from their message now.
+///
+/// The pin drop runs under the GC mutex (same lock order as imports and
+/// sweeps: gc -> drafts), so a concurrent sweep can never snapshot the
+/// DB references (taken before this message was recorded) and the draft
+/// pins (taken after this drop) as both absent and delete the file.
 pub(crate) fn mark_sent(draft: &[MessageAttachment]) {
+    let _gc = gc_lock();
     if let Ok(mut drafts) = drafts().lock() {
         for attachment in draft {
             if let Some(count) = drafts.get_mut(&attachment.id) {
@@ -174,6 +194,7 @@ pub(crate) fn remove_unreferenced_in(
     store_db: &pivon_memory::MetadataStore,
     data_root: &Path,
 ) -> Result<usize> {
+    let _gc = gc_lock();
     let mut referenced = store_db.referenced_attachment_ids()?;
     if let Ok(drafts) = drafts().lock() {
         referenced.extend(drafts.keys().cloned());
@@ -182,11 +203,62 @@ pub(crate) fn remove_unreferenced_in(
 }
 
 /// Remove stored files no message or draft references in the active profile.
-/// Run after deleting conversations and after a restore.
+/// Run after deleting conversations.
 pub(crate) fn remove_unreferenced(store_db: &pivon_memory::MetadataStore) -> Result<usize> {
+    let _gc = gc_lock();
     let mut referenced = store_db.referenced_attachment_ids()?;
     if let Ok(drafts) = drafts().lock() {
         referenced.extend(drafts.keys().cloned());
     }
     attachments::remove_unreferenced(&store(), &referenced)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn attachment(id: &str) -> MessageAttachment {
+        MessageAttachment {
+            id: id.to_string(),
+            name: "x.png".to_string(),
+            mime: "image/png".to_string(),
+            kind: pivon_core::attachments::MediaKind::Image,
+            bytes: 1,
+            width: None,
+            height: None,
+            duration_ms: None,
+        }
+    }
+
+    /// Regression for the mark_sent/GC race: while a sweep holds the GC
+    /// mutex, mark_sent must not drop the last draft pin, or the sweep
+    /// could snapshot DB references from before the message was recorded
+    /// plus draft pins from after the drop and delete a sent file.
+    #[test]
+    fn mark_sent_waits_for_gc_lock_before_dropping_pin() {
+        let att = attachment(&"b".repeat(64));
+        remember_draft(&att);
+        let gc = gc_lock();
+        let (tx, rx) = mpsc::channel::<()>();
+        let att2 = att.clone();
+        let handle = std::thread::spawn(move || {
+            mark_sent(std::slice::from_ref(&att2));
+            let _ = tx.send(());
+        });
+        assert!(
+            rx.recv_timeout(Duration::from_millis(250)).is_err(),
+            "mark_sent dropped the pin while the GC mutex was held"
+        );
+        drop(gc);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("mark_sent should complete once the GC mutex is released");
+        handle.join().expect("mark_sent thread");
+        let drafts = drafts().lock().expect("drafts lock");
+        assert!(
+            !drafts.contains_key(&att.id),
+            "pin should be gone after mark_sent completes"
+        );
+    }
 }

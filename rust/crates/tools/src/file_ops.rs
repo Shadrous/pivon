@@ -6,7 +6,12 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::fs;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+const MAX_FULL_READ_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SLICED_OUTPUT_BYTES: usize = 256 * 1024;
+const SLICED_TRUNCATION_NOTICE: &str =
+    "\n[... output truncated at 256 KiB; use a smaller limit or offset ...]";
 
 /// Confined, read-only directory listing tool.
 #[derive(Default)]
@@ -189,44 +194,91 @@ impl Tool for FileReadTool {
         if !path.exists() {
             anyhow::bail!("File not found: {}", path_str);
         }
-
-        let content = fs::read_to_string(&path)
+        let metadata = fs::metadata(&path)
             .await
-            .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", path_str, e))?;
+            .map_err(|e| anyhow::anyhow!("Failed to read file metadata '{}': {}", path_str, e))?;
 
         let offset = args["offset"].as_u64().map(|v| v as usize);
         let limit = args["limit"].as_u64().map(|v| v as usize);
 
         if offset.is_none() && limit.is_none() {
+            if metadata.len() > MAX_FULL_READ_BYTES {
+                anyhow::bail!(
+                    "File '{}' is {} bytes (exceeds {} byte limit for unbounded reads). Use 'offset' and 'limit' to read a line slice, or 'compute' (action 'table') for structured tabular files.",
+                    path_str,
+                    metadata.len(),
+                    MAX_FULL_READ_BYTES
+                );
+            }
+            let content = fs::read_to_string(&path)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", path_str, e))?;
             return Ok(content);
         }
 
         let start_line = offset.unwrap_or(1).saturating_sub(1);
-        let lines: Vec<&str> = content.lines().collect();
+        let file = fs::File::open(&path)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", path_str, e))?;
+        let mut reader = BufReader::new(file);
+        let mut raw_line = String::new();
+        let mut total_lines = 0usize;
+        let mut selected: Vec<String> = Vec::new();
+        let mut selected_bytes = 0usize;
+        let mut truncated = false;
+        let max_content_bytes =
+            MAX_SLICED_OUTPUT_BYTES.saturating_sub(SLICED_TRUNCATION_NOTICE.len());
 
-        if start_line >= lines.len() && !lines.is_empty() {
+        loop {
+            raw_line.clear();
+            let read = reader
+                .read_line(&mut raw_line)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", path_str, e))?;
+            if read == 0 {
+                break;
+            }
+            let line = raw_line.trim_end_matches(['\r', '\n']);
+            if total_lines >= start_line {
+                if let Some(max_lines) = limit {
+                    if selected.len() >= max_lines {
+                        total_lines += 1;
+                        break;
+                    }
+                }
+                let formatted = format!("{:4} | {}", total_lines + 1, line);
+                let sep_len = usize::from(!selected.is_empty());
+                if selected_bytes + sep_len + formatted.len() > max_content_bytes {
+                    if selected.is_empty() {
+                        let mut cut = max_content_bytes.min(formatted.len());
+                        while cut > 0 && !formatted.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        selected.push(formatted[..cut].to_string());
+                    }
+                    truncated = true;
+                    total_lines += 1;
+                    break;
+                }
+                selected_bytes += sep_len + formatted.len();
+                selected.push(formatted);
+            }
+            total_lines += 1;
+        }
+
+        if total_lines > 0 && start_line >= total_lines {
             anyhow::bail!(
                 "Offset line {} exceeds total file lines ({})",
                 offset.unwrap_or(1),
-                lines.len()
+                total_lines
             );
         }
 
-        let count = limit.unwrap_or_else(|| lines.len().saturating_sub(start_line));
-        let selected: Vec<String> = lines
-            .iter()
-            .skip(start_line)
-            .take(count)
-            .enumerate()
-            .map(|(idx, line)| format!("{:4} | {}", start_line + idx + 1, line))
-            .collect();
-
-        let slice = selected.join("\n");
-        if let Some(outline) = crate::pre_extract::extract_file_outline(&lines, 15) {
-            Ok(format!("{outline}\n\n{slice}"))
-        } else {
-            Ok(slice)
+        let mut slice = selected.join("\n");
+        if truncated {
+            slice.push_str(SLICED_TRUNCATION_NOTICE);
         }
+        Ok(slice)
     }
 }
 
@@ -526,6 +578,40 @@ mod tests {
 
         // Traversal outside root is blocked.
         assert!(tool.execute(json!({"path": ".."})).await.is_err());
+
+        let _ = fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn read_file_enforces_4mib_unbounded_cap_and_256kib_sliced_cap() {
+        let root = std::env::temp_dir().join(format!("pivon_read_caps_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).await.unwrap();
+        let big_file = root.join("large.log");
+        // > 4 MiB file (each line ~105 bytes, 45_000 lines ~ 4.7 MiB)
+        let line = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        let payload = line.repeat(45_000);
+        assert!(payload.len() > 4 * 1024 * 1024);
+        fs::write(&big_file, payload).await.unwrap();
+
+        let tool = FileReadTool::default();
+        let err = tool
+            .execute(json!({"path": big_file.to_string_lossy()}))
+            .await
+            .expect_err("unbounded >4 MiB read must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("offset") && msg.contains("compute"), "{msg}");
+
+        // Sliced read of >4 MiB file works and caps returned text at 256 KiB.
+        let sliced = tool
+            .execute(json!({
+                "path": big_file.to_string_lossy(),
+                "offset": 1,
+                "limit": 10_000
+            }))
+            .await
+            .expect("sliced read of large file must succeed");
+        assert!(sliced.len() <= MAX_SLICED_OUTPUT_BYTES);
+        assert!(sliced.contains("output truncated at 256 KiB"), "{sliced}");
 
         let _ = fs::remove_dir_all(&root).await;
     }

@@ -4,38 +4,43 @@ impl SettingsView {
     pub(super) fn general(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let d = self.draft.clone();
         let mut out = vec![any(self.heading("General", cx))];
-        // Only worth a word when the system disagrees with the saved choice.
-        let autostart_help = match self.autostart_registered {
-            Some(registered) if registered != self.saved.start_with_windows => format!(
-                "Saved {}, but the system has it {}. Toggle it again to re-register.",
-                if self.saved.start_with_windows {
-                    "on"
-                } else {
-                    "off"
-                },
-                if registered { "on" } else { "off" },
-            ),
-            _ => String::new(),
-        };
-        out.push(any(card(cx)
-            .child(self.switch_row(
-                "start-login",
-                "Start at sign-in",
-                &autostart_help,
-                d.start_with_windows,
-                |c, v| c.start_with_windows = v,
-                cx,
-            ))
-            .child(divider(cx))
-            .child(self.switch_row(
-                "start-min",
-                "Start hidden in the tray",
-                "",
-                d.start_minimized,
-                |c, v| c.start_minimized = v,
-                cx,
-            ))
-            .child(divider(cx))
+        // The sign-in backend is Windows-only; hide its switches elsewhere.
+        let mut general_card = card(cx);
+        if cfg!(windows) {
+            // Only worth a word when the system disagrees with the saved choice.
+            let autostart_help = match self.autostart_registered {
+                Some(registered) if registered != self.saved.start_with_windows => format!(
+                    "Saved {}, but the system has it {}. Toggle it again to re-register.",
+                    if self.saved.start_with_windows {
+                        "on"
+                    } else {
+                        "off"
+                    },
+                    if registered { "on" } else { "off" },
+                ),
+                _ => String::new(),
+            };
+            general_card = general_card
+                .child(self.switch_row(
+                    "start-login",
+                    "Start at sign-in",
+                    &autostart_help,
+                    d.start_with_windows,
+                    |c, v| c.start_with_windows = v,
+                    cx,
+                ))
+                .child(divider(cx))
+                .child(self.switch_row(
+                    "start-min",
+                    "Start hidden in the tray",
+                    "",
+                    d.start_minimized,
+                    |c, v| c.start_minimized = v,
+                    cx,
+                ))
+                .child(divider(cx));
+        }
+        general_card = general_card
             .child(self.choice_row(
                 "island-edge",
                 "Island edge",
@@ -59,7 +64,8 @@ impl SettingsView {
                 d.edge_handle_enabled,
                 |c, v| c.edge_handle_enabled = v,
                 cx,
-            ))));
+            ));
+        out.push(any(general_card));
         let thinking_modes = vec![(ThinkingMode::On, "On"), (ThinkingMode::Off, "Off")];
         let level_labels: Vec<String> = ["Quick", "Balanced", "Deep"]
             .iter()

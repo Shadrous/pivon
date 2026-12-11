@@ -7,8 +7,9 @@ use crate::native_diagnostics::{
     drain_output, runtime_diagnostic, DiagnosticPhase, NativeDiagnostic,
 };
 use anyhow::{Context, Result};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::process::Command;
@@ -513,9 +514,60 @@ fn write_private_file(path: &std::path::Path, contents: &[u8]) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))
 }
 
+const SERVER_PIDFILE_NAME: &str = "llama-server.pid";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct ServerPidfile {
+    pid: u32,
+    port: u16,
+    model_path: String,
+    server_path: String,
+    start_time: u64,
+}
+
+fn server_pidfile_path(config: &PivonConfig) -> PathBuf {
+    config
+        .resolve_data_dir()
+        .join("run")
+        .join(SERVER_PIDFILE_NAME)
+}
+
+fn canonical_or_raw(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn process_start_time(pid: u32) -> Option<u64> {
+    let mut system = sysinfo::System::new();
+    let sys_pid = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]));
+    system.process(sys_pid).map(sysinfo::Process::start_time)
+}
+
+fn write_server_pidfile(path: &Path, pid: u32, config: &PivonConfig) -> Result<()> {
+    let start_time = process_start_time(pid).unwrap_or(0);
+    let record = ServerPidfile {
+        pid,
+        port: config.server_port,
+        model_path: canonical_or_raw(&config.resolve_model_path()),
+        server_path: canonical_or_raw(&config.resolve_active_llama_server_path()),
+        start_time,
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let payload = serde_json::to_vec(&record)?;
+    std::fs::write(path, payload)
+        .with_context(|| format!("failed to write server pidfile {}", path.display()))
+}
+
 pub struct LlamaServerProcess {
     child: Option<LoopbackChild>,
     pid: Option<u32>,
+    pidfile_path: Option<PathBuf>,
     is_alive: Arc<AtomicBool>,
     adopted: bool,
     identity: Option<ServerConfigIdentity>,
@@ -629,7 +681,7 @@ impl LlamaServerProcess {
             } else {
                 Stdio::null()
             })
-            .kill_on_drop(diagnostic.is_some());
+            .kill_on_drop(true);
 
         // Own the whole child tree on Unix: the engine leads its own process
         // group so termination reaches any helpers it starts.
@@ -654,6 +706,21 @@ impl LlamaServerProcess {
         };
 
         let pid = child.id();
+        let pidfile_path = if engine.is_llama_server() {
+            if let Some(pid) = pid {
+                let path = server_pidfile_path(config);
+                if let Err(error) = write_server_pidfile(&path, pid, config) {
+                    tracing::warn!("could not write {}: {error:#}", path.display());
+                    None
+                } else {
+                    Some(path)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let mut diagnostic_drains = Vec::new();
         if let Some(diagnostic) = &diagnostic {
             if let Some(stdout) = child.stdout.take() {
@@ -673,6 +740,7 @@ impl LlamaServerProcess {
                 diagnostic_drains,
             )),
             pid,
+            pidfile_path,
             is_alive,
             adopted: false,
             identity: Some(ServerConfigIdentity::from_config(config)),
@@ -726,6 +794,7 @@ impl LlamaServerProcess {
         Ok(Some(Self {
             child: None,
             pid: Some(pid),
+            pidfile_path: Some(server_pidfile_path(config)),
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: true,
             identity: Some(ServerConfigIdentity::from_config(config)),
@@ -746,6 +815,7 @@ impl LlamaServerProcess {
         Self {
             child: None,
             pid,
+            pidfile_path: None,
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
@@ -776,6 +846,7 @@ impl LlamaServerProcess {
         Self {
             child: None,
             pid,
+            pidfile_path: None,
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
@@ -793,6 +864,7 @@ impl LlamaServerProcess {
         Self {
             child: None,
             pid,
+            pidfile_path: None,
             is_alive: Arc::new(AtomicBool::new(true)),
             adopted: false,
             identity: None,
@@ -800,6 +872,12 @@ impl LlamaServerProcess {
             kill_started: None,
             kill_release: None,
             kill_error: Some(error.into()),
+        }
+    }
+
+    fn remove_pidfile(&mut self) {
+        if let Some(path) = self.pidfile_path.take() {
+            let _ = std::fs::remove_file(path);
         }
     }
 
@@ -841,6 +919,7 @@ impl LlamaServerProcess {
                 let _ = diagnostic.record_exit(&status);
             }
             self.child.take();
+            self.remove_pidfile();
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
             let duration_ms = start.elapsed().as_millis() as u64;
@@ -860,6 +939,7 @@ impl LlamaServerProcess {
                     "adopted llama-server process {pid} still exists after termination request"
                 );
             }
+            self.remove_pidfile();
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
             let duration_ms = start.elapsed().as_millis() as u64;
@@ -869,6 +949,7 @@ impl LlamaServerProcess {
             );
             Ok(duration_ms)
         } else {
+            self.remove_pidfile();
             self.is_alive.store(false, Ordering::SeqCst);
             self.pid = None;
             Ok(0)
@@ -904,6 +985,7 @@ impl LlamaServerProcess {
                     if let Some(mut child) = self.child.take() {
                         child.reap_exited(Duration::from_secs(2)).await;
                     }
+                    self.remove_pidfile();
                     false
                 }
                 Ok(None) => true,
@@ -911,6 +993,16 @@ impl LlamaServerProcess {
                     if let Some(diagnostic) = &self.diagnostic {
                         let _ = diagnostic.record_error("cleanup");
                     }
+                    if let Some(mut child) = self.child.take() {
+                        let _ = child
+                            .kill_and_reap(
+                                Duration::from_secs(10),
+                                Duration::from_secs(2),
+                                "llama-server",
+                            )
+                            .await;
+                    }
+                    self.remove_pidfile();
                     self.is_alive.store(false, Ordering::SeqCst);
                     self.pid = None;
                     false
@@ -920,6 +1012,7 @@ impl LlamaServerProcess {
             self.is_alive()
         } else {
             let Some(pid) = self.pid else {
+                self.remove_pidfile();
                 self.is_alive.store(false, Ordering::SeqCst);
                 return false;
             };
@@ -928,6 +1021,7 @@ impl LlamaServerProcess {
             };
             let alive = process_matches_identity(pid, identity).await;
             if !alive {
+                self.remove_pidfile();
                 self.is_alive.store(false, Ordering::SeqCst);
                 self.pid = None;
             }
@@ -985,8 +1079,43 @@ async fn find_configured_server_pid(config: &PivonConfig) -> Result<Option<u32>>
 
     #[cfg(not(windows))]
     {
-        let _ = config;
-        Ok(None)
+        let pidfile = server_pidfile_path(config);
+        let Ok(raw) = std::fs::read(&pidfile) else {
+            return Ok(None);
+        };
+        let Ok(record) = serde_json::from_slice::<ServerPidfile>(&raw) else {
+            let _ = std::fs::remove_file(&pidfile);
+            return Ok(None);
+        };
+        if record.start_time == 0 {
+            return Ok(None);
+        }
+        let expected_model = canonical_or_raw(&config.resolve_model_path());
+        let expected_server = canonical_or_raw(&config.resolve_active_llama_server_path());
+        if record.port != config.server_port
+            || record.model_path != expected_model
+            || record.server_path != expected_server
+        {
+            return Ok(None);
+        }
+
+        let mut system = sysinfo::System::new();
+        let sys_pid = sysinfo::Pid::from_u32(record.pid);
+        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]));
+        let Some(proc_info) = system.process(sys_pid) else {
+            let _ = std::fs::remove_file(&pidfile);
+            return Ok(None);
+        };
+        if proc_info.start_time() != record.start_time
+            || matches!(
+                proc_info.status(),
+                sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead
+            )
+        {
+            let _ = std::fs::remove_file(&pidfile);
+            return Ok(None);
+        }
+        Ok(Some(record.pid))
     }
 }
 
@@ -1148,7 +1277,6 @@ fn command_line_matches_identity(command_line: &str, identity: &ServerConfigIden
             .and_then(|index| lower_args.get(index + 1))
     };
     value_after("-m").is_some_and(|value| same_path_text(value, &identity.model_path))
-        && value_after("-c").is_some_and(|value| value == &identity.context_length.to_string())
         && value_after("--host")
             .is_some_and(|value| value == &identity.server_host.to_ascii_lowercase())
         && value_after("--port").is_some_and(|value| value == &identity.server_port.to_string())
@@ -1204,11 +1332,13 @@ async fn is_healthy(client: &reqwest::Client, config: &PivonConfig) -> bool {
     if config.validate_offline_endpoints().is_err() {
         return false;
     }
-    let mut request = client.get(format!(
-        "http://{}{}",
-        crate::engine::format_host_port(&config.server_host, config.server_port),
-        config.engine.kind.health_path()
-    ));
+    let mut request = client
+        .get(format!(
+            "http://{}{}",
+            crate::engine::format_host_port(&config.server_host, config.server_port),
+            config.engine.kind.health_path()
+        ))
+        .timeout(Duration::from_secs(2));
     if config.engine.kind.is_managed() && crate::engine::is_loopback_host(&config.server_host) {
         request = request.bearer_auth(managed_engine_api_key());
     }
@@ -1343,6 +1473,7 @@ impl Drop for InferenceLease {
 /// `llama-server.exe` instance between `InferenceEngine` and `SleepWakeController`.
 pub struct ProcessRegistry {
     server_process: Arc<Mutex<Option<LlamaServerProcess>>>,
+    live_pid: Arc<AtomicU32>,
     active_leases: Arc<AtomicUsize>,
     lease_notify: Arc<Notify>,
     lifecycle: Arc<Mutex<LifecycleInner>>,
@@ -1350,6 +1481,7 @@ pub struct ProcessRegistry {
     lifecycle_notify: Arc<Notify>,
     last_activity_epoch_ms: Arc<AtomicI64>,
     prewarm_cancel: std::sync::Mutex<Option<tokio_util::sync::CancellationToken>>,
+    is_prewarming: AtomicBool,
 }
 
 static GLOBAL_PROCESS_REGISTRY: OnceLock<ProcessRegistry> = OnceLock::new();
@@ -1364,6 +1496,7 @@ impl ProcessRegistry {
 
         Self {
             server_process: Arc::new(Mutex::new(None)),
+            live_pid: Arc::new(AtomicU32::new(0)),
             active_leases: Arc::new(AtomicUsize::new(0)),
             lease_notify: Arc::new(Notify::new()),
             lifecycle: Arc::new(Mutex::new(LifecycleInner {
@@ -1375,6 +1508,7 @@ impl ProcessRegistry {
             lifecycle_notify: Arc::new(Notify::new()),
             last_activity_epoch_ms: Arc::new(AtomicI64::new(now_ms)),
             prewarm_cancel: std::sync::Mutex::new(None),
+            is_prewarming: AtomicBool::new(false),
         }
     }
 
@@ -1386,6 +1520,7 @@ impl ProcessRegistry {
             if let Some(prev) = guard.replace(token.clone()) {
                 prev.cancel();
             }
+            self.is_prewarming.store(true, Ordering::SeqCst);
         }
         token
     }
@@ -1394,8 +1529,23 @@ impl ProcessRegistry {
     /// example when a real user turn starts or the server unloads).
     pub fn cancel_prewarm(&self) {
         if let Ok(mut guard) = self.prewarm_cancel.lock() {
+            self.is_prewarming.store(false, Ordering::SeqCst);
             if let Some(token) = guard.take() {
                 token.cancel();
+            }
+        }
+    }
+
+    /// Clear active prewarm tracking when a prewarm task finishes normally
+    /// without having been superseded or cancelled.
+    pub fn end_prewarm(&self, token: &tokio_util::sync::CancellationToken) {
+        if token.is_cancelled() {
+            return;
+        }
+        if let Ok(mut guard) = self.prewarm_cancel.lock() {
+            if guard.as_ref().is_some_and(|active| !active.is_cancelled()) {
+                *guard = None;
+                self.is_prewarming.store(false, Ordering::SeqCst);
             }
         }
     }
@@ -1408,6 +1558,12 @@ impl ProcessRegistry {
     /// Access the shared mutex protecting the underlying process handle.
     pub fn get_server_process(&self) -> Arc<Mutex<Option<LlamaServerProcess>>> {
         self.server_process.clone()
+    }
+
+    /// Return the OS PID of the currently registered live server, if any.
+    pub fn live_server_pid(&self) -> Option<u32> {
+        let pid = self.live_pid.load(Ordering::SeqCst);
+        (pid != 0).then_some(pid)
     }
 
     pub fn lifecycle_state(&self) -> LifecycleState {
@@ -1433,12 +1589,26 @@ impl ProcessRegistry {
         if process.is_none() {
             *process = Some(LlamaServerProcess::mock(Some(1)));
         }
+        let pid = process.as_ref().and_then(LlamaServerProcess::pid).unwrap_or(0);
+        self.live_pid.store(pid, Ordering::SeqCst);
+        drop(process);
         self.set_lifecycle_state(LifecycleState::Ready, None).await;
     }
 
-    /// Acquire one inference lease. The lifecycle mutex makes the state check
-    /// and lease increment one admission operation, so unload cannot race it.
+    /// Acquire one foreground inference lease and reset the inactivity timer.
+    /// The lifecycle mutex makes the state check and lease increment one
+    /// admission operation, so unload cannot race it.
     pub async fn acquire_inference_lease(&self) -> Result<InferenceLease> {
+        self.acquire_inference_lease_inner(true).await
+    }
+
+    /// Acquire one background inference lease (e.g. Dreamer Pass 3) without
+    /// resetting inactivity tracking.
+    pub async fn acquire_background_inference_lease(&self) -> Result<InferenceLease> {
+        self.acquire_inference_lease_inner(false).await
+    }
+
+    async fn acquire_inference_lease_inner(&self, record_activity: bool) -> Result<InferenceLease> {
         let external = {
             let inner = self.lifecycle.lock().await;
             if inner.state != LifecycleState::Ready {
@@ -1478,7 +1648,9 @@ impl ProcessRegistry {
         }
         self.cancel_prewarm();
         self.active_leases.fetch_add(1, Ordering::SeqCst);
-        self.record_activity();
+        if record_activity {
+            self.record_activity();
+        }
         Ok(InferenceLease {
             active_leases: self.active_leases.clone(),
             lease_notify: self.lease_notify.clone(),
@@ -1486,7 +1658,7 @@ impl ProcessRegistry {
     }
 
     pub fn is_generating(&self) -> bool {
-        self.active_lease_count() > 0
+        self.active_lease_count() > 0 || self.is_prewarming.load(Ordering::SeqCst)
     }
 
     /// Ensure the configured server is healthy and represented by the registry.
@@ -1496,6 +1668,8 @@ impl ProcessRegistry {
         config: &PivonConfig,
         client: &reqwest::Client,
     ) -> Result<u64> {
+        let health_client = crate::engine::inference_client(Duration::from_secs(2))
+            .unwrap_or_else(|_| client.clone());
         let desired_identity = ServerConfigIdentity::from_config(config);
         loop {
             let notified = self.lifecycle_notify.notified();
@@ -1539,7 +1713,7 @@ impl ProcessRegistry {
             };
 
             if !owns_transition {
-                let healthy = is_healthy(client, config).await;
+                let healthy = is_healthy(&health_client, config).await;
                 let registered = self.has_live_process().await;
                 if healthy && registered {
                     return Ok(0);
@@ -1568,7 +1742,7 @@ impl ProcessRegistry {
                 self.lifecycle_notify.clone(),
             );
             let started = Instant::now();
-            let result = self.start_server(config, client).await;
+            let result = self.start_server(config, &health_client).await;
             match result {
                 Ok(()) => {
                     self.set_lifecycle_state(LifecycleState::Ready, None).await;
@@ -1599,11 +1773,14 @@ impl ProcessRegistry {
             );
         }
 
+        self.cancel_prewarm();
         if let Some(mut stale) = self.take_server_process().await {
             if let Err(error) = stale.kill().await {
                 if stale.is_alive() {
+                    let restored_pid = stale.pid().unwrap_or(0);
                     let mut guard = self.server_process.lock().await;
                     *guard = Some(stale);
+                    self.live_pid.store(restored_pid, Ordering::SeqCst);
                 }
                 return Err(error.context("failed to replace the existing llama-server"));
             }
@@ -1637,9 +1814,11 @@ impl ProcessRegistry {
                 return Err(error).context("failed to record llama-server readiness");
             }
         }
+        let spawned_pid = process.pid().unwrap_or(0);
         let mut guard = self.server_process.lock().await;
         *guard = Some(process);
         drop(guard);
+        self.live_pid.store(spawned_pid, Ordering::SeqCst);
         let mut inner = self.lifecycle.lock().await;
         inner.active_config = Some(ServerConfigIdentity::from_config(config));
         Ok(())
@@ -1690,6 +1869,7 @@ impl ProcessRegistry {
 
             let cleanup = tokio::spawn(finish_unload(
                 self.server_process.clone(),
+                self.live_pid.clone(),
                 self.lifecycle.clone(),
                 self.lifecycle_state.clone(),
                 self.lifecycle_notify.clone(),
@@ -1710,14 +1890,32 @@ impl ProcessRegistry {
     }
 
     async fn take_server_process(&self) -> Option<LlamaServerProcess> {
-        self.server_process.lock().await.take()
+        let taken = self.server_process.lock().await.take();
+        if taken.is_some() {
+            self.live_pid.store(0, Ordering::SeqCst);
+        }
+        taken
     }
 
     async fn has_live_process(&self) -> bool {
         let mut guard = self.server_process.lock().await;
         match guard.as_mut() {
-            Some(process) => process.refresh_alive().await,
-            None => false,
+            Some(process) => {
+                let alive = process.refresh_alive().await;
+                self.live_pid.store(
+                    if alive {
+                        process.pid().unwrap_or(0)
+                    } else {
+                        0
+                    },
+                    Ordering::SeqCst,
+                );
+                alive
+            }
+            None => {
+                self.live_pid.store(0, Ordering::SeqCst);
+                false
+            }
         }
     }
 
@@ -1750,7 +1948,9 @@ impl ProcessRegistry {
             let mut guard = self.server_process.lock().await;
             if let Some(process) = guard.as_mut() {
                 if process.refresh_alive().await && process.identity() == Some(&desired_identity) {
+                    let pid = process.pid().unwrap_or(0);
                     drop(guard);
+                    self.live_pid.store(pid, Ordering::SeqCst);
                     let mut inner = self.lifecycle.lock().await;
                     inner.active_config = Some(desired_identity);
                     return Ok(true);
@@ -1769,9 +1969,11 @@ impl ProcessRegistry {
             return Ok(false);
         };
 
+        let adopted_pid = process.pid().unwrap_or(0);
         let mut guard = self.server_process.lock().await;
         if guard.as_ref().is_none_or(|existing| !existing.is_alive()) {
             *guard = Some(process);
+            self.live_pid.store(adopted_pid, Ordering::SeqCst);
         }
         drop(guard);
         let mut inner = self.lifecycle.lock().await;
@@ -1884,6 +2086,7 @@ fn try_mark_cancelled_transition(
 
 async fn finish_unload(
     server_process: Arc<Mutex<Option<LlamaServerProcess>>>,
+    live_pid: Arc<AtomicU32>,
     lifecycle: Arc<Mutex<LifecycleInner>>,
     lifecycle_state: Arc<AtomicU8>,
     lifecycle_notify: Arc<Notify>,
@@ -1892,6 +2095,7 @@ async fn finish_unload(
 ) -> Result<u64> {
     match process.kill().await {
         Ok(kill_ms) => {
+            live_pid.store(0, Ordering::SeqCst);
             publish_lifecycle_state(
                 lifecycle,
                 lifecycle_state,
@@ -1904,8 +2108,10 @@ async fn finish_unload(
         }
         Err(error) => {
             if process.is_alive() {
+                let restored_pid = process.pid().unwrap_or(0);
                 let mut guard = server_process.lock().await;
                 *guard = Some(process);
+                live_pid.store(restored_pid, Ordering::SeqCst);
             }
             let message = error.to_string();
             publish_lifecycle_state(
@@ -2256,6 +2462,7 @@ mod tests {
 
         let mut process = LlamaServerProcess {
             pid: child.id(),
+            pidfile_path: None,
             child: Some(LoopbackChild::new(
                 child,
                 None,
@@ -2478,6 +2685,107 @@ mod tests {
 
         registry.record_activity();
         assert!(registry.last_activity_epoch_ms() > 0);
+    }
+
+    #[tokio::test]
+    async fn background_inference_lease_does_not_reset_inactivity() {
+        let registry = ProcessRegistry::new();
+        registry.mark_ready_for_test().await;
+        assert_eq!(registry.live_server_pid(), Some(1));
+
+        let old_epoch_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - 60_000;
+        registry
+            .last_activity_epoch_ms
+            .store(old_epoch_ms, Ordering::SeqCst);
+        let before = registry.elapsed_inactivity();
+        assert!(before >= Duration::from_secs(59));
+
+        let prewarm_token = registry.begin_prewarm();
+        assert!(registry.is_generating());
+
+        let lease = registry
+            .acquire_background_inference_lease()
+            .await
+            .expect("background lease admitted when server is ready");
+        assert!(prewarm_token.is_cancelled());
+        assert_eq!(registry.active_lease_count(), 1);
+        assert_eq!(registry.last_activity_epoch_ms(), old_epoch_ms);
+        assert!(registry.elapsed_inactivity() >= before);
+
+        drop(lease);
+        assert_eq!(registry.active_lease_count(), 0);
+        assert!(!registry.is_generating());
+    }
+
+    #[tokio::test]
+    async fn prewarm_flag_marks_is_generating_until_ended_or_cancelled() {
+        let registry = ProcessRegistry::new();
+        assert!(!registry.is_generating());
+
+        let token = registry.begin_prewarm();
+        assert!(registry.is_generating());
+        registry.end_prewarm(&token);
+        assert!(!registry.is_generating());
+
+        let token2 = registry.begin_prewarm();
+        assert!(registry.is_generating());
+        registry.cancel_prewarm();
+        assert!(token2.is_cancelled());
+        assert!(!registry.is_generating());
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn unix_pidfile_adoption_verifies_start_time_and_identity() {
+        let dir = std::env::temp_dir().join(format!(
+            "pivon-unix-pidfile-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let model_file = dir.join("model.gguf");
+        let server_bin = dir.join("llama-server");
+        std::fs::write(&model_file, b"gguf").unwrap();
+        std::fs::write(&server_bin, b"bin").unwrap();
+
+        let config = PivonConfig {
+            data_dir: dir.join("data"),
+            model_path: dir.clone(),
+            model_file: "model.gguf".to_string(),
+            server_path: server_bin.clone(),
+            server_port: 18089,
+            ..PivonConfig::default()
+        };
+
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .spawn()
+            .expect("spawn sleep child");
+        let pid = child.id().expect("child pid");
+        let pidfile = server_pidfile_path(&config);
+        write_server_pidfile(&pidfile, pid, &config).unwrap();
+
+        assert_eq!(find_configured_server_pid(&config).await.unwrap(), Some(pid));
+
+        let mut wrong_port = config.clone();
+        wrong_port.server_port = 18090;
+        assert_eq!(
+            find_configured_server_pid(&wrong_port).await.unwrap(),
+            None
+        );
+
+        let mut record: ServerPidfile =
+            serde_json::from_slice(&std::fs::read(&pidfile).unwrap()).unwrap();
+        record.start_time = record.start_time.saturating_add(12345);
+        std::fs::write(&pidfile, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(find_configured_server_pid(&config).await.unwrap(), None);
+
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

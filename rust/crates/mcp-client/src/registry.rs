@@ -35,6 +35,9 @@ impl McpServersConfig {
     }
 }
 
+/// Default timeout in seconds for an MCP server spawn + `initialize` handshake.
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
+
 /// Registry managing active MCP client connections and their tools.
 #[derive(Default)]
 pub struct McpRegistry {
@@ -82,38 +85,6 @@ impl McpRegistry {
         all_tools
     }
 
-    /// Load and connect to all servers defined in a config file, starting
-    /// servers that name no `cwd` in `default_cwd` instead of this process's
-    /// working directory (`/` when the app is launched from Finder or the Dock).
-    pub async fn init_from_config_file_in(path: &Path, default_cwd: Option<&Path>) -> Result<Self> {
-        if !path.exists() {
-            info!(
-                "MCP configuration file '{}' does not exist. Starting with 0 MCP servers.",
-                path.display()
-            );
-            return Ok(Self::new());
-        }
-
-        let config = McpServersConfig::load(path)?;
-        let mut registry = Self::new();
-
-        for (name, entry) in config.mcp_servers {
-            let cwd = entry.cwd.as_deref().or(default_cwd);
-            registry
-                .connect_server_with_options(
-                    &name,
-                    &entry.command,
-                    &entry.args,
-                    cwd,
-                    McpTrustTier::UntrustedExternal,
-                    None,
-                )
-                .await;
-        }
-
-        Ok(registry)
-    }
-
     /// Connect a single stdio MCP server with an explicit [`McpTrustTier`] and
     /// optional OS sandbox configuration, logging and skipping on failure/timeout.
     pub async fn connect_server_with_options(
@@ -128,7 +99,12 @@ impl McpRegistry {
         info!("Connecting to configured MCP server '{}'...", name);
         let connect_fut =
             McpClient::connect_stdio_with_options(name, command, args, cwd, trust_tier, sandbox);
-        match tokio::time::timeout(std::time::Duration::from_secs(3), connect_fut).await {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS),
+            connect_fut,
+        )
+        .await
+        {
             Ok(Ok(client)) => {
                 self.register_client(name, Arc::new(client));
                 true
@@ -142,8 +118,8 @@ impl McpRegistry {
             }
             Err(_) => {
                 warn!(
-                    "Connection to MCP server '{}' timed out after 3s. Skipping.",
-                    name
+                    "Connection to MCP server '{}' timed out after {}s. Skipping.",
+                    name, DEFAULT_CONNECT_TIMEOUT_SECS
                 );
                 false
             }
@@ -177,13 +153,36 @@ mod tests {
         assert_eq!(config.mcp_servers["filesystem"].args.len(), 3);
     }
 
-    #[tokio::test]
-    async fn test_init_from_nonexistent_config_file_returns_empty_registry() {
-        let path = Path::new("non_existent_mcp_config_987654.json");
-        let registry = McpRegistry::init_from_config_file_in(path, None)
-            .await
-            .unwrap();
-        assert_eq!(registry.list_servers().len(), 0);
+    #[test]
+    fn test_mcp_config_load_valid_and_missing_files() {
+        let missing = Path::new("non_existent_mcp_config_987654.json");
+        assert!(McpServersConfig::load(missing).is_err());
+
+        let temp_file = std::env::temp_dir().join(format!(
+            "valid_mcp_config_{}_{}.json",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let json_str = r#"{
+            "mcpServers": {
+                "git": {
+                    "command": "uvx",
+                    "args": ["mcp-server-git", "--repository", "."],
+                    "cwd": "/tmp"
+                }
+            }
+        }"#;
+        fs::write(&temp_file, json_str).unwrap();
+
+        let loaded = McpServersConfig::load(&temp_file).unwrap();
+        assert_eq!(loaded.mcp_servers.len(), 1);
+        assert_eq!(loaded.mcp_servers["git"].command, "uvx");
+        assert_eq!(
+            loaded.mcp_servers["git"].cwd.as_deref(),
+            Some(Path::new("/tmp"))
+        );
+
+        let _ = fs::remove_file(temp_file);
     }
 
     #[tokio::test]

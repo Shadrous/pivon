@@ -55,6 +55,13 @@ pub fn match_workflow_for_message(
     config: &PivonConfig,
     message: &str,
 ) -> Result<Option<WorkflowRecord>> {
+    let path = config
+        .resolve_data_dir()
+        .join("db")
+        .join("workflows.sqlite");
+    if !path.exists() {
+        return Ok(None);
+    }
     let workflows = open_workflow_store_for(config)?.list_workflows()?;
     if workflows.is_empty() {
         return Ok(None);

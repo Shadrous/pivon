@@ -583,22 +583,48 @@ pub async fn download_curated_loop_head(
         return Err(err);
     }
 
-    if dest_dir.exists() {
-        std::fs::remove_dir_all(&dest_dir).with_context(|| {
+    let backup_dir = root.join(format!(".backup-{id}-{}", uuid::Uuid::new_v4()));
+    let had_existing = dest_dir.exists();
+    if had_existing {
+        if let Err(err) = std::fs::rename(&dest_dir, &backup_dir) {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to replace existing loop head at {}",
+                    dest_dir.display()
+                )
+            });
+        }
+    }
+
+    if let Err(err) = std::fs::rename(&staging_dir, &dest_dir) {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, &dest_dir);
+        }
+        return Err(err).with_context(|| {
             format!(
-                "failed to replace existing loop head at {}",
+                "failed to install verified loop head into {}",
                 dest_dir.display()
             )
-        })?;
+        });
     }
-    std::fs::rename(&staging_dir, &dest_dir).with_context(|| {
-        format!(
-            "failed to install verified loop head into {}",
-            dest_dir.display()
-        )
-    })?;
 
-    verify_installed_loop_head(&data_dir, id).map_err(anyhow::Error::new)
+    let verified = match verify_installed_loop_head(&data_dir, id) {
+        Ok(verified) => verified,
+        Err(err) => {
+            let _ = std::fs::remove_dir_all(&dest_dir);
+            if had_existing {
+                let _ = std::fs::rename(&backup_dir, &dest_dir);
+            }
+            return Err(anyhow::Error::new(err));
+        }
+    };
+
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+    }
+    Ok(verified)
 }
 
 async fn download_file_bounded(

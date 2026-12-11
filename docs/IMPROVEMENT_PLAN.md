@@ -58,11 +58,11 @@ Three concrete issues verified directly in the codebase must be resolved before 
   - Reject empty or too-short prefixes (enforce minimum 6 hex characters) and **fail closed on ambiguity** (if >1 row in the active lineage matches the prefix, return an explicit ambiguity error rather than guessing).
   - Add unit tests proving cross-session isolation, sibling-branch isolation, short-prefix rejection, and ambiguity rejection.
 
-### 0.3 Strict Eval Fixture Schema & Honest Context Re-Baseline (`rust/evals/context.toml`, `rust/crates/core/examples/eval_harness.rs`)
-- **Bug:** Three cases in `rust/evals/context.toml` (`ctx_entity_to_tool_grounding` L158, `ctx_large_tool_output_tail_fact` L188, `ctx_multi_tool_synthesis` L199) place `answer_all` *after* `[case.tools.read_file]`. Because `Fixture` only reads `outputs` and lacks strict deserialization, TOML silently drops those `answer_all` checks.
+### 0.3 Strict Eval Fixture Schema & Honest Context Re-Baseline (`../pivon-evals/suites/context.toml`, `../pivon-evals/src/bin/eval_harness.rs`)
+- **Bug:** Three cases in `../pivon-evals/suites/context.toml` (`ctx_entity_to_tool_grounding` L158, `ctx_large_tool_output_tail_fact` L188, `ctx_multi_tool_synthesis` L199) place `answer_all` *after* `[case.tools.read_file]`. Because `Fixture` only reads `outputs` and lacks strict deserialization, TOML silently drops those `answer_all` checks.
 - **Fix:**
   - Add `#[serde(deny_unknown_fields)]` to `CaseFile`, `Case`, `Fixture`, and `HistoryTurn` in `eval_harness.rs` so fixture typos and TOML table-scoping bugs fail immediately at load time.
-  - Fix the table placement in `rust/evals/context.toml` and verify `cases.toml` and `regression.toml` pass strict deserialization.
+  - Fix the table placement in `../pivon-evals/suites/context.toml` and verify `cases.toml` and `regression.toml` pass strict deserialization.
   - Re-run `context.toml` (`--repeat 3 --concurrency 3`) on both `LFM3-1.7B-Q8_0` and `Qwen3.5-4B-UD-Q4_K_XL` to establish an honest baseline before starting M3.
 
 ---
@@ -72,7 +72,7 @@ Three concrete issues verified directly in the codebase must be resolved before 
 Existing eval suites (`regression.toml`, `cases.toml`, `context.toml`) remain valuable for fast harness development—keep `regression` and `cases` both visible so the gap between 71/72 regression and 30–33/44 broad `pass^3` stays honest. However, mocked tool fixtures, injected histories, and auto-approved callbacks cannot verify filesystem state, denied approvals, or context recovery across restarts.
 
 ### 1.1 Automated 10-Chore Real-Profile Baseline
-Build a 10-chore end-to-end suite (`rust/evals/chores/` + runner calling `pivon-api` against disposable real profiles, real SQLite, real MiniLM RAG, and real sandboxed workspace folders):
+Build a 10-chore end-to-end suite (`../pivon-evals/suites/chores/` + runner calling `pivon-api` against disposable real profiles, real SQLite, real MiniLM RAG, and real sandboxed workspace folders):
 
 1. **Save & update a structured note** — verify exact file creation/edit on disk.
 2. **Offline sourced lookup** — query indexed local notes; verify answer and real file citation.
@@ -105,7 +105,7 @@ Verify these manual GUI paths in the running GPUI app before calling Phase 2 rel
 
 ## M1b — Crash-Safe File Safety, Preview & Undo, and M1a Deficiency Closures
 
-Delivered right alongside the first real file chores—directly closing the concrete trust deficiencies uncovered by the M1a real-profile baseline (`docs/evals/M1A_CHORE_BASELINE_2026-11-28.md`) with zero dependency on episodic history.
+Delivered right alongside the first real file chores—directly closing the concrete trust deficiencies uncovered by the M1a real-profile baseline (`../pivon-evals/reports/evals/archive/2026-11-phase2/M1A_CHORE_BASELINE_2026-11-28.md`) with zero dependency on episodic history.
 
 ### 1.3 Individually Tracked Acceptance Criteria (Promoted from M1a)
 1. **Execution-time collision protection on `write_file` (First Deliverable):**
@@ -135,7 +135,7 @@ Delivered right alongside the first real file chores—directly closing the conc
 
 ## M2 — Shipped-Path Engine Benchmarks & Latency Wins
 
-The 2026-11-13 engine benchmark (`docs/benchmarks/ENGINES_2026-11-13.md`) used `llama.cpp b12365` on one model family and already proved why both engines earn their keep: `llama.cpp` won cold first token (1.9 s vs 8.4 s), `oMLX` won repeated-prefix warm follow-ups (0.14 s vs 1.0 s), and decode speed was tied. Neither integration is yet measured on the shipped app path.
+The 2026-11-13 engine benchmark (`../pivon-evals/reports/benchmarks/archive/2026-11-phase2/ENGINES_2026-11-13.md`) used `llama.cpp b12365` on one model family and already proved why both engines earn their keep: `llama.cpp` won cold first token (1.9 s vs 8.4 s), `oMLX` won repeated-prefix warm follow-ups (0.14 s vs 1.0 s), and decode speed was tied. Neither integration is yet measured on the shipped app path.
 
 ### 2.1 Shipped-Path Benchmark Harness
 Benchmark the real `pivon-api` path (one user at a time) across both engines (`llama.cpp b12387` and `oMLX`) and both models (`LFM3-1.7B` and `Qwen3.5-4B`) on three canonical jobs:
@@ -151,7 +151,7 @@ Separate **cold launch**, **warm follow-up**, and **wake from sleep**. Record se
 
 ### 2.2 User-Visible Win Condition & Trace Audit
 - **Win condition:** Accept an optimization when **time to verified completion improves at equal or better correctness**, even if raw tool-call count stays flat.
-- Audit saved traces (`docs/evals/*.json` and M1a chore traces)—specifically investigating `LFM3-1.7B`'s +103 extra tool calls vs. `Qwen3.5-4B`—to separate productive verification/batched calls from genuinely wasted model turns (redundant reads, duplicate searches, avoidable retries). Fix root causes via clearer tool outlines and read ergonomics without brittle keyword hacks.
+- Audit saved traces (`../pivon-evals/reports/evals/*.json` and M1a chore traces)—specifically investigating `LFM3-1.7B`'s +103 extra tool calls vs. `Qwen3.5-4B`—to separate productive verification/batched calls from genuinely wasted model turns (redundant reads, duplicate searches, avoidable retries). Fix root causes via clearer tool outlines and read ergonomics without brittle keyword hacks.
 
 ### 2.3 Engine-Specific Measurements
 - **`llama.cpp`:**

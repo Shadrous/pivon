@@ -203,6 +203,9 @@ impl SettingsView {
             .min_w(px(220.))
             .child(header)
             .child(caption(item.description.clone(), cx))
+            .when(!item.installed && !item.installable, |el| {
+                el.child(caption("Release pending (dev binary only)", cx))
+            })
             .when_some(item_error, |el, err| el.child(self.error_text(err, cx)));
 
         let id_install = item.id.clone();
@@ -250,7 +253,7 @@ impl SettingsView {
                 )
                 .accent()
                 .small()
-                .disabled(busy_any)
+                .disabled(busy_any || !item.installable)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.install_extension(id_install.clone(), cx);
                 })),

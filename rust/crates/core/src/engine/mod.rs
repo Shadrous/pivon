@@ -144,19 +144,36 @@ impl InferenceEngine {
     /// Initialize the inference engine and ensure llama-server is healthy.
     pub async fn load(config: &PivonConfig) -> Result<Self> {
         let client = streaming_inference_client()?;
+        let health_client = inference_client(std::time::Duration::from_secs(2))?;
 
         let global_registry = ProcessRegistry::global();
-        let startup_ms = global_registry.ensure_server_ready(config, &client).await?;
+        let startup_ms = global_registry
+            .ensure_server_ready(config, &health_client)
+            .await?;
         info!(
             "{} is ready for inference (startup {} ms).",
             config.engine.kind, startup_ms
         );
-        crate::attachments::confirm_server_modalities(config, &client).await;
+        crate::attachments::confirm_server_modalities(config, &health_client).await;
 
         Ok(Self {
             client,
             config: config.clone(),
         })
+    }
+
+    /// Connect to the already-ready inference server without starting or
+    /// restarting a managed engine. Returns `Ok(None)` when the server is not
+    /// currently in [`LifecycleState::Ready`](crate::process::LifecycleState::Ready).
+    pub async fn connect_if_ready(config: &PivonConfig) -> Result<Option<Self>> {
+        if ProcessRegistry::global().lifecycle_state() != crate::process::LifecycleState::Ready {
+            return Ok(None);
+        }
+        let client = streaming_inference_client()?;
+        Ok(Some(Self {
+            client,
+            config: config.clone(),
+        }))
     }
 
     /// Fire-and-forget background KV-cache prefix prewarm for local managed
@@ -188,6 +205,14 @@ impl InferenceEngine {
         mut tools_schema: Option<Value>,
         cancel: CancellationToken,
     ) {
+        struct PrewarmGuard(CancellationToken);
+        impl Drop for PrewarmGuard {
+            fn drop(&mut self) {
+                ProcessRegistry::global().end_prewarm(&self.0);
+            }
+        }
+        let _prewarm_guard = PrewarmGuard(cancel.clone());
+
         let Ok(client) = inference_client(std::time::Duration::from_secs(60)) else {
             return;
         };
@@ -344,7 +369,11 @@ impl InferenceEngine {
         background: bool,
     ) -> Result<String> {
         self.config.validate_offline_endpoints()?;
-        let _guard = GenerationGuard::new().await?;
+        let _guard = if background {
+            GenerationGuard::new_background().await?
+        } else {
+            GenerationGuard::new().await?
+        };
         let url = format!(
             "http://{}/v1/chat/completions",
             format_host_port(&self.config.server_host, self.config.server_port)

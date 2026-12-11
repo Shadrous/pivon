@@ -43,14 +43,6 @@ pub(crate) fn truncate_str(s: &str, max_len: usize) -> String {
     }
 }
 
-pub(crate) fn fastrand_val() -> u32 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    now ^ 0x5deece66
-}
-
 pub(crate) fn list_model_files(model_dir: &std::path::Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(model_dir) else {
         return Vec::new();

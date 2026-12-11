@@ -339,6 +339,77 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
 }
 
 #[test]
+fn project_scoped_memories_inject_only_for_sessions_in_that_project() {
+    let root = std::env::temp_dir().join(format!(
+        "pivon-project-memory-{}-{}",
+        std::process::id(),
+        fastrand()
+    ));
+    let proj_a_dir = root.join("proj_a");
+    let proj_b_dir = root.join("proj_b");
+    std::fs::create_dir_all(&proj_a_dir).unwrap();
+    std::fs::create_dir_all(&proj_b_dir).unwrap();
+
+    let store = MetadataStore::open_in_memory().unwrap();
+    let proj_a = store
+        .add_or_touch_project("Alpha", &proj_a_dir.to_string_lossy())
+        .unwrap();
+    let proj_b = store
+        .add_or_touch_project("Beta", &proj_b_dir.to_string_lossy())
+        .unwrap();
+    store
+        .remember_memory(NewMemory {
+            key: "build command".into(),
+            text: "Use cargo nextest for Alpha builds.".into(),
+            scope: MemoryScope::Project {
+                project_root: proj_a.root_path.clone(),
+            },
+            source_session_id: None,
+            source_message_id: None,
+            provenance: MemoryProvenance::ExplicitUser,
+        })
+        .unwrap();
+
+    let manager = ContextManager::new(store, &PivonConfig::default());
+
+    let sess_a = manager
+        .create_session(Some("Alpha work"), None, Some(&proj_a.id))
+        .unwrap();
+    let mut ctx_a = manager.bind_session(Some(&sess_a.id)).unwrap();
+    manager
+        .record_user_message_in(&mut ctx_a, "How do I run Alpha builds?")
+        .unwrap();
+    let assembled_a = manager.assemble_context_in(&ctx_a, None).unwrap();
+    let mem_a = explicit_memory_message(&assembled_a.messages)
+        .and_then(|m| m.content.as_deref())
+        .expect("project A session should receive project A memory");
+    assert!(mem_a.contains("Use cargo nextest for Alpha builds."));
+    assert!(mem_a.contains("scope=\"project\""));
+
+    let sess_b = manager
+        .create_session(Some("Beta work"), None, Some(&proj_b.id))
+        .unwrap();
+    let mut ctx_b = manager.bind_session(Some(&sess_b.id)).unwrap();
+    manager
+        .record_user_message_in(&mut ctx_b, "How do I run Alpha builds?")
+        .unwrap();
+    let assembled_b = manager.assemble_context_in(&ctx_b, None).unwrap();
+    assert!(explicit_memory_message(&assembled_b.messages).is_none());
+
+    let sess_none = manager
+        .create_session(Some("General work"), None, None)
+        .unwrap();
+    let mut ctx_none = manager.bind_session(Some(&sess_none.id)).unwrap();
+    manager
+        .record_user_message_in(&mut ctx_none, "How do I run Alpha builds?")
+        .unwrap();
+    let assembled_none = manager.assemble_context_in(&ctx_none, None).unwrap();
+    assert!(explicit_memory_message(&assembled_none.messages).is_none());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn test_switch_session_restores_latest_leaf_for_follow_up() {
     let store = MetadataStore::open_in_memory().unwrap();
     let config = PivonConfig::default();

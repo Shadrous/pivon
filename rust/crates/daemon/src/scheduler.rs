@@ -101,6 +101,7 @@ pub struct TaskScheduler {
     vram_retry_delay_secs: AtomicU64,
     config: Arc<RwLock<PivonConfig>>,
     cancel_token: CancellationToken,
+    cancel_notify: Arc<tokio::sync::Notify>,
     active_runs: Mutex<HashMap<String, (String, CancellationToken)>>,
     runtime_services: Option<Arc<RuntimeCoordinator>>,
     #[cfg(test)]
@@ -165,6 +166,7 @@ impl TaskScheduler {
             vram_retry_delay_secs: AtomicU64::new(vram_retry_delay_secs),
             config: Arc::new(RwLock::new(config.clone())),
             cancel_token: CancellationToken::new(),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             active_runs: Mutex::new(HashMap::new()),
             runtime_services: None,
             #[cfg(test)]
@@ -294,6 +296,8 @@ impl TaskScheduler {
                     token.cancel();
                 }
             }
+            drop(active_runs);
+            self.cancel_notify.notify_waiters();
         }
         Ok(changed)
     }
@@ -362,7 +366,7 @@ impl TaskScheduler {
 
     pub async fn evaluate_due_tasks(&self) -> Result<usize> {
         // Claim, postpone, run and terminal-result writes all belong to one
-        // admitted evaluation. Restore must wait until this future has
+        // admitted evaluation. Shutdown must wait until this future has
         // observed every final write and cleanup path.
         let _runtime_lease = self.runtime_services.as_ref().map(|owner| owner.services());
         let now_ts = Local::now().timestamp() as u64;
@@ -467,14 +471,20 @@ impl TaskScheduler {
             return Ok(0);
         };
         let Some(effective_task) = self.store.get_scheduled_task(&task.id)? else {
-            let _ = self.store.finish_scheduled_task_run(
+            if let Err(error) = self.store.finish_scheduled_task_run(
                 &run.run_id,
                 "cancelled",
                 None,
                 None,
                 Some("scheduled task was deleted before execution started"),
                 None,
-            );
+            ) {
+                warn!(
+                    "Failed to finish scheduled task run {} cancelled after task deletion: {error:#}",
+                    run.run_id
+                );
+                return Err(error);
+            }
             return Ok(0);
         };
 
@@ -610,14 +620,28 @@ impl TaskScheduler {
 
     async fn wait_for_durable_cancellation(&self, run: &ScheduledTaskRunRecord) -> Result<()> {
         loop {
-            if self.store.is_scheduled_task_run_cancel_requested(
-                &run.run_id,
-                &run.owner_id,
-                run.task_revision,
-            )? {
+            // Register for a cancellation wake-up before the durable check so
+            // a notify racing the check is not lost; the 500ms fallback still
+            // bounds the wait when cancellation lands directly in the store.
+            let notified = self.cancel_notify.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            let store = self.store.clone();
+            let run_id = run.run_id.clone();
+            let owner_id = run.owner_id.clone();
+            let task_revision = run.task_revision;
+            let requested = tokio::task::spawn_blocking(move || {
+                store.is_scheduled_task_run_cancel_requested(&run_id, &owner_id, task_revision)
+            })
+            .await
+            .map_err(|error| anyhow::anyhow!("scheduled cancellation check task failed: {error}"))??;
+            if requested {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::select! {
+                _ = &mut notified => {}
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {}
+            }
         }
     }
 

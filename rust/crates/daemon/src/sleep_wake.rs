@@ -84,13 +84,13 @@ impl SleepWakeController {
             "Initiating managed llama-server shutdown",
         );
         let result = ProcessRegistry::global().unload_server().await;
-        // The in-process ONNX MiniLM session sleeps too; the next search,
-        // routing, or index request loads it again on demand.
-        if pivon_core::minilm::unload_active_embedder() {
-            info!("Unloaded ONNX MiniLM session for sleep.");
-        }
         match result {
             Ok(duration_ms) => {
+                // The in-process ONNX MiniLM session sleeps too; the next search,
+                // routing, or index request loads it again on demand.
+                if pivon_core::minilm::unload_active_embedder() {
+                    info!("Unloaded ONNX MiniLM session for sleep.");
+                }
                 self.journal.record_event(
                     JournalEventType::SleepCompleted { duration_ms },
                     format!("llama-server lifecycle reached unloaded state in {duration_ms} ms"),

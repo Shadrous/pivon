@@ -6,7 +6,7 @@
 use crate::config::PivonConfig;
 use crate::mcp_catalog;
 use pivon_mcp_client::{McpRegistry, McpSandboxOptions, McpServersConfig, McpTrustTier};
-use pivon_tools::Tool;
+use pivon_tools::{Tool, ToolExecutionPolicy};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -49,8 +49,9 @@ async fn mcp_tools_from(
     let _ = std::fs::create_dir_all(workspace);
 
     let mut registry = McpRegistry::new();
+    let online = config.internet_enabled && ToolExecutionPolicy::current().internet_enabled();
 
-    if config.internet_enabled {
+    if online {
         for (name, entry) in configured_user_servers.mcp_servers {
             let cwd = entry.cwd.as_deref().or(Some(workspace));
             registry
@@ -73,9 +74,10 @@ async fn mcp_tools_from(
     }
 
     let curated_connected =
-        connect_curated_mcp_servers(config, workspace, extra_read_files, &mut registry).await?;
+        connect_curated_mcp_servers(config, online, workspace, extra_read_files, &mut registry)
+            .await?;
 
-    if !config.internet_enabled && has_user_servers && curated_connected == 0 {
+    if !online && has_user_servers && curated_connected == 0 {
         anyhow::bail!(
             "MCP startup blocked while internet access is disabled; configured stdio programs are unrestricted external execution"
         );
@@ -94,6 +96,7 @@ async fn mcp_tools_from(
 
 async fn connect_curated_mcp_servers(
     config: &PivonConfig,
+    online: bool,
     workspace: &Path,
     extra_read_files: &[PathBuf],
     registry: &mut McpRegistry,
@@ -113,8 +116,7 @@ async fn connect_curated_mcp_servers(
             );
             continue;
         };
-        if !config.internet_enabled && (!entry.offline_safe || !entry.trust_tier.allowed_offline())
-        {
+        if !online && (!entry.offline_safe || !entry.trust_tier.allowed_offline()) {
             warn!(
                 "Skipping curated MCP '{}' while internet access is disabled.",
                 entry.id
@@ -228,5 +230,38 @@ mod tests {
             .unwrap();
         assert!(tools.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn live_policy_revocation_blocks_user_mcp_startup_even_when_config_online() {
+        let prev = ToolExecutionPolicy::current().internet_enabled();
+        ToolExecutionPolicy::set_current_internet_enabled(false);
+
+        let dir = std::env::temp_dir().join(format!(
+            "pivon-mcp-live-policy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = PivonConfig {
+            data_dir: dir.join("data"),
+            project_folder: Some(dir.join("workspace")),
+            internet_enabled: true,
+            ..PivonConfig::default()
+        };
+        let path = dir.join("mcp_servers.json");
+        std::fs::write(
+            &path,
+            r#"{"mcpServers":{"local":{"command":"pivon-test-never-runs"}}}"#,
+        )
+        .unwrap();
+
+        let result = mcp_tools_from(&config, &path, &config.resolve_project_folder(), &[]).await;
+        ToolExecutionPolicy::set_current_internet_enabled(prev);
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = match result {
+            Ok(_) => panic!("revoked live policy must block user MCP startup"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("MCP startup blocked"));
     }
 }

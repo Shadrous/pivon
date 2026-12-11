@@ -1,7 +1,7 @@
 use crate::download::sha256_file;
 use crate::find_repo_root;
 use crate::locks::{load_llama_lock, load_searxng_lock, validate_sha256};
-use crate::searxng::sanitize_default_settings_secret;
+use crate::searxng::{sanitize_default_settings_secret, searxng_windows_target, SearxngOptions};
 use std::fs;
 
 #[test]
@@ -71,6 +71,38 @@ fn sha256_file_hashes_known_bytes() {
     assert_eq!(
         digest,
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn windows_searxng_target_respects_profile_and_explicit_output() {
+    let root = std::path::PathBuf::from("/repo");
+    let debug = SearxngOptions {
+        force: false,
+        profile: "debug".to_string(),
+        output: None,
+    };
+    assert_eq!(
+        searxng_windows_target(&root, &debug),
+        root.join("rust/target/debug/bin/searxng")
+    );
+    let release = SearxngOptions {
+        force: false,
+        profile: "release".to_string(),
+        output: None,
+    };
+    assert_eq!(
+        searxng_windows_target(&root, &release),
+        root.join("rust/target/release/bin/searxng")
+    );
+    let explicit = SearxngOptions {
+        force: true,
+        profile: "release".to_string(),
+        output: Some(std::path::PathBuf::from("/custom/searxng")),
+    };
+    assert_eq!(
+        searxng_windows_target(&root, &explicit),
+        std::path::PathBuf::from("/custom/searxng")
     );
 }
 

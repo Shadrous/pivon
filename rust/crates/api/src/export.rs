@@ -54,9 +54,21 @@ pub fn export_debug_log_to_desktop(
     diagnostics: Option<&DebugSnapshot>,
 ) -> Result<String> {
     let sid = session_id.unwrap_or("active");
+    let safe_sid: String = sid
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let timestamp_str = Local::now().format("%Y%m%d_%H%M%S").to_string();
-    let target_path =
-        resolve_desktop_dir().join(format!("pivon_debug_session_{}_{}.md", sid, timestamp_str));
+    let target_path = resolve_desktop_dir().join(format!(
+        "pivon_debug_session_{}_{}.md",
+        safe_sid, timestamp_str
+    ));
     export_debug_log_to_path(sid, diagnostics, &target_path)
 }
 
@@ -229,6 +241,23 @@ pub(crate) fn export_debug_log_to_path(
             md.push_str("```text\n");
             md.push_str(at.trim());
             md.push_str("\n```\n</details>\n\n---\n\n");
+        }
+    }
+
+    // Recent daemon journal entries, when the daemon has already been
+    // initialized in this process. Exporting never constructs a daemon
+    // solely to read its journal.
+    if let Some(daemon) = crate::state::api_state().daemon.get() {
+        let entries = daemon.journal().recent_entries(20);
+        if !entries.is_empty() {
+            md.push_str("## \u{1f4d3} Recent Daemon Journal Entries\n\n");
+            for entry in entries.iter().rev() {
+                md.push_str(&format!(
+                    "- `{}` {:?}: {}\n",
+                    entry.iso_time, entry.event, entry.details
+                ));
+            }
+            md.push('\n');
         }
     }
 

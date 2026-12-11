@@ -8,9 +8,9 @@ use pivon_tools::{
     Tool,
 };
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 /// Policy inputs shared by all native-tool runtimes.
 #[derive(Debug, Clone, Copy)]
@@ -173,12 +173,12 @@ impl RuntimeServices {
         self.rag_pipeline.clone()
     }
 
-    /// Stop the CPU embedding process owned by this runtime snapshot.
+    /// Unload the in-process ONNX MiniLM embedding session owned by this runtime snapshot.
     pub async fn shutdown(&self) {
         self.rag_pipeline.shutdown().await;
     }
 
-    /// Request immediate termination while replacing a retired owner.
+    /// Unload the in-process ONNX MiniLM embedding session while replacing a retired owner.
     pub fn shutdown_now(&self) {
         self.rag_pipeline.shutdown_now();
     }
@@ -194,11 +194,7 @@ impl RuntimeServices {
         path_policy_override: Option<Option<Arc<pivon_tools::PathPolicy>>>,
     ) -> Vec<Arc<dyn Tool>> {
         let hardware_reader: HardwareDiagnosticsReader = Arc::new(|| {
-            let inference_pid = crate::process::ProcessRegistry::global()
-                .get_server_process()
-                .try_lock()
-                .ok()
-                .and_then(|server| server.as_ref().and_then(|process| process.pid()));
+            let inference_pid = crate::process::ProcessRegistry::global().live_server_pid();
             match crate::hardware::poll_gpu_vram_snapshot(inference_pid) {
                 Ok(snapshot) => HardwareDiagnostics {
                     status: "available",
@@ -261,42 +257,6 @@ pub struct RuntimeLease {
     _admission: RuntimeAdmission,
 }
 
-/// Exclusive admission boundary for a short maintenance operation on the
-/// currently active metadata root. Keeping this value alive blocks new
-/// runtime admissions and configuration publication until the operation ends.
-pub struct RuntimeMaintenanceLease<'a> {
-    // Drop the OS exclusive admission before allowing new same-process
-    // runtime admissions through the coordinator mutex.
-    profile_admission: Option<pivon_memory::metadata::ProfileMaintenanceGuard>,
-    state: MutexGuard<'a, RuntimeState>,
-}
-
-impl RuntimeMaintenanceLease<'_> {
-    /// Rejoin shared cross-process profile admission after maintenance.
-    pub fn finish(&mut self) -> Result<()> {
-        if let Some(admission) = self.profile_admission.as_mut() {
-            admission.finish()?;
-        }
-        Ok(())
-    }
-
-    pub fn metadata_store(&self) -> MetadataStore {
-        self.state.services.metadata_store()
-    }
-
-    pub fn rag_pipeline(&self) -> Arc<RagPipeline> {
-        self.state.services.rag_pipeline()
-    }
-
-    pub fn config(&self) -> &PivonConfig {
-        &self.state.active_config
-    }
-
-    pub fn revision(&self) -> u64 {
-        self.state.active_revision
-    }
-}
-
 struct RuntimeAdmission(Arc<AtomicUsize>);
 
 impl std::ops::Deref for RuntimeLease {
@@ -345,25 +305,52 @@ impl RuntimeCoordinator {
     /// A failed replacement leaves the prior owner usable and records the
     /// reason in status for the settings surface.
     pub fn services(&self) -> RuntimeLease {
+        let pending = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.active_operations.load(Ordering::Acquire) == 0
+                && state.pending_reason.is_some()
+                && same_data_root(&state.active_config, &state.saved_config)
+            {
+                Some((
+                    state.services.clone(),
+                    state.saved_config.clone(),
+                    state.saved_revision,
+                ))
+            } else {
+                None
+            }
+        };
+
+        let replacement = pending
+            .as_ref()
+            .map(|(services, saved, _)| services.reconfigure(saved));
+
         let mut state = self
             .state
             .lock()
-            .expect("runtime coordinator mutex poisoned");
-        if state.active_operations.load(Ordering::Acquire) == 0
-            && state.pending_reason.is_some()
-            && same_data_root(&state.active_config, &state.saved_config)
-        {
-            let saved = state.saved_config.clone();
-            match state.services.reconfigure(&saved) {
-                Ok(replacement) => {
-                    state.services.shutdown_now();
-                    state.services = Arc::new(replacement);
-                    state.active_config = saved;
-                    state.active_revision = state.saved_revision;
-                    state.pending_reason = None;
-                }
-                Err(error) => {
-                    state.pending_reason = Some(format!("saved runtime replacement failed validation; previous owner remains active: {error:#}"));
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let (Some((_, saved, expected_saved_revision)), Some(outcome)) = (pending, replacement) {
+            if state.active_operations.load(Ordering::Acquire) == 0
+                && state.pending_reason.is_some()
+                && state.saved_revision == expected_saved_revision
+                && same_data_root(&state.active_config, &state.saved_config)
+            {
+                match outcome {
+                    Ok(replacement) => {
+                        state.services.shutdown_now();
+                        state.services = Arc::new(replacement);
+                        state.active_config = saved;
+                        state.active_revision = state.saved_revision;
+                        state.pending_reason = None;
+                    }
+                    Err(error) => {
+                        state.pending_reason = Some(format!(
+                            "saved runtime replacement failed validation; previous owner remains active: {error:#}"
+                        ));
+                    }
                 }
             }
         }
@@ -375,96 +362,94 @@ impl RuntimeCoordinator {
         }
     }
 
-    /// Block new admissions for destructive metadata replacement. The caller
-    /// supplies the root and revision it validated before staging; stale or
-    /// pending saved configuration must not silently redirect publication.
-    pub fn maintenance_lease(
-        &self,
-        expected_data_dir: &Path,
-        expected_revision: u64,
-    ) -> Result<RuntimeMaintenanceLease<'_>> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("runtime coordinator mutex poisoned"))?;
-        if state.active_operations.load(Ordering::Acquire) != 0 {
-            bail!("restore requires all runtime operations to be idle");
-        }
-        if state.active_revision != expected_revision
-            || state.saved_revision != expected_revision
-            || state.pending_reason.is_some()
-            || state.active_config.resolve_data_dir() != expected_data_dir
-            || state.saved_config.resolve_data_dir() != expected_data_dir
-        {
-            bail!("restore target no longer matches the active runtime configuration");
-        }
-        let profile_admission = state
-            .services
-            .metadata_store()
-            .try_exclusive_profile_admission()
-            .context("restore could not promote the profile's cross-process admission lock")?;
-        Ok(RuntimeMaintenanceLease {
-            profile_admission,
-            state,
-        })
-    }
-
     /// Apply a persisted configuration. Immediate policy fields are applied
     /// without changing storage ownership; model/embedding/chunk changes are
     /// swapped only when the coordinator has no admitted operations.
     pub fn apply_config(&self, config: PivonConfig) -> Result<RuntimeConfigStatus> {
+        let (base_services, target_saved_revision) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.saved_revision = state.saved_revision.saturating_add(1);
+            let target_saved_revision = state.saved_revision;
+            state.saved_config = config.clone();
+
+            if state.active_config.trust_weight != config.trust_weight {
+                state.services = Arc::new(state.services.with_policy(RuntimePolicy {
+                    trust_weight: config.trust_weight,
+                }));
+                state.active_config.trust_weight = config.trust_weight;
+                state.active_revision = state.saved_revision;
+            }
+            if state.active_config.project_folder != config.project_folder
+                || state.active_config.confine_tools != config.confine_tools
+            {
+                state.services = Arc::new(
+                    state
+                        .services
+                        .with_path_policy(config.effective_path_policy()),
+                );
+                state.active_config.project_folder = config.project_folder.clone();
+                state.active_config.confine_tools = config.confine_tools;
+                state.active_revision = state.saved_revision;
+            }
+            state.active_config.internet_enabled = config.internet_enabled;
+
+            if !same_data_root(&state.active_config, &config) {
+                state.pending_reason = Some(
+                    "data-root changes require application restart; the saved root is not active"
+                        .to_string(),
+                );
+                return Ok(status_for(&state));
+            }
+
+            if !owner_config_changed(&state.active_config, &config) {
+                state.active_config = config;
+                state.active_revision = state.saved_revision;
+                state.pending_reason = None;
+                return Ok(status_for(&state));
+            }
+
+            if state.active_operations.load(Ordering::Acquire) != 0 {
+                state.pending_reason = Some(
+                    "runtime replacement is pending until active work reaches an idle boundary"
+                        .to_string(),
+                );
+                return Ok(status_for(&state));
+            }
+
+            (state.services.clone(), target_saved_revision)
+        };
+
+        let replacement = base_services.reconfigure(&config);
+
         let mut state = self
             .state
             .lock()
-            .expect("runtime coordinator mutex poisoned");
-        state.saved_revision = state.saved_revision.saturating_add(1);
-        state.saved_config = config.clone();
-
-        if state.active_config.trust_weight != config.trust_weight {
-            state.services = Arc::new(state.services.with_policy(RuntimePolicy {
-                trust_weight: config.trust_weight,
-            }));
-            state.active_config.trust_weight = config.trust_weight;
-            state.active_revision = state.saved_revision;
-        }
-        if state.active_config.project_folder != config.project_folder
-            || state.active_config.confine_tools != config.confine_tools
-        {
-            state.services = Arc::new(
-                state
-                    .services
-                    .with_path_policy(config.effective_path_policy()),
-            );
-            state.active_config.project_folder = config.project_folder.clone();
-            state.active_config.confine_tools = config.confine_tools;
-            state.active_revision = state.saved_revision;
-        }
-        state.active_config.internet_enabled = config.internet_enabled;
-
-        if !same_data_root(&state.active_config, &config) {
-            state.pending_reason = Some(
-                "data-root changes require application restart; the saved root is not active"
-                    .to_string(),
-            );
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.saved_revision != target_saved_revision {
             return Ok(status_for(&state));
         }
-
-        if !owner_config_changed(&state.active_config, &config) {
-            state.active_config = config;
-            state.active_revision = state.saved_revision;
-            state.pending_reason = None;
-            return Ok(status_for(&state));
-        }
-
         if state.active_operations.load(Ordering::Acquire) != 0 {
-            state.pending_reason = Some(
-                "runtime replacement is pending until active work reaches an idle boundary"
-                    .to_string(),
-            );
-            return Ok(status_for(&state));
+            return match replacement {
+                Ok(_) => {
+                    state.pending_reason = Some(
+                        "runtime replacement is pending until active work reaches an idle boundary"
+                            .to_string(),
+                    );
+                    Ok(status_for(&state))
+                }
+                Err(error) => {
+                    state.pending_reason =
+                        Some(format!("saved runtime replacement is pending: {error:#}"));
+                    Err(error.context(
+                        "runtime configuration was saved but the previous owner remains active",
+                    ))
+                }
+            };
         }
 
-        let replacement = state.services.reconfigure(&config);
         match replacement {
             Ok(replacement) => {
                 state.services.shutdown_now();
@@ -488,16 +473,16 @@ impl RuntimeCoordinator {
         let state = self
             .state
             .lock()
-            .expect("runtime coordinator mutex poisoned");
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         status_for(&state)
     }
 
-    /// Shut down all processes owned by the active runtime snapshot.
+    /// Unload the in-process ONNX MiniLM embedding session owned by the active runtime snapshot.
     pub async fn shutdown(&self) {
         let services = self
             .state
             .lock()
-            .expect("runtime coordinator mutex poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .services
             .clone();
         services.shutdown().await;
@@ -522,13 +507,14 @@ fn same_data_root(left: &PivonConfig, right: &PivonConfig) -> bool {
     left.resolve_data_dir() == right.resolve_data_dir()
 }
 
+fn canonical_project_folder(config: &PivonConfig) -> PathBuf {
+    let folder = config.resolve_project_folder();
+    folder.canonicalize().unwrap_or(folder)
+}
+
 fn owner_config_changed(left: &PivonConfig, right: &PivonConfig) -> bool {
-    left.model_path != right.model_path
-        || left.model_file != right.model_file
-        || left.server_path != right.server_path
-        || left.server_host != right.server_host
-        || left.server_port != right.server_port
-        || left.gpu_layers != right.gpu_layers
+    left.confine_tools != right.confine_tools
+        || canonical_project_folder(left) != canonical_project_folder(right)
         || left.embedding_model_file != right.embedding_model_file
         || left.chunk_size_tokens != right.chunk_size_tokens
         || left.chunk_overlap_tokens != right.chunk_overlap_tokens
@@ -679,103 +665,29 @@ mod tests {
     }
 
     #[test]
-    fn restore_maintenance_requires_idle_matching_identity_and_blocks_admission() {
-        use std::sync::mpsc;
-        use std::time::Duration;
+    fn owner_config_changed_tracks_runtime_ownership_and_ignores_engine_fields() {
+        let base = test_config();
 
-        let coordinator = Arc::new(coordinator());
-        let status = coordinator.status();
-        let root = PathBuf::from(&status.active_data_dir);
-        let active = coordinator.services();
-        assert!(coordinator
-            .maintenance_lease(&root, status.active_revision)
-            .is_err());
-        drop(active);
+        let mut engine_only = base.clone();
+        engine_only.model_path = PathBuf::from("/tmp/other-models");
+        engine_only.model_file = "other-model.gguf".to_string();
+        engine_only.server_path = PathBuf::from("/tmp/other-llama-server");
+        engine_only.server_host = "127.0.0.2".to_string();
+        engine_only.server_port = 18080;
+        engine_only.gpu_layers = 12;
+        assert!(!owner_config_changed(&base, &engine_only));
 
-        assert!(coordinator
-            .maintenance_lease(&root, status.active_revision.saturating_add(1))
-            .is_err());
-        let maintenance = coordinator
-            .maintenance_lease(&root, status.active_revision)
-            .expect("matching idle owner should admit restore maintenance");
-        assert_eq!(maintenance.revision(), status.active_revision);
+        let mut chunk_changed = base.clone();
+        chunk_changed.chunk_size_tokens += 16;
+        assert!(owner_config_changed(&base, &chunk_changed));
 
-        let (attempted_tx, attempted_rx) = mpsc::channel();
-        let (admitted_tx, admitted_rx) = mpsc::channel();
-        let worker_coordinator = coordinator.clone();
-        let worker = std::thread::spawn(move || {
-            attempted_tx.send(()).unwrap();
-            drop(worker_coordinator.services());
-            admitted_tx.send(()).unwrap();
-        });
-        attempted_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        assert!(admitted_rx.recv_timeout(Duration::from_millis(50)).is_err());
-        drop(maintenance);
-        admitted_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-        worker.join().unwrap();
-    }
+        let mut confine_changed = base.clone();
+        confine_changed.confine_tools = !base.confine_tools;
+        assert!(owner_config_changed(&base, &confine_changed));
 
-    #[test]
-    fn restore_maintenance_requires_independent_profile_owners_to_close() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon-runtime-profile-owner-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        let database = root.join("db").join("pivon.sqlite");
-        let mut config = test_config();
-        config.data_dir = root.clone();
-        let store = MetadataStore::open(&database).unwrap();
-        let services = RuntimeServices::new(
-            &config,
-            store,
-            RuntimePolicy {
-                trust_weight: config.trust_weight,
-            },
-        )
-        .unwrap();
-        let policy_snapshot = services.with_policy(RuntimePolicy { trust_weight: 0.7 });
-        drop(policy_snapshot);
-        let coordinator = RuntimeCoordinator::new(config, services);
-        let status = coordinator.status();
-        let runtime_lease = coordinator.services();
-        let runtime_store = runtime_lease.metadata_store().clone();
-        runtime_store
-            .create_session("preserve-on-refused-restore", None, "Original", None)
-            .unwrap();
-        runtime_store.commit_vector_generation(7).unwrap();
-        let original_vector_state = runtime_store.get_vector_publication_state().unwrap();
-        drop(runtime_lease);
-        let other_owner = MetadataStore::open(&database).unwrap();
-
-        let error = match coordinator.maintenance_lease(&root, status.active_revision) {
-            Ok(_) => panic!("another independently opened store must prevent restore"),
-            Err(error) => error,
-        };
-        assert!(format!("{error:#}").contains("using the profile"));
-        assert_eq!(
-            other_owner.list_sessions().unwrap()[0].id,
-            "preserve-on-refused-restore",
-            "a refused restore must preserve existing conversation rows"
-        );
-        assert_eq!(
-            other_owner.get_vector_publication_state().unwrap(),
-            original_vector_state,
-            "a refused restore must preserve the vector generation marker"
-        );
-        drop(other_owner);
-
-        let mut maintenance = coordinator
-            .maintenance_lease(&root, status.active_revision)
-            .expect("the runtime's shared handle and policy snapshot must not self-block");
-        maintenance.finish().unwrap();
-        drop(maintenance);
-        drop(runtime_store);
-        drop(coordinator);
-        std::fs::remove_dir_all(root).unwrap();
+        let mut embed_changed = base.clone();
+        embed_changed.embedding_model_file = "other-embed.onnx".to_string();
+        assert!(owner_config_changed(&base, &embed_changed));
     }
 
     #[tokio::test]

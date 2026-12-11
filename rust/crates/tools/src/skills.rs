@@ -24,7 +24,7 @@ fn default_http_client(timeout: Duration) -> reqwest::Client {
         .timeout(timeout)
         .redirect(crate::public_network_redirect_policy())
         .build()
-        .unwrap_or_default()
+        .expect("failed to build hardened HTTP client")
 }
 
 /// Frontmatter metadata parsed from SKILL.md.
@@ -113,7 +113,7 @@ fn discovered_stored_skills(custom_paths: Option<&[PathBuf]>) -> Vec<StoredSkill
         .into_iter()
         .filter(|skill| seen.insert(skill.name.to_lowercase()))
         .map(|skill| {
-            let can_remove = skill.path.parent().is_some();
+            let can_remove = skill.path.parent().is_some_and(is_removable_skill_path);
             let install_path = skill.path.parent().unwrap_or(Path::new(".")).to_path_buf();
             StoredSkill {
                 name: skill.name,
@@ -146,20 +146,33 @@ pub fn refresh_skill_storage(custom_paths: Option<&[PathBuf]>) -> Vec<StoredSkil
 
 fn find_stored_skill(skills: &[StoredSkill], skill_name: &str) -> Option<StoredSkill> {
     let query = skill_name.trim().to_lowercase();
-    skills
+    if query.is_empty() {
+        return None;
+    }
+    let mut ranked: Vec<(u8, String, &StoredSkill)> = skills
         .iter()
-        .find(|skill| {
-            skill.name.to_lowercase() == query
-                || skill
-                    .location
-                    .parent()
-                    .and_then(|path| path.file_name())
-                    .map(|name| name.to_string_lossy().to_lowercase() == query)
-                    .unwrap_or(false)
-                || skill.name.to_lowercase().starts_with(&query)
-                || skill.name.to_lowercase().contains(&query)
+        .filter_map(|skill| {
+            let name_lower = skill.name.to_lowercase();
+            let dir_lower = skill
+                .location
+                .parent()
+                .and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            let tier = if name_lower == query || dir_lower == query {
+                0
+            } else if name_lower.starts_with(&query) || dir_lower.starts_with(&query) {
+                1
+            } else if name_lower.contains(&query) || dir_lower.contains(&query) {
+                2
+            } else {
+                return None;
+            };
+            Some((tier, name_lower, skill))
         })
-        .cloned()
+        .collect();
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    ranked.into_iter().next().map(|(_, _, skill)| skill.clone())
 }
 
 fn skill_search_dirs(custom_paths: Option<&[PathBuf]>) -> Vec<PathBuf> {
@@ -192,8 +205,14 @@ pub fn discover_skills(custom_paths: Option<&[PathBuf]>) -> Vec<DiscoveredSkill>
 
     for dir in search_dirs {
         for entry in WalkDir::new(&dir)
-            .follow_links(true)
+            .follow_links(false)
             .into_iter()
+            .filter_entry(|e| {
+                if e.depth() == 0 {
+                    return true;
+                }
+                !(e.file_type().is_dir() && e.file_name().to_string_lossy().starts_with('.'))
+            })
             .filter_map(|e| e.ok())
         {
             if entry.file_type().is_file() {
@@ -387,52 +406,66 @@ impl Tool for SkillFinderTool {
                 urlencoding::encode(&query)
             );
 
+            let mut online_error: Option<String> = None;
             match crate::send_public_request(client.get(&github_url), self.name()).await {
                 Err(error) if crate::is_policy_revoked(&error) => return Err(error),
+                Err(error) => {
+                    online_error = Some(error.to_string());
+                }
                 Ok(resp) => {
-                    if resp.status().is_success() {
-                        let body = match crate::read_public_response_body(resp, self.name()).await {
+                    if !resp.status().is_success() {
+                        online_error = Some(format!("HTTP {}", resp.status().as_u16()));
+                    } else {
+                        match crate::read_public_response_body(resp, self.name()).await {
                             Err(error) if crate::is_policy_revoked(&error) => return Err(error),
-                            Ok(body) => body,
-                            Err(_) => Vec::new(),
-                        };
-                        if !body.is_empty() {
-                            if let Ok(search_data) =
-                                serde_json::from_slice::<GitHubSearchResponse>(&body)
-                            {
-                                for item in search_data.items {
-                                    if !seen_repos
-                                        .iter()
-                                        .any(|r| r.eq_ignore_ascii_case(&item.full_name))
-                                    {
-                                        seen_repos.push(item.full_name.clone());
-                                        let description = item.description.unwrap_or_else(|| {
-                                            "No description provided.".to_string()
-                                        });
-                                        let stars_str = format!(" (⭐ {})", item.stargazers_count);
-                                        online_markdown.push_str(&format!(
-                                            "- **[{}]({})**{}\n  {}\n  *Install via:* `npx skills add {} --yes`\n  *Or call `install_skill` with `repo_or_url: \"{}\"`*\n\n",
-                                            item.full_name,
-                                            item.html_url,
-                                            stars_str,
-                                            description.trim(),
-                                            item.full_name,
-                                            item.full_name
-                                        ));
+                            Err(error) => {
+                                online_error = Some(error.to_string());
+                            }
+                            Ok(body) => match serde_json::from_slice::<GitHubSearchResponse>(&body) {
+                                Ok(search_data) => {
+                                    for item in search_data.items {
+                                        if !seen_repos
+                                            .iter()
+                                            .any(|r| r.eq_ignore_ascii_case(&item.full_name))
+                                        {
+                                            seen_repos.push(item.full_name.clone());
+                                            let description = item.description.unwrap_or_else(|| {
+                                                "No description provided.".to_string()
+                                            });
+                                            let stars_str =
+                                                format!(" (⭐ {})", item.stargazers_count);
+                                            online_markdown.push_str(&format!(
+                                                "- **[{}]({})**{}\n  {}\n  *Install via:* `npx skills add {} --yes`\n  *Or call `install_skill` with `repo_or_url: \"{}\"`*\n\n",
+                                                item.full_name,
+                                                item.html_url,
+                                                stars_str,
+                                                description.trim(),
+                                                item.full_name,
+                                                item.full_name
+                                            ));
+                                        }
                                     }
                                 }
-                            }
+                                Err(error) => {
+                                    online_error = Some(format!("invalid JSON: {error}"));
+                                }
+                            },
                         }
                     }
                 }
-                Err(_) => {}
             }
 
             if online_markdown.is_empty() {
-                output.push_str(&format!(
-                    "No online skill packages specifically matched '{}'.\n",
-                    query
-                ));
+                if let Some(err) = online_error {
+                    output.push_str(&format!(
+                        "Online skill search unavailable ({err}); local results shown.\n"
+                    ));
+                } else {
+                    output.push_str(&format!(
+                        "No online skill packages specifically matched '{}'.\n",
+                        query
+                    ));
+                }
             } else {
                 output.push_str(&online_markdown);
             }
@@ -733,18 +766,25 @@ impl SkillInstallTool {
                 }
                 return Err(error.into());
             }
+            let mut backup_note = String::new();
             if had_existing {
-                fs::remove_dir_all(&backup).with_context(|| {
-                    format!(
-                        "skill installed, but old version cleanup failed at '{}'",
+                if let Err(err) = fs::remove_dir_all(&backup) {
+                    tracing::warn!(
+                        "Skill '{}' installed, but stale backup cleanup failed at '{}': {err}",
+                        request.display_name,
                         backup.display()
-                    )
-                })?;
+                    );
+                    backup_note = format!(
+                        " (note: stale backup cleanup failed at '{}': {err})",
+                        backup.display()
+                    );
+                }
             }
             Ok(format!(
-                "Successfully installed skill '{}' into '{}'.",
+                "Successfully installed skill '{}' into '{}'.{}",
                 request.display_name,
-                target.display()
+                target.display(),
+                backup_note
             ))
         }
         .await;
@@ -756,29 +796,44 @@ impl SkillInstallTool {
     }
 }
 
-/// Remove a discovered installed skill after enforcing the app-owned roots.
-pub fn remove_installed_skill(path: &Path) -> anyhow::Result<bool> {
-    let target = path
-        .canonicalize()
-        .with_context(|| format!("installed skill does not exist: {}", path.display()))?;
-    if !target.is_dir() || fs::symlink_metadata(path)?.file_type().is_symlink() {
-        anyhow::bail!("installed skill path must be a real directory");
-    }
+fn allowed_skill_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(home) = dirs::home_dir() {
         roots.push(home.join(".agents").join("skills"));
     }
     roots.push(PathBuf::from(".agents").join("skills"));
     roots.push(PathBuf::from(".skills"));
-    let allowed = roots
+    roots
         .into_iter()
-        .filter_map(|root| root.canonicalize().ok());
+        .filter_map(|root| root.canonicalize().ok())
+        .collect()
+}
+
+fn validate_removable_skill_dir(path: &Path) -> anyhow::Result<PathBuf> {
+    let target = path
+        .canonicalize()
+        .with_context(|| format!("installed skill does not exist: {}", path.display()))?;
+    if !target.is_dir() || fs::symlink_metadata(path)?.file_type().is_symlink() {
+        anyhow::bail!("installed skill path must be a real directory");
+    }
+    let allowed = allowed_skill_roots();
     if !allowed
-        .clone()
-        .any(|root| target.starts_with(&root) && target != root)
+        .iter()
+        .any(|root| target.starts_with(root) && target != *root)
     {
         anyhow::bail!("installed skill path is outside app-managed skill roots");
     }
+    Ok(target)
+}
+
+/// Returns `true` when `path` is a real skill directory inside an app-managed skill root.
+pub fn is_removable_skill_path(path: &Path) -> bool {
+    validate_removable_skill_dir(path).is_ok()
+}
+
+/// Remove a discovered installed skill after enforcing the app-owned roots.
+pub fn remove_installed_skill(path: &Path) -> anyhow::Result<bool> {
+    let target = validate_removable_skill_dir(path)?;
     fs::remove_dir_all(&target)?;
     Ok(true)
 }
@@ -1084,7 +1139,7 @@ impl Tool for SkillInstallTool {
     }
 
     fn description(&self) -> &str {
-        "Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL."
+        "Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL. Provide either 'repo_or_url' or 'source'."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -1107,12 +1162,15 @@ impl Tool for SkillInstallTool {
                     "type": "string",
                     "description": "One-component destination/display name for the installed skill."
                 }
-            },
-            "required": ["repo_or_url"]
+            }
         })
     }
 
     fn is_mutating(&self) -> bool {
+        true
+    }
+
+    fn supports_offline(&self) -> bool {
         true
     }
 

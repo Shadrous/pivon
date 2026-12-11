@@ -223,7 +223,146 @@ struct PrivateSettings {
     instance_name: String,
 }
 
-fn prepare_private_settings(paths: &RuntimePaths) -> Result<PrivateSettings> {
+fn render_private_settings_yaml(
+    template: Option<&str>,
+    instance_name: &str,
+    secret: &str,
+    bind_address: &str,
+    port: u16,
+) -> String {
+    let source = template.unwrap_or(
+        "use_default_settings: true\ngeneral:\n  instance_name: \"\"\nserver:\n  secret_key: \"\"\nsearch:\n  formats:\n    - html\n    - json\n",
+    );
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        None,
+        General,
+        Server,
+        Other,
+    }
+
+    let mut out = String::with_capacity(source.len() + 128);
+    let mut section = Section::None;
+    let mut saw_general = false;
+    let mut saw_instance_name = false;
+    let mut saw_server = false;
+    let mut saw_secret_key = false;
+    let mut saw_bind_address = false;
+    let mut saw_port = false;
+
+    let flush_section = |section: Section,
+                         out: &mut String,
+                         saw_instance_name: &mut bool,
+                         saw_secret_key: &mut bool,
+                         saw_bind_address: &mut bool,
+                         saw_port: &mut bool| {
+        match section {
+            Section::General => {
+                if !*saw_instance_name {
+                    out.push_str(&format!("  instance_name: \"{instance_name}\"\n"));
+                    *saw_instance_name = true;
+                }
+            }
+            Section::Server => {
+                if !*saw_secret_key {
+                    out.push_str(&format!("  secret_key: \"{secret}\"\n"));
+                    *saw_secret_key = true;
+                }
+                if !*saw_bind_address {
+                    out.push_str(&format!("  bind_address: \"{bind_address}\"\n"));
+                    *saw_bind_address = true;
+                }
+                if !*saw_port {
+                    out.push_str(&format!("  port: {port}\n"));
+                    *saw_port = true;
+                }
+            }
+            Section::None | Section::Other => {}
+        }
+    };
+
+    for line in source.lines() {
+        let trimmed = line.trim();
+        let is_top_level = !line.starts_with(char::is_whitespace)
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('#');
+        if is_top_level {
+            flush_section(
+                section,
+                &mut out,
+                &mut saw_instance_name,
+                &mut saw_secret_key,
+                &mut saw_bind_address,
+                &mut saw_port,
+            );
+            section = if trimmed.starts_with("general:") {
+                saw_general = true;
+                Section::General
+            } else if trimmed.starts_with("server:") {
+                saw_server = true;
+                Section::Server
+            } else {
+                Section::Other
+            };
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        }
+
+        if let Some((key, _)) = trimmed.split_once(':') {
+            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+            let indent = if indent.is_empty() { "  " } else { indent.as_str() };
+            match (section, key.trim()) {
+                (Section::General, "instance_name") => {
+                    saw_instance_name = true;
+                    out.push_str(&format!("{indent}instance_name: \"{instance_name}\"\n"));
+                    continue;
+                }
+                (Section::Server, "secret_key") => {
+                    saw_secret_key = true;
+                    out.push_str(&format!("{indent}secret_key: \"{secret}\"\n"));
+                    continue;
+                }
+                (Section::Server, "bind_address") => {
+                    saw_bind_address = true;
+                    out.push_str(&format!("{indent}bind_address: \"{bind_address}\"\n"));
+                    continue;
+                }
+                (Section::Server, "port") => {
+                    saw_port = true;
+                    out.push_str(&format!("{indent}port: {port}\n"));
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        out.push_str(line);
+        out.push('\n');
+    }
+
+    flush_section(
+        section,
+        &mut out,
+        &mut saw_instance_name,
+        &mut saw_secret_key,
+        &mut saw_bind_address,
+        &mut saw_port,
+    );
+
+    if !saw_general {
+        out.push_str(&format!("general:\n  instance_name: \"{instance_name}\"\n"));
+    }
+    if !saw_server {
+        out.push_str(&format!(
+            "server:\n  secret_key: \"{secret}\"\n  bind_address: \"{bind_address}\"\n  port: {port}\n"
+        ));
+    }
+    out
+}
+
+fn prepare_private_settings(paths: &RuntimePaths, port: u16) -> Result<PrivateSettings> {
     fs::create_dir_all(&paths.private_settings_dir).with_context(|| {
         format!(
             "create per-user SearXNG settings directory {}",
@@ -237,8 +376,22 @@ fn prepare_private_settings(paths: &RuntimePaths) -> Result<PrivateSettings> {
             "{EXPECTED_INSTANCE_PREFIX}{}",
             &Uuid::new_v4().simple().to_string()[..12]
         );
-        let configured = format!(
-            "use_default_settings: true\ngeneral:\n  instance_name: \"{instance_name}\"\nserver:\n  secret_key: \"{secret}\"\nsearch:\n  formats:\n    - html\n    - json\n"
+        let template = if paths.settings_template.is_file() {
+            Some(fs::read_to_string(&paths.settings_template).with_context(|| {
+                format!(
+                    "read packaged SearXNG settings template {}",
+                    paths.settings_template.display()
+                )
+            })?)
+        } else {
+            None
+        };
+        let configured = render_private_settings_yaml(
+            template.as_deref(),
+            &instance_name,
+            &secret,
+            "127.0.0.1",
+            port,
         );
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
@@ -603,7 +756,7 @@ impl SearxngManager {
                 return self.snapshot(&inner);
             }
         }
-        let settings = match prepare_private_settings(&self.paths) {
+        let settings = match prepare_private_settings(&self.paths, self.port) {
             Ok(settings) => settings,
             Err(error) => {
                 record_failure(
@@ -1203,11 +1356,41 @@ mod tests {
         assert_eq!(secret.len(), 32);
         assert!(instance.starts_with(EXPECTED_INSTANCE_PREFIX));
         assert!(!settings.contains("ultrasecretkey"));
+        assert_eq!(
+            yaml_scalar(&settings, "bind_address").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            yaml_scalar(&settings, "port").as_deref(),
+            Some(port.to_string().as_str())
+        );
 
         let status_read = manager.status().await;
-        assert_eq!(status_read.state, SearxngState::Ready);
+        assert!(status_read.state == SearxngState::Ready);
         manager.shutdown().await.unwrap();
         assert_port_closed(port).await;
+    }
+
+    #[test]
+    fn prepare_private_settings_loads_template_and_overrides_server_fields() {
+        let root = test_root();
+        let paths = test_paths(&root.0);
+        fs::write(
+            &paths.settings_template,
+            "use_default_settings: true\ngeneral:\n  instance_name: \"Old\"\n  debug: false\nserver:\n  secret_key: \"ultrasecretkey\"\n  bind_address: \"0.0.0.0\"\n  port: 8080\n  limiter: false\nengines:\n  - name: duckduckgo\n",
+        )
+        .unwrap();
+
+        let prepared = prepare_private_settings(&paths, 18888).unwrap();
+        let rendered = fs::read_to_string(&prepared.path).unwrap();
+        assert_eq!(yaml_scalar(&rendered, "secret_key").as_deref(), Some(prepared.secret.as_str()));
+        assert_eq!(yaml_scalar(&rendered, "instance_name").as_deref(), Some(prepared.instance_name.as_str()));
+        assert_eq!(yaml_scalar(&rendered, "bind_address").as_deref(), Some("127.0.0.1"));
+        assert_eq!(yaml_scalar(&rendered, "port").as_deref(), Some("18888"));
+        assert!(rendered.contains("limiter: false"));
+        assert!(rendered.contains("duckduckgo"));
+        assert!(!rendered.contains("ultrasecretkey"));
+        assert!(!rendered.contains("0.0.0.0"));
     }
 
     #[tokio::test]

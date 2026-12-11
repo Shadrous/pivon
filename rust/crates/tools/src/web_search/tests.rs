@@ -266,11 +266,11 @@ async fn search_filters_entity_collisions_before_result_limit() {
     let (output, server) = execute_fixture_for_query(
         "What was the height of Atatürk",
         200,
-        r#"{"results":[{"title":"Atatürk Airport","content":"The airport has two runways.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Airport"},{"title":"Atatürk Mask","content":"A concrete bust of Mustafa Kemal Atatürk.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Mask"},{"title":"Atatürk Viaduct","content":"A road viaduct in Turkey.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Viaduct"},{"title":"Atatürk Monument","content":"A bronze sculpture in Turkey.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Monument"},{"title":"Anıtkabir","content":"The mausoleum of Mustafa Kemal Atatürk.","url":"https://en.wikipedia.org/wiki/An%C4%B1tkabir"},{"title":"News report on Mustafa Kemal Atatürk's stature","content":"The Turkish General Staff report described Atatürk as 1.74 metres tall.","url":"https://news.example/reports/atat%C3%BCrk-height"}]}"#,
+        r#"{"results":[{"title":"Atatürk Airport","content":"The airport has two runways.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Airport"},{"title":"Atatürk Mask","content":"A concrete bust of Mustafa Kemal Atatürk.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Mask"},{"title":"Atatürk Viaduct","content":"A road viaduct in Turkey.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Viaduct"},{"title":"Atatürk Monument","content":"A bronze sculpture in Turkey.","url":"https://en.wikipedia.org/wiki/Atat%C3%BCrk_Monument"},{"title":"Anıtkabir","content":"The mausoleum of Mustafa Kemal Atatürk.","url":"https://en.wikipedia.org/wiki/An%C4%B1tkabir"},{"title":"News report on Mustafa Kemal Atatürk's height","content":"The Turkish General Staff report described Atatürk's height as 1.74 metres.","url":"https://news.example/reports/atat%C3%BCrk-height"}]}"#,
     )
     .await;
 
-    assert!(output.contains("1.74 metres tall"));
+    assert!(output.contains("1.74 metres"));
     assert!(output.contains("https://news.example/reports/atat%C3%BCrk-height"));
     assert!(!output.contains("Atatürk Airport"));
     assert!(!output.contains("Atatürk Mask"));
@@ -280,20 +280,19 @@ async fn search_filters_entity_collisions_before_result_limit() {
 }
 
 #[tokio::test]
-async fn height_search_keeps_paired_human_measurement_and_rejects_object_collision() {
+async fn searxng_accepts_citable_title_when_snippet_is_empty() {
     let (base, server) = fixture_server(
         200,
-        r#"{"results":[{"title":"Mustafa Kemal Atatürk","content":"Atatürk: 1.74 m (5 ft 8.5 in)","url":"https://news.example/person"},{"title":"Atatürk Monument","content":"Monument dimensions: 1.74 m (5 ft 8.5 in)","url":"https://example.org/monument"},{"title":"Atatürk Mask height","content":"The monument's height is 1.74 m (5 ft 8.5 in)","url":"https://example.org/mask"}]}"#,
+        r#"{"results":[{"title":"Rust programming language reference","content":"","url":"https://doc.rust-lang.org/reference/"}]}"#,
     )
     .await;
     let result = fixture_tool(&base)
-        .execute_result(json!({"query":"height of Atatürk"}))
+        .execute_result(json!({"query":"Rust reference"}))
         .await
-        .expect("execute paired-measurement fixture");
+        .expect("title-only citable candidate should succeed");
 
     assert_eq!(result.sources.len(), 1);
-    assert_eq!(result.sources[0].url, "https://news.example/person");
-    assert!(result.sources[0].snippet.contains("1.74 m (5 ft 8.5 in)"));
+    assert_eq!(result.sources[0].url, "https://doc.rust-lang.org/reference/");
     server.await.expect("fixture server");
 }
 

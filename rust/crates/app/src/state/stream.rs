@@ -159,6 +159,8 @@ impl SessionStream {
             }
             StreamEvent::ContextUpdate { stats } => self.context = Some(stats),
             StreamEvent::ModelRequest { .. } => {}
+            // Acceptance is handled by the submit loop, not stream state.
+            StreamEvent::UserMessageRecorded { .. } => {}
             StreamEvent::ToolApprovalRequired {
                 request_id,
                 tool_name,
@@ -235,7 +237,7 @@ impl SessionStream {
 /// Human-facing tool labels with a safe fallback for MCP tools.
 pub fn friendly_tool_name(id: &str) -> String {
     let known = match id.trim() {
-        "web_search" | "search" => Some("Web search"),
+        "search" => Some("Web search"),
         "read_file" => Some("Read file"),
         "write_file" => Some("Write file"),
         "shell_exec" => Some("Run command"),
@@ -391,7 +393,9 @@ mod tests {
 
     #[test]
     fn tool_names_are_friendly() {
-        assert_eq!(friendly_tool_name("web_search"), "Web search");
+        assert_eq!(friendly_tool_name("search"), "Web search");
+        assert_eq!(friendly_tool_name("web_search"), "Web Search");
+        assert_eq!(friendly_tool_name("page_reader"), "Page Reader");
         assert_eq!(friendly_tool_name("mcp_github-issues"), "MCP Github Issues");
         assert_eq!(friendly_tool_name("<>"), "External tool");
     }

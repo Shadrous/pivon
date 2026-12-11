@@ -414,6 +414,12 @@ pub enum StreamEvent {
     ModelRequest {
         metrics: pivon_core::engine::ModelRequestMetrics,
     },
+    /// The user turn has been persisted (with any attachments) and its
+    /// draft pins dropped. Frontends treat this — never token receipt —
+    /// as acceptance of the sent draft.
+    UserMessageRecorded {
+        message_id: String,
+    },
     Completed {
         full_content: String,
     },
@@ -433,6 +439,7 @@ pub(crate) fn get_all_tool_definitions() -> Result<Value> {
     dispatcher.register_all(pivon_tools::default_native_tools_with_trust_weight(
         config.trust_weight,
     ));
+    dispatcher.register(Arc::new(pivon_tools::KnowledgeSearchTool::unconfigured()));
     if let Some(mcp_tools) = cached_mcp_tools(&config, &config.resolve_project_folder(), &[]) {
         dispatcher.register_external(mcp_tools);
     }
@@ -878,21 +885,15 @@ pub(crate) async fn send_message_stream_to_emitter(
         emitted: terminal_emitted.clone(),
         cancel_token: cancel_token.clone(),
     };
-    struct DraftReleaseGuard {
-        ids: Vec<String>,
-        disarmed: bool,
-    }
-    impl Drop for DraftReleaseGuard {
-        fn drop(&mut self) {
-            if !self.disarmed && !self.ids.is_empty() {
-                crate::attachments::release_drafts(&self.ids);
-            }
-        }
-    }
-    let mut draft_guard = DraftReleaseGuard {
-        ids: attachments.iter().map(|a| a.id.clone()).collect(),
-        disarmed: false,
-    };
+    // Draft pins have a single owner at a time. The frontend transfers
+    // ownership to this in-flight submission at submit (its chips leave the
+    // composer, so they cannot be removed mid-flight), and pins are NOT
+    // released on early errors before the user turn is recorded:
+    // release_drafts sweeps unreferenced files synchronously, which would
+    // delete bytes under chips the frontend restores on failure. The pin
+    // drops only at mark_sent after record_user_message persists the
+    // message (below) — signalled to frontends with UserMessageRecorded —
+    // or when a restored chip is explicitly removed (release_draft).
 
     // Ensure cleanup of stream on exit
     struct StreamGuard(u64);
@@ -1006,7 +1007,12 @@ pub(crate) async fn send_message_stream_to_emitter(
     result_scope.update_leaf(Some(source_message_id.clone()));
     result_scope.set_current_user_message(Some(source_message_id.clone()));
     crate::attachments::mark_sent(&attachments);
-    draft_guard.disarmed = true;
+    emit_event(
+        &emitter,
+        StreamEvent::UserMessageRecorded {
+            message_id: source_message_id.clone(),
+        },
+    );
 
     if config.debug_mode {
         // The user turn is already persisted by ContextManager above. Keep
@@ -1045,12 +1051,17 @@ pub(crate) async fn send_message_stream_to_emitter(
     }
     // Inject matched procedural workflow (`1.17`) as request-only advisory
     // guidance (never stored, never mutates static system prompt prefix).
-    if let Ok(Some(wf)) = crate::workflows::match_workflow_for_message(&config, &message) {
+    // Captured next to the referenced-files block so TurnHooks::prepare_request
+    // can re-apply it after reassembling context during the tool loop.
+    let workflow_advisory_block = crate::workflows::match_workflow_for_message(&config, &message)
+        .ok()
+        .flatten()
+        .map(|wf| wf.render_advisory_block());
+    if let Some(ref block) = workflow_advisory_block {
         if let Some(user_idx) = chat_messages
             .iter()
             .rposition(|m| m.role == pivon_core::MessageRole::User)
         {
-            let block = wf.render_advisory_block();
             let user = &mut chat_messages[user_idx];
             let text = user.content.take().unwrap_or_default();
             user.content = Some(format!("{block}\n\n{text}"));
@@ -1260,6 +1271,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                 prepare_request: {
                     let stream_context = stream_context.clone();
                     let referenced_files_block = referenced_files_block.clone();
+                    let workflow_advisory_block = workflow_advisory_block.clone();
                     move |_: usize,
                           messages: &mut Vec<pivon_core::engine::ChatMessage>|
                           -> Result<Option<pivon_core::context::ContextAccounting>> {
@@ -1273,6 +1285,17 @@ pub(crate) async fn send_message_stream_to_emitter(
                         let mut assembled =
                             guard.assemble_context_in(&context, tools_schema.as_ref())?;
                         if let Some(ref block) = referenced_files_block {
+                            if let Some(user_idx) = assembled
+                                .messages
+                                .iter()
+                                .rposition(|m| m.role == pivon_core::MessageRole::User)
+                            {
+                                let user = &mut assembled.messages[user_idx];
+                                let text = user.content.take().unwrap_or_default();
+                                user.content = Some(format!("{block}\n\n{text}"));
+                            }
+                        }
+                        if let Some(ref block) = workflow_advisory_block {
                             if let Some(user_idx) = assembled
                                 .messages
                                 .iter()

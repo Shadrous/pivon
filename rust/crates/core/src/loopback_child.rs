@@ -52,10 +52,10 @@ pub(crate) async fn verify_listener_owner(
     child_pid: Option<u32>,
     label: &str,
 ) -> std::result::Result<(), String> {
+    let expected_pid =
+        child_pid.ok_or_else(|| format!("the managed {label} child has no process ID"))?;
     #[cfg(windows)]
     {
-        let expected_pid =
-            child_pid.ok_or_else(|| format!("the managed {label} child has no process ID"))?;
         let system_root = std::env::var_os("SystemRoot").ok_or_else(|| {
             "Windows SystemRoot is unavailable for listener ownership verification".to_string()
         })?;
@@ -80,16 +80,7 @@ pub(crate) async fn verify_listener_owner(
         let output = String::from_utf8_lossy(&output.stdout);
         let mut listener_pids = output
             .lines()
-            .filter_map(|line| {
-                let fields = line.split_whitespace().collect::<Vec<_>>();
-                if fields.len() < 5 || !fields[0].eq_ignore_ascii_case("TCP") {
-                    return None;
-                }
-                let listening = fields[3].eq_ignore_ascii_case("LISTENING");
-                (listening && fields[1].ends_with(&format!(":{port}")))
-                    .then(|| fields[4].parse::<u32>().ok())
-                    .flatten()
-            })
+            .filter_map(|line| parse_listening_pid(line, port))
             .collect::<Vec<_>>();
         listener_pids.sort_unstable();
         listener_pids.dedup();
@@ -103,8 +94,48 @@ pub(crate) async fn verify_listener_owner(
     }
     #[cfg(not(windows))]
     {
-        let _ = (port, child_pid, label);
-        Ok(())
+        let mut command = tokio::process::Command::new("lsof");
+        command
+            .args(["-nP", &format!("-iTCP:{port}"), "-sTCP:LISTEN", "-t"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let output = match tokio::time::timeout(Duration::from_secs(2), command.output()).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                tracing::warn!(
+                    "lsof is not installed; skipping listener owner verification for {label} on 127.0.0.1:{port}"
+                );
+                return Ok(());
+            }
+            Ok(Err(error)) => {
+                return Err(format!(
+                    "could not inspect the Unix listener process ID via lsof: {error}"
+                ));
+            }
+            Err(_) => {
+                return Err("timed out checking the Unix listener process ID".to_string());
+            }
+        };
+        if !output.status.success() {
+            return Err(format!(
+                "lsof could not confirm the {label} listener process ID on 127.0.0.1:{port}"
+            ));
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut listener_pids = stdout
+            .lines()
+            .filter_map(|line| line.trim().parse::<u32>().ok())
+            .collect::<Vec<_>>();
+        listener_pids.sort_unstable();
+        listener_pids.dedup();
+        if listener_pids.as_slice() == [expected_pid] {
+            Ok(())
+        } else {
+            Err(format!(
+                "127.0.0.1:{port} is not owned by the managed {label} child (child PID {expected_pid}, listener PIDs {listener_pids:?})"
+            ))
+        }
     }
 }
 

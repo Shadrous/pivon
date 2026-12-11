@@ -1840,9 +1840,18 @@ fn test_try_extract_embedded_tool_call() {
 fn test_chat_completion_request_payload_contains_tools() {
     let mut dispatcher = ToolDispatcher::with_policy(pivon_tools::ToolExecutionPolicy::new(true));
     dispatcher.register_all(pivon_tools::default_native_tools());
-    dispatcher.register(Arc::new(pivon_tools::MemoryTool::new(
-        MetadataStore::open_in_memory().unwrap(),
-    )));
+    let store = MetadataStore::open_in_memory().unwrap();
+    let pipeline = Arc::new(
+        pivon_memory::RagPipeline::with_metadata_store_provider(
+            None,
+            store.clone(),
+            Arc::new(pivon_memory::UnavailableEmbedder::new("test")),
+            pivon_memory::ChunkerConfig::default(),
+        )
+        .unwrap(),
+    );
+    dispatcher.register(Arc::new(pivon_tools::KnowledgeSearchTool::new(pipeline)));
+    dispatcher.register(Arc::new(pivon_tools::MemoryTool::new(store)));
 
     let schema = dispatcher.openai_tools_definitions();
     let messages = vec![ChatMessage::user("What day was it 360 days ago")];
@@ -4300,4 +4309,316 @@ async fn outbound_search_requires_approval_after_mcp_page_reader_or_compute_tabl
         .unwrap();
     assert_eq!(reply, "done");
     assert!(approvals.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn repetition_trim_retracts_removed_tail_before_notice() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let sentence = "The primes below sixty are listed in the table above. ";
+    let (port, _captured) = scripted_choice_transport(vec![json!({
+        "delta": {"content": format!("Here is the count. {}", sentence.repeat(20))}
+    })])
+    .await;
+    let engine = stop_test_engine(port, "answer-loop-retract");
+    let mut messages = vec![ChatMessage::user("Count primes")];
+    let mut chunks = Vec::new();
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &ToolDispatcher::new()),
+            TurnHooks::new(|_, _, _| async { true }, |_| Ok(())).with_on_chunk(|c| chunks.push(c)),
+        )
+        .await
+        .unwrap();
+
+    assert!(reply.ends_with(crate::stream_watch::REPETITION_NOTICE));
+    let retract_idx = chunks
+        .iter()
+        .position(|c| matches!(c, StreamChunkEvent::Retract(_)))
+        .expect("trimmed repetition tail must emit Retract");
+    let notice_idx = chunks
+        .iter()
+        .position(|c| matches!(c, StreamChunkEvent::Content(t) if t == crate::stream_watch::REPETITION_NOTICE))
+        .expect("repetition notice must be emitted");
+    assert!(
+        retract_idx < notice_idx,
+        "Retract must precede REPETITION_NOTICE: {chunks:?}"
+    );
+}
+
+#[tokio::test]
+async fn empty_final_answer_triggers_one_rescue_turn_then_falls_back() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _req = read_json_request(&mut socket).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            ..PivonConfig::default()
+        },
+    };
+    let mut messages = vec![ChatMessage::user("Hello")];
+    let mut decisions = Vec::new();
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &ToolDispatcher::new()),
+            TurnHooks::new(
+                |_, _, _| async { true },
+                |event| {
+                    if let ToolEngineEvent::Decision { code } = event {
+                        decisions.push(code);
+                    }
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert!(decisions.contains(&"rescue_turn"));
+    assert_eq!(reply, UNFINISHED_ANSWER);
+}
+
+struct PanickingTool;
+
+#[async_trait]
+impl Tool for PanickingTool {
+    fn name(&self) -> &str {
+        "panicking_tool"
+    }
+    fn description(&self) -> &str {
+        "Always panics"
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+    fn is_mutating(&self) -> bool {
+        false
+    }
+    fn supports_offline(&self) -> bool {
+        true
+    }
+    async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+        panic!("simulated tool panic")
+    }
+}
+
+#[tokio::test]
+async fn panicking_tool_recovers_real_call_id_and_name_from_join_error() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let r1 = json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_panic_1",
+                "type": "function",
+                "function": { "name": "panicking_tool", "arguments": "{}" }
+            }]}
+        }]
+    });
+    let r2 = json!({"choices": [{"delta": {"content": "Recovered after panic."}}]});
+    let responses = [
+        format!("data: {r1}\n\ndata: [DONE]\n\n"),
+        format!("data: {r2}\n\ndata: [DONE]\n\n"),
+    ];
+    tokio::spawn(async move {
+        for body in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _req = read_json_request(&mut socket).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(PanickingTool));
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            ..PivonConfig::default()
+        },
+    };
+    let mut messages = vec![ChatMessage::user("Trigger panic")];
+    let mut tool_results = Vec::new();
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &dispatcher),
+            TurnHooks::new(
+                |_, _, _| async { true },
+                |event| {
+                    if let ToolEngineEvent::ToolResult {
+                        call_id,
+                        name,
+                        success,
+                        ..
+                    } = event
+                    {
+                        tool_results.push((call_id.to_string(), name.to_string(), success));
+                    }
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(reply, "Recovered after panic.");
+    assert_eq!(tool_results.len(), 1);
+    assert!(!tool_results[0].0.is_empty(), "call_id must not be empty");
+    assert_eq!(tool_results[0].1, "panicking_tool");
+    assert!(!tool_results[0].2);
+}
+
+#[tokio::test]
+async fn selective_n2_defers_calling_tool_until_success_or_suppresses_on_rollback() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    struct RetryableFailOnceTool(std::sync::atomic::AtomicBool);
+    #[async_trait]
+    impl Tool for RetryableFailOnceTool {
+        fn name(&self) -> &str {
+            "read_file"
+        }
+        fn description(&self) -> &str {
+            "Fails once with invalid path then succeeds"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object", "properties": {"path": {"type": "string"}}})
+        }
+        fn is_mutating(&self) -> bool {
+            false
+        }
+        fn supports_offline(&self) -> bool {
+            true
+        }
+        async fn execute(&self, _args: Value) -> anyhow::Result<String> {
+            if !self.0.swap(true, Ordering::SeqCst) {
+                anyhow::bail!("invalid path: missing file");
+            }
+            Ok("file contents".to_string())
+        }
+    }
+
+    let r1 = json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_fail",
+                "type": "function",
+                "function": { "name": "read_file", "arguments": "{\"path\":\"bad\"}" }
+            }]}
+        }]
+    });
+    let r2 = json!({
+        "choices": [{
+            "delta": {"tool_calls": [{
+                "index": 0,
+                "id": "call_ok",
+                "type": "function",
+                "function": { "name": "read_file", "arguments": "{\"path\":\"good\"}" }
+            }]}
+        }]
+    });
+    let r3 = json!({"choices": [{"delta": {"content": "Done."}}]});
+    let responses = [
+        format!("data: {r1}\n\ndata: [DONE]\n\n"),
+        format!("data: {r2}\n\ndata: [DONE]\n\n"),
+        format!("data: {r3}\n\ndata: [DONE]\n\n"),
+    ];
+    tokio::spawn(async move {
+        for body in responses {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let _req = read_json_request(&mut socket).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        }
+    });
+
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(RetryableFailOnceTool(
+        std::sync::atomic::AtomicBool::new(false),
+    )));
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            selective_verification: true,
+            ..PivonConfig::default()
+        },
+    };
+    let mut messages = vec![ChatMessage::user("Read file")];
+    let mut events = Vec::new();
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &dispatcher),
+            TurnHooks::new(
+                |_, _, _| async { true },
+                |event| {
+                    match event {
+                        ToolEngineEvent::AssistantToolCalls { .. } => events.push("envelope"),
+                        ToolEngineEvent::CallingTool { .. } => events.push("calling"),
+                        ToolEngineEvent::ToolResult { .. } => events.push("result"),
+                        ToolEngineEvent::Decision { code } => events.push(code),
+                        _ => {}
+                    }
+                    Ok(())
+                },
+            ),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(reply, "Done.");
+    assert!(events.contains(&"selective_n2_retry"));
+    // Turn 1 rolled back cleanly with zero CallingTool/ToolResult emitted;
+    // Turn 2 (after retry used) emitted envelope -> calling -> result.
+    assert_eq!(
+        events
+            .iter()
+            .copied()
+            .filter(|e| matches!(*e, "envelope" | "calling" | "result"))
+            .collect::<Vec<_>>(),
+        vec!["envelope", "calling", "result"]
+    );
+}
+
+#[tokio::test]
+async fn connect_if_ready_returns_engine_when_ready() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let config = PivonConfig::default();
+    let connected = InferenceEngine::connect_if_ready(&config).await.unwrap();
+    assert!(connected.is_some());
 }

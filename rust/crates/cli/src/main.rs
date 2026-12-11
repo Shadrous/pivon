@@ -55,11 +55,101 @@ fn parse_cli_loops_arg(args: &[String]) -> Result<Option<u8>> {
     Ok(parsed)
 }
 
-async fn execute_cli_index(pipeline: Arc<pivon_memory::RagPipeline>, path: &str) -> Result<String> {
-    pivon_tools::IndexFolderTool::new(pipeline)
-        .execute(serde_json::json!({"path": path}))
-        .await
+async fn execute_cli_index(path: &str) -> Result<String> {
+    let stats = pivon_api::search::index_folder(path.to_string()).await?;
+    Ok(format_index_stats(path, &stats))
 }
+
+fn format_index_stats(path: &str, stats: &pivon_memory::IngestionStats) -> String {
+    format!(
+        "Indexed '{}': {} file(s) indexed, {} skipped, {} failed, {} chunk(s) created.",
+        path, stats.files_indexed, stats.files_skipped, stats.files_failed, stats.chunks_created
+    )
+}
+
+fn cli_version_requested(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| a == "-V" || a == "--version")
+}
+
+fn rag_injected_chunks(results: &[pivon_memory::SearchResult]) -> Vec<InjectedChunk> {
+    results
+        .iter()
+        .map(|r| InjectedChunk {
+            id: r.chunk_id.clone(),
+            source_path: r.doc_path.clone(),
+            content: r.content.clone(),
+            score: r.score,
+            pinned: false,
+        })
+        .collect()
+}
+
+fn format_batches_undo_report(
+    batch_id: &str,
+    report: &pivon_tools::file_batch::BatchUndoReport,
+) -> String {
+    let mut out = format!(
+        "✅ Batch '{}' undo complete: reverted={}, preserved_external_edits={}, skipped_conflicts={}, uncertain_ownership={}\n",
+        batch_id,
+        report.reverted,
+        report.preserved_external_edits.len(),
+        report.skipped_conflicts.len(),
+        report.uncertain_ownership.len()
+    );
+    if !report.skipped_conflicts.is_empty() || !report.uncertain_ownership.is_empty() {
+        out.push_str("⚠️  Warning: batch undo was incomplete — some steps were not reverted.\n");
+        if !report.skipped_conflicts.is_empty() {
+            out.push_str(&format!(
+                "  Skipped conflicts ({}):\n",
+                report.skipped_conflicts.len()
+            ));
+            for item in &report.skipped_conflicts {
+                out.push_str(&format!("    - {}\n", item));
+            }
+        }
+        if !report.uncertain_ownership.is_empty() {
+            out.push_str(&format!(
+                "  Uncertain ownership ({}):\n",
+                report.uncertain_ownership.len()
+            ));
+            for item in &report.uncertain_ownership {
+                out.push_str(&format!("    - {}\n", item));
+            }
+        }
+    }
+    out
+}
+
+const CLI_HELP: &str = r"Available commands:
+  /help                  Show this help
+  /session [list]        List sessions
+  /session new [title]   Create and switch to a new session
+  /session switch <id>   Switch session
+  /session branch [msg]  Fork a branch from a message
+  /session tree          Show conversation tree
+  /session summary       Show hierarchical summaries
+  /session info, /status Show context status
+  /clear                 Start a fresh conversation
+  /clear all             Delete all conversations (confirmation required)
+  /model [list|status|load|offload|select <file>]
+  /thinking [on|off|low|medium|deep]
+  /debug [status|on|off]
+  /system [status|vram|sleep|wake|autostart status|autostart enable [minimized]|autostart disable]
+  /safe                  Toggle safe mode
+  /tools                 List registered native tools
+  /skills                List installed agent skills
+  /index [path]          Index a folder for RAG (default: .)
+  /rag <query>           Search the RAG index and inject matches into the next prompt
+  /tasks [list|runs <id>|pause <id>|resume <id>|cancel <id>]
+  /batches [list|show <id>|undo <id>]
+  /memory list [filter JSON] | /memory rebuild [session_id] | /memory remember <JSON> | /memory update <JSON> | /memory forget <JSON>
+  /trust [list [search]|set <domain> <score>|delete <domain>|reset]
+                         /trust reset resets trust ranking scores to the curated defaults while domain preferences stay unchanged
+  /export [json]         Export the active session (Markdown, or JSON with 'json')
+  /debuglog              Export the active session debug log
+  /storage               Show storage statistics
+  /wipe vectors          Delete persisted RAG vector indexes (confirmation required)
+Quit with 'quit' or 'exit', or close stdin (Ctrl-D).";
 
 fn cli_memory_action_args(action: &str, mut args: Value) -> Result<Value> {
     if !matches!(action, "remember" | "update" | "forget") {
@@ -195,6 +285,7 @@ async fn execute_cli_turn(prompt: &str, context_manager: &Mutex<ContextManager>)
             | StreamEvent::Retract { .. }
             | StreamEvent::ContextUpdate { .. }
             | StreamEvent::ModelRequest { .. }
+            | StreamEvent::UserMessageRecorded { .. }
             | StreamEvent::Cancelled => {}
         })
         .await;
@@ -259,13 +350,20 @@ async fn run_cli() -> Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
+    if cli_version_requested(&args) {
+        println!("pivon-cli v{}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let mcp_command = mcp::parse_cli_mcp_command(&args)?;
     if matches!(mcp_command, Some(mcp::CliMcpCommand::Help)) {
         mcp::print_mcp_help();
         return Ok(());
     }
     if mcp_command.is_none() && args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("Pivon CLI v0.5.0 - Local inference and storage with optional online tools");
+        println!(
+            "Pivon CLI v{} - Local inference and storage with optional online tools",
+            env!("CARGO_PKG_VERSION")
+        );
         println!();
         println!("Usage:");
         println!("  pivon-cli                      # Interactive chat with default config");
@@ -278,6 +376,7 @@ async fn run_cli() -> Result<()> {
         println!("  pivon-cli mcp disable <id>     # Disable an installed curated MCP server");
         println!("  pivon-cli mcp remove <id>      # Uninstall a curated MCP server");
         println!("  pivon-cli --help               # Show this help message");
+        println!("  pivon-cli --version, -V        # Show version");
         return Ok(());
     }
 
@@ -399,8 +498,21 @@ async fn run_cli() -> Result<()> {
             println!("👋 Goodbye!");
             break;
         }
-        if handle_cli_command(input, &mut state).await? {
-            continue;
+        match handle_cli_command(input, &mut state).await {
+            Ok(true) => continue,
+            Ok(false) => {
+                if input.starts_with('/') {
+                    println!(
+                        "Unknown command '{}'. Type /help for available commands.\n",
+                        input
+                    );
+                    continue;
+                }
+            }
+            Err(e) => {
+                println!("❌ Command failed: {e:#}\n");
+                continue;
+            }
         }
         if let Err(e) = execute_cli_turn(input, state.context_manager).await {
             tracing::debug!("CLI turn failed: {e:#}");
@@ -416,7 +528,10 @@ fn print_banner(
     tool_count: usize,
 ) {
     println!("\n╔══════════════════════════════════════════════════════════╗");
-    println!("║          🌟 Pivon CLI v0.5.0 (Rust runtime)         ║");
+    println!(
+        "║          🌟 Pivon CLI v{} (Rust runtime)         ║",
+        env!("CARGO_PKG_VERSION")
+    );
     println!("║  Local inference, storage & optional online tools       ║");
     println!("╠══════════════════════════════════════════════════════════╣");
     println!("║  Model: {:<48} ║", truncate_str(&config.model_file, 48));
@@ -442,10 +557,14 @@ fn print_banner(
 }
 
 async fn handle_cli_command(input: &str, state: &mut CliState) -> Result<bool> {
+    if input == "/help" {
+        println!("{CLI_HELP}\n");
+        return Ok(true);
+    }
     Ok(handle_session_command(input, state)?
         || handle_model_and_system_command(input, state).await?
         || handle_tools_and_rag_command(input, state).await?
-        || handle_storage_and_backup_command(input, state)?)
+        || handle_storage_command(input, state)?)
 }
 
 fn handle_session_command(input: &str, state: &CliState) -> Result<bool> {
@@ -643,7 +762,7 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
         let args = args.trim();
         let model_dir = state.config.resolve_path(&state.config.model_path);
         let overview = pivon_api::desktop::status_overview().await;
-        let loaded = !overview.is_sleeping;
+        let loaded = overview.is_model_loaded;
         if args == "list" || args.is_empty() {
             let mut models = list_model_files(&model_dir);
             println!("\n🧠 Available GGUF models in {}:", model_dir.display());
@@ -707,6 +826,7 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
                         .unload_server()
                         .await;
                     pivon_api::chat::update_runtime_config(&requested)?;
+                    pivon_api::settings::seed_config(requested.clone());
                     match pivon_api::desktop::load_model().await {
                         Ok(()) => {
                             state.config = requested;
@@ -715,6 +835,7 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
                         Err(e) => {
                             save_cli_config(&state.config_path, &prev)?;
                             pivon_api::chat::update_runtime_config(&prev)?;
+                            pivon_api::settings::seed_config(prev.clone());
                             let _ = pivon_api::desktop::load_model().await;
                             state.config = prev;
                             println!(
@@ -800,7 +921,7 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
         if args == "status" || args.is_empty() {
             println!(
                 "\n🖥️  System status:\n  Model loaded: {}\n  Active model: {}\n  Server: {}:{}\n  Autostart: managed by GUI/Windows service\n",
-                !overview.is_sleeping, state.config.model_file, state.config.server_host, state.config.server_port
+                overview.is_model_loaded, state.config.model_file, state.config.server_host, state.config.server_port
             );
         } else if args == "vram" {
             match live_vram_snapshot() {
@@ -910,8 +1031,7 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
             p => p,
         };
         println!("📚 Indexing directory '{}'...", target_path);
-        let runtime = state.runtime_coordinator.services();
-        match execute_cli_index(runtime.rag_pipeline(), target_path).await {
+        match execute_cli_index(target_path).await {
             Ok(out) => println!("\x1b[32m{}\x1b[0m\n", out),
             Err(e) => println!("\x1b[31m❌ Indexing failed: {}\x1b[0m\n", e),
         }
@@ -934,18 +1054,17 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
                         .join("\n\n")
                 };
                 println!("\x1b[36m{}\x1b[0m\n", out);
-                state
-                    .context_manager
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
-                    .inject_knowledge(InjectedChunk {
-                        id: format!("rag_{}", fastrand_val()),
-                        source_path: format!("RAG Query: {}", query_arg),
-                        content: out,
-                        score: 0.95,
-                        pinned: false,
-                    });
-                println!("💡 Injected RAG search results into ephemeral working memory for your next prompt.\n");
+                let chunks = rag_injected_chunks(&results);
+                if !chunks.is_empty() {
+                    let mgr = state
+                        .context_manager
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
+                    for chunk in chunks {
+                        mgr.inject_knowledge(chunk);
+                    }
+                    println!("💡 Injected RAG search results into ephemeral working memory for your next prompt.\n");
+                }
             }
             Err(e) => println!("\x1b[31m❌ RAG search failed: {}\x1b[0m\n", e),
         }
@@ -971,14 +1090,18 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
                                     "needs attention"
                                 }
                                 pivon_api::desktop::ScheduledTaskState::Completed => "completed",
+                                pivon_api::desktop::ScheduledTaskState::Delayed => "delayed",
                             };
+                            let next = task
+                                .next_run_at()
+                                .map(|ts| format!(" | next={ts}"))
+                                .unwrap_or_default();
                             println!(
-                                "  - \x1b[36m{}\x1b[0m [{}] {} ({}) | next={} | last={}",
+                                "  - \x1b[36m{}\x1b[0m [{}] {} ({}){next} | last={}",
                                 task.task.id,
                                 state_label,
                                 task.task.task_type,
                                 task.schedule_label(),
-                                task.task.next_run_at,
                                 task.task.last_status.as_deref().unwrap_or("never"),
                             );
                             println!("    {}", task.task.description);
@@ -1072,12 +1195,7 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
         } else if let Some(batch_id) = args.strip_prefix("undo ") {
             let batch_id = batch_id.trim();
             match pivon_api::export::undo_file_batch(batch_id) {
-                Ok(report) => println!(
-                    "✅ Batch '{}' undo complete: reverted={}, preserved_external_edits={}\n",
-                    batch_id,
-                    report.reverted,
-                    report.preserved_external_edits.len()
-                ),
+                Ok(report) => print!("{}", format_batches_undo_report(batch_id, &report)),
                 Err(e) => println!("\x1b[31m❌ Failed to undo file batch: {}\x1b[0m\n", e),
             }
         } else {
@@ -1156,7 +1274,7 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
     Ok(true)
 }
 
-fn handle_storage_and_backup_command(input: &str, state: &CliState) -> Result<bool> {
+fn handle_storage_command(input: &str, state: &CliState) -> Result<bool> {
     if let Some(args) = input.strip_prefix("/trust") {
         let args = args.trim();
         let store = pivon_memory::TrustStore::from_metadata_store(&state.metadata_store)?;
@@ -1200,9 +1318,14 @@ fn handle_storage_and_backup_command(input: &str, state: &CliState) -> Result<bo
                 println!("🛡️  Trust deletion cancelled.\n");
             }
         } else if args == "reset" {
-            if confirm_destructive_action("reset all trust ratings to the curated defaults") {
+            if confirm_destructive_action(
+                "reset trust ranking scores to the curated defaults while domain preferences stay unchanged",
+            ) {
                 match state.metadata_store.reset_trust_scores_to_curated() {
-                    Ok(count) => println!("✅ Restored {} curated trust domains.\n", count),
+                    Ok(count) => println!(
+                        "✅ Restored {} curated trust domains (ranking scores reset; domain preferences unchanged).\n",
+                        count
+                    ),
                     Err(e) => println!("❌ Trust reset failed: {}\n", e),
                 }
             } else {
@@ -1259,7 +1382,7 @@ fn handle_storage_and_backup_command(input: &str, state: &CliState) -> Result<bo
             .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
             .active_session_id()
             .unwrap_or_default();
-        match pivon_api::export::export_debug_log_to_desktop(Some(&active_id), None) {
+        match pivon_api::desktop::export_session_debug_log(&active_id, None) {
             Ok(out_path) => println!(
                 "🪵 Exported complete debug log to Desktop: \x1b[32m{}\x1b[0m\n",
                 out_path
@@ -1292,15 +1415,6 @@ fn handle_storage_and_backup_command(input: &str, state: &CliState) -> Result<bo
                 Ok(deleted) => println!("🧹 Deleted {} vector index file(s).\n", deleted),
                 Err(e) => println!("\x1b[31m❌ Vector wipe failed: {e:#}\x1b[0m\n"),
             }
-        }
-    } else if input == "/reset trust" {
-        if confirm_destructive_action("reset all trust ratings to the curated defaults") {
-            match pivon_api::export::reset_trust_scores() {
-                Ok(count) => println!("✅ Restored {} curated trust domains.\n", count),
-                Err(e) => println!("❌ Trust reset failed: {}\n", e),
-            }
-        } else {
-            println!("🛡️  Trust reset cancelled.\n");
         }
     } else {
         return Ok(false);

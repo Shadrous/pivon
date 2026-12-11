@@ -38,10 +38,10 @@ pub use metadata::explicit_memory::{
     MemoryUpdate, NewMemory,
 };
 pub use metadata::{
-    Chunk, ChunkMetadata, DocumentMetadata, EpisodicHit, FileBatchRunRecord, FileBatchStepRecord,
-    FileGrantRecord, MessageRecord, MetadataStore, ProjectRecord, ScheduledTaskRecord,
-    SessionDeleteCounts, SessionRecord, SessionTreeNode, StorageStats, SummaryRecord,
-    ToolOutcomeStatus,
+    result_handle_prefix, Chunk, ChunkMetadata, DocumentMetadata, EpisodicHit, FileBatchRunRecord,
+    FileBatchStepRecord, FileGrantRecord, MessageRecord, MetadataStore, ProjectRecord,
+    ScheduledTaskRecord, SessionDeleteCounts, SessionRecord, SessionTreeNode, StorageStats,
+    SummaryRecord, ToolOutcomeStatus,
 };
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use sources::{is_citable_source_url, source_identity, SourceEvidence};

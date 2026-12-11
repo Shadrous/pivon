@@ -226,10 +226,33 @@ fn save_config_under_transition(config: PivonConfig) -> Result<()> {
         std::fs::create_dir_all(parent)?;
     }
 
-    std::fs::write(&config_path, toml_str).context(format!(
-        "Failed to write configuration to {}",
-        config_path.display()
-    ))?;
+    // Atomic save: write a sibling temp file, sync it, then rename over the
+    // target so a crash mid-write never leaves a truncated config behind.
+    let tmp_path = config_path.with_file_name(format!(
+        "config.toml.tmp-{}",
+        std::process::id()
+    ));
+    let write_outcome: Result<()> = (|| {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&tmp_path).context(format!(
+            "Failed to write configuration to {}",
+            config_path.display()
+        ))?;
+        file.write_all(toml_str.as_bytes())
+            .context(format!("Failed to write configuration to {}", config_path.display()))?;
+        file.sync_all()
+            .context(format!("Failed to sync configuration to {}", config_path.display()))?;
+        drop(file);
+        std::fs::rename(&tmp_path, &config_path).context(format!(
+            "Failed to replace configuration at {}",
+            config_path.display()
+        ))?;
+        Ok(())
+    })();
+    if let Err(error) = write_outcome {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(error);
+    }
 
     let internet_enabled = config.internet_enabled;
     let mut cached = get_cached_config().lock().unwrap();

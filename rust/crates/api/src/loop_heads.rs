@@ -9,6 +9,7 @@ pub use pivon_core::loop_heads::{
     CuratedLoopHead, LoopDepth, LoopHeadError, LoopHeadStatus, VerifiedLoopHead,
 };
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 /// Lightweight descriptor for the composer's `Loop: 2×` chip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,12 +161,22 @@ pub async fn download_curated_loop_head(id: &str) -> Result<VerifiedLoopHead> {
 /// Remove an installed curated Loop Head and detach it from any model configs.
 pub async fn remove_curated_loop_head(id: &str) -> Result<PivonConfig> {
     let baseline = crate::settings::get_config();
-    pivon_core::loop_heads::remove_installed_loop_head(&baseline.resolve_data_dir(), id)?;
     let mut requested = baseline.clone();
     requested
         .loop_heads
         .retain(|_, sel| sel.loop_head_id.as_deref() != Some(id));
-    crate::desktop::save_quick_config(&baseline, &requested).await
+    // Detach from the saved config first so a failed directory delete can
+    // never leave a dangling loop_head_id pointing at a missing install.
+    let saved = crate::desktop::save_quick_config(&baseline, &requested).await?;
+    if let Err(error) =
+        pivon_core::loop_heads::remove_installed_loop_head(&baseline.resolve_data_dir(), id)
+    {
+        warn!(
+            "Loop head '{id}' was detached from the saved config but its installed directory could not be removed: {error}"
+        );
+        return Err(error.into());
+    }
+    Ok(saved)
 }
 
 fn apply_model_loop_head_to_config(

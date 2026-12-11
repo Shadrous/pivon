@@ -129,6 +129,7 @@ impl SettingsView {
         let system_prompt = cx.new(|cx| {
             TextInput::new(cx, "Default system prompt")
                 .multiline(4, 12)
+                .enter_inserts_newline()
                 .with_text(saved.system_prompt.clone())
         });
         let trust_filter = cx.new(|cx| TextInput::new(cx, "Filter domains"));
@@ -144,11 +145,21 @@ impl SettingsView {
                 view.draft.engine.kind = latest.engine.kind;
                 view.draft.engine.bonsai_server_path = latest.engine.bonsai_server_path.clone();
                 view.draft.engine.omlx_executable = latest.engine.omlx_executable.clone();
-                view.draft.model_path = latest.model_path.clone();
-                view.draft.model_file = latest.model_file.clone();
-                view.draft.embedding_model_file = latest.embedding_model_file.clone();
+                // Only adopt the engine card's model fields the user has not
+                // already edited in this draft.
+                if view.draft.model_path == view.saved.model_path {
+                    view.draft.model_path = latest.model_path.clone();
+                }
+                if view.draft.model_file == view.saved.model_file {
+                    view.draft.model_file = latest.model_file.clone();
+                }
+                if view.draft.embedding_model_file == view.saved.embedding_model_file {
+                    view.draft.embedding_model_file = latest.embedding_model_file.clone();
+                }
                 view.draft.separate_router_model = latest.separate_router_model;
-                view.draft.router_model_path = latest.router_model_path.clone();
+                if view.draft.router_model_path == view.saved.router_model_path {
+                    view.draft.router_model_path = latest.router_model_path.clone();
+                }
                 view.saved = latest;
                 view.app.update(cx, |s, cx| {
                     s.refresh_setup_status(cx);
@@ -577,7 +588,7 @@ impl SettingsView {
         let (title, body, button) = match confirm {
             Confirm::WipeConversations => (
                 "Delete all conversations?",
-                "Every conversation, message and summary is removed for good. Global and project memories stay.",
+                "Every conversation, message, summary, unreferenced attachment, and file-batch undo history is removed for good. Global and project memories stay.",
                 "Delete all",
             ),
         };
@@ -640,6 +651,34 @@ impl Render for SettingsView {
             || self.summon.read(cx).text() != self.saved.hotkey_summon
             || self.dock.read(cx).text() != self.saved.hotkey_dock
             || self.system_prompt.read(cx).text() != self.saved.system_prompt;
+        // A pending approval in any session gets a persistent strip here so
+        // it can be answered without leaving Settings (leaving would drop
+        // this view and its unsaved draft edits).
+        let pending_approval = {
+            let app = self.app.read(cx);
+            app.streams
+                .iter()
+                .find(|(_, s)| s.approval.is_some())
+                .map(|(session_id, s)| {
+                    let approval = s.approval.as_ref().expect("approval checked above");
+                    (
+                        session_id.clone(),
+                        crate::state::stream::friendly_tool_name(&approval.tool_name),
+                        super::conversation::approval_preview(
+                            &approval.tool_name,
+                            &approval.arguments,
+                        ),
+                        s.resolving_approval || s.approval_decision.is_some(),
+                        super::conversation::file_batch_preview_blocked(
+                            &approval.tool_name,
+                            &approval.arguments,
+                        ),
+                        s.approval_error.clone(),
+                    )
+                })
+        };
+        let approval_deny_app = self.app.clone();
+        let approval_allow_app = self.app.clone();
         div()
             .size_full()
             .flex()
@@ -676,6 +715,78 @@ impl Render for SettingsView {
                             .small()
                             .on_click(cx.listener(|v, _, _, cx| v.cancel(cx))),
                     ),
+            )
+            .when_some(
+                pending_approval,
+                |el, (session_id, tool_label, preview, busy, allow_blocked, error)| {
+                    let deny_app = approval_deny_app.clone();
+                    let allow_app = approval_allow_app.clone();
+                    let deny_session = session_id.clone();
+                    let allow_session = session_id.clone();
+                    el.child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(SPACE_2)
+                            .px(SPACE_4)
+                            .py(SPACE_2)
+                            .bg(theme.surface_raised)
+                            .border_b_1()
+                            .border_color(theme.stroke)
+                            .child(icon(Icon::Warning, theme.caution, px(16.)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(strong(format!("Allow {tool_label}?")))
+                                    .child(
+                                        div()
+                                            .id("settings-approval-preview")
+                                            .mt(SPACE_1)
+                                            .max_h(px(132.))
+                                            .overflow_y_scroll()
+                                            .p(SPACE_2)
+                                            .rounded(RADIUS_SM)
+                                            .bg(theme.surface_sunken)
+                                            .child(mono(preview)),
+                                    )
+                                    .when_some(error, |el, error| {
+                                        el.child(
+                                            div()
+                                                .text_size(TEXT_CAPTION)
+                                                .text_color(theme.critical)
+                                                .child(error),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new("settings-approval-deny", "Deny")
+                                    .disabled(busy)
+                                    .on_click(move |_, _, cx| {
+                                        deny_app.update(cx, |s, cx| {
+                                            if s.active_session != deny_session {
+                                                s.select_session(deny_session.clone(), cx);
+                                            }
+                                            s.resolve_approval(false, cx);
+                                        })
+                                    }),
+                            )
+                            .child(
+                                Button::new("settings-approval-allow", "Allow")
+                                    .accent()
+                                    .disabled(busy || allow_blocked)
+                                    .on_click(move |_, _, cx| {
+                                        allow_app.update(cx, |s, cx| {
+                                            if s.active_session != allow_session {
+                                                s.select_session(allow_session.clone(), cx);
+                                            }
+                                            s.resolve_approval(true, cx);
+                                        })
+                                    }),
+                            ),
+                    )
+                },
             )
             .child(
                 div()

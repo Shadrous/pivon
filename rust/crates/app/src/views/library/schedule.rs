@@ -143,9 +143,9 @@ impl ScheduleView {
     fn run_row(run: &ScheduledTaskRunRecord, cx: &App) -> Div {
         let theme = cx.theme();
         let tone = match run.status.as_str() {
-            "succeeded" | "completed" => Tone::Success,
+            "success" | "succeeded" | "completed" => Tone::Success,
             "failed" => Tone::Critical,
-            "needs-review" => Tone::Caution,
+            "needs-attention" | "needs-review" | "delayed" => Tone::Caution,
             _ => Tone::Neutral,
         };
         div()
@@ -206,6 +206,7 @@ impl ScheduleView {
         let state = view.state();
         let tone = match state {
             ScheduledTaskState::NeedsAttention => Tone::Caution,
+            ScheduledTaskState::Delayed => Tone::Caution,
             ScheduledTaskState::Enabled => Tone::Success,
             ScheduledTaskState::Cancelled | ScheduledTaskState::Removed => Tone::Neutral,
             ScheduledTaskState::CancellationRequested => Tone::Accent,
@@ -220,6 +221,10 @@ impl ScheduleView {
                 | ScheduledTaskState::Completed
                 | ScheduledTaskState::CancellationRequested
         );
+        let next_run = view
+            .next_run_at()
+            .map(|ts| format!(" · next run {}", time(ts)))
+            .unwrap_or_default();
         let (t1, t2, t3) = (id.clone(), id.clone(), id.clone());
         let mut el = div()
             .flex()
@@ -251,9 +256,8 @@ impl ScheduleView {
             )
             .child(caption(
                 format!(
-                    "{} · next run {} · {} run(s)",
+                    "{}{next_run} · {} run(s)",
                     view.schedule_label(),
-                    time(task.next_run_at),
                     task.run_count
                 ),
                 cx,

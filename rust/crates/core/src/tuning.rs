@@ -101,8 +101,8 @@ pub struct TuningPrefs {
     /// Requests served at once, each with `context` tokens (1 = llama.cpp's
     /// default shared pool).
     pub parallel_slots: u32,
-    /// System memory set aside for helper models that are not loaded yet
-    /// (the local embedding models), in MiB.
+    /// System memory set aside for the in-process ONNX MiniLM embedder when
+    /// installed (not yet loaded), in MiB.
     /// Loaded helpers are already missing from the measured free memory.
     pub aux_host_mb: u64,
 }
@@ -760,6 +760,9 @@ pub fn recommended_context(
         .filter(|&c| c > 0)
         .unwrap_or(65_536)
         .min(65_536);
+    if machine.gpu.is_none() {
+        return 8_192.min(cap);
+    }
     for &tier in &[65_536_u64, 32_768, 16_384, 8_192, 4_096] {
         if tier > cap {
             continue;
@@ -825,7 +828,11 @@ pub fn prefs_for(
         cpu_only: config.gpu_layers == 0,
         speculative: config.engine.speculative,
         parallel_slots: config.engine.parallel_slots.unwrap_or(1).max(1),
-        aux_host_mb: 0,
+        aux_host_mb: if crate::minilm::resolve_onnx_minilm_dir(config).is_some() {
+            160
+        } else {
+            0
+        },
     }
 }
 

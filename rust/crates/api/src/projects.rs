@@ -49,12 +49,6 @@ pub fn add_project(root_path: &Path) -> Result<ProjectRecord> {
         .add_or_touch_project(&name, &canonical.to_string_lossy())
 }
 
-/// Rename a registered project.
-pub fn rename_project(project_id: &str, name: &str) -> Result<ProjectRecord> {
-    let runtime = get_runtime_services()?;
-    runtime.metadata_store().rename_project(project_id, name)
-}
-
 /// Remove a project from the sidebar, preserving its conversations in General
 /// and cascading its project-scoped file grants.
 pub fn remove_project(project_id: &str) -> Result<bool> {
@@ -62,12 +56,6 @@ pub fn remove_project(project_id: &str) -> Result<bool> {
     let removed = runtime.metadata_store().remove_project(project_id)?;
     crate::state::api_state().clear_cached_mcp_tools();
     Ok(removed)
-}
-
-/// List durable file grants for one project (`Some(id)`) or General (`None`).
-pub fn list_file_grants(project_id: Option<&str>) -> Result<Vec<FileGrantRecord>> {
-    let runtime = get_runtime_services()?;
-    runtime.metadata_store().list_file_grants(project_id)
 }
 
 /// List all durable file grants across every project and General.

@@ -6,6 +6,22 @@ use super::{
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 
+/// Derive the compact 8-character `#r` handle prefix for a message ID.
+///
+/// For timestamp-prefixed IDs like `msg_1765000001_<uuid>`, uses the first 8
+/// characters of the trailing segment after the last `_` when its length is at
+/// least [`MetadataStore::MIN_RESULT_HANDLE_PREFIX_LEN`]; otherwise falls back to
+/// the first 8 characters of `message_id`.
+pub fn result_handle_prefix(message_id: &str) -> String {
+    let segment = match message_id.rsplit_once('_') {
+        Some((_, tail)) if tail.chars().count() >= MetadataStore::MIN_RESULT_HANDLE_PREFIX_LEN => {
+            tail
+        }
+        _ => message_id,
+    };
+    segment.chars().take(8).collect()
+}
+
 impl MetadataStore {
     // ==========================================
     // Session Management & Persistence (M4)
@@ -68,33 +84,6 @@ impl MetadataStore {
         })
     }
 
-    /// Reassign a session's project (`None` moves it to General).
-    pub fn set_session_project(&self, session_id: &str, project_id: Option<&str>) -> Result<()> {
-        let conn = self.conn()?;
-        if let Some(project_id) = project_id {
-            let project_exists = conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
-                params![project_id],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if !project_exists {
-                anyhow::bail!("Project '{}' not found", project_id);
-            }
-        }
-        let now = Self::now_secs();
-        conn.execute(
-            "UPDATE sessions SET project_id = ?1, updated_at = ?2 WHERE id = ?3",
-            params![project_id, now as i64, session_id],
-        )?;
-        if let Some(project_id) = project_id {
-            conn.execute(
-                "UPDATE projects SET last_opened_at = ?1 WHERE id = ?2",
-                params![now as i64, project_id],
-            )?;
-        }
-        Ok(())
-    }
-
     /// Retrieve a session record by ID.
     pub fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>> {
         let conn = self.conn()?;
@@ -139,24 +128,6 @@ impl MetadataStore {
             "UPDATE sessions SET title = ?1, updated_at = ?2 WHERE id = ?3",
             params![title, now as i64, session_id],
         )?;
-        Ok(())
-    }
-
-    /// Set or unset the `is_summarizing` background state flag on a session.
-    pub fn set_session_summarizing(&self, session_id: &str, is_summarizing: bool) -> Result<()> {
-        let conn = self.conn()?;
-
-        if is_summarizing {
-            conn.execute(
-                "UPDATE sessions SET is_summarizing = 1, summarizing_owner = ?1, summarizing_attempt = 0 WHERE id = ?2 AND is_summarizing = 0",
-                params![current_process_owner_id()?, session_id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE sessions SET is_summarizing = 0, summarizing_owner = NULL, summarizing_attempt = NULL WHERE id = ?1",
-                params![session_id],
-            )?;
-        }
         Ok(())
     }
 
@@ -427,7 +398,14 @@ impl MetadataStore {
         let matches: Vec<&MessageRecord> = branch
             .iter()
             .filter(|msg| {
-                msg.role == "tool" && (msg.id == normalized || msg.id.starts_with(normalized))
+                msg.role == "tool"
+                    && (msg.id == normalized
+                        || msg.id.starts_with(normalized)
+                        || msg
+                            .id
+                            .rsplit('_')
+                            .next()
+                            .is_some_and(|tail| tail.starts_with(normalized)))
             })
             .collect();
 
@@ -622,7 +600,7 @@ impl MetadataStore {
         expected_attempt_id: u64,
     ) -> Result<bool> {
         let mut conn = self.conn()?;
-        let transaction = conn.transaction()?;
+        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = transaction
             .query_row(
                 "SELECT updated_at, title, is_summarizing, summarizing_owner, summarizing_attempt, (SELECT COUNT(*) FROM messages WHERE session_id = ?1) FROM sessions WHERE id = ?1",
@@ -848,5 +826,64 @@ mod tests {
         let all = store.get_summaries("s1", None).unwrap();
         let all_ids: Vec<&str> = all.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(all_ids, vec!["l1-z", "l1-a", "l2-z", "l2-a"]);
+    }
+
+    #[test]
+    fn result_handle_prefix_and_lookup_disambiguate_shared_timestamp_ids() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("s1", None, "Handle Prefix", None)
+            .unwrap();
+
+        let id1 = "msg_1765000001_aaaa1111-0000-4000-8000-000000000001";
+        let id2 = "msg_1765000001_bbbb2222-0000-4000-8000-000000000002";
+        assert_eq!(result_handle_prefix(id1), "aaaa1111");
+        assert_eq!(result_handle_prefix(id2), "bbbb2222");
+        assert_eq!(result_handle_prefix("tool-bbbbbbbb"), "tool-bbb");
+        assert_eq!(result_handle_prefix("msg_123_short"), "msg_123_");
+
+        store
+            .add_session_message(&msg("s1", "u1", None, "user", None, "Run tools", 1))
+            .unwrap();
+        store
+            .add_session_message(&msg(
+                "s1",
+                id1,
+                Some("u1"),
+                "tool",
+                Some("read_file"),
+                "FIRST_TOOL_RESULT",
+                2,
+            ))
+            .unwrap();
+        store
+            .add_session_message(&msg(
+                "s1",
+                id2,
+                Some(id1),
+                "tool",
+                Some("ripgrep_search"),
+                "SECOND_TOOL_RESULT",
+                3,
+            ))
+            .unwrap();
+
+        let h1 = format!("#r{}", result_handle_prefix(id1));
+        let h2 = format!("#r{}", result_handle_prefix(id2));
+        assert_eq!(
+            store
+                .get_tool_message_in_branch("s1", Some(id2), &h1)
+                .unwrap(),
+            Some(("read_file".to_string(), "FIRST_TOOL_RESULT".to_string()))
+        );
+        assert_eq!(
+            store
+                .get_tool_message_in_branch("s1", Some(id2), &h2)
+                .unwrap(),
+            Some((
+                "ripgrep_search".to_string(),
+                "SECOND_TOOL_RESULT".to_string()
+            ))
+        );
     }
 }

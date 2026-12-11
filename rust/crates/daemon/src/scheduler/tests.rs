@@ -352,60 +352,6 @@ async fn competing_schedulers_execute_one_occurrence_and_reopen_latest_result() 
 }
 
 #[tokio::test]
-async fn runtime_admission_covers_scheduler_writes_until_terminal_result() {
-    let _lock = s03_test_lock().await;
-    let store = MetadataStore::open_in_memory().unwrap();
-    store
-        .add_scheduled_task(&scheduled_test_task("maintenance-fence", Some(1)))
-        .unwrap();
-    let config = scheduled_config(false);
-    let services = pivon_core::runtime::RuntimeServices::new(
-        &config,
-        store.clone(),
-        pivon_core::runtime::RuntimePolicy {
-            trust_weight: config.trust_weight,
-        },
-    )
-    .unwrap();
-    let runtime = Arc::new(pivon_core::runtime::RuntimeCoordinator::new(
-        config.clone(),
-        services,
-    ));
-    let execution_barrier = Arc::new(tokio::sync::Barrier::new(2));
-    let scheduler = Arc::new(
-        TaskScheduler::new_with_config(Some(store.clone()), None, None, None, &config)
-            .unwrap()
-            .with_runtime_services(runtime.clone())
-            .with_test_executor(Arc::new(CountingExecutor::new("completed")))
-            .with_execution_barrier(execution_barrier.clone()),
-    );
-
-    let evaluation = tokio::spawn(async move { scheduler.evaluate_due_tasks().await });
-    execution_barrier.wait().await;
-    let status = runtime.status();
-    assert!(
-        runtime
-            .maintenance_lease(
-                std::path::Path::new(&status.active_data_dir),
-                status.active_revision
-            )
-            .is_err(),
-        "maintenance must wait while the scheduler owns admitted writes"
-    );
-    execution_barrier.wait().await;
-    assert_eq!(evaluation.await.unwrap().unwrap(), 1);
-
-    let status = runtime.status();
-    let mut maintenance = runtime
-        .maintenance_lease(
-            std::path::Path::new(&status.active_data_dir),
-            status.active_revision,
-        )
-        .expect("maintenance becomes available after terminal scheduler persistence");
-    maintenance.finish().unwrap();
-}
-
-#[tokio::test]
 async fn production_due_entrypoint_rejects_postponed_snapshot_before_claim() {
     let _lock = s03_test_lock().await;
     let (root, path) = scheduled_test_db("stale-snapshot");

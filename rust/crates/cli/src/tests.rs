@@ -216,9 +216,8 @@ async fn cli_explicit_index_and_consolidated_knowledge_search_remain_available()
         )
         .unwrap(),
     );
-    let indexed = execute_cli_index(pipeline.clone(), root.to_str().unwrap())
-        .await
-        .unwrap();
+    let stats = pipeline.index_directory(&root).await.unwrap();
+    let indexed = format_index_stats(root.to_str().unwrap(), &stats);
     assert!(indexed.contains("1 file(s) indexed"));
     let mut dispatcher = ToolDispatcher::new();
     dispatcher.register(Arc::new(pivon_tools::KnowledgeSearchTool::new(pipeline)));
@@ -364,4 +363,111 @@ fn cli_mcp_skips_loops_flag() {
         parse_cli_mcp_command(&to_args(&["pivon-cli", "--loops=4", "mcp", "list"])).unwrap(),
         Some(CliMcpCommand::List)
     );
+}
+
+#[test]
+fn cli_help_lists_live_commands_and_trust_reset_clarification() {
+    for command in [
+        "/help",
+        "/session",
+        "/model",
+        "/thinking",
+        "/debug",
+        "/system",
+        "/safe",
+        "/tools",
+        "/skills",
+        "/index",
+        "/rag",
+        "/tasks",
+        "/batches",
+        "/memory",
+        "/trust",
+        "/export",
+        "/debuglog",
+        "/storage",
+        "/clear",
+    ] {
+        assert!(CLI_HELP.contains(command), "help missing {command}");
+    }
+    assert!(CLI_HELP.contains("/trust reset"));
+    assert!(CLI_HELP.contains("ranking scores to the curated defaults"));
+    assert!(CLI_HELP.contains("domain preferences stay"));
+    assert!(!CLI_HELP.contains("/backup"));
+    assert!(!CLI_HELP.contains("/restore"));
+    assert!(!CLI_HELP.contains("/reset trust"));
+}
+
+#[test]
+fn cli_version_flag_detects_short_and_long_forms() {
+    let to_args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+    assert!(cli_version_requested(&to_args(&["pivon-cli", "--version"])));
+    assert!(cli_version_requested(&to_args(&["pivon-cli", "-V"])));
+    assert!(!cli_version_requested(&to_args(&["pivon-cli"])));
+    assert!(!cli_version_requested(&to_args(&["pivon-cli", "--help"])));
+    assert!(!env!("CARGO_PKG_VERSION").is_empty());
+}
+
+#[test]
+fn rag_injected_chunks_use_real_result_fields_and_skip_empty() {
+    assert!(rag_injected_chunks(&[]).is_empty());
+    let results = vec![
+        pivon_memory::SearchResult {
+            chunk_id: "chunk-1".to_string(),
+            doc_path: "docs/a.md".to_string(),
+            chunk_index: 0,
+            start_line: 1,
+            end_line: 2,
+            score: 0.42,
+            content: "first".to_string(),
+        },
+        pivon_memory::SearchResult {
+            chunk_id: "chunk-2".to_string(),
+            doc_path: "docs/b.md".to_string(),
+            chunk_index: 1,
+            start_line: 3,
+            end_line: 4,
+            score: 0.37,
+            content: "second".to_string(),
+        },
+    ];
+    let chunks = rag_injected_chunks(&results);
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].id, "chunk-1");
+    assert_eq!(chunks[0].source_path, "docs/a.md");
+    assert_eq!(chunks[0].content, "first");
+    assert!((chunks[0].score - 0.42).abs() < f32::EPSILON);
+    assert!(!chunks[0].pinned);
+    assert_eq!(chunks[1].id, "chunk-2");
+    assert_eq!(chunks[1].source_path, "docs/b.md");
+}
+
+#[test]
+fn batches_undo_format_warns_with_counts_and_items_when_incomplete() {
+    let clean = pivon_tools::file_batch::BatchUndoReport {
+        batch_id: "b1".to_string(),
+        prior_applied: 2,
+        prior_unexecuted: 0,
+        reverted: 2,
+        preserved_external_edits: vec![],
+        uncertain_ownership: vec![],
+        skipped_conflicts: vec![],
+    };
+    let clean_text = format_batches_undo_report("b1", &clean);
+    assert!(clean_text.contains("reverted=2"));
+    assert!(clean_text.contains("skipped_conflicts=0"));
+    assert!(clean_text.contains("uncertain_ownership=0"));
+    assert!(!clean_text.contains("⚠️"));
+
+    let incomplete = pivon_tools::file_batch::BatchUndoReport {
+        uncertain_ownership: vec!["/tmp/uncertain.txt".to_string()],
+        skipped_conflicts: vec!["conflict: /tmp/a.txt".to_string()],
+        ..clean
+    };
+    let text = format_batches_undo_report("b1", &incomplete);
+    assert!(text.contains("⚠️"));
+    assert!(text.contains("skipped_conflicts=1"));
+    assert!(text.contains("uncertain_ownership=1"));
+    assert!(text.contains("conflict: /tmp/a.txt"));
+    assert!(text.contains("/tmp/uncertain.txt"));
 }

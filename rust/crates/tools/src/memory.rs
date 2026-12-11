@@ -212,8 +212,18 @@ impl MemoryTool {
         if !matches!(action, "update" | "forget") || has_id {
             return error;
         }
+        let scope = args
+            .as_object()
+            .map(|raw| {
+                raw.iter()
+                    .filter(|(_, value)| !value.is_null())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<Fields>()
+            })
+            .and_then(|fields| read_scope(&fields, self.default_project_root.as_deref()).ok())
+            .unwrap_or(MemoryScope::Global);
         let Ok(memories) = self.store.list_memories(MemoryFilter {
-            scope: Some(MemoryScope::Global),
+            scope: Some(scope),
             state: None,
             include_forgotten: false,
         }) else {

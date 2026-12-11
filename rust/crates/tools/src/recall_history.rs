@@ -47,6 +47,7 @@ pub struct RecallHistoryTool {
     store: MetadataStore,
     scope: Option<ResultScopeHandle>,
     embedder: Option<QueryEmbedderFn>,
+    embedding_model_id: Option<String>,
 }
 
 impl RecallHistoryTool {
@@ -59,7 +60,13 @@ impl RecallHistoryTool {
             store,
             scope,
             embedder,
+            embedding_model_id: None,
         }
+    }
+
+    pub fn with_embedding_model_id(mut self, model_id: Option<String>) -> Self {
+        self.embedding_model_id = model_id;
+        self
     }
 }
 
@@ -113,13 +120,14 @@ impl Tool for RecallHistoryTool {
         };
 
         let query_vec = self.embedder.as_ref().and_then(|f| f(query));
-        let mut hits = self.store.search_episodic_history_excluding(
+        let mut hits = self.store.search_episodic_history_excluding_with_model(
             &scope.session_id,
             scope.leaf_message_id.as_deref(),
             query,
             query_vec.as_deref(),
             limit,
             scope.current_user_message_id.as_deref(),
+            self.embedding_model_id.as_deref(),
         )?;
 
         if hits.is_empty() {

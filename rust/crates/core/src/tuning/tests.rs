@@ -165,6 +165,19 @@ fn recommended_context_scales_with_budget_and_trained_limit() {
     let model = dense(32, 40, 200);
     let rec = recommended_context(&model, &rtx3060(), Some(&caps(false)), &prefs());
     assert!((8_192..=65_536).contains(&rec), "unexpected rec={rec}");
+
+    let mut no_gpu = rtx3060();
+    no_gpu.gpu = None;
+    assert_eq!(
+        recommended_context(&model, &no_gpu, Some(&caps(false)), &prefs()),
+        8_192
+    );
+    let mut small_ctx_model = model.clone();
+    small_ctx_model.trained_context = Some(4_096);
+    assert_eq!(
+        recommended_context(&small_ctx_model, &no_gpu, Some(&caps(false)), &prefs()),
+        4_096
+    );
 }
 
 #[test]
@@ -291,7 +304,7 @@ fn helper_models_are_kept_out_of_system_memory() {
     };
     let alone = plan(&dense(28, 80, 300), &tight, Some(&caps(true)), &cpu);
     assert_eq!(alone.strategy, Strategy::Cpu);
-    // ...but not beside a not-yet-started 400 MB embedding server.
+    // ...but not beside a not-yet-loaded 400 MB helper allocation.
     let with_helpers = plan(
         &dense(28, 80, 300),
         &tight,

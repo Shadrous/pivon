@@ -7,7 +7,7 @@
 
 use super::{inspect_gguf_bytes, ModelInfo, ModelInfoError};
 use crate::hardware::MachineFacts;
-use crate::tuning::{self, FitClass, KvCacheType, TuningPrefs};
+use crate::tuning::{self, FitClass, KvCacheType, Strategy, TuningPrefs};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -45,10 +45,11 @@ pub fn assess_model_fit(
     let recommended_ctx = tuning::recommended_context(info, machine, None, &prefs);
     prefs.context = recommended_ctx;
     let plan = tuning::plan(info, machine, None, &prefs);
-    let badge = match plan.fit {
-        FitClass::Fits => "Fits GPU",
-        FitClass::FitsWithTricks => "Partial GPU",
-        FitClass::TooBig => "Too large",
+    let badge = match plan.strategy {
+        Strategy::FullGpu => "Fits GPU",
+        Strategy::ExpertsInRam | Strategy::PartialGpu => "Partial GPU",
+        Strategy::Cpu => "Runs on CPU",
+        Strategy::TooBig => "Too large",
     };
     ModelFitSummary {
         fit: plan.fit,
@@ -243,5 +244,25 @@ mod tests {
         assert_eq!(summary.fit, FitClass::Fits);
         assert_eq!(summary.badge, "Fits GPU");
         assert!(summary.device_mb > 2000);
+    }
+
+    #[test]
+    fn assess_model_fit_labels_cpu_strategy_as_runs_on_cpu() {
+        let info = inspect_gguf_bytes(
+            &synthetic_gguf_bytes(2_500_000_000),
+            2_500_000_000,
+            Path::new("test-model.gguf"),
+        )
+        .unwrap();
+        let cpu_only_machine = MachineFacts {
+            ram_total_mb: Some(32_768),
+            ram_available_mb: Some(24_000),
+            unified_memory: false,
+            physical_cores: Some(8),
+            gpu: None,
+        };
+        let summary = assess_model_fit(&info, &cpu_only_machine, KvCacheType::Q8_0);
+        assert_eq!(summary.badge, "Runs on CPU");
+        assert_eq!(summary.recommended_context, 8_192);
     }
 }

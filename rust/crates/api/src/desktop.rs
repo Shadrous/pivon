@@ -76,7 +76,35 @@ impl SleepToggle {
     }
 }
 
+fn has_configured_mcp_servers(config: &PivonConfig) -> bool {
+    // External (user-configured) MCP servers.
+    let path = pivon_core::mcp::configured_mcp_path(config);
+    if path.exists() {
+        match pivon_mcp_client::McpServersConfig::load(&path) {
+            Ok(servers) => {
+                if !servers.mcp_servers.is_empty() {
+                    return true;
+                }
+            }
+            // An unparseable MCP config still means the real turn may offer
+            // MCP tools; skip the native-only prewarm rather than risk a
+            // mismatched tool-schema KV prefix.
+            Err(_) => return true,
+        }
+    }
+    // Curated MCP servers that are installed and enabled.
+    match pivon_core::mcp_catalog::list_catalog_entries(config) {
+        Ok(entries) => entries.iter().any(|entry| entry.enabled),
+        Err(_) => false,
+    }
+}
+
 fn prewarm_tools_schema(config: &PivonConfig) -> Option<Value> {
+    // A native-only tool schema would mismatch the KV prefix of a real
+    // turn that also offers MCP tools, so warm the system prompt only.
+    if has_configured_mcp_servers(config) {
+        return None;
+    }
     let coordinator = crate::chat::get_runtime_coordinator().ok()?;
     let runtime = coordinator.services();
     let mut dispatcher =
@@ -135,27 +163,43 @@ pub async fn preload_model() -> Result<()> {
 /// broken file), the previous model is saved and loaded again so chat keeps
 /// working, and the error says so.
 pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Result<PivonConfig> {
-    let saved = save_quick_config(baseline, requested).await?;
-    // Unload the previous model before planning/loading the replacement so
-    // free-memory checks reflect the memory we just reclaimed instead of
-    // falsely double-counting both models at once.
-    if baseline.model_file != requested.model_file
-        || baseline.model_path != requested.model_path
-        || baseline.engine.kind != requested.engine.kind
-    {
-        let _ = pivon_core::process::ProcessRegistry::global()
-            .unload_server()
-            .await;
-    }
-    let Err(error) = load_model().await else {
-        return Ok(saved);
+    let latest = crate::settings::get_config();
+    let saved = merge_config_changes(baseline, requested, &latest)?;
+    // Skip eager Loop Head reconciliation. This operation owns the load and
+    // must also roll back if the config was saved but runtime apply failed.
+    let error = match save_config_and_apply(saved.clone()) {
+        Ok(()) => {
+            // Reclaim the current model's memory before planning its replacement.
+            if baseline.model_file != requested.model_file
+                || baseline.model_path != requested.model_path
+                || baseline.engine.kind != requested.engine.kind
+            {
+                let _ = pivon_core::process::ProcessRegistry::global()
+                    .unload_server()
+                    .await;
+            }
+            match load_model().await {
+                Ok(()) => return Ok(saved),
+                Err(error) => error,
+            }
+        }
+        Err(error) => {
+            if !config_is_saved(&saved) {
+                return Err(error);
+            }
+            error
+        }
     };
     let mut restore = saved.clone();
     restore.model_file = baseline.model_file.clone();
     restore.model_path = baseline.model_path.clone();
     restore.engine = baseline.engine.clone();
     restore.loop_heads = baseline.loop_heads.clone();
-    save_quick_config(&saved, &restore).await?;
+    let latest = crate::settings::get_config();
+    let rollback = merge_config_changes(&saved, &restore, &latest).and_then(save_config_and_apply);
+    if let Err(rollback) = rollback {
+        bail!("{error:#} Restoring the previous model settings failed: {rollback:#}");
+    }
     let kept = std::path::Path::new(&baseline.model_file)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -285,6 +329,17 @@ pub fn save_config_and_apply(config: PivonConfig) -> Result<()> {
     crate::system::apply_daemon_config(&config)
 }
 
+fn config_is_saved(candidate: &PivonConfig) -> bool {
+    let persisted = crate::settings::get_config();
+    match (
+        serde_json::to_value(persisted),
+        serde_json::to_value(candidate),
+    ) {
+        (Ok(persisted), Ok(candidate)) => persisted == candidate,
+        _ => false,
+    }
+}
+
 /// Save configuration, apply it, and reconcile the managed search service and
 /// Loop Head server when relevant settings changed. Search failures never undo a
 /// saved policy.
@@ -411,15 +466,17 @@ pub async fn save_settings(candidate: PivonConfig) -> Result<SettingsSaveEffects
     let previous = crate::settings::get_config();
     let previous_autostart = crate::system::is_autostart_enabled();
     let requested_autostart = candidate.start_with_windows;
-    let autostart_changed = requested_autostart != previous_autostart
-        || candidate.start_minimized != previous.start_minimized;
+    // Windows registry autostart registration only applies on Windows; on
+    // macOS/Linux saving Settings must never fail on registry writes. The
+    // config value itself is still saved below.
+    let autostart_changed = cfg!(windows)
+        && (requested_autostart != previous_autostart
+            || candidate.start_minimized != previous.start_minimized);
     if autostart_changed {
         crate::system::set_autostart(requested_autostart, candidate.start_minimized)?;
     }
     if let Err(error) = save_config_reconciling(candidate.clone()).await {
-        let persisted = crate::settings::get_config();
-        let saved = serde_json::to_value(&persisted).ok() == serde_json::to_value(&candidate).ok();
-        if saved {
+        if config_is_saved(&candidate) {
             bail!("Settings were saved, but a runtime apply step did not finish: {error:#}");
         }
         if autostart_changed {
@@ -526,7 +583,8 @@ pub async fn shutdown_runtime() -> Result<()> {
     crate::setup::cancel_active_model_downloads().await;
     crate::engine_setup::cancel_active_installs();
     let searxng_shutdown = pivon_core::searxng::stop_managed_searxng().await;
-    crate::system::stop_daemon()?;
+    // Awaits the daemon's watchdog/scheduler handles (bounded) via stop_async.
+    crate::system::stop_daemon_async().await?;
     chat::shutdown_runtime().await?;
     searxng_shutdown?;
     Ok(())
@@ -596,6 +654,7 @@ pub enum ScheduledTaskState {
     CancellationRequested,
     Cancelled,
     Removed,
+    Delayed,
     NeedsAttention,
     Completed,
     Enabled,
@@ -608,6 +667,7 @@ impl ScheduledTaskState {
             Self::CancellationRequested => "Cancellation requested",
             Self::Cancelled => "Cancelled",
             Self::Removed => "Removed",
+            Self::Delayed => "Delayed",
             Self::NeedsAttention => "Needs attention",
             Self::Completed => "Completed",
             Self::Enabled => "Enabled",
@@ -636,6 +696,9 @@ impl ScheduledTaskView {
             "removed" => return ScheduledTaskState::Removed,
             _ => {}
         }
+        if status.starts_with("delayed") {
+            return ScheduledTaskState::Delayed;
+        }
         if status == "needs-review"
             || status.starts_with("needs-attention")
             || self.needs_attention()
@@ -655,6 +718,19 @@ impl ScheduledTaskView {
         } else {
             ScheduledTaskState::Paused
         }
+    }
+
+    /// The next scheduled execution for a task that can still run.
+    pub fn next_run_at(&self) -> Option<u64> {
+        (self.task.enabled
+            && !matches!(
+                self.state(),
+                ScheduledTaskState::CancellationRequested
+                    | ScheduledTaskState::Cancelled
+                    | ScheduledTaskState::Removed
+                    | ScheduledTaskState::Completed
+            ))
+        .then_some(self.task.next_run_at)
     }
 
     /// Human task kind.
@@ -682,9 +758,6 @@ impl ScheduledTaskView {
 
 fn with_scheduler_store<T>(f: impl FnOnce(&pivon_memory::MetadataStore) -> Result<T>) -> Result<T> {
     let daemon = crate::system::get_global_daemon()?;
-    let daemon = daemon
-        .lock()
-        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
     f(daemon.task_scheduler().store())
 }
 
@@ -847,7 +920,7 @@ pub fn open_app_folder(folder: AppFolder) -> Result<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
-// Diagnostics and backups
+// Diagnostics
 // ---------------------------------------------------------------------------
 
 /// Export a session's diagnostic log (desktop folder unless `target` is given).
@@ -1160,6 +1233,10 @@ mod tests {
             "daily 09:00 · Europe/Amsterdam"
         );
         assert_eq!(task(None, true, 0, None).kind_label(), "Agent task");
+        let enabled = task(None, true, 0, None);
+        assert_eq!(enabled.next_run_at(), Some(enabled.task.next_run_at));
+        assert_eq!(task(None, false, 0, None).next_run_at(), None);
+        assert_eq!(task(Some("cancelled"), true, 0, None).next_run_at(), None);
     }
 
     #[test]

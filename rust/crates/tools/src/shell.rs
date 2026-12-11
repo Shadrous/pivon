@@ -15,6 +15,8 @@ use tokio::task::JoinHandle;
 
 pub const INTERNAL_CANCELLATION_ID: &str = "__pivon_cancellation_id";
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
+const TRUNCATION_NOTICE: &[u8] = b"\n[... output truncated at 1 MiB ...]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellCleanupStatus {
@@ -324,6 +326,43 @@ async fn wait_child_for_cleanup(child: &mut tokio::process::Child) -> bool {
 
 type ReaderTask = JoinHandle<io::Result<Vec<u8>>>;
 
+async fn read_bounded_pipe<R: tokio::io::AsyncRead + Unpin>(mut pipe: R) -> io::Result<Vec<u8>> {
+    let mut captured = Vec::new();
+    let mut truncated = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = pipe.read(&mut buf).await?;
+        if n == 0 {
+            break;
+        }
+        if captured.len() < MAX_CAPTURE_BYTES {
+            let remaining = MAX_CAPTURE_BYTES - captured.len();
+            if n <= remaining {
+                captured.extend_from_slice(&buf[..n]);
+            } else {
+                captured.extend_from_slice(&buf[..remaining]);
+                truncated = true;
+            }
+        } else {
+            truncated = true;
+        }
+    }
+    if truncated {
+        captured.extend_from_slice(TRUNCATION_NOTICE);
+    }
+    Ok(captured)
+}
+
+fn normalize_command_for_blocklist(input: &str) -> String {
+    let unquoted: String = input
+        .to_lowercase()
+        .replace('\\', "/")
+        .chars()
+        .filter(|&c| c != '\'' && c != '"')
+        .collect();
+    unquoted.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 async fn collect_reader(task: ReaderTask) -> Vec<u8> {
     let mut task = task;
     match tokio::time::timeout(CLEANUP_TIMEOUT, &mut task).await {
@@ -442,7 +481,7 @@ impl Tool for ShellExecTool {
                 },
                 "timeout_secs": {
                     "type": "integer",
-                    "description": "Optional maximum execution time in seconds (default: 30)."
+                    "description": "Optional maximum execution time in seconds (default: 30, range: 1..=600)."
                 }
             },
             "required": ["command"]
@@ -451,6 +490,14 @@ impl Tool for ShellExecTool {
 
     fn is_mutating(&self) -> bool {
         true
+    }
+
+    fn approval_summary(&self, _args: &serde_json::Value) -> Option<String> {
+        if cfg!(target_os = "windows") && self.path_policy.is_some() {
+            Some("(unconfined on Windows: no OS sandbox)".to_string())
+        } else {
+            None
+        }
     }
 
     fn capability(&self, _args: &serde_json::Value) -> ToolCapability {
@@ -477,21 +524,22 @@ impl Tool for ShellExecTool {
             .ok_or_else(|| anyhow::anyhow!("Missing 'command' parameter"))?;
 
         // Guardrail: Check command against blocklist
-        let normalized = cmd_str.to_lowercase().replace('\\', "/");
+        let normalized = normalize_command_for_blocklist(cmd_str);
         for blocked in &self.blocklist {
-            if normalized.contains(&blocked.to_lowercase()) {
+            let normalized_blocked = normalize_command_for_blocklist(blocked);
+            if !normalized_blocked.is_empty() && normalized.contains(&normalized_blocked) {
                 anyhow::bail!(
-                    "Command blocked by safety policy: contains forbidden sequence '{}'",
+                    "Command blocked by shell guardrail (destructive command pattern '{}')",
                     blocked
                 );
             }
         }
 
-        let timeout_duration = Duration::from_secs(
-            args["timeout_secs"]
-                .as_u64()
-                .unwrap_or(self.default_timeout_secs),
-        );
+        let timeout_secs = args["timeout_secs"]
+            .as_u64()
+            .unwrap_or(self.default_timeout_secs)
+            .clamp(1, 600);
+        let timeout_duration = Duration::from_secs(timeout_secs);
 
         let mut _sandbox_guard: Option<crate::sandbox::SandboxTempGuard> = None;
         let mut cmd = if let Some(path_policy) = &self.path_policy {
@@ -515,18 +563,15 @@ impl Tool for ShellExecTool {
             )? {
                 _sandbox_guard = Some(guard);
                 sandboxed_cmd
-            } else {
-                let mut c = if cfg!(target_os = "windows") {
-                    let mut c = Command::new("cmd");
-                    c.args(["/C", cmd_str]);
-                    c
-                } else {
-                    let mut c = Command::new("sh");
-                    c.args(["-c", cmd_str]);
-                    c
-                };
+            } else if cfg!(target_os = "windows") {
+                let mut c = Command::new("cmd");
+                c.args(["/C", cmd_str]);
                 c.current_dir(&effective_cwd);
                 c
+            } else {
+                anyhow::bail!(
+                    "Shell confinement is enabled, but no OS sandbox backend is available on this host."
+                );
             }
         } else {
             let mut c = if cfg!(target_os = "windows") {
@@ -567,18 +612,8 @@ impl Tool for ShellExecTool {
             .spawn()
             .map_err(|e| anyhow::anyhow!("Failed to execute command: {}", e))?;
 
-        let stdout = child.stdout.take().map(|mut pipe| {
-            tokio::spawn(async move {
-                let mut bytes = Vec::new();
-                pipe.read_to_end(&mut bytes).await.map(|_| bytes)
-            })
-        });
-        let stderr = child.stderr.take().map(|mut pipe| {
-            tokio::spawn(async move {
-                let mut bytes = Vec::new();
-                pipe.read_to_end(&mut bytes).await.map(|_| bytes)
-            })
-        });
+        let stdout = child.stdout.take().map(|pipe| tokio::spawn(read_bounded_pipe(pipe)));
+        let stderr = child.stderr.take().map(|pipe| tokio::spawn(read_bounded_pipe(pipe)));
 
         #[cfg(windows)]
         if let Err(error) = containment.assign_and_resume(&child) {
@@ -1075,16 +1110,45 @@ Start-Process -FilePath powershell.exe -WorkingDirectory $env:TEMP -ArgumentList
     #[tokio::test]
     async fn test_shell_exec_blocklist() {
         let tool = ShellExecTool::default();
-        let res = tool
-            .execute(json!({
-                "command": "rm -rf /"
-            }))
-            .await;
-        assert!(res.is_err());
-        assert!(res
-            .unwrap_err()
-            .to_string()
-            .contains("Command blocked by safety policy"));
+        for cmd in ["rm -rf /", "rm   -rf  '/'", "\"rm\" -rf /*"] {
+            let res = tool
+                .execute(json!({
+                    "command": cmd
+                }))
+                .await;
+            assert!(res.is_err(), "expected '{cmd}' to be blocked");
+            assert!(
+                res.unwrap_err()
+                    .to_string()
+                    .contains("Command blocked by shell guardrail"),
+                "unexpected error message for '{cmd}'"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_pipe_caps_capture_above_two_mib_without_stalling() {
+        let payload = vec![b'A'; 2 * 1024 * 1024 + 4096];
+        let captured = read_bounded_pipe(payload.as_slice()).await.unwrap();
+        assert_eq!(captured.len(), MAX_CAPTURE_BYTES + TRUNCATION_NOTICE.len());
+        assert!(captured.ends_with(TRUNCATION_NOTICE));
+
+        #[cfg(not(windows))]
+        {
+            let tool = ShellExecTool::default();
+            let res = tool
+                .execute_result(json!({
+                    "command": "head -c 2200000 /dev/zero | tr '\\0' 'x'"
+                }))
+                .await
+                .expect("large output command should finish without SIGPIPE/stall");
+            assert_eq!(res.exit_code, Some(0));
+            assert!(
+                res.output.contains("[... output truncated at 1 MiB ...]"),
+                "{}",
+                res.output
+            );
+        }
     }
 
     #[tokio::test]

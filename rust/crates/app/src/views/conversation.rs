@@ -195,7 +195,15 @@ impl Root {
         let highlighted = self.state.read(cx).highlighted_message_id.clone();
         let theme = *cx.theme();
         match item {
-            TranscriptItem::User { id, content, .. } => {
+            TranscriptItem::User {
+                id,
+                content,
+                scrubbed,
+                ..
+            } => {
+                if *scrubbed {
+                    return any(caption("Turn permanently deleted.", cx));
+                }
                 let is_hi = highlighted.as_deref() == Some(id.as_str()) && !id.is_empty();
                 let mut wrap = div().flex().flex_col();
                 if is_hi {
@@ -212,7 +220,11 @@ impl Root {
                 content,
                 thought,
                 sources,
+                scrubbed,
             } => {
+                if *scrubbed {
+                    return any(caption("Turn permanently deleted.", cx));
+                }
                 let key = if id.is_empty() {
                     format!("local-{index}")
                 } else {
@@ -237,7 +249,7 @@ impl Root {
                     }
                     el = el.child(self.sources_panel(&key, sources, cx));
                 }
-                el = el.child(self.message_actions(&key, id, content, docked));
+                el = el.child(self.message_actions(&key, id, content, docked, cx));
                 any(el)
             }
             TranscriptItem::ToolRequest { id, calls } => {
@@ -255,7 +267,21 @@ impl Root {
         }
     }
 
-    fn message_actions(&self, key: &str, id: &str, content: &str, docked: bool) -> Div {
+    fn message_actions(
+        &self,
+        key: &str,
+        id: &str,
+        content: &str,
+        docked: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let generating = {
+            let state = self.state.read(cx);
+            state
+                .streams
+                .get(&state.active_session)
+                .is_some_and(|s| s.generating)
+        };
         let content = content.to_string();
         let mut row = div().flex().gap(SPACE_1).child(
             Button::new(SharedString::from(format!("copy-{key}")), "Copy")
@@ -277,6 +303,7 @@ impl Root {
                 .with_icon(Icon::Branch)
                 .subtle()
                 .small()
+                .disabled(generating)
                 .on_click(move |_, _, cx| state.update(cx, |s, cx| s.branch_from(id.clone(), cx))),
             );
         }
@@ -584,13 +611,7 @@ impl Root {
     fn approval_card(&self, stream: &SessionStream, cx: &mut Context<Self>) -> Option<Div> {
         let approval = stream.approval.as_ref()?;
         let theme = *cx.theme();
-        let preview_text = if approval.tool_name == "file_batch" {
-            format_file_batch_preview(&approval.arguments).unwrap_or_else(|| {
-                serde_json::to_string_pretty(&approval.arguments).unwrap_or_default()
-            })
-        } else {
-            serde_json::to_string_pretty(&approval.arguments).unwrap_or_default()
-        };
+        let preview_text = approval_preview(&approval.tool_name, &approval.arguments);
         let busy = stream.resolving_approval || stream.approval_decision.is_some();
         let allow_blocked = file_batch_preview_blocked(&approval.tool_name, &approval.arguments);
         let deny = self.state.clone();
@@ -621,7 +642,7 @@ impl Root {
                         .p(SPACE_2)
                         .rounded(RADIUS_SM)
                         .bg(theme.surface_sunken)
-                        .child(mono(clip(&preview_text, MAX_TOOL_OUTPUT))),
+                        .child(mono(preview_text)),
                 )
                 .when_some(stream.approval_error.clone(), |el, error| {
                     el.child(
@@ -904,54 +925,70 @@ impl Root {
                     .when(!source.snippet.trim().is_empty(), |el| {
                         el.child(caption(clip(source.snippet.trim(), 320), cx))
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(SPACE_1)
-                            .child(div().flex_1().child(caption(
-                                if busy {
-                                    "Saving…".to_string()
-                                } else {
-                                    format!(
-                                        "Domain preference: {}",
-                                        match preference {
-                                            Some(1) => "prefer",
-                                            Some(-1) => "avoid",
-                                            _ => "none",
-                                        }
-                                    )
-                                },
-                                cx,
-                            )))
-                            .child(vote(
-                                Some(1),
-                                "up",
-                                Icon::ArrowUp,
-                                preference == Some(1),
-                                busy,
-                            ))
-                            .child(vote(
-                                Some(-1),
-                                "down",
-                                Icon::ArrowDown,
-                                preference == Some(-1),
-                                busy,
-                            ))
-                            .child(vote(
-                                None,
-                                "clear",
-                                Icon::Close,
-                                false,
-                                busy || preference.is_none(),
-                            )),
-                    ),
+                    .when(source.preference_available, |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(SPACE_1)
+                                .child(div().flex_1().child(caption(
+                                    if busy {
+                                        "Saving…".to_string()
+                                    } else {
+                                        format!(
+                                            "Domain preference: {}",
+                                            match preference {
+                                                Some(1) => "prefer",
+                                                Some(-1) => "avoid",
+                                                _ => "none",
+                                            }
+                                        )
+                                    },
+                                    cx,
+                                )))
+                                .child(vote(
+                                    Some(1),
+                                    "up",
+                                    Icon::ArrowUp,
+                                    preference == Some(1),
+                                    busy,
+                                ))
+                                .child(vote(
+                                    Some(-1),
+                                    "down",
+                                    Icon::ArrowDown,
+                                    preference == Some(-1),
+                                    busy,
+                                ))
+                                .child(vote(
+                                    None,
+                                    "clear",
+                                    Icon::Close,
+                                    false,
+                                    busy || preference.is_none(),
+                                )),
+                        )
+                    })
+                    .when(!source.preference_available, |el| {
+                        el.child(caption(
+                            if source.url.starts_with("pivon://history/")
+                                || source.provider == "episodic_recall"
+                            {
+                                "Local history"
+                            } else {
+                                "Local knowledge"
+                            },
+                            cx,
+                        ))
+                    }),
             );
         }
-        el.child(caption(
-            "Votes apply to the whole domain and update every matching card.",
-            cx,
-        ))
+        el.when(sources.iter().any(|s| s.preference_available), |el| {
+            el.child(caption(
+                "Votes apply to the whole domain and update every matching card.",
+                cx,
+            ))
+        })
     }
 }
 
@@ -982,7 +1019,7 @@ fn extract_batch_id(output: &str) -> Option<String> {
     id.starts_with("batch_").then(|| id.to_string())
 }
 
-fn file_batch_preview_blocked(tool_name: &str, arguments: &serde_json::Value) -> bool {
+pub(super) fn file_batch_preview_blocked(tool_name: &str, arguments: &serde_json::Value) -> bool {
     if tool_name != "file_batch" {
         return false;
     }
@@ -991,6 +1028,14 @@ fn file_batch_preview_blocked(tool_name: &str, arguments: &serde_json::Value) ->
         .and_then(|p| p.get("ok"))
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
+}
+
+pub(super) fn approval_preview(tool: &str, arguments: &serde_json::Value) -> String {
+    let preview = (tool == "file_batch")
+        .then(|| format_file_batch_preview(arguments))
+        .flatten()
+        .unwrap_or_else(|| serde_json::to_string_pretty(arguments).unwrap_or_default());
+    clip(&preview, MAX_TOOL_OUTPUT)
 }
 
 fn format_file_batch_preview(arguments: &serde_json::Value) -> Option<String> {
@@ -1066,9 +1111,9 @@ fn tool_result_color(
             pivon_memory::ToolOutcomeStatus::PendingReview
             | pivon_memory::ToolOutcomeStatus::Unverified,
         ) => Some(theme.caution),
-        Some(
-            pivon_memory::ToolOutcomeStatus::Denied | pivon_memory::ToolOutcomeStatus::Failed,
-        ) => Some(theme.critical),
+        Some(pivon_memory::ToolOutcomeStatus::Denied | pivon_memory::ToolOutcomeStatus::Failed) => {
+            Some(theme.critical)
+        }
         Some(pivon_memory::ToolOutcomeStatus::Cancelled) => Some(theme.ink_muted),
     }
 }
@@ -1151,22 +1196,58 @@ mod batch_ui_tests {
     #[test]
     fn outcome_badges_and_folding_never_hide_failures_or_denials() {
         use pivon_memory::ToolOutcomeStatus;
-        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::VerifiedSuccess), Some(true)), (Tone::Success, "Done")));
-        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::PendingReview), Some(true)), (Tone::Caution, "Pending review")));
-        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Denied), Some(false)), (Tone::Critical, "Denied")));
-        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Failed), Some(false)), (Tone::Critical, "Failed")));
-        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Cancelled), Some(false)), (Tone::Neutral, "Cancelled")));
-        assert!(matches!(live_tool_badge(Some(ToolOutcomeStatus::Unverified), Some(true)), (Tone::Caution, "Unverified")));
-        assert_eq!(tool_result_label("write_file", Some(ToolOutcomeStatus::Denied)), "Write file · Denied");
-        assert_eq!(tool_result_label("read_file", Some(ToolOutcomeStatus::Unverified)), "Read file · Unverified");
+        assert!(matches!(
+            live_tool_badge(Some(ToolOutcomeStatus::VerifiedSuccess), Some(true)),
+            (Tone::Success, "Done")
+        ));
+        assert!(matches!(
+            live_tool_badge(Some(ToolOutcomeStatus::PendingReview), Some(true)),
+            (Tone::Caution, "Pending review")
+        ));
+        assert!(matches!(
+            live_tool_badge(Some(ToolOutcomeStatus::Denied), Some(false)),
+            (Tone::Critical, "Denied")
+        ));
+        assert!(matches!(
+            live_tool_badge(Some(ToolOutcomeStatus::Failed), Some(false)),
+            (Tone::Critical, "Failed")
+        ));
+        assert!(matches!(
+            live_tool_badge(Some(ToolOutcomeStatus::Cancelled), Some(false)),
+            (Tone::Neutral, "Cancelled")
+        ));
+        assert!(matches!(
+            live_tool_badge(Some(ToolOutcomeStatus::Unverified), Some(true)),
+            (Tone::Caution, "Unverified")
+        ));
+        assert_eq!(
+            tool_result_label("write_file", Some(ToolOutcomeStatus::Denied)),
+            "Write file · Denied"
+        );
+        assert_eq!(
+            tool_result_label("read_file", Some(ToolOutcomeStatus::Unverified)),
+            "Read file · Unverified"
+        );
 
         let items = vec![
             TranscriptItem::ToolRequest {
                 id: "1".into(),
                 calls: vec![
-                    ToolCallView { id: "c1".into(), name: "read_file".into(), arguments: "{}".into() },
-                    ToolCallView { id: "c2".into(), name: "read_file".into(), arguments: "{}".into() },
-                    ToolCallView { id: "c3".into(), name: "read_file".into(), arguments: "{}".into() },
+                    ToolCallView {
+                        id: "c1".into(),
+                        name: "read_file".into(),
+                        arguments: "{}".into(),
+                    },
+                    ToolCallView {
+                        id: "c2".into(),
+                        name: "read_file".into(),
+                        arguments: "{}".into(),
+                    },
+                    ToolCallView {
+                        id: "c3".into(),
+                        name: "read_file".into(),
+                        arguments: "{}".into(),
+                    },
                 ],
             },
             TranscriptItem::ToolResult {

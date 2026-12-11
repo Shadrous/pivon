@@ -23,7 +23,7 @@ pub fn shell_sandbox_status() -> ShellSandboxStatus {
             ShellSandboxStatus {
                 available: true,
                 backend: "macos-sandbox-exec",
-                summary: "macOS sandbox-exec active (writes confined to project folder; network denied offline)",
+                summary: "macOS sandbox-exec active (writes confined to project folder; $HOME reads limited to project folder and granted files; network denied offline)",
             }
         } else {
             ShellSandboxStatus {
@@ -33,13 +33,13 @@ pub fn shell_sandbox_status() -> ShellSandboxStatus {
             }
         }
     }
-    #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
     {
         if find_in_path("bwrap").is_some() {
             ShellSandboxStatus {
                 available: true,
                 backend: "linux-bwrap",
-                summary: "Linux bubblewrap sandbox active (writes confined to project folder; network denied offline)",
+                summary: "Linux bubblewrap sandbox active (writes confined to project folder; $HOME reads limited to project folder and granted files; network denied offline)",
             }
         } else {
             ShellSandboxStatus {
@@ -160,7 +160,7 @@ pub fn build_sandboxed_command_with_spec(
         };
         Ok(Some((command, guard)))
     }
-    #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
     {
         let Some(bwrap) = find_in_path("bwrap") else {
             return Ok(None);
@@ -207,19 +207,12 @@ pub fn build_sandboxed_command_with_spec(
 
         // Mask secret files and directories inside the workspace so they cannot
         // be read even when the workspace is mounted.
-        for entry in walkdir::WalkDir::new(spec.canonical_root)
-            .max_depth(4)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path != spec.canonical_root && crate::path_policy::is_secret_path(path) {
-                if entry.file_type().is_dir() {
-                    command.arg("--tmpfs").arg(path);
-                } else if entry.file_type().is_file() {
-                    command.arg("--ro-bind").arg("/dev/null").arg(path);
-                }
-            }
+        let (secret_dirs, secret_files) = collect_workspace_secret_masks(spec.canonical_root);
+        for dir in secret_dirs {
+            command.arg("--tmpfs").arg(dir);
+        }
+        for file in secret_files {
+            command.arg("--ro-bind").arg("/dev/null").arg(file);
         }
 
         if let Some(home) = dirs::home_dir() {
@@ -245,6 +238,48 @@ pub fn build_sandboxed_command_with_spec(
         let _ = spec;
         Ok(None)
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn collect_workspace_secret_masks(canonical_root: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    const MAX_WALK_ENTRIES: usize = 50_000;
+    let mut secret_dirs: Vec<PathBuf> = Vec::new();
+    let mut secret_files: Vec<PathBuf> = Vec::new();
+    let mut visited = 0usize;
+
+    for entry in walkdir::WalkDir::new(canonical_root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            !(e.file_type().is_dir()
+                && matches!(name.as_ref(), ".git" | "target" | "node_modules"))
+        })
+        .filter_map(|e| e.ok())
+    {
+        visited += 1;
+        if visited > MAX_WALK_ENTRIES {
+            break;
+        }
+        let path = entry.path();
+        if path == canonical_root {
+            continue;
+        }
+        if secret_dirs.iter().any(|dir| path.starts_with(dir)) {
+            continue;
+        }
+        if crate::path_policy::is_secret_path(path) {
+            if entry.file_type().is_dir() {
+                secret_dirs.push(path.to_path_buf());
+            } else if entry.file_type().is_file() {
+                secret_files.push(path.to_path_buf());
+            }
+        }
+    }
+    (secret_dirs, secret_files)
 }
 
 #[cfg(target_os = "macos")]
@@ -305,7 +340,7 @@ fn build_macos_seatbelt_profile(spec: &SandboxCommandSpec<'_>, canonical_tmp: &P
     // 4. Always deny reading common secret files even inside the project folder
     //    (case-insensitive character classes for case-insensitive APFS).
     profile.push_str(
-        "(deny file-read-data\n  (regex #\"/\\.[eE][nN][vV]($|\\.)\")\n  (regex #\"/\\.[sS][sS][hH](/|$)\")\n  (regex #\"/\\.[aA][wW][sS](/|$)\")\n  (regex #\"/\\.[gG][nN][uU][pP][gG](/|$)\")\n  (regex #\"/[kK][eE][yY][cC][hH][aA][iI][nN][sS](/|$)\")\n  (regex #\"\\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[kK][eE][yY][cC][hH][aA][iI][nN](-[dD][bB])?)$\")\n  (regex #\"/[iI][dD]_([rR][sS][aA]|[eE][dD]25519|[eE][cC][dD][sS][aA]|[dD][sS][aA])\")\n)\n",
+        "(deny file-read-data\n  (regex #\"/\\.[eE][nN][vV](/|$|\\.)\")\n  (regex #\"/\\.[eE][nN][vV][rR][cC](/|$)\")\n  (regex #\"/\\.[nN][eE][tT][rR][cC](/|$)\")\n  (regex #\"/\\.[gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS](/|$)\")\n  (regex #\"/\\.[nN][pP][mM][rR][cC](/|$)\")\n  (regex #\"/\\.[pP][yY][pP][iI][rR][cC](/|$)\")\n  (regex #\"/[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]\\.[jJ][sS][oO][nN](/|$)\")\n  (regex #\"/\\.[sS][sS][hH](/|$)\")\n  (regex #\"/\\.[aA][wW][sS](/|$)\")\n  (regex #\"/\\.[gG][nN][uU][pP][gG](/|$)\")\n  (regex #\"/[kK][eE][yY][cC][hH][aA][iI][nN][sS](/|$)\")\n  (regex #\"\\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[pP][pP][kK]|[jJ][kK][sS]|[kK][eE][yY][sS][tT][oO][rR][eE]|[oO][vV][pP][nN]|[kK][eE][yY][cC][hH][aA][iI][nN](-[dD][bB])?)(/|$)\")\n  (regex #\"/[iI][dD]_([rR][sS][aA]|[eE][dD]25519|[eE][cC][dD][sS][aA]|[dD][sS][aA])\")\n)\n",
     );
 
     profile
@@ -377,20 +412,45 @@ mod tests {
         assert!(!out.status.success(), "write outside root must fail");
         assert!(!escape_target.exists(), "escaped file must not be created");
 
-        // 3. Reading .env (and case/extension variants) inside root must be denied by kernel sandbox.
+        // 3. Reading .env (including .env directories and case/extension variants) inside root must be denied by kernel sandbox.
         let env_file = canonical_root.join(".env");
         fs::write(&env_file, "API_KEY=secret123").unwrap();
+        let env_dir = canonical_root.join(".env.d");
+        fs::create_dir_all(&env_dir).unwrap();
+        fs::write(env_dir.join("nested.txt"), "NESTED_SECRET").unwrap();
+        let envrc_file = canonical_root.join(".envrc");
+        fs::write(&envrc_file, "export SECRET=1").unwrap();
+        let netrc_file = canonical_root.join(".netrc");
+        fs::write(&netrc_file, "password secret").unwrap();
+        let git_creds = canonical_root.join(".git-credentials");
+        fs::write(&git_creds, "https://user:pass@example.com").unwrap();
         let pem_file = canonical_root.join("SERVER.PEM");
         fs::write(&pem_file, "PRIVATE_KEY").unwrap();
         let p12_file = canonical_root.join("cert.p12");
         fs::write(&p12_file, "PKCS12").unwrap();
+        let ppk_file = canonical_root.join("putty.ppk");
+        fs::write(&ppk_file, "PPK").unwrap();
+        let jks_file = canonical_root.join("trust.jks");
+        fs::write(&jks_file, "JKS").unwrap();
+        let keystore_file = canonical_root.join("app.keystore");
+        fs::write(&keystore_file, "KEYSTORE").unwrap();
+        let ovpn_file = canonical_root.join("vpn.ovpn");
+        fs::write(&ovpn_file, "OVPN").unwrap();
         let keychain_file = canonical_root.join("login.keychain-db");
         fs::write(&keychain_file, "KEYCHAIN").unwrap();
         for secret in [
             ".env",
             ".ENV",
+            ".env.d/nested.txt",
+            ".envrc",
+            ".netrc",
+            ".git-credentials",
             "SERVER.PEM",
             "cert.p12",
+            "putty.ppk",
+            "trust.jks",
+            "app.keystore",
+            "vpn.ovpn",
             "login.keychain-db",
         ] {
             let (mut cmd, _guard) = build_sandboxed_command(
@@ -475,5 +535,32 @@ mod tests {
         assert!(out.stdout.is_empty());
 
         let _ = fs::remove_dir_all(&sandbox_test_dir);
+    }
+}
+
+#[cfg(test)]
+mod mask_walk_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_secret_walk_finds_deep_secrets_and_prunes_noise_dirs() {
+        let root = std::env::temp_dir().join(format!("pivon-sb-walk-{}", Uuid::new_v4()));
+        let deep = root.join("a/b/c/d/e/f");
+        let env_dir = root.join("nested/.env");
+        let noise_dir = root.join("node_modules/pkg");
+        fs::create_dir_all(&deep).unwrap();
+        fs::create_dir_all(&env_dir).unwrap();
+        fs::create_dir_all(&noise_dir).unwrap();
+        fs::write(deep.join("secret.ovpn"), "ovpn").unwrap();
+        fs::write(env_dir.join("prod.txt"), "x=1").unwrap();
+        fs::write(noise_dir.join(".env"), "ignored").unwrap();
+
+        let (dirs, files) = collect_workspace_secret_masks(&root);
+        assert!(dirs.contains(&env_dir));
+        assert!(files.contains(&deep.join("secret.ovpn")));
+        assert!(!files.contains(&env_dir.join("prod.txt")));
+        assert!(!files.contains(&noise_dir.join(".env")));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

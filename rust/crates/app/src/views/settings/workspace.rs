@@ -41,7 +41,7 @@ impl SettingsView {
         let mut wf_card = card(cx).child(detail_row(
             "Saved workflows",
             Some(SharedString::from(if workflows.is_empty() {
-                "No saved workflows yet. Repeated multi-step patterns are offered quietly after succeeding twice.".to_string()
+                "No saved workflows yet.".to_string()
             } else {
                 format!(
                     "{} saved {}. Trigger with /wf <name> in the composer.",

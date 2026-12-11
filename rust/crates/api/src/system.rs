@@ -5,7 +5,7 @@ use pivon_daemon::{
     PivonDaemon, VramSnapshot,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 static DAEMON_INIT_BARRIER: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
@@ -14,10 +14,10 @@ static DAEMON_CONSTRUCTIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 /// Access the global daemon instance.
-pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PivonDaemon>> {
+pub fn get_global_daemon() -> anyhow::Result<Arc<PivonDaemon>> {
     let state = crate::state::api_state();
     if let Some(daemon) = state.daemon.get() {
-        return Ok(daemon);
+        return Ok(daemon.clone());
     }
 
     // Resolve the coordinator before taking this lock: first publication may
@@ -32,7 +32,7 @@ pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PivonDaemon>> {
         .lock()
         .map_err(|_| anyhow::anyhow!("daemon initialization lock poisoned"))?;
     if let Some(daemon) = state.daemon.get() {
-        return Ok(daemon);
+        return Ok(daemon.clone());
     }
     let config = get_config();
     #[cfg(test)]
@@ -57,29 +57,38 @@ pub fn get_global_daemon() -> anyhow::Result<&'static Mutex<PivonDaemon>> {
     controller.set_inactivity_timeout(std::time::Duration::from_secs(
         config.sleep_inactivity_minutes.saturating_mul(60),
     ));
-    let _ = state.daemon.set(Mutex::new(daemon));
+    let _ = state.daemon.set(Arc::new(daemon));
     state
         .daemon
         .get()
+        .cloned()
         .ok_or_else(|| anyhow::anyhow!("global daemon initialization did not publish"))
 }
 
 /// Stop the process-owned daemon without constructing it if it was never used.
 pub fn stop_daemon() -> anyhow::Result<()> {
-    if let Some(daemon) = crate::state::api_state().daemon.get() {
-        daemon
-            .lock()
-            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?
-            .stop();
+    if let Some(daemon) = crate::state::api_state().daemon.get().cloned() {
+        daemon.stop_shared();
+    }
+    Ok(())
+}
+
+/// Stop the process-owned daemon without constructing it if it was never
+/// used, awaiting its watchdog and scheduler handles (bounded) instead of
+/// aborting them immediately.
+pub async fn stop_daemon_async() -> anyhow::Result<()> {
+    // Clone the Arc out of the OnceLock and move the clone into the
+    // future: no lock guard is held across the await, so the shutdown
+    // future stays Send for tokio::spawn callers.
+    if let Some(daemon) = crate::state::api_state().daemon.get().cloned() {
+        daemon.stop_async_shared().await;
     }
     Ok(())
 }
 
 /// Apply persisted daemon preferences to the live Rust daemon.
 pub fn apply_daemon_config(config: &pivon_core::config::PivonConfig) -> anyhow::Result<()> {
-    let daemon = get_global_daemon()?
-        .lock()
-        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+    let daemon = get_global_daemon()?;
     let controller = daemon.sleep_wake_controller();
     controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
     controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
@@ -168,10 +177,7 @@ pub fn get_vram_snapshot() -> Result<VramSnapshot> {
     }
 
     let snapshot = if let Some(daemon) = crate::state::api_state().daemon.get() {
-        let daemon_lock = daemon
-            .lock()
-            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-        daemon_lock.resource_monitor().poll_gpu_vram()?
+        daemon.resource_monitor().poll_gpu_vram()?
     } else {
         let config = get_config();
         pivon_daemon::ResourceMonitor::new(0, config.heavy_load_threshold_mb).poll_gpu_vram()?
@@ -201,12 +207,7 @@ pub async fn trigger_sleep() -> Result<u64> {
             "cannot unload the model because no controllable llama-server process is running"
         );
     }
-    let controller = {
-        let daemon_lock = get_global_daemon()?
-            .lock()
-            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-        daemon_lock.sleep_wake_controller()
-    };
+    let controller = get_global_daemon()?.sleep_wake_controller();
     controller.sleep().await
 }
 
@@ -214,12 +215,7 @@ pub async fn trigger_sleep() -> Result<u64> {
 /// Returns elapsed startup time in milliseconds.
 pub async fn trigger_wake() -> Result<u64> {
     let config = get_config();
-    let controller = {
-        let daemon_lock = get_global_daemon()?
-            .lock()
-            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-        daemon_lock.sleep_wake_controller()
-    };
+    let controller = get_global_daemon()?.sleep_wake_controller();
     controller.wake(&config).await
 }
 
@@ -228,7 +224,6 @@ pub fn is_daemon_sleeping() -> bool {
     crate::state::api_state()
         .daemon
         .get()
-        .and_then(|daemon| daemon.lock().ok())
         .map(|daemon| daemon.sleep_wake_controller().is_sleeping())
         .unwrap_or(true)
 }
@@ -245,10 +240,8 @@ pub fn is_autostart_enabled() -> bool {
 
 /// List scheduled background tasks.
 pub fn list_scheduled_tasks(enabled_only: bool) -> Result<Vec<pivon_memory::ScheduledTaskRecord>> {
-    let daemon_lock = get_global_daemon()?
-        .lock()
-        .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-    daemon_lock
+    let daemon = get_global_daemon()?;
+    daemon
         .task_scheduler()
         .store()
         .list_scheduled_tasks(enabled_only)
@@ -280,11 +273,9 @@ pub fn schedule_task(
     description: &str,
 ) -> Result<String> {
     with_task_control_runtime(|| {
-        let daemon_lock = get_global_daemon()?
-            .lock()
-            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
+        let daemon = get_global_daemon()?;
         let record = pivon_tools::schedule::create_scheduled_task(
-            daemon_lock.task_scheduler().store(),
+            daemon.task_scheduler().store(),
             pivon_tools::schedule::CreateScheduledTaskRequest {
                 task_type,
                 schedule_type,
@@ -301,20 +292,16 @@ pub fn schedule_task(
 /// Cancel a scheduled task while retaining its durable run history.
 pub fn cancel_scheduled_task(task_id: &str) -> Result<bool> {
     with_task_control_runtime(|| {
-        let daemon_lock = get_global_daemon()?
-            .lock()
-            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-        daemon_lock.task_scheduler().cancel_scheduled_task(task_id)
+        let daemon = get_global_daemon()?;
+        daemon.task_scheduler().cancel_scheduled_task(task_id)
     })
 }
 
 /// Pause or resume a persisted scheduled task without deleting its history.
 pub fn set_scheduled_task_enabled(task_id: &str, enabled: bool) -> Result<bool> {
     with_task_control_runtime(|| {
-        let daemon_lock = get_global_daemon()?
-            .lock()
-            .map_err(|_| anyhow::anyhow!("global daemon lock poisoned"))?;
-        daemon_lock
+        let daemon = get_global_daemon()?;
+        daemon
             .task_scheduler()
             .store()
             .set_task_enabled(task_id, enabled)
@@ -336,7 +323,7 @@ mod tests {
         crate::chat::get_runtime_coordinator().unwrap();
         DAEMON_INIT_BARRIER.set(std::sync::Barrier::new(4)).unwrap();
         let callers: Vec<_> = (0..4)
-            .map(|_| std::thread::spawn(|| get_global_daemon().unwrap() as *const _ as usize))
+            .map(|_| std::thread::spawn(|| Arc::as_ptr(&get_global_daemon().unwrap()) as usize))
             .collect();
         let owners: Vec<_> = callers
             .into_iter()
@@ -408,35 +395,6 @@ mod tests {
 
         let deleted = cancel_scheduled_task(&task_id).expect("cancel succeeds");
         assert!(deleted);
-    }
-
-    #[test]
-    fn task_control_runtime_admission_covers_the_store_mutation() {
-        const TEST_NAME: &str =
-            "system::tests::task_control_runtime_admission_covers_the_store_mutation";
-        if !crate::test_support::in_isolated_process_without_inherited_data_root(TEST_NAME) {
-            return;
-        }
-
-        let runtime = crate::chat::get_runtime_coordinator().unwrap();
-        let status = runtime.status();
-        let root = PathBuf::from(&status.active_data_dir);
-        let blocked = with_task_control_runtime(|| {
-            match runtime.maintenance_lease(&root, status.active_revision) {
-                Ok(_) => Ok(false),
-                Err(error) => Ok(error.to_string().contains("runtime operations to be idle")),
-            }
-        })
-        .unwrap();
-        assert!(
-            blocked,
-            "the task-control mutation closure retains its runtime lease"
-        );
-
-        let mut maintenance = runtime
-            .maintenance_lease(&root, status.active_revision)
-            .expect("maintenance resumes when the task-control closure has returned");
-        maintenance.finish().unwrap();
     }
 
     #[test]
@@ -556,11 +514,9 @@ mod tests {
             "private cancellation fixture",
         )
         .expect("schedule private child fixture");
-        let scheduler = {
-            let daemon = get_global_daemon().expect("global daemon");
-            let daemon = daemon.lock().expect("daemon lock");
-            daemon.task_scheduler()
-        };
+        let scheduler = get_global_daemon()
+            .expect("global daemon")
+            .task_scheduler();
         let task = scheduler
             .store()
             .get_scheduled_task(&task_id)

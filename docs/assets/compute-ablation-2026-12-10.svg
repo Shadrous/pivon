@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 386" role="img" aria-labelledby="title desc">
+<title id="title">December 10 compute-tool ablation</title>
+<desc id="desc">LFM3 passed 20 of 30 with compute off and on. Qwen passed 19 of 30 with compute off and 25 of 30 with it on. Median latencies are 27.0, 29.3, 11.0 and 13.5 seconds respectively.</desc>
+<rect x="1" y="1" width="998" height="384" rx="16" fill="#f4f7fb" stroke="#c2cedd"/>
+<g font-family="system-ui, -apple-system, sans-serif" fill="#152943">
+<text x="28" y="44" font-size="25" font-weight="700">What changes when the model gets an exact compute tool?</text>
+<text x="28" y="73" font-size="15" fill="#435971">10 harness-v2 cases × 3 repeats per condition · llama.cpp · 10 Dec 2026</text>
+<text x="205" y="116" font-size="17" font-weight="700">Task success</text>
+<text x="583" y="116" font-size="17" font-weight="700">Median case latency</text>
+<line x1="205.0" y1="132" x2="205.0" y2="302" stroke="#c7d3e2"/>
+<text x="205.0" y="327" text-anchor="middle" font-size="13" fill="#435971">0%</text>
+<line x1="277.5" y1="132" x2="277.5" y2="302" stroke="#c7d3e2"/>
+<text x="277.5" y="327" text-anchor="middle" font-size="13" fill="#435971">25%</text>
+<line x1="350.0" y1="132" x2="350.0" y2="302" stroke="#c7d3e2"/>
+<text x="350.0" y="327" text-anchor="middle" font-size="13" fill="#435971">50%</text>
+<line x1="422.5" y1="132" x2="422.5" y2="302" stroke="#c7d3e2"/>
+<text x="422.5" y="327" text-anchor="middle" font-size="13" fill="#435971">75%</text>
+<line x1="495.0" y1="132" x2="495.0" y2="302" stroke="#c7d3e2"/>
+<text x="495.0" y="327" text-anchor="middle" font-size="13" fill="#435971">100%</text>
+<line x1="583.0" y1="132" x2="583.0" y2="302" stroke="#c7d3e2"/>
+<text x="583.0" y="327" text-anchor="middle" font-size="13" fill="#435971">0 s</text>
+<line x1="653.0" y1="132" x2="653.0" y2="302" stroke="#c7d3e2"/>
+<text x="653.0" y="327" text-anchor="middle" font-size="13" fill="#435971">10 s</text>
+<line x1="723.0" y1="132" x2="723.0" y2="302" stroke="#c7d3e2"/>
+<text x="723.0" y="327" text-anchor="middle" font-size="13" fill="#435971">20 s</text>
+<line x1="793.0" y1="132" x2="793.0" y2="302" stroke="#c7d3e2"/>
+<text x="793.0" y="327" text-anchor="middle" font-size="13" fill="#435971">30 s</text>
+<line x1="863.0" y1="132" x2="863.0" y2="302" stroke="#c7d3e2"/>
+<text x="863.0" y="327" text-anchor="middle" font-size="13" fill="#435971">40 s</text>
+<text x="28" y="168" font-size="15">LFM3 1.7B · off</text>
+<rect x="205" y="153" width="193.33" height="20" rx="4" fill="#586a82"/>
+<text x="406.3333333333333" y="168" font-size="14" font-weight="650">20/30</text>
+<rect x="583" y="153" width="188.69" height="20" rx="4" fill="#586a82"/>
+<text x="779.685340459" y="168" font-size="14" font-weight="650">27.0 s</text>
+<text x="28" y="200" font-size="15">LFM3 1.7B · on</text>
+<rect x="205" y="185" width="193.33" height="20" rx="4" fill="#0a617e"/>
+<text x="406.3333333333333" y="200" font-size="14" font-weight="650">20/30</text>
+<rect x="583" y="185" width="204.92" height="20" rx="4" fill="#0a617e"/>
+<text x="795.922901379" y="200" font-size="14" font-weight="650">29.3 s</text>
+<text x="28" y="252" font-size="15">Qwen3.5 4B · off</text>
+<rect x="205" y="237" width="183.67" height="20" rx="4" fill="#586a82"/>
+<text x="396.66666666666663" y="252" font-size="14" font-weight="650">19/30</text>
+<rect x="583" y="237" width="77.27" height="20" rx="4" fill="#586a82"/>
+<text x="668.27499157" y="252" font-size="14" font-weight="650">11.0 s</text>
+<text x="28" y="284" font-size="15">Qwen3.5 4B · on</text>
+<rect x="205" y="269" width="241.67" height="20" rx="4" fill="#0a617e"/>
+<text x="454.6666666666667" y="284" font-size="14" font-weight="650">25/30</text>
+<rect x="583" y="269" width="94.48" height="20" rx="4" fill="#0a617e"/>
+<text x="685.480247148" y="284" font-size="14" font-weight="650">13.5 s</text>
+<text x="28" y="363" font-size="14" fill="#435971">Scope: one logged batch per condition. The latency bars include inference and tool use.</text>
+</g>
+</svg>

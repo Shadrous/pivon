@@ -428,6 +428,32 @@ impl Shell {
         if !self.shape.is_rest() {
             return;
         }
+        // A pill naming a pending approval grows onto that approval's card,
+        // even when it belongs to a background conversation.
+        let approval = {
+            let state = self.state.read(cx);
+            state
+                .streams
+                .iter()
+                .find(|(_, s)| s.approval.is_some())
+                .map(|(session_id, _)| {
+                    (
+                        session_id.clone(),
+                        session_id == &state.active_session,
+                        state.mode,
+                    )
+                })
+        };
+        if let Some((session_id, is_active, mode)) = approval {
+            if !is_active {
+                self.state
+                    .update(cx, |s, cx| s.select_session(session_id, cx));
+            }
+            if mode == Mode::InputBar {
+                self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
+                return;
+            }
+        }
         let mode = self.state.read(cx).mode;
         self.generation += 1;
         let _ = handle.update(cx, |_, window, _| native::set_on_top(window, true));
@@ -439,16 +465,66 @@ impl Shell {
     /// happening, and open the island by itself for an approval (the only
     /// thing allowed to do that).
     fn island_upkeep(&mut self, cx: &mut Context<Self>) {
-        if !self.presented.is_some_and(is_floating) || self.dragging {
+        if self.dragging {
+            return;
+        }
+        // An approval in ANY session, not just the displayed one: the pill
+        // already says "Needs you" for it, so opening must land on its card.
+        let approval = {
+            let state = self.state.read(cx);
+            state
+                .streams
+                .iter()
+                .find(|(_, s)| s.approval.is_some())
+                .map(|(session_id, s)| {
+                    (
+                        session_id.clone(),
+                        s.approval
+                            .as_ref()
+                            .map(|a| a.request_id.clone())
+                            .unwrap_or_default(),
+                        session_id == &state.active_session,
+                        state.mode,
+                    )
+                })
+        };
+        if let Some((session_id, id, is_active, mode)) = approval {
+            if self.opened_for.as_ref() != Some(&id) {
+                self.opened_for = Some(id);
+                if !is_active {
+                    self.state
+                        .update(cx, |s, cx| s.select_session(session_id, cx));
+                }
+                match mode {
+                    // Never tear Settings or Docked down for an approval:
+                    // Docked now shows the switched-to conversation with its
+                    // card, and Settings keeps its unsaved edits behind a toast.
+                    Mode::Docked => {}
+                    Mode::Settings => {
+                        self.state.update(cx, |s, cx| {
+                            s.toast(
+                                "A tool is waiting for your approval in another conversation.",
+                                crate::components::Tone::Caution,
+                                cx,
+                            )
+                        });
+                    }
+                    _ => {
+                        if mode != Mode::Working {
+                            self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
+                        } else if self.shape.is_rest() {
+                            self.wake(cx);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        if !self.presented.is_some_and(is_floating) {
             return;
         }
         let state = self.state.read(cx);
-        let approval = state
-            .active_stream()
-            .and_then(|s| s.approval.as_ref())
-            .map(|a| a.request_id.clone());
         let rest_shape = crate::views::island::rest_shape(state, cx);
-        let mode = state.mode;
         let edge = (
             Edge::from_config(&state.config.latch_position),
             state.config.island_along,
@@ -456,17 +532,6 @@ impl Shell {
         if self.placed.is_some_and(|placed| placed != edge) {
             self.reshape(self.shape, cx);
             return;
-        }
-        if let Some(id) = approval {
-            if self.opened_for.as_ref() != Some(&id) {
-                self.opened_for = Some(id);
-                if mode != Mode::Working {
-                    self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
-                } else if self.shape.is_rest() {
-                    self.wake(cx);
-                }
-                return;
-            }
         }
         // The card hugs its content: the draft's rows, and the model list
         // when it is open. The view measures it on every paint.

@@ -18,12 +18,14 @@ pub enum TranscriptItem {
     User {
         id: String,
         content: String,
+        scrubbed: bool,
     },
     Assistant {
         id: String,
         content: String,
         thought: Option<String>,
         sources: Vec<SourceEvidence>,
+        scrubbed: bool,
     },
     ToolRequest {
         id: String,
@@ -132,9 +134,27 @@ pub fn build(
         .enumerate()
         .filter_map(|(index, message)| {
             let content = message.content.clone().unwrap_or_default();
+            if message.scrubbed {
+                return match message.role.as_str() {
+                    "user" => Some(TranscriptItem::User {
+                        id: message.id.clone(),
+                        content: String::new(),
+                        scrubbed: true,
+                    }),
+                    "assistant" => Some(TranscriptItem::Assistant {
+                        id: message.id.clone(),
+                        content: String::new(),
+                        thought: None,
+                        sources: Vec::new(),
+                        scrubbed: true,
+                    }),
+                    _ => None,
+                };
+            }
             match message.role.as_str() {
                 "user" => Some(TranscriptItem::User {
                     id: message.id.clone(),
+                    scrubbed: message.scrubbed,
                     content: with_attachment_names(
                         &content,
                         &pivon_core::attachments::MessageAttachment::list_from_json(
@@ -156,6 +176,7 @@ pub fn build(
                     thought: thought_for(&content).filter(|t| t.trim() != content.trim()),
                     sources: sources_for_turn(messages, index),
                     content,
+                    scrubbed: message.scrubbed,
                 }),
                 _ => None,
             }
@@ -243,6 +264,23 @@ mod tests {
                 thought: Some(_),
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn scrubbed_turns_carry_flag_and_drop_content() {
+        let mut user = record("u", "user", "secret");
+        user.scrubbed = true;
+        let mut answer = record("a", "assistant", "secret answer");
+        answer.scrubbed = true;
+        let items = build(&[user, answer], |_| None);
+        assert!(matches!(
+            &items[0],
+            TranscriptItem::User { scrubbed: true, content, .. } if content.is_empty()
+        ));
+        assert!(matches!(
+            &items[1],
+            TranscriptItem::Assistant { scrubbed: true, content, .. } if content.is_empty()
         ));
     }
 }

@@ -964,8 +964,8 @@ impl RagPipeline {
         }
     }
 
-    /// Check if a directory entry should be ignored.
-    fn is_ignored_dir(entry_path: &Path) -> bool {
+    /// Check if a directory entry below `scan_root` belongs to an ignored directory.
+    fn is_ignored_dir(scan_root: &Path, entry_path: &Path) -> bool {
         const IGNORED_NAMES: &[&str] = &[
             ".git",
             "target",
@@ -981,9 +981,13 @@ impl RagPipeline {
             ".vscode",
         ];
 
-        entry_path
-            .components()
-            .any(|comp| IGNORED_NAMES.contains(&comp.as_os_str().to_string_lossy().as_ref()))
+        let Ok(relative) = entry_path.strip_prefix(scan_root) else {
+            return false;
+        };
+        relative.components().any(|comp| {
+            matches!(comp, std::path::Component::Normal(_))
+                && IGNORED_NAMES.contains(&comp.as_os_str().to_string_lossy().as_ref())
+        })
     }
 
     /// Index all eligible files within a directory recursively.
@@ -995,12 +999,13 @@ impl RagPipeline {
         info!("Starting directory indexing: {:?}", dir_path);
 
         let normalized_dir = normalize_document_path(dir_path)?;
-        self.index_directory_entries(&normalized_dir, WalkDir::new(dir_path))
+        self.index_directory_entries(dir_path, &normalized_dir, WalkDir::new(dir_path))
             .await
     }
 
     async fn index_directory_entries<I>(
         &self,
+        scan_root: &Path,
         normalized_dir: &str,
         entries: I,
     ) -> Result<IngestionStats>
@@ -1020,7 +1025,7 @@ impl RagPipeline {
             self.set_full_rebuild_identity(self.embedder.identity().key())?;
         }
         if self.full_rebuild_identity()?.is_some() {
-            return self.rebuild_embedding_space(entries).await;
+            return self.rebuild_embedding_space(scan_root, entries).await;
         }
         let start = Instant::now();
         let mut stats = IngestionStats::default();
@@ -1057,11 +1062,11 @@ impl RagPipeline {
             let path = entry.path();
 
             if entry.file_type().is_dir() {
-                if Self::is_ignored_dir(path) {
+                if Self::is_ignored_dir(scan_root, path) {
                     continue;
                 }
             } else if entry.file_type().is_file() {
-                if Self::is_ignored_dir(path) {
+                if Self::is_ignored_dir(scan_root, path) {
                     continue;
                 }
 
@@ -1155,6 +1160,7 @@ impl RagPipeline {
 
     async fn rebuild_embedding_space(
         &self,
+        scan_root: &Path,
         entries: Vec<walkdir::Result<walkdir::DirEntry>>,
     ) -> Result<IngestionStats> {
         let start = Instant::now();
@@ -1178,7 +1184,7 @@ impl RagPipeline {
             };
             let path = entry.path();
             if !entry.file_type().is_file()
-                || Self::is_ignored_dir(path)
+                || Self::is_ignored_dir(scan_root, path)
                 || !Self::is_indexable_file(path)
             {
                 continue;

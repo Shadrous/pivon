@@ -295,9 +295,6 @@ impl MetadataStore {
             bail!("only pending conversation candidates can be rejected");
         }
         reject_candidate_row(&tx, &candidate, now)?;
-        if let Some(source_message_id) = candidate.source_message_id.as_deref() {
-            invalidate_pending_candidates(&tx, source_message_id, id, now)?;
-        }
         let rejected = load_memory(&tx, id)?.context("rejected candidate was not persisted")?;
         tx.commit()?;
         Ok(rejected)
@@ -672,6 +669,48 @@ mod tests {
         )
         .unwrap()
         .is_empty());
+    }
+
+    #[test]
+    fn rejecting_one_candidate_preserves_unrelated_sibling_candidates() {
+        let store = seeded_store();
+        let extra = "I also prefer short lists.";
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE messages SET content = ?1 WHERE id = 'user-message'",
+                params![format!("I prefer concise answers. {extra}")],
+            )
+            .unwrap();
+        }
+        let records = create(
+            &store,
+            vec![
+                candidate("response_style", "I prefer concise answers."),
+                candidate("list_style", extra),
+            ],
+        )
+        .unwrap();
+        assert_eq!(records.len(), 2);
+
+        let rejected = store.reject_memory_candidate(&records[0].id).unwrap();
+        assert_eq!(rejected.state, MemoryState::Rejected);
+
+        let pending = store
+            .list_memories(crate::metadata::explicit_memory::MemoryFilter {
+                state: Some(MemoryState::Candidate),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, records[1].id);
+        assert_eq!(pending[0].text.as_deref(), Some(extra));
+
+        let confirmed = store
+            .accept_memory_candidate(&records[1].id, MemoryScope::Global, None, None)
+            .unwrap();
+        assert_eq!(confirmed.state, MemoryState::Confirmed);
+        assert_eq!(confirmed.text.as_deref(), Some(extra));
     }
 
     #[test]

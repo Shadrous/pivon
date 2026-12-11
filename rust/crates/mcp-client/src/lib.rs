@@ -7,7 +7,8 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use pivon_tools::{Tool, ToolCapability};
 use protocol::{McpToolCallResult, McpToolInfo};
-use serde_json::json;
+use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -159,24 +160,51 @@ impl McpClient {
         self.trust_tier
     }
 
-    /// List all tools exposed by the MCP server.
+    /// List all tools exposed by the MCP server, following `nextCursor` pagination
+    /// up to a bounded page limit while guarding against duplicate cursors.
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>> {
-        let res = self
-            .transport
-            .request("tools/list", None)
-            .await
-            .with_context(|| {
-                format!(
-                    "Failed to list tools from MCP server '{}'",
-                    self.server_name
-                )
+        const MAX_TOOL_LIST_PAGES: usize = 64;
+
+        let mut all_tools = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+
+        for _ in 0..MAX_TOOL_LIST_PAGES {
+            let params = cursor.take().map(|c| json!({ "cursor": c }));
+            let res = self
+                .transport
+                .request("tools/list", params)
+                .await
+                .with_context(|| {
+                    format!(
+                        "Failed to list tools from MCP server '{}'",
+                        self.server_name
+                    )
+                })?;
+
+            let tools_val = res.get("tools").cloned().unwrap_or(json!([]));
+            let tools: Vec<McpToolInfo> = serde_json::from_value(tools_val).with_context(|| {
+                format!("Failed to parse tools list from '{}'", self.server_name)
             })?;
+            all_tools.extend(tools);
 
-        let tools_val = res.get("tools").cloned().unwrap_or(json!([]));
-        let tools: Vec<McpToolInfo> = serde_json::from_value(tools_val)
-            .with_context(|| format!("Failed to parse tools list from '{}'", self.server_name))?;
+            match res.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() => {
+                    if !seen_cursors.insert(next.to_string()) {
+                        tracing::warn!(
+                            "MCP server '{}' returned duplicate pagination cursor '{}'; stopping tools/list",
+                            self.server_name,
+                            next
+                        );
+                        break;
+                    }
+                    cursor = Some(next.to_string());
+                }
+                _ => break,
+            }
+        }
 
-        Ok(tools)
+        Ok(all_tools)
     }
 
     /// Call a specific tool on the MCP server.
@@ -510,5 +538,124 @@ mod tests {
                 .all(|entry| entry.transport.strong_count() > 0),
             "dead Weak entries should be pruned on registration"
         );
+    }
+
+    struct PaginatedMockTransport {
+        pages: std::sync::Mutex<Vec<Option<Value>>>,
+        seen_cursors: std::sync::Mutex<Vec<Option<String>>>,
+    }
+
+    impl PaginatedMockTransport {
+        fn new(pages: Vec<Option<Value>>) -> Self {
+            Self {
+                pages: std::sync::Mutex::new(pages),
+                seen_cursors: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl transport::McpTransport for PaginatedMockTransport {
+        async fn request(&self, method: &str, params: Option<Value>) -> Result<Value> {
+            match method {
+                "initialize" => Ok(json!({ "protocolVersion": "2024-11-05" })),
+                "tools/list" => {
+                    let cursor = params
+                        .as_ref()
+                        .and_then(|p| p.get("cursor"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    self.seen_cursors.lock().unwrap().push(cursor.clone());
+
+                    let mut pages = self.pages.lock().unwrap();
+                    if pages.is_empty() {
+                        // Fallback for infinite-cursor cap test: always return a unique nextCursor.
+                        let idx = self.seen_cursors.lock().unwrap().len();
+                        Ok(json!({
+                            "tools": [{
+                                "name": format!("tool_{}", idx),
+                                "inputSchema": { "type": "object" }
+                            }],
+                            "nextCursor": format!("cursor_{}", idx)
+                        }))
+                    } else if let Some(resp) = pages.remove(0) {
+                        Ok(resp)
+                    } else {
+                        Ok(json!({
+                            "tools": [],
+                            "nextCursor": cursor
+                        }))
+                    }
+                }
+                _ => anyhow::bail!("unexpected method '{}'", method),
+            }
+        }
+
+        async fn notify(&self, _method: &str, _params: Option<Value>) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn test_list_tools_follows_pagination_cursors() {
+        let transport = Arc::new(PaginatedMockTransport::new(vec![
+            Some(json!({
+                "tools": [{ "name": "t1", "inputSchema": { "type": "object" } }],
+                "nextCursor": "c1"
+            })),
+            Some(json!({
+                "tools": [{ "name": "t2", "inputSchema": { "type": "object" } }],
+                "nextCursor": "c2"
+            })),
+            Some(json!({
+                "tools": [{ "name": "t3", "inputSchema": { "type": "object" } }]
+            })),
+        ]));
+
+        let client = McpClient::new(transport.clone(), "paged").await.unwrap();
+        let tools = client.list_tools().await.unwrap();
+        let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["t1", "t2", "t3"]);
+        assert_eq!(
+            *transport.seen_cursors.lock().unwrap(),
+            vec![None, Some("c1".to_string()), Some("c2".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_list_tools_breaks_on_duplicate_cursor() {
+        let transport = Arc::new(PaginatedMockTransport::new(vec![
+            Some(json!({
+                "tools": [{ "name": "t1", "inputSchema": { "type": "object" } }],
+                "nextCursor": "repeat"
+            })),
+            Some(json!({
+                "tools": [{ "name": "t2", "inputSchema": { "type": "object" } }],
+                "nextCursor": "repeat"
+            })),
+            Some(json!({
+                "tools": [{ "name": "t3", "inputSchema": { "type": "object" } }]
+            })),
+        ]));
+
+        let client = McpClient::new(transport.clone(), "dup-cursor")
+            .await
+            .unwrap();
+        let tools = client.list_tools().await.unwrap();
+        let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, vec!["t1", "t2"]);
+        assert_eq!(
+            *transport.seen_cursors.lock().unwrap(),
+            vec![None, Some("repeat".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_list_tools_caps_at_64_pages() {
+        let transport = Arc::new(PaginatedMockTransport::new(Vec::new()));
+        let client = McpClient::new(transport.clone(), "capped").await.unwrap();
+        let tools = client.list_tools().await.unwrap();
+        assert_eq!(tools.len(), 64);
+        assert_eq!(transport.seen_cursors.lock().unwrap().len(), 64);
     }
 }

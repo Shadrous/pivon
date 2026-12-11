@@ -551,7 +551,7 @@ async fn r01_traversal_error_preserves_uncertain_records() {
         .into_iter()
         .chain(std::iter::once(Err(traversal_error)));
     let stats = pipeline
-        .index_directory_entries(&normalize_document_path(&root).unwrap(), entries)
+        .index_directory_entries(&root, &normalize_document_path(&root).unwrap(), entries)
         .await
         .unwrap();
 
@@ -1320,4 +1320,41 @@ fn onnx_minilm_tokenizer_counts_and_bounds_chunks_when_model_present() {
         .unwrap()
         .content
         .contains("All tail facts remain searchable."));
+}
+
+#[tokio::test]
+async fn index_directory_checks_ignored_dirs_relative_to_scan_root() {
+    let root = test_root("ignored-relative");
+    let notes_root = root.join("build").join("notes");
+    let ignored_sub = notes_root.join("target");
+    fs::create_dir_all(&notes_root).unwrap();
+    fs::create_dir_all(&ignored_sub).unwrap();
+
+    let kept_file = notes_root.join("architecture.md");
+    fs::write(&kept_file, "Notes under a parent build directory remain indexed.").unwrap();
+    let ignored_file = ignored_sub.join("artifact.rs");
+    fs::write(&ignored_file, "fn ignored() {}").unwrap();
+
+    let pipeline = RagPipeline::new(
+        None,
+        None,
+        DeterministicTestEmbedder::new(DEFAULT_EMBEDDING_DIMENSION),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+
+    let stats = pipeline.index_directory(&notes_root).await.unwrap();
+    assert_eq!(stats.files_indexed, 1);
+    assert!(pipeline
+        .metadata_store
+        .get_document(&normalize_document_path(&kept_file).unwrap())
+        .unwrap()
+        .is_some());
+    assert!(pipeline
+        .metadata_store
+        .get_document(&normalize_document_path(&ignored_file).unwrap())
+        .unwrap()
+        .is_none());
+
+    let _ = fs::remove_dir_all(root);
 }

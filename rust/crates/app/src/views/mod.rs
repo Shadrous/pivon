@@ -92,6 +92,7 @@ impl Root {
         let handoff_input = cx.new(|cx| {
             TextInput::new(cx, "Edit or redact Markdown before copying or exporting…")
                 .multiline(10, 18)
+                .enter_inserts_newline()
         });
         let sidebar_filter = cx.new(|cx| TextInput::new(cx, "Filter projects & chats…"));
         let dock_label = state.read(cx).config.hotkey_dock.clone();
@@ -136,6 +137,11 @@ impl Root {
                     }
                 } else {
                     root.handoff_revision = 0;
+                    // Stale Markdown must not survive into the next brief:
+                    // opening (still loading) and closing both land here.
+                    if !root.handoff_input.read(cx).text().is_empty() {
+                        root.handoff_input.update(cx, |input, cx| input.clear(cx));
+                    }
                 }
                 cx.notify();
             }),

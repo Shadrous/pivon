@@ -45,11 +45,6 @@ impl InjectedMemory {
         self.chunks.retain(|c| c.pinned);
     }
 
-    /// Clear all chunks unconditionally.
-    pub fn clear_all(&mut self) {
-        self.chunks.clear();
-    }
-
     /// Whether any knowledge chunks are currently active.
     pub fn is_empty(&self) -> bool {
         self.chunks.is_empty()
@@ -120,12 +115,8 @@ mod tests {
         // Evaporate ephemeral
         memory.clear_ephemeral();
         assert_eq!(memory.len(), 1);
+        assert!(!memory.is_empty());
         assert!(memory.render_prompt_block().unwrap().contains("# Project"));
-
-        // Clear all
-        memory.clear_all();
-        assert!(memory.is_empty());
-        assert!(memory.render_prompt_block().is_none());
     }
 
     #[test]

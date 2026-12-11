@@ -125,6 +125,34 @@ fn date_handles_next_weekday_business_days_timezones_and_omitted_op_inference() 
     assert!(execute_date_at(&json!({"op": "diff_days", "date2": "2026-12-14", "days": 1}), wed).is_err());
     assert!(execute_date_at(&json!({"op": "next_weekday", "weekday": "friday", "days": 1}), wed).is_err());
     assert!(execute_date_at(&json!({"op": "convert_tz", "date": "2026-12-09 12:00:00", "to_tz": "UTC", "days": 1}), wed).is_err());
+
+    // RFC3339 timestamp with explicit offset must reject conflicting from_tz, while succeeding without from_tz.
+    let rfc_err = execute_date_at(
+        &json!({
+            "op": "convert_tz",
+            "date": "2026-12-09T12:00:00Z",
+            "from_tz": "America/New_York",
+            "to_tz": "Europe/Istanbul"
+        }),
+        wed,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(rfc_err.contains("already carries an explicit timezone offset"), "{rfc_err}");
+
+    let rfc_ok: Value = serde_json::from_str(
+        &execute_date_at(
+            &json!({
+                "op": "convert_tz",
+                "date": "2026-12-09T12:00:00Z",
+                "to_tz": "Europe/Istanbul"
+            }),
+            wed,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(rfc_ok["time"], "15:00:00");
 }
 
 #[tokio::test]

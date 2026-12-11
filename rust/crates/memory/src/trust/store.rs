@@ -40,7 +40,7 @@ fn initialize_schema(conn: &Connection) -> Result<()> {
     migrate_legacy_schema(conn)
 }
 
-fn migrate_legacy_schema(conn: &Connection) -> Result<()> {
+pub(crate) fn migrate_legacy_schema(conn: &Connection) -> Result<()> {
     crate::metadata::schema::ensure_columns(
         conn,
         "source_trust",

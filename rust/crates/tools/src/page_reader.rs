@@ -16,8 +16,6 @@ use std::time::Duration;
 
 /// Pages read after a quick search.
 pub const QUICK_PAGES: usize = 2;
-/// Pages read after a deep search.
-pub const DEEP_PAGES: usize = 3;
 /// Characters of page text kept per page (about 300 tokens).
 pub const EXCERPT_CHARS: usize = 1_200;
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -279,14 +277,14 @@ pub fn read_page_text(html: &str, query: &str, max_chars: usize) -> Option<Strin
 }
 
 /// Put each page's excerpt under the finding whose line holds its URL
-/// (`URL: …` in quick results, `Source: <…>` in deep results). Excerpts
-/// whose URL is not in the output are left out.
+/// (`URL: …`). Excerpts whose URL is not in the output are left out.
 pub fn insert_page_excerpts(output: &str, excerpts: &[(String, String)]) -> String {
     let mut lines: Vec<String> = output.lines().map(str::to_string).collect();
     for (url, excerpt) in excerpts {
-        let Some(position) = lines.iter().position(|line| {
-            line.contains(&format!("URL: {url}")) || line.contains(&format!("<{url}>"))
-        }) else {
+        let Some(position) = lines
+            .iter()
+            .position(|line| line.contains(&format!("URL: {url}")))
+        else {
             continue;
         };
         let indent: String = lines[position]
@@ -522,19 +520,13 @@ mod tests {
     }
 
     #[test]
-    fn excerpts_go_under_their_finding_in_both_result_formats() {
+    fn excerpts_go_under_their_finding_in_quick_result_format() {
         let quick = "Search Results for 'x':\n\n• **A**\n  snippet\n  URL: https://a.example/x\n\n• **B**\n  other\n  URL: https://b.example/y";
         let out = insert_page_excerpts(
             quick,
             &[("https://b.example/y".into(), "Line one\nLine two".into())],
         );
         assert!(out.ends_with("URL: https://b.example/y\n  Page text (read from this page):\n    Line one\n    Line two"), "{out}");
-        let deep = "**1. A**\nsnippet\n🔗 Source: <https://a.example/x>\n\n";
-        let out = insert_page_excerpts(deep, &[("https://a.example/x".into(), "Body".into())]);
-        assert!(
-            out.contains("<https://a.example/x>\nPage text (read from this page):\n  Body\n"),
-            "{out}"
-        );
     }
 
     #[test]

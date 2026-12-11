@@ -31,7 +31,7 @@ pub struct SourceEvidence {
     pub preference_available: bool,
 }
 
-/// Admission rule shared by live search evidence and backup validation.
+/// Admission rule for live HTTP(S) web-search evidence URLs.
 pub fn is_citable_source_url(url: &str) -> bool {
     if url.chars().any(char::is_control) {
         return false;

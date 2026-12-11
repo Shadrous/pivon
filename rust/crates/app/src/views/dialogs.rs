@@ -459,6 +459,7 @@ impl Root {
     ) -> Div {
         let theme = *cx.theme();
         let close_state = self.state.clone();
+        let close_input = self.handoff_input.clone();
         let copy_input = self.handoff_input.clone();
         let copy_state = self.state.clone();
         let export_input = self.handoff_input.clone();
@@ -467,6 +468,7 @@ impl Root {
             .as_ref()
             .map(|d| d.session_title.clone())
             .unwrap_or_else(|| "session".to_string());
+        let has_draft = draft.is_some();
 
         let mut root = div()
             .flex()
@@ -550,6 +552,7 @@ impl Root {
                 .gap(SPACE_2)
                 .child(
                     Button::new("handoff-close", "Close").on_click(move |_, _, cx| {
+                        close_input.update(cx, |input, cx| input.clear(cx));
                         close_state.update(cx, |s, cx| {
                             s.modal = None;
                             cx.notify();
@@ -559,7 +562,7 @@ impl Root {
                 .child(
                     Button::new("handoff-copy", "Copy Markdown")
                         .with_icon(Icon::Copy)
-                        .disabled(loading)
+                        .disabled(!has_draft || loading || exporting)
                         .on_click(move |_, _, cx| {
                             let md = copy_input.read(cx).text().to_string();
                             cx.write_to_clipboard(ClipboardItem::new_string(md));
@@ -578,7 +581,7 @@ impl Root {
                         },
                     )
                     .accent()
-                    .disabled(loading || exporting)
+                    .disabled(!has_draft || loading || exporting)
                     .on_click(move |_, _, cx| {
                         let md = export_input.read(cx).text().to_string();
                         export_state.update(cx, |s, cx| {

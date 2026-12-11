@@ -833,7 +833,9 @@ fn late_attempt_cannot_publish_or_release_replacement_claim() {
 
     // Simulate a failed/cancelled owner being replaced before its delayed
     // publication callback returns.
-    store.set_session_summarizing(&session_id, false).unwrap();
+    assert!(store
+        .release_session_summarizing(&session_id, claim_a.attempt_id)
+        .unwrap());
     let summarizer_b = Arc::new(HierarchicalSummarizer::new(
         TokenCounter::new("127.0.0.1", 9),
         "127.0.0.1",

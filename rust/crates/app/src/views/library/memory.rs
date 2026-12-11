@@ -416,7 +416,6 @@ impl MemoryView {
                     match record.provenance {
                         MemoryProvenance::ExplicitUser => "Saved on request",
                         MemoryProvenance::Conversation => "Confirmed suggestion",
-                        MemoryProvenance::Import => "Imported",
                     },
                     date(record.created_at),
                     record.revision
@@ -432,7 +431,14 @@ impl MemoryView {
             let fid = id.clone();
             return el.child(
                 callout(Tone::Critical, cx)
-                    .child(body_muted("Forgetting erases this memory's text. Conversations it came from are not changed. Type FORGET to confirm.", cx))
+                    .child(body_muted(
+                        if record.source_message_id.is_some() {
+                            "Forgetting permanently erases this memory and scrubs its originating conversation turn and derived summaries so it cannot resurface. Type FORGET to confirm."
+                        } else {
+                            "Forgetting permanently erases this memory's text. Type FORGET to confirm."
+                        },
+                        cx,
+                    ))
                     .child(self.confirm.clone())
                     .child(div().flex().justify_end().gap(SPACE_2)
                         .child(Button::new("forget-cancel", "Cancel").small().on_click(cx.listener(|v, _, _, cx| {
@@ -496,7 +502,7 @@ impl Render for MemoryView {
                 .items_end()
                 .gap(SPACE_2)
                 .child(div().flex_1().flex().flex_col().gap(SPACE_1).child(title("Memory")).child(body_muted(
-                    "Saved memories are kept apart from conversation history. Editing or forgetting one changes future recall, not past chats.",
+                    "Saved memories are reviewed separately from conversation history. Forgetting a linked memory also erases its source turn.",
                     cx,
                 )))
                 .child(Button::icon("memory-refresh", Icon::Refresh).subtle().on_click(cx.listener(|v, _, _, cx| v.load(cx)))),

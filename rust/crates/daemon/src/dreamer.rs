@@ -12,11 +12,11 @@ use pivon_core::config::PivonConfig;
 use pivon_core::engine::{ChatMessage, InferenceEngine};
 use pivon_core::process::{LifecycleState, ProcessRegistry};
 use pivon_memory::{MemoryFilter, MemoryRecord, MemoryState, MetadataStore};
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 const MAX_BACKFILL_PER_CYCLE: usize = 25;
 const MAX_TOOL_OUTCOMES_PER_CYCLE: usize = 25;
@@ -52,6 +52,7 @@ pub struct Dreamer {
     journal: Arc<AppJournal>,
     config: Arc<RwLock<PivonConfig>>,
     heavy_load_polls: AtomicU32,
+    last_dream_unix: AtomicU64,
 }
 
 impl Dreamer {
@@ -61,6 +62,7 @@ impl Dreamer {
             journal,
             config: Arc::new(RwLock::new(config)),
             heavy_load_polls: AtomicU32::new(0),
+            last_dream_unix: AtomicU64::new(0),
         }
     }
 
@@ -112,13 +114,14 @@ impl Dreamer {
 
     fn cooldown_elapsed(&self, dream_cooldown_secs: u64) -> bool {
         let now = unix_now_secs();
-        let last = self
+        let db_last = self
             .store
             .get_dream_state(LAST_DREAM_KEY)
             .ok()
             .flatten()
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0);
+        let last = db_last.max(self.last_dream_unix.load(Ordering::Relaxed));
         now.saturating_sub(last) >= dream_cooldown_secs
     }
 
@@ -208,9 +211,11 @@ impl Dreamer {
 
         report.preempted = Self::is_preempted(cancel);
         report.duration_ms = started.elapsed().as_millis() as u64;
-        let _ = self
-            .store
-            .set_dream_state(LAST_DREAM_KEY, &unix_now_secs().to_string());
+        let now_ts = unix_now_secs();
+        self.last_dream_unix.store(now_ts, Ordering::Relaxed);
+        if let Err(error) = self.store.set_dream_state(LAST_DREAM_KEY, &now_ts.to_string()) {
+            warn!("Failed to persist last dream time: {error:#}");
+        }
 
         if report.total_work() > 0 {
             self.journal.record_event(
@@ -378,8 +383,9 @@ impl Dreamer {
         let mut cfg = self.config_snapshot();
         cfg.disable_thinking = true;
         cfg.thinking_level = 0;
-        let Ok(engine) = InferenceEngine::load(&cfg).await else {
-            return 0;
+        let engine = match InferenceEngine::connect_if_ready(&cfg).await {
+            Ok(Some(engine)) => engine,
+            _ => return 0,
         };
 
         let mut reconciled = 0usize;

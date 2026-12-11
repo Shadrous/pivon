@@ -4,7 +4,7 @@ use crate::state::ApiState;
 use anyhow::Result;
 use pivon_core::mcp_catalog::{
     install_catalog_entry, list_catalog_entries, set_catalog_entry_enabled,
-    uninstall_catalog_entry, McpCatalogStatus,
+    uninstall_catalog_entry, McpCatalogStatus, McpDistribution,
 };
 pub use pivon_mcp_client::McpTrustTier;
 use serde::{Deserialize, Serialize};
@@ -23,11 +23,68 @@ pub struct McpCatalogItem {
     pub dev_available: bool,
     pub dev_binary: bool,
     pub binary_path: Option<PathBuf>,
+    /// False for unreleased entries with no pinned SHA-256 for this
+    /// platform and no dev binary, so the UI disables Install instead of
+    /// failing on click.
+    pub installable: bool,
+}
+
+fn is_valid_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn current_target_triple() -> &'static str {
+    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+    {
+        "aarch64-apple-darwin"
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+    {
+        "x86_64-apple-darwin"
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    {
+        "x86_64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    {
+        "aarch64-unknown-linux-gnu"
+    }
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    {
+        "x86_64-pc-windows-msvc"
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "windows"))]
+    {
+        "aarch64-pc-windows-msvc"
+    }
+    #[cfg(not(any(
+        all(target_arch = "aarch64", target_os = "macos"),
+        all(target_arch = "x86_64", target_os = "macos"),
+        all(target_arch = "x86_64", target_os = "linux"),
+        all(target_arch = "aarch64", target_os = "linux"),
+        all(target_arch = "x86_64", target_os = "windows"),
+        all(target_arch = "aarch64", target_os = "windows"),
+    )))]
+    {
+        "unknown"
+    }
+}
+
+fn catalog_installable(status: &McpCatalogStatus) -> bool {
+    let has_pinned_sha256 = match &status.entry.distribution {
+        McpDistribution::FirstPartyBinary { targets } => targets
+            .get(current_target_triple())
+            .is_some_and(|target| is_valid_sha256_hex(&target.sha256)),
+    };
+    has_pinned_sha256 || status.dev_available || status.dev_binary
 }
 
 impl From<McpCatalogStatus> for McpCatalogItem {
     fn from(status: McpCatalogStatus) -> Self {
+        let installable = catalog_installable(&status);
         Self {
+            installable,
             id: status.entry.id,
             name: status.entry.name,
             description: status.entry.description,
@@ -160,6 +217,7 @@ mod tests {
             dev_available: true,
             dev_binary: true,
             binary_path: Some(PathBuf::from("/tmp/pivon-mcp-office")),
+            installable: true,
         };
 
         let json = serde_json::to_string(&item).unwrap();
@@ -201,6 +259,7 @@ mod tests {
         assert!(!office.installed);
         assert!(!office.enabled);
         assert!(office.offline_safe);
+        assert!(office.installable);
         assert_eq!(office.trust_tier, McpTrustTier::CuratedLocalReadOnly);
 
         let shutdowns = seed_cached_tool(&state, &config);

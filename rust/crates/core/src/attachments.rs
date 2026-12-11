@@ -119,12 +119,14 @@ pub fn sniff(bytes: &[u8], name: &str) -> Option<(MediaKind, &'static str)> {
         Some((MediaKind::Audio, "audio/mpeg"))
     } else if at(4, b"ftyp") {
         let brand = bytes.get(8..12).unwrap_or_default();
-        if brand == b"M4A " {
-            Some((MediaKind::Audio, "audio/mp4"))
-        } else if brand == b"qt  " {
-            Some((MediaKind::Video, "video/quicktime"))
-        } else {
-            Some((MediaKind::Video, "video/mp4"))
+        match brand {
+            b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" => Some((MediaKind::Image, "image/heic")),
+            b"avif" | b"avis" => Some((MediaKind::Image, "image/avif")),
+            b"M4A " | b"M4B " => Some((MediaKind::Audio, "audio/mp4")),
+            b"qt  " => Some((MediaKind::Video, "video/quicktime")),
+            b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"dash" | b"M4V " | b"3gp4"
+            | b"3gp5" => Some((MediaKind::Video, "video/mp4")),
+            _ => None,
         }
     } else if starts(b"\x1a\x45\xdf\xa3") {
         Some((MediaKind::Video, "video/webm"))

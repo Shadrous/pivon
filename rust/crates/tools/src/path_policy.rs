@@ -188,36 +188,45 @@ pub fn is_secret_path(path: &Path) -> bool {
             let lower = segment.to_string_lossy().to_ascii_lowercase();
             if matches!(
                 lower.as_str(),
-                ".ssh" | ".aws" | ".gnupg" | "keychains" | ".env"
+                ".ssh"
+                    | ".aws"
+                    | ".gnupg"
+                    | "keychains"
+                    | ".env"
+                    | ".envrc"
+                    | ".netrc"
+                    | ".git-credentials"
+                    | ".npmrc"
+                    | ".pypirc"
+                    | "credentials.json"
             ) {
                 return true;
             }
-            if lower.starts_with(".env.") {
+            if lower.starts_with(".env.")
+                || lower.starts_with("id_rsa")
+                || lower.starts_with("id_ed25519")
+                || lower.starts_with("id_ecdsa")
+                || lower.starts_with("id_dsa")
+            {
                 return true;
             }
-        }
-    }
-
-    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-        let lower = name.to_ascii_lowercase();
-        if lower == ".env"
-            || lower.starts_with(".env.")
-            || lower.starts_with("id_rsa")
-            || lower.starts_with("id_ed25519")
-            || lower.starts_with("id_ecdsa")
-            || lower.starts_with("id_dsa")
-        {
-            return true;
-        }
-    }
-
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        let lower = ext.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "pem" | "key" | "p12" | "pfx" | "keychain" | "keychain-db"
-        ) {
-            return true;
+            if let Some(ext) = Path::new(&lower).extension().and_then(|e| e.to_str()) {
+                if matches!(
+                    ext,
+                    "pem"
+                        | "key"
+                        | "p12"
+                        | "pfx"
+                        | "ppk"
+                        | "jks"
+                        | "keystore"
+                        | "ovpn"
+                        | "keychain"
+                        | "keychain-db"
+                ) {
+                    return true;
+                }
+            }
         }
     }
 
@@ -419,11 +428,25 @@ mod tests {
 
         for secret in [
             ".env",
+            ".env/local.txt",
             ".env.local",
+            ".env.local/db.txt",
             "config/.env.production",
+            ".envrc",
+            ".netrc",
+            ".git-credentials",
+            ".npmrc",
+            ".pypirc",
+            "credentials.json",
             ".ssh/config",
             "keys/server.pem",
             "certs/private.key",
+            "certs/key.ppk",
+            "certs/trust.jks",
+            "certs/app.keystore",
+            "vpn/office.ovpn",
+            "login.keychain",
+            "login.keychain-db",
             "id_rsa",
             "id_ed25519",
         ] {

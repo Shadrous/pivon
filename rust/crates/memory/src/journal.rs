@@ -27,9 +27,9 @@ pub struct RequestRecord {
     pub day: String,
     pub model: String,
     pub engine: String,
-    /// small_talk, arithmetic, files, shell, reminders, hardware, skills or general.
+    /// structural or general.
     pub route: String,
-    /// off, on:<level> or auto:<level>.
+    /// off or on:<level>.
     pub thinking: String,
     /// Tool names called, in order.
     pub tools: Vec<String>,

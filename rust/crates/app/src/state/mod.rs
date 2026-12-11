@@ -663,7 +663,11 @@ impl AppState {
                         let gen = state.display_session(session.id.clone(), cx);
                         state.load_messages(session.id, gen, cx);
                     }
-                    state.toast(format!("Added project “{}”.", project.name), Tone::Success, cx);
+                    state.toast(
+                        format!("Added project “{}”.", project.name),
+                        Tone::Success,
+                        cx,
+                    );
                 }
                 Err(error) => state.error(format!("Could not add project: {error:#}"), cx),
             });
@@ -711,9 +715,10 @@ impl AppState {
 
     pub fn refresh_file_grants(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let grants =
-                runtime::blocking(|| pivon_api::projects::list_all_file_grants().unwrap_or_default())
-                    .await;
+            let grants = runtime::blocking(|| {
+                pivon_api::projects::list_all_file_grants().unwrap_or_default()
+            })
+            .await;
             let _ = this.update(cx, |state, cx| {
                 state.all_file_grants = grants;
                 state.sync_active_file_grants();
@@ -816,6 +821,7 @@ impl AppState {
     }
 
     pub fn select_session(&mut self, session_id: String, cx: &mut Context<Self>) {
+        let previous_session = self.active_session.clone();
         self.section = Section::Chat;
         let generation = self.display_session(session_id.clone(), cx);
         cx.spawn(async move |this, cx| {
@@ -828,6 +834,13 @@ impl AppState {
                 Ok(_) => state.load_messages(session_id, generation, cx),
                 Err(error) => {
                     if generation == state.selection_generation {
+                        if !previous_session.is_empty()
+                            && previous_session != session_id
+                            && state.sessions.iter().any(|s| s.id == previous_session)
+                        {
+                            let restored = state.display_session(previous_session.clone(), cx);
+                            state.load_messages(previous_session, restored, cx);
+                        }
                         state.error(format!("Could not select session: {error:#}"), cx);
                     }
                 }
@@ -846,10 +859,9 @@ impl AppState {
         let generation = self.selection_generation;
         self.section = Section::Chat;
         cx.spawn(async move |this, cx| {
-            let created = runtime::blocking(move || {
-                serialized(move || chat::open_empty_session(project_id))
-            })
-            .await;
+            let created =
+                runtime::blocking(move || serialized(move || chat::open_empty_session(project_id)))
+                    .await;
             let _ = this.update(cx, |state, cx| match created {
                 Ok(session) => {
                     state.sessions.retain(|s| s.id != session.id);
@@ -955,6 +967,18 @@ impl AppState {
     }
 
     pub fn branch_from(&mut self, message_id: String, cx: &mut Context<Self>) {
+        if self
+            .streams
+            .get(&self.active_session)
+            .is_some_and(|s| s.generating)
+        {
+            self.toast(
+                "Wait for the current answer to finish before branching.",
+                Tone::Caution,
+                cx,
+            );
+            return;
+        }
         let source = self.active_session.clone();
         let requested = self.selection_generation;
         cx.spawn(async move |this, cx| {
@@ -1002,6 +1026,68 @@ impl AppState {
 
     // -- chat ---------------------------------------------------------------
 
+    /// Explicit persistence acceptance: only the api's UserMessageRecorded
+    /// (emitted after the user turn is stored and mark_sent drops the
+    /// pins) accepts a sent draft. Token/thought/tool receipt never does.
+    fn turn_accepted(event: &StreamEvent) -> bool {
+        matches!(event, StreamEvent::UserMessageRecorded { .. })
+    }
+
+    /// Plan restoring an in-flight draft after a pre-persistence failure.
+    /// The submission owned the pins throughout the flight (chips were
+    /// drained from the composer at submit, so they could not be removed
+    /// mid-flight) and no pin was dropped, so restored chips simply take
+    /// ownership back. An attachment already back in the draft was
+    /// re-added during the flight and carries its own import pin; the
+    /// in-flight pin is then redundant and must be released exactly once.
+    fn inflight_restore_plan(
+        draft_attachments: &[MessageAttachment],
+        draft_file_refs: &[pivon_api::projects::DraftFileReference],
+        sent_attachments: &[MessageAttachment],
+        sent_file_refs: &[pivon_api::projects::DraftFileReference],
+    ) -> (
+        Vec<MessageAttachment>,
+        Vec<String>,
+        Vec<pivon_api::projects::DraftFileReference>,
+    ) {
+        let mut attachments = Vec::new();
+        let mut redundant_pins = Vec::new();
+        for attachment in sent_attachments {
+            if draft_attachments.iter().any(|a| a.id == attachment.id) {
+                redundant_pins.push(attachment.id.clone());
+            } else {
+                attachments.push(attachment.clone());
+            }
+        }
+        let file_refs = sent_file_refs
+            .iter()
+            .filter(|f| !draft_file_refs.iter().any(|r| r.path == f.path))
+            .cloned()
+            .collect();
+        (attachments, redundant_pins, file_refs)
+    }
+
+    fn restore_inflight_draft(
+        &mut self,
+        sent_attachments: &[MessageAttachment],
+        sent_file_refs: &[pivon_api::projects::DraftFileReference],
+        cx: &mut Context<Self>,
+    ) {
+        let (attachments, redundant_pins, file_refs) = Self::inflight_restore_plan(
+            &self.draft_attachments,
+            &self.draft_file_refs,
+            sent_attachments,
+            sent_file_refs,
+        );
+        self.draft_attachments.extend(attachments);
+        self.draft_file_refs.extend(file_refs);
+        if !redundant_pins.is_empty() {
+            runtime::handle()
+                .spawn_blocking(move || pivon_api::attachments::release_drafts(&redundant_pins));
+        }
+        cx.notify();
+    }
+
     /// Send a prompt in the displayed session. Returns false (keeping the
     /// draft) when it cannot be sent.
     pub fn submit(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
@@ -1042,6 +1128,24 @@ impl AppState {
             );
             return false;
         }
+        if !attachments.is_empty() {
+            // Reject an over-context draft while it is still pinned as ours;
+            // once the chat runs, its fit check could lose it.
+            let config =
+                pivon_api::desktop::effective_config(&ChatOptions::from_config(&self.config));
+            let counter = pivon_core::TokenCounter::new(&config.server_host, config.server_port);
+            let fixed = counter.estimate_text(&config.build_grounded_system_prompt())
+                + config.effective_max_tokens();
+            if let Err(error) = pivon_api::attachments::check_fits(
+                &config,
+                &attachments,
+                counter.estimate_text(&prompt) + 8,
+                fixed,
+            ) {
+                self.error(format!("{error:#}"), cx);
+                return false;
+            }
+        }
         let session_id = self.active_session.clone();
         let untitled = self
             .sessions
@@ -1063,8 +1167,9 @@ impl AppState {
         let stream_id = chat::allocate_stream_id();
         let options = ChatOptions::from_config(&self.config);
         self.terminal_status.remove(&session_id);
-        self.draft_attachments.clear();
-        self.draft_file_refs.clear();
+        // Below, the draft transfers to this submission as sole pin owner
+        // until the api signals persistence (UserMessageRecorded); an early
+        // failure hands it back instead of losing it.
         self.unreadable_warned = false;
         let referenced_paths: Vec<std::path::PathBuf> =
             file_refs.iter().map(|f| f.path.clone()).collect();
@@ -1077,6 +1182,19 @@ impl AppState {
                 preview = format!("{}\n[Files: {}]", preview, names.join(", "));
             }
         }
+        let sent_attachments = attachments.clone();
+        let sent_file_refs = file_refs.clone();
+        // Single-owner transfer: chips leave the composer now, so they
+        // cannot be removed (releasing the only pin) while the send is in
+        // flight, and a pre-persistence failure can restore them safely —
+        // their pins were never dropped. Acceptance (persistence) simply
+        // keeps them out; mark_sent in the api drops the pins.
+        let sent_ids: Vec<&str> = sent_attachments.iter().map(|a| a.id.as_str()).collect();
+        self.draft_attachments
+            .retain(|a| !sent_ids.contains(&a.id.as_str()));
+        let sent_paths: Vec<&std::path::PathBuf> = sent_file_refs.iter().map(|f| &f.path).collect();
+        self.draft_file_refs
+            .retain(|f| !sent_paths.contains(&&f.path));
         self.streams.insert(
             session_id.clone(),
             SessionStream::new(stream_id, preview, !self.config.disable_thinking),
@@ -1109,7 +1227,15 @@ impl AppState {
         }
         cx.spawn(async move |this, cx| {
             let mut finished = false;
+            let mut accepted = false;
             while let Some(message) = rx.next().await {
+                accepted |=
+                    matches!(&message, StreamMsg::Event(event) if Self::turn_accepted(event));
+                // The API's guard emits a generic stream error before the
+                // rejected call returns its actionable error, e.g. a fit failure.
+                if !accepted && matches!(&message, StreamMsg::Event(StreamEvent::Error { .. })) {
+                    continue;
+                }
                 let alive = this.update(cx, |state, cx| {
                     let Some(stream) = state.streams.get_mut(&session_id) else {
                         return true;
@@ -1117,23 +1243,21 @@ impl AppState {
                     if stream.stream_id != stream_id {
                         return true;
                     }
+                    let completed =
+                        matches!(&message, StreamMsg::Event(StreamEvent::Completed { .. }));
                     let terminal = match message {
-                        StreamMsg::Event(event) => {
-                            let completed = matches!(event, StreamEvent::Completed { .. });
-                            let terminal = stream.apply(event);
-                            if terminal {
-                                state.commit_stream(&session_id, completed, cx);
-                            }
-                            terminal
-                        }
+                        StreamMsg::Event(event) => stream.apply(event),
                         StreamMsg::Done(result) => {
-                            if !stream.terminal {
-                                stream.closed_early(result.err());
-                                state.commit_stream(&session_id, false, cx);
-                            }
+                            stream.closed_early(result.err());
                             true
                         }
                     };
+                    if terminal {
+                        if !accepted {
+                            state.restore_inflight_draft(&sent_attachments, &sent_file_refs, cx);
+                        }
+                        state.commit_stream(&session_id, completed, cx);
+                    }
                     cx.notify();
                     !terminal
                 });
@@ -1147,6 +1271,11 @@ impl AppState {
             }
             if !finished {
                 let _ = this.update(cx, |state, cx| {
+                    if !accepted {
+                        // Channel closed before any outcome: the turn was
+                        // never accepted, so hand the draft back once.
+                        state.restore_inflight_draft(&sent_attachments, &sent_file_refs, cx);
+                    }
                     if let Some(stream) = state.streams.get_mut(&session_id) {
                         if stream.stream_id == stream_id && !stream.terminal {
                             stream.closed_early(None);
@@ -1184,15 +1313,11 @@ impl AppState {
         if stream.context.is_some() && self.active_session == session_id {
             self.context = stream.context.clone();
         }
-        if stream.tools.iter().any(|t| {
-            matches!(
-                t.name.as_str(),
-                "schedule_task"
-                    | "cancel_scheduled_task"
-                    | "set_scheduled_task_enabled"
-                    | "delete_scheduled_task"
-            )
-        }) {
+        if stream
+            .tools
+            .iter()
+            .any(|t| matches!(t.name.as_str(), "schedule_task" | "cancel_scheduled_task"))
+        {
             self.schedule_revision = self.schedule_revision.wrapping_add(1);
         }
         if stream.tools.iter().any(|t| t.name == "file_batch") {
@@ -1204,6 +1329,7 @@ impl AppState {
         self.local_items.push(TranscriptItem::User {
             id: String::new(),
             content: stream.prompt.clone(),
+            scrubbed: false,
         });
         if !response.is_empty() {
             self.local_items.push(TranscriptItem::Assistant {
@@ -1211,6 +1337,7 @@ impl AppState {
                 content: response,
                 thought: (!thought.is_empty()).then_some(thought),
                 sources: stream.sources(),
+                scrubbed: false,
             });
         }
         self.rebuild_transcript();
@@ -1429,7 +1556,8 @@ impl AppState {
         }));
     }
 
-    /// Save the full settings form. Rebinds the summon shortcut when it changed.
+    /// Save the full settings form. Rebinds the summon shortcut when it changed,
+    /// and loads a newly selected llama.cpp/Bonsai model so the save applies.
     pub fn save_settings(
         &mut self,
         candidate: PivonConfig,
@@ -1440,8 +1568,27 @@ impl AppState {
             if let Some(pending) = pending {
                 pending.await;
             }
+            let previous = pivon_api::settings::get_config();
             let hotkey = candidate.hotkey_summon.clone();
+            let model_changed = candidate.model_file != previous.model_file
+                || candidate.model_path != previous.model_path;
+            let reload_with = candidate.clone();
             let result = runtime::run(desktop::save_settings(candidate)).await;
+            let reload =
+                if result.is_ok() && model_changed && reload_with.engine.kind.is_llama_server() {
+                    Some(
+                        runtime::run(async move {
+                            desktop::switch_model(&previous, &reload_with).await
+                        })
+                        .await,
+                    )
+                } else {
+                    None
+                };
+            let reload_error = match &reload {
+                Some(Err(error)) => Some(format!("{error:#}")),
+                _ => None,
+            };
             this.update(cx, |state, cx| {
                 state.config = pivon_api::settings::get_config();
                 state.refresh_input_modalities(cx);
@@ -1451,9 +1598,18 @@ impl AppState {
                         cx.emit(AppEvent::RebindSummon(hotkey));
                     }
                 }
+                if let Some(error) = &reload_error {
+                    state.error(
+                        format!("Settings saved, but the new model did not load: {error}"),
+                        cx,
+                    );
+                }
                 cx.notify();
             })?;
-            result.map(|_| ())
+            match reload {
+                Some(Err(error)) => Err(error),
+                _ => result.map(|_| ()),
+            }
         })
     }
 
@@ -1562,9 +1718,7 @@ impl AppState {
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_ascii_lowercase());
-            let is_media = ext
-                .as_deref()
-                .is_some_and(|e| ALL_MEDIA_EXTS.contains(&e));
+            let is_media = ext.as_deref().is_some_and(|e| ALL_MEDIA_EXTS.contains(&e));
             if is_media {
                 if !allowed_extensions.is_empty()
                     && ext
@@ -1782,8 +1936,8 @@ impl AppState {
         .detach();
     }
 
-    /// Re-read sessions after stored history changed underneath (restore,
-    /// wipe). Starts a fresh conversation when the displayed one is gone.
+    /// Re-read sessions after stored history changed underneath (wipe, or
+    /// background changes). Starts a fresh conversation when the displayed one is gone.
     pub fn reload_sessions(&mut self, cx: &mut Context<Self>) {
         let active = self.active_session.clone();
         cx.spawn(async move |this, cx| {
@@ -2322,4 +2476,78 @@ pub fn run_or_toast<T: Send + 'static>(
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod draft_ownership_tests {
+    use super::*;
+
+    fn attachment(id: &str) -> MessageAttachment {
+        MessageAttachment {
+            id: id.to_string(),
+            name: "x.png".to_string(),
+            mime: "image/png".to_string(),
+            kind: pivon_core::attachments::MediaKind::Image,
+            bytes: 1,
+            width: None,
+            height: None,
+            duration_ms: None,
+        }
+    }
+
+    fn file_ref(path: &str) -> pivon_api::projects::DraftFileReference {
+        pivon_api::projects::DraftFileReference {
+            path: std::path::PathBuf::from(path),
+            name: "f.txt".to_string(),
+            grant_id: None,
+            is_outside_project: false,
+            is_office_doc: false,
+        }
+    }
+
+    #[test]
+    fn token_receipt_is_not_acceptance() {
+        assert!(!AppState::turn_accepted(&StreamEvent::Token {
+            delta: "hi".to_string()
+        }));
+        assert!(!AppState::turn_accepted(&StreamEvent::ThoughtDelta {
+            delta: "hm".to_string()
+        }));
+        assert!(!AppState::turn_accepted(&StreamEvent::Completed {
+            full_content: String::new()
+        }));
+        assert!(AppState::turn_accepted(&StreamEvent::UserMessageRecorded {
+            message_id: "m1".to_string()
+        }));
+    }
+
+    #[test]
+    fn restore_plan_hands_pins_back_without_repinning() {
+        let sent = vec![attachment("a"), attachment("b")];
+        let (push, redundant, _) = AppState::inflight_restore_plan(&[], &[], &sent, &[]);
+        assert_eq!(push.len(), 2);
+        assert!(redundant.is_empty(), "in-flight pins transfer to the draft");
+    }
+
+    #[test]
+    fn restore_plan_releases_only_the_redundant_inflight_pin() {
+        // Same file re-added during the flight: the draft chip carries its
+        // own import pin, so the in-flight pin is redundant exactly once.
+        let draft = vec![attachment("a")];
+        let sent = vec![attachment("a"), attachment("b")];
+        let sent_refs = vec![file_ref("/tmp/f.txt")];
+        let (push, redundant, refs) =
+            AppState::inflight_restore_plan(&draft, &[], &sent, &sent_refs);
+        assert_eq!(
+            push.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            vec!["b"]
+        );
+        assert_eq!(redundant, vec!["a".to_string()]);
+        assert_eq!(refs.len(), 1);
+        // A file-ref already drafted is not duplicated.
+        let (_, redundant2, refs2) =
+            AppState::inflight_restore_plan(&draft, &sent_refs, &sent, &sent_refs);
+        assert!(refs2.is_empty());
+        assert_eq!(redundant2, vec!["a".to_string()]);
+    }
 }

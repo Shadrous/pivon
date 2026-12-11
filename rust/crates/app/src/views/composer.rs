@@ -283,9 +283,8 @@ impl Root {
             )
     }
 
-    /// Unified `/` and `@` composer auto-suggest popup (`1.17`) surfacing
-    /// slash commands, `/wf` saved workflows, skills, attached files, and
-    /// recent chats.
+    /// `/` composer auto-suggest popup (`1.17`) surfacing slash commands
+    /// and `/wf` saved workflows.
     fn command_palette(&self, cx: &Context<Self>) -> Option<Div> {
         let draft = self.composer.read(cx).text().to_string();
         let token_start = draft
@@ -294,36 +293,17 @@ impl Root {
             .map(|(i, c)| i + c.len_utf8())
             .unwrap_or(0);
         let token = &draft[token_start..];
-        if !token.starts_with('/') && !token.starts_with('@') {
+        if !token.starts_with('/') {
             return None;
         }
 
         let state = self.state.read(cx);
-        let skills: Vec<(String, String)> = state
-            .skills
-            .iter()
-            .map(|s| (s.name.clone(), s.description.clone()))
-            .collect();
-        let attachments: Vec<String> = state
-            .draft_attachments
-            .iter()
-            .map(|a| a.name.clone())
-            .chain(state.draft_file_refs.iter().map(|f| f.name.clone()))
-            .collect();
-        let chats: Vec<(String, String)> = state
-            .sessions
-            .iter()
-            .filter(|s| s.id != state.active_session)
-            .take(8)
-            .map(|s| (s.id.clone(), s.title.clone()))
-            .collect();
-
         let items = pivon_core::workflows::suggest_palette_items(
             token,
             &state.workflows,
-            &skills,
-            &attachments,
-            &chats,
+            &[],
+            &[],
+            &[],
             7,
         );
         if items.is_empty() {
@@ -347,9 +327,6 @@ impl Root {
                     let kind_icon = match item.kind {
                         pivon_core::workflows::PaletteKind::Command => Icon::Clock,
                         pivon_core::workflows::PaletteKind::Workflow => Icon::Thinking,
-                        pivon_core::workflows::PaletteKind::Skill => Icon::Skills,
-                        pivon_core::workflows::PaletteKind::Attachment => Icon::Folder,
-                        pivon_core::workflows::PaletteKind::Chat => Icon::Chat,
                     };
                     let replacement = format!("{prefix}{}", item.insert_text);
                     let composer = composer.clone();

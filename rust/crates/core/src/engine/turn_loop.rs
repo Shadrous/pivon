@@ -732,7 +732,7 @@ impl InferenceEngine {
             media: Default::default(),
         });
 
-        let may_selective_n2 = self.config.selective_verification
+        let mut selective_candidate = self.config.selective_verification
             && !state.selective_retry_used
             && turn + 1 < self.config.max_tool_turns
             && tool_calls.iter().all(|call| {
@@ -742,7 +742,20 @@ impl InferenceEngine {
                     .mutation_for_args(&call.function.name, &args_val)
                     .unwrap_or(false)
             });
-        let deferred_envelope = if may_selective_n2 {
+        // Outbound search after local/untrusted read asks for approval; keep
+        // non-selective ordering if any call triggers it so CallingTool precedes approval.
+        if selective_candidate
+            && state.local_content_read
+            && tool_calls.iter().any(|call| {
+                let args_val: Value = serde_json::from_str(&call.function.arguments)
+                    .unwrap_or(json!({ "raw": call.function.arguments }));
+                is_outbound_search_tool(&call.function.name, &args_val)
+            })
+        {
+            selective_candidate = false;
+        }
+        let may_selective_n2 = selective_candidate;
+        let deferred_envelope = if selective_candidate {
             Some(tool_calls.clone())
         } else {
             on_event(ToolEngineEvent::AssistantToolCalls { calls: &tool_calls })?;
@@ -767,11 +780,13 @@ impl InferenceEngine {
             let args_val: Value = serde_json::from_str(&call.function.arguments)
                 .unwrap_or(json!({ "raw": call.function.arguments }));
 
-            on_event(ToolEngineEvent::CallingTool {
-                call_id: &call.id,
-                name: &tool_name,
-                arguments: &args_val,
-            })?;
+            if !selective_candidate {
+                on_event(ToolEngineEvent::CallingTool {
+                    call_id: &call.id,
+                    name: &tool_name,
+                    arguments: &args_val,
+                })?;
+            }
             call_arguments.insert(call.id.clone(), args_val.clone());
 
             if let Some(note) = state.loop_guard.check(&tool_name, &args_val) {
@@ -820,7 +835,7 @@ impl InferenceEngine {
                 continue;
             }
             let search_after_local_read =
-                is_outbound_search_tool(&tool_name) && state.local_content_read;
+                is_outbound_search_tool(&tool_name, &args_val) && state.local_content_read;
             let requires_approval = is_mutating || search_after_local_read;
             let is_safe_mode = self.config.safe_mode && requires_approval;
             let mut rejected = false;
@@ -898,7 +913,7 @@ impl InferenceEngine {
         E: FnMut(ToolEngineEvent) -> Result<()>,
     {
         let mut join_set = tokio::task::JoinSet::new();
-        let mut pending_calls = HashMap::new();
+        let mut pending_calls: HashMap<tokio::task::Id, (usize, String, String)> = HashMap::new();
         let mut cleanup_status = None;
 
         if admitted.cancellation_observed
@@ -914,8 +929,9 @@ impl InferenceEngine {
             {
                 let disp = dispatcher.clone();
                 let tool_cancel = cancel_token.cloned();
-                pending_calls.insert(idx, (call_id.clone(), tool_name.clone()));
-                join_set.spawn(async move {
+                let task_call_id = call_id.clone();
+                let task_tool_name = tool_name.clone();
+                let handle = join_set.spawn(async move {
                     run_single_tool(
                         idx,
                         call_id,
@@ -928,6 +944,7 @@ impl InferenceEngine {
                     )
                     .await
                 });
+                pending_calls.insert(handle.id(), (idx, task_call_id, task_tool_name));
             }
         }
 
@@ -989,8 +1006,8 @@ impl InferenceEngine {
             cleanup_status = Some(CleanupStatus::Uncertain);
             results.extend(
                 pending_calls
-                    .into_iter()
-                    .map(|(idx, (call_id, tool_name))| ToolExecutionRecord {
+                    .into_values()
+                    .map(|(idx, call_id, tool_name)| ToolExecutionRecord {
                         index: idx,
                         call_id,
                         tool_name,
@@ -1061,6 +1078,15 @@ impl InferenceEngine {
                 ..
             } = result;
             if !do_selective_n2 {
+                if admitted.may_selective_n2 {
+                    if let Some(args) = admitted.call_arguments.get(&call_id) {
+                        on_event(ToolEngineEvent::CallingTool {
+                            call_id: &call_id,
+                            name: &tool_name,
+                            arguments: args,
+                        })?;
+                    }
+                }
                 on_event(ToolEngineEvent::ToolResult {
                     call_id: &call_id,
                     name: &tool_name,
@@ -1185,7 +1211,20 @@ impl InferenceEngine {
         let mut final_content = streamed.full_response;
         if streamed.stop == Some(crate::stream_watch::GenerationStop::RepeatedAnswer) {
             if let Some(chunk) = streamed.repeated_answer_chunk.as_deref() {
+                let pre_trim = final_content.clone();
                 final_content = crate::stream_watch::trim_repetition(&final_content, chunk);
+                if final_content != pre_trim {
+                    if let Some(tail) = pre_trim.strip_prefix(&final_content) {
+                        on_chunk(StreamChunkEvent::Retract(tail.to_string()));
+                    } else {
+                        if !pre_trim.is_empty() {
+                            on_chunk(StreamChunkEvent::Retract(pre_trim));
+                        }
+                        if !final_content.is_empty() {
+                            on_chunk(StreamChunkEvent::Content(final_content.clone()));
+                        }
+                    }
+                }
             }
         }
 
@@ -1286,6 +1325,23 @@ impl InferenceEngine {
             })?;
             on_chunk(StreamChunkEvent::Content(addendum.clone()));
             final_content.push_str(&addendum);
+        }
+
+        if final_content.trim().is_empty() {
+            if !state.rescue_turn {
+                info!("Model returned an empty answer; triggering one rescue turn");
+                on_event(ToolEngineEvent::Decision {
+                    code: "rescue_turn",
+                })?;
+                state.rescue_turn = true;
+                state.thinking_off_now = true;
+                if state.request_note.is_none() {
+                    state.request_note = Some(FORCED_ANSWER_NOTE);
+                }
+                return Ok(None);
+            }
+            final_content = UNFINISHED_ANSWER.to_string();
+            on_chunk(StreamChunkEvent::Content(final_content.clone()));
         }
 
         messages.push(ChatMessage::assistant(&final_content));
@@ -1440,8 +1496,6 @@ async fn run_single_tool(
             let success = exit_ok && !partial_batch_failure;
             let tool_outcome = if !success {
                 pivon_memory::ToolOutcomeStatus::Failed
-            } else if is_pending_review_tool_output(&tool_name, &outcome.output) {
-                pivon_memory::ToolOutcomeStatus::PendingReview
             } else {
                 pivon_memory::ToolOutcomeStatus::VerifiedSuccess
             };
@@ -1491,13 +1545,13 @@ async fn run_single_tool(
 fn reduce_join_result(
     res: std::result::Result<ToolExecutionRecord, tokio::task::JoinError>,
     draining_cancellation: bool,
-    pending_calls: &mut HashMap<usize, (String, String)>,
+    pending_calls: &mut HashMap<tokio::task::Id, (usize, String, String)>,
     cleanup_status: &mut Option<CleanupStatus>,
     results: &mut Vec<ToolExecutionRecord>,
 ) {
     match res {
         Ok(tool_res) => {
-            pending_calls.remove(&tool_res.index);
+            pending_calls.retain(|_, (idx, _, _)| *idx != tool_res.index);
             if let Some(status) = tool_res.cleanup {
                 *cleanup_status = Some(
                     cleanup_status
@@ -1509,10 +1563,13 @@ fn reduce_join_result(
         }
         Err(join_err) => {
             *cleanup_status = Some(CleanupStatus::Uncertain);
+            let (index, call_id, tool_name) = pending_calls
+                .remove(&join_err.id())
+                .unwrap_or_else(|| (usize::MAX, String::new(), "unknown".to_string()));
             results.push(ToolExecutionRecord {
-                index: usize::MAX,
-                call_id: String::new(),
-                tool_name: "unknown".to_string(),
+                index,
+                call_id,
+                tool_name,
                 output: if draining_cancellation {
                     format!("Tool cleanup could not be observed: {}", join_err)
                 } else {
@@ -1597,15 +1654,16 @@ fn requires_outbound_search_approval_after_tool(name: &str, args: Option<&Value>
             | "memory"
             | "read_skills"
             | "shell_exec"
-            | "page_reader"
     ) {
         return true;
     }
     !crate::routing::is_known_native_tool(name)
 }
 
-fn is_outbound_search_tool(name: &str) -> bool {
-    matches!(name, "search" | "web_search")
+fn is_outbound_search_tool(name: &str, args: &Value) -> bool {
+    name == "search"
+        || (name == "find_skills"
+            && args.get("search_online").and_then(Value::as_bool) != Some(false))
 }
 
 fn has_prior_local_content(messages: &[ChatMessage]) -> bool {
@@ -1644,14 +1702,4 @@ fn has_prior_untrusted_content(messages: &[ChatMessage]) -> bool {
                 .as_deref()
                 .is_some_and(crate::secret_taint::is_untrusted_source_tool)
     })
-}
-
-fn is_pending_review_tool_output(tool_name: &str, output: &str) -> bool {
-    if tool_name != "memory" {
-        return false;
-    }
-    serde_json::from_str::<Value>(output)
-        .ok()
-        .and_then(|v| v.get("state").and_then(Value::as_str).map(str::to_string))
-        .is_some_and(|state| state.eq_ignore_ascii_case("candidate"))
 }

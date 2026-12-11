@@ -250,7 +250,10 @@ impl SkillCatalog {
                         .map(|name| name.to_string_lossy().to_string()),
                     source,
                     can_update,
-                    can_remove: skill.path.parent().is_some(),
+                    can_remove: skill
+                        .path
+                        .parent()
+                        .is_some_and(pivon_tools::skills::is_removable_skill_path),
                     provenance_status: if source_declared {
                         "source-declared-unverified".to_string()
                     } else {

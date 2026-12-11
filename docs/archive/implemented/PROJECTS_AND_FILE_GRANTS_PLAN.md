@@ -1,5 +1,7 @@
 # Projects Sidebar & Durable File Grants Plan
 
+> Archived implementation plan. For the current runtime contract, see [AGENTS.md](../../../AGENTS.md).
+
 > **Status:** Implemented & verified (unified Projects sidebar replacing the old Settings folder picker, `projects` + `file_grants` SQLite schema, `PathPolicy::with_extra_read_files`, OS sandbox literal read rules, `PIVON_ALLOWED_READ_FILES` MCP propagation, and composer file-reference chips).
 > **Scope:** Multi-project workspace switching (sidebar-first, not setup-only) + persistent per-file read grants for drag-and-drop / `+` picker files across native tools and sandboxed MCPs.
 
@@ -8,7 +10,7 @@
 ## 1. Current State & Gaps
 
 - **Default project folder today:** `PivonConfig::project_folder` defaults to `None`, which resolves to `<data_dir>/workspace/` via `PivonConfig::resolve_project_folder()`.
-- **Not in Setup:** `setup.rs` does not ask for a project folder (good—it shouldn't be a one-time setup choice). Today it is only a single global setting under **Settings → Workspace**.
+- **Not in Setup:** `setup.rs` does not ask for a project folder (good—it shouldn't be a one-time setup choice). Today project switching happens in the sidebar Projects tree; **Settings → Workspace** only keeps `confine_tools` and the default scratch workspace.
 - **Confinement gap for dropped files:** `PathPolicy` (`rust/crates/tools/src/path_policy.rs`) confines tools to one `root` (plus optional `extra_read_roots`), and the composer (`attach_paths`) only accepts model-native media (`image`/`audio`/`video`). Dropping a `.pdf`, `.docx`, `.xlsx`, `.pptx`, or code/text file outside `project_folder` is rejected.
 
 ---

@@ -37,6 +37,12 @@ fn active_router_slot() -> &'static Mutex<Option<Arc<OnnxMiniLmEmbedder>>> {
 
 /// Locate an installed in-process ONNX MiniLM folder for `config` (unified / RAG role).
 pub fn resolve_onnx_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
+    if std::env::var("PIVON_DISABLE_ONNX_EMBEDDER")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+    {
+        return None;
+    }
+
     if let Ok(env_dir) = std::env::var("PIVON_ONNX_EMBEDDER_DIR") {
         let path = PathBuf::from(env_dir);
         if is_valid_onnx_embedder_dir(&path) {
