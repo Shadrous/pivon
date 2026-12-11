@@ -432,35 +432,6 @@ impl MetadataStore {
     }
 }
 
-/// Read all memory records and their content-free revision markers using the
-/// caller's existing SQLite snapshot transaction.
-pub(super) fn snapshot_for_export(
-    conn: &Connection,
-) -> Result<(Vec<MemoryRecord>, Vec<MemoryRevision>)> {
-    let mut statement = conn.prepare(
-        "SELECT id, memory_key, content, scope_kind, project_root, scope_session_id,
-                source_session_id, source_message_id, provenance, state, revision, created_at, updated_at
-         FROM explicit_memories ORDER BY created_at ASC, id ASC",
-    )?;
-    let rows = statement.query_map([], row_to_memory)?;
-    let memories = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-
-    let mut statement = conn.prepare(
-        "SELECT memory_id, revision, changed_at, change_kind
-         FROM explicit_memory_revisions ORDER BY memory_id ASC, revision ASC",
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok(MemoryRevision {
-            memory_id: row.get(0)?,
-            revision: row.get::<_, i64>(1)? as u64,
-            changed_at: row.get::<_, i64>(2)? as u64,
-            change: row.get(3)?,
-        })
-    })?;
-    let revisions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok((memories, revisions))
-}
-
 fn normalize_project_root(project_root: &str, require_existing_directory: bool) -> Result<String> {
     let path = Path::new(project_root);
     let normalized_path = if path.is_dir() {

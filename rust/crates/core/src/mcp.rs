@@ -21,19 +21,9 @@ pub fn configured_mcp_path(config: &PivonConfig) -> PathBuf {
     }
 }
 
-/// Connect to configured MCP servers and return their unified tool wrappers.
-///
-/// Connection failures remain isolated to the affected server. Native tools
-/// and the rest of the application must remain usable when an optional MCP
-/// command is unavailable.
-pub async fn configured_mcp_tools(config: &PivonConfig) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
-    let workspace = config.resolve_project_folder();
-    configured_mcp_tools_for_workspace(config, &workspace, &[]).await
-}
-
 /// Connect to configured MCP servers for a specific project workspace and
 /// exact-file read-only grants.
-pub async fn configured_mcp_tools_for_workspace(
+pub async fn configured_mcp_tools(
     config: &PivonConfig,
     workspace: &Path,
     extra_read_files: &[PathBuf],

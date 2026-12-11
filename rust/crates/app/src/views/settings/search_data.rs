@@ -202,7 +202,7 @@ impl SettingsView {
     pub(super) fn data(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = *cx.theme();
         let _ = window;
-        let mut out = vec![any(self.heading("Data and backup", cx))];
+        let mut out = vec![any(self.heading("Data", cx))];
         let mut storage = card(cx).child(
             div()
                 .flex()
@@ -267,76 +267,6 @@ impl SettingsView {
             _ => storage = storage.child(caption("Loading storage counts…", cx)),
         }
         out.push(any(storage));
-
-        let mut backup = card(cx)
-            .child(strong("Full backup"))
-            .child(body_muted("Exports conversations and branches, summaries, memories, ranking data and scheduled tasks as JSON. Models, vectors and source files are not included.", cx))
-            .child(div().flex().gap(SPACE_2)
-                .child(Button::new("export-backup", "Export backup").on_click(cx.listener(|v, _, _, cx| v.export_backup(cx))))
-                .child(Button::new("choose-backup", if self.backup_path.is_some() { "Choose another file" } else { "Restore from backup…" }).on_click(cx.listener(|v, _, _, cx| v.choose_backup(cx)))));
-        if let Some(path) = &self.backup_path {
-            backup = backup.child(caption(format!("Selected: {}", path.display()), cx));
-        }
-        if let Some(status) = self.backup.clone() {
-            let (tone, text) = match status.phase {
-                BackupOperationPhase::Completed if status.kind == BackupOperationKind::Validate => (Tone::Success, format!("Backup is valid. {}", status.message)),
-                BackupOperationPhase::Completed => (Tone::Success, format!("Restore completed. {}", status.message)),
-                BackupOperationPhase::Failed => (Tone::Critical, status.error_message.clone().unwrap_or(status.message.clone())),
-                BackupOperationPhase::CommittedNeedsRefresh => (
-                    Tone::Caution,
-                    "The restore was saved, but the app did not finish refreshing. Do not import again; restart Pivon.".to_string(),
-                ),
-                _ => (Tone::Neutral, status.message.clone()),
-            };
-            backup = backup.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(SPACE_2)
-                    .child(badge(
-                        tone,
-                        format!("{:?}", status.phase).replace('_', " "),
-                        cx,
-                    ))
-                    .child(div().flex_1().child(caption(text, cx))),
-            );
-            if let Some(report) = status
-                .result_json
-                .as_ref()
-                .and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok())
-            {
-                let counts: Vec<String> = [
-                    "session_count",
-                    "message_count",
-                    "summary_count",
-                    "explicit_memory_count",
-                    "trust_domain_count",
-                    "scheduled_task_count",
-                ]
-                .iter()
-                .filter_map(|k| {
-                    report
-                        .get(*k)
-                        .and_then(|v| v.as_u64())
-                        .map(|n| format!("{}: {n}", k.trim_end_matches("_count").replace('_', " ")))
-                })
-                .collect();
-                if !counts.is_empty() {
-                    backup = backup.child(caption(counts.join(" · "), cx));
-                }
-            }
-        }
-        if let Some(error) = self.backup_error.clone() {
-            backup = backup.child(self.error_text(error, cx));
-        }
-        if self.validated_path.is_some() {
-            backup = backup.child(
-                callout(Tone::Caution, cx)
-                    .child(body_muted("Restoring replaces the conversations, memories, ranking data and tasks stored here with the backup's contents.", cx))
-                    .child(div().flex().justify_end().child(Button::new("restore-backup", "Restore backup").critical().on_click(cx.listener(|v, _, w, cx| v.ask(Confirm::RestoreBackup, w, cx))))),
-            );
-        }
-        out.push(any(backup));
 
         out.push(any(self.file_batches_card(cx)));
 

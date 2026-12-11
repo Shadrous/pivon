@@ -11,12 +11,6 @@ fn cached_store() -> &'static Mutex<Option<(PathBuf, WorkflowStore)>> {
     STORE.get_or_init(|| Mutex::new(None))
 }
 
-pub(crate) fn clear_cached_store() {
-    if let Ok(mut guard) = cached_store().lock() {
-        *guard = None;
-    }
-}
-
 fn open_workflow_store_for(config: &PivonConfig) -> Result<WorkflowStore> {
     let path = config
         .resolve_data_dir()

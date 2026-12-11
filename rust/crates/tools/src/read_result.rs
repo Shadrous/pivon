@@ -248,7 +248,7 @@ mod tests {
     #[tokio::test]
     async fn read_result_fetches_lines_and_queries_by_short_handle() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "test").unwrap();
+        store.create_session("s1", None, "test", None).unwrap();
         let msg_id = "3f2a1c8b-1111-2222-3333-444444444444";
         store
             .add_session_message(&mk_tool_msg(
@@ -278,8 +278,8 @@ mod tests {
     #[tokio::test]
     async fn read_result_blocks_cross_session_and_sibling_branch_access() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "session 1").unwrap();
-        store.create_session("s2", None, "session 2").unwrap();
+        store.create_session("s1", None, "session 1", None).unwrap();
+        store.create_session("s2", None, "session 2", None).unwrap();
 
         // Root in s1, then two sibling branches: branch A and branch B.
         store
@@ -343,7 +343,7 @@ mod tests {
     #[tokio::test]
     async fn read_result_rejects_ambiguous_or_short_prefixes_and_missing_scope() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "test").unwrap();
+        store.create_session("s1", None, "test", None).unwrap();
         store
             .add_session_message(&mk_tool_msg("abcdef11-first", "s1", None, "first"))
             .unwrap();

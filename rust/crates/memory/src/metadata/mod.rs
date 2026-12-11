@@ -9,8 +9,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod explicit_memory;
-pub mod export;
-pub mod restore;
 
 mod admission;
 mod documents;
@@ -23,7 +21,7 @@ pub(crate) mod schema;
 mod sessions;
 
 pub use admission::ProfileMaintenanceGuard;
-use admission::{scheduled_task_run_from_row, ProfileAdmissionLock};
+use admission::ProfileAdmissionLock;
 pub use episodic::EpisodicHit;
 pub use file_batches::{FileBatchRunRecord, FileBatchStepRecord};
 use maintenance::{escape_like_pattern, reject_pending_conversation_candidates};
@@ -80,7 +78,6 @@ pub struct ProjectRecord {
 #[serde(deny_unknown_fields)]
 pub struct FileGrantRecord {
     pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub canonical_path: String,
     pub access: String,
@@ -95,7 +92,6 @@ pub struct SessionRecord {
     pub parent_session_id: Option<String>,
     pub title: String,
     pub is_summarizing: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -283,81 +279,6 @@ pub struct VectorPublicationState {
     pub pending_generation: Option<u64>,
     pub dirty: bool,
 }
-
-/// Unified portable full backup payload container.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FullBackupPayload {
-    pub export_timestamp: u64,
-    pub version: String,
-    pub sessions: Vec<SessionRecord>,
-    pub messages: Vec<MessageRecord>,
-    pub summaries: Vec<SummaryRecord>,
-    pub source_trust: Vec<crate::trust::TrustRecord>,
-    /// Persisted Bayesian inputs required to reproduce source trust scores.
-    pub trust_statistics: Vec<TrustSufficientStatistics>,
-    #[serde(default)]
-    pub domain_preferences: Vec<crate::trust::DomainPreference>,
-    pub scheduled_tasks: Vec<ScheduledTaskRecord>,
-    pub scheduled_task_runs: Vec<BackupScheduledTaskRunRecord>,
-    /// Includes forgotten tombstones, whose key/text are already erased.
-    pub explicit_memories: Vec<explicit_memory::MemoryRecord>,
-    /// Content-free lineage for each exported explicit memory.
-    pub explicit_memory_revisions: Vec<explicit_memory::MemoryRevision>,
-    /// Saved procedural workflows from `workflows.sqlite` (optional in older v0.6.0 backups).
-    #[serde(default)]
-    pub workflows: Vec<crate::workflows::WorkflowRecord>,
-    /// Sidebar projects (optional in older v0.6.0 backups).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub projects: Vec<ProjectRecord>,
-    /// Durable per-file read grants (optional in older v0.6.0 backups).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub file_grants: Vec<FileGrantRecord>,
-}
-
-impl FullBackupPayload {
-    /// Content hashes of every attachment referenced by messages in this snapshot.
-    pub fn referenced_attachment_ids(&self) -> std::collections::HashSet<String> {
-        let mut ids = std::collections::HashSet::new();
-        for message in &self.messages {
-            let Some(json) = message.attachments_json.as_deref() else {
-                continue;
-            };
-            let Ok(serde_json::Value::Array(items)) = serde_json::from_str(json) else {
-                continue;
-            };
-            ids.extend(
-                items
-                    .iter()
-                    .filter_map(|item| item.get("id")?.as_str().map(str::to_string)),
-            );
-        }
-        ids
-    }
-}
-
-/// Portable run outcome plus the persisted cancellation request marker.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BackupScheduledTaskRunRecord {
-    #[serde(flatten)]
-    pub run: ScheduledTaskRunRecord,
-    pub cancel_requested_at: Option<u64>,
-}
-
-/// The durable inputs from which each persisted Bayesian source score is derived.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TrustSufficientStatistics {
-    pub domain: String,
-    pub feedback_sum: f64,
-    pub feedback_count: i64,
-    pub prior_score: f64,
-    pub prior_weight: f64,
-    pub statistics_version: i64,
-}
-
-/// Schema version for full portable JSON snapshots.
-pub const FULL_BACKUP_VERSION: &str = "0.6.0";
 
 /// Thread-safe SQLite metadata and document chunk store.
 #[derive(Clone)]

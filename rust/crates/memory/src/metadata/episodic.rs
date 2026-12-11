@@ -1407,7 +1407,7 @@ mod tests {
     #[test]
     fn exact_identifier_turkish_and_branch_divergence_recall() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Episodic Test").unwrap();
+        store.create_session("s1", None, "Episodic Test", None).unwrap();
 
         let m1 = add_turn(
             &store,
@@ -1490,7 +1490,7 @@ mod tests {
     #[test]
     fn forget_equals_deletion_survives_full_index_rebuild() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Privacy Test").unwrap();
+        store.create_session("s1", None, "Privacy Test", None).unwrap();
 
         let m1 = add_turn(
             &store,
@@ -1628,8 +1628,8 @@ mod tests {
     #[test]
     fn delete_session_and_clear_history_remove_fts_rows_directly() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Session One").unwrap();
-        store.create_session("s2", None, "Session Two").unwrap();
+        store.create_session("s1", None, "Session One", None).unwrap();
+        store.create_session("s2", None, "Session Two", None).unwrap();
         let m1 = add_turn(&store, "s1", "m1", None, "user", "ALPHA_SECRET_TOKEN_991");
         let m2 = add_turn(&store, "s2", "m2", None, "user", "BETA_SECRET_TOKEN_882");
         store.index_episodic_turn(&m1, None).unwrap();
@@ -1668,7 +1668,7 @@ mod tests {
     #[test]
     fn forget_during_rebuild_does_not_resurrect_text_or_vector() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Race Test").unwrap();
+        store.create_session("s1", None, "Race Test", None).unwrap();
         let _m1 = add_turn(
             &store,
             "s1",
@@ -1722,7 +1722,7 @@ mod tests {
     #[test]
     fn forget_scrubs_attachments_tool_calls_sources_and_derived_recall_excerpts() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Payload Scrub").unwrap();
+        store.create_session("s1", None, "Payload Scrub", None).unwrap();
 
         let secret_msg = MessageRecord {
             id: "msg_secret_123456".to_string(),
@@ -1845,7 +1845,7 @@ mod tests {
     fn forget_uses_full_message_id_and_preserves_sibling_recall_excerpts_sharing_prefix() {
         let store = MetadataStore::open_in_memory().unwrap();
         store
-            .create_session("s1", None, "Prefix Collision")
+            .create_session("s1", None, "Prefix Collision", None)
             .unwrap();
 
         // Two realistic timestamped message IDs sharing the exact same first 12+ characters.
@@ -1941,7 +1941,7 @@ mod tests {
     fn multi_root_legacy_session_episodic_recall_isolates_roots() {
         let store = MetadataStore::open_in_memory().unwrap();
         store
-            .create_session("s1", None, "Multi-root recall")
+            .create_session("s1", None, "Multi-root recall", None)
             .unwrap();
 
         add_turn(
@@ -1987,7 +1987,7 @@ mod tests {
     #[test]
     fn inflight_episodic_recall_racing_forget_never_returns_forgotten_text() {
         let store = std::sync::Arc::new(MetadataStore::open_in_memory().unwrap());
-        store.create_session("s1", None, "Race test").unwrap();
+        store.create_session("s1", None, "Race test", None).unwrap();
 
         add_turn(
             &store,
@@ -2035,7 +2035,7 @@ mod tests {
     fn forget_scrubs_legacy_recall_output_with_source_evidence_safely() {
         let store = MetadataStore::open_in_memory().unwrap();
         store
-            .create_session("s1", None, "Legacy recall scrub")
+            .create_session("s1", None, "Legacy recall scrub", None)
             .unwrap();
 
         add_turn(&store, "s1", "m_forget", None, "user", "LEGACY_SECRET_111");
@@ -2159,7 +2159,7 @@ mod tests {
     #[test]
     fn unanswerable_query_abstains_despite_stopwords_and_weak_semantic_noise() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Abstention").unwrap();
+        store.create_session("s1", None, "Abstention", None).unwrap();
         let m1 = add_turn(
             &store,
             "s1",
@@ -2193,7 +2193,7 @@ mod tests {
     #[test]
     fn forget_message_deletes_paired_tool_episodic_rows_and_scrubs_name_across_rebuild() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "C2 Tool Forget").unwrap();
+        store.create_session("s1", None, "C2 Tool Forget", None).unwrap();
         let u1 = add_turn(&store, "s1", "u1", None, "user", "Write the secret note.");
         let mut a1 = MessageRecord {
             id: "a1".to_string(),
@@ -2291,7 +2291,7 @@ mod tests {
     #[test]
     fn lazy_fts_backfill_does_not_block_dream_pass_1b_and_rebuild_indexes_verified_tools() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "H16").unwrap();
+        store.create_session("s1", None, "H16", None).unwrap();
         let u1 = add_turn(&store, "s1", "u1", None, "user", "Create deploy script");
         let t1 = MessageRecord {
             id: "t1".to_string(),

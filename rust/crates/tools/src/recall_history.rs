@@ -223,7 +223,7 @@ mod tests {
     #[tokio::test]
     async fn recall_history_enforces_branch_scope_and_emits_provenance() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Branch Test").unwrap();
+        store.create_session("s1", None, "Branch Test", None).unwrap();
         add_msg(
             &store,
             "s1",
@@ -276,7 +276,7 @@ mod tests {
     async fn recall_history_excludes_current_in_flight_user_question() {
         let store = MetadataStore::open_in_memory().unwrap();
         store
-            .create_session("s1", None, "Current Question Exclusion")
+            .create_session("s1", None, "Current Question Exclusion", None)
             .unwrap();
         add_msg(
             &store,

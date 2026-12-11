@@ -9,7 +9,6 @@ use pivon_api::chat::StreamEvent;
 use pivon_core::config::PivonConfig;
 use pivon_core::context::{ContextManager, InjectedChunk};
 use pivon_core::thinking::ThinkingMode;
-use pivon_memory::metadata::restore::{BackupValidation, RestoreImportReport};
 use pivon_memory::{MemoryFilter, MetadataStore};
 use pivon_tools::Tool;
 use serde_json::Value;
@@ -54,60 +53,6 @@ fn parse_cli_loops_arg(args: &[String]) -> Result<Option<u8>> {
         parsed = Some(n);
     }
     Ok(parsed)
-}
-
-fn parse_cli_restore_path(raw: &str) -> Result<PathBuf> {
-    let trimmed = raw.trim();
-    let unquoted = if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    };
-    if unquoted.is_empty() {
-        anyhow::bail!("a backup file path is required");
-    }
-    Ok(PathBuf::from(unquoted))
-}
-
-fn is_exact_cli_delete_confirmation(input: &str) -> bool {
-    matches!(input, "DELETE" | "DELETE\n" | "DELETE\r\n")
-}
-
-fn print_cli_backup_validation(validation: &BackupValidation) {
-    println!(
-        "✅ Backup {} is valid: {} sessions, {} messages, {} summaries, {} trust domains, {} scheduled tasks ({} runs), {} explicit memories ({} revision records), and {} workflows.",
-        validation.source_version,
-        validation.session_count,
-        validation.message_count,
-        validation.summary_count,
-        validation.trust_domain_count,
-        validation.scheduled_task_count,
-        validation.scheduled_task_run_count,
-        validation.explicit_memory_count,
-        validation.explicit_memory_revision_count,
-        validation.workflow_count,
-    );
-    println!(
-        "Imported tasks remain disabled. Document indexes and vector cache are not included.\n"
-    );
-}
-
-fn print_cli_restore_report(report: &RestoreImportReport) {
-    println!(
-        "✅ Restored backup {}: {} sessions, {} messages, {} summaries, {} trust domains, {} explicit memories, {} workflows. {} scheduled tasks remain disabled.",
-        report.source_version,
-        report.session_count,
-        report.message_count,
-        report.summary_count,
-        report.trust_domain_count,
-        report.explicit_memory_count,
-        report.workflow_count,
-        report.disabled_task_count,
-    );
-    println!("Document indexes and vector cache were cleared; source and model files were not imported.\n");
 }
 
 async fn execute_cli_index(pipeline: Arc<pivon_memory::RagPipeline>, path: &str) -> Result<String> {
@@ -492,8 +437,7 @@ fn print_banner(
     );
     println!("║  Commands: /session, /rag, /index, /tools, /skills,      ║");
     println!("║  /model, /thinking, /system, /trust, /tasks, /batches,   ║");
-    println!("║  /memory, /storage, /export, /backup, /restore <file>    ║");
-    println!("║  /restore validate <file>, /debuglog, /clear, /safe      ║");
+    println!("║  /memory, /storage, /export, /debuglog, /clear, /safe    ║");
     println!("╚══════════════════════════════════════════════════════════╝\n");
 }
 
@@ -542,7 +486,7 @@ fn handle_session_command(input: &str, state: &CliState) -> Result<bool> {
         let new_s = cm
             .lock()
             .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
-            .create_session(Some(title), None)?;
+            .create_session(Some(title), None, None)?;
         println!(
             "✨ Created and switched to new session '{}' (ID: {})\n",
             new_s.title, new_s.id
@@ -668,7 +612,7 @@ fn handle_session_command(input: &str, state: &CliState) -> Result<bool> {
         let _ = cm
             .lock()
             .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
-            .create_session(Some("Fresh Conversation"), None);
+            .create_session(Some("Fresh Conversation"), None, None);
         println!("🧹 Conversation cleared and fresh session started.\n");
     } else if input == "/clear all" || input == "/wipe conversations" {
         if confirm_destructive_action("permanently delete every stored conversation") {
@@ -677,7 +621,7 @@ fn handle_session_command(input: &str, state: &CliState) -> Result<bool> {
                     let fresh = cm
                         .lock()
                         .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?
-                        .create_session(Some("Fresh Conversation"), None)?;
+                        .create_session(Some("Fresh Conversation"), None, None)?;
                     println!(
                         "🧹 Deleted all persisted conversations; active session is now '{}'.\n",
                         fresh.id
@@ -1306,75 +1250,6 @@ fn handle_storage_and_backup_command(input: &str, state: &CliState) -> Result<bo
                     out_path.display()
                 ),
                 Err(e) => println!("\x1b[31m❌ Export failed: {e:#}\x1b[0m\n"),
-            }
-        }
-    } else if input.starts_with("/backup") {
-        match pivon_api::export::export_full_backup_to_file_detailed(None) {
-            Ok(summary) => {
-                println!(
-                    "💾 Full database backup exported to: \x1b[32m{}\x1b[0m ({} attachments, {} workflows)\n",
-                    summary.path.display(), summary.copied_attachments, summary.workflow_count
-                );
-                if !summary.missing_attachments.is_empty() {
-                    println!(
-                        "⚠️  {} referenced attachment file(s) were missing on disk and omitted from the backup.\n",
-                        summary.missing_attachments.len()
-                    );
-                }
-            }
-            Err(e) => println!("\x1b[31m❌ Backup failed: {e:#}\x1b[0m\n"),
-        }
-    } else if input == "/restore" {
-        println!("Usage: /restore validate <backup.json> | /restore <backup.json>\n");
-    } else if let Some(arguments) = input.strip_prefix("/restore ") {
-        if let Some(path_argument) = arguments.strip_prefix("validate ") {
-            match parse_cli_restore_path(path_argument)
-                .and_then(|path| pivon_api::export::validate_full_backup_file(&path))
-            {
-                Ok(validation) => print_cli_backup_validation(&validation),
-                Err(error) => println!("❌ Backup validation failed: {error:#}\n"),
-            }
-            return Ok(true);
-        }
-        let path = match parse_cli_restore_path(arguments) {
-            Ok(path) => path,
-            Err(error) => {
-                println!("❌ {error:#}\n");
-                return Ok(true);
-            }
-        };
-        println!("Validating the selected backup...");
-        let validation = match pivon_api::export::validate_full_backup_file(&path) {
-            Ok(v) => v,
-            Err(error) => {
-                println!("❌ Backup validation failed: {error:#}\n");
-                return Ok(true);
-            }
-        };
-        print_cli_backup_validation(&validation);
-        print!("This replaces the backed-up conversations, memories, trust data, workflows, and scheduled tasks. Type DELETE exactly to continue: ");
-        io::stdout().flush()?;
-        let mut confirmation = String::new();
-        if io::stdin().read_line(&mut confirmation).is_err()
-            || !is_exact_cli_delete_confirmation(&confirmation)
-        {
-            println!("🛡️  Restore cancelled; app data was not replaced.\n");
-            return Ok(true);
-        }
-        match pivon_api::export::restore_full_backup_from_file(
-            &path,
-            confirmation.trim_end_matches(['\r', '\n']),
-        ) {
-            Ok(report) => print_cli_restore_report(&report),
-            Err(error) => {
-                let msg = format!("{error:#}");
-                if msg.contains("restore committed") || msg.contains("database committed") {
-                    println!(
-                        "⚠️  Restore committed, but runtime refresh did not finish: {msg}. Do not repeat the import; close and reopen the app before using memory or vector search.\n"
-                    );
-                } else {
-                    println!("❌ Restore did not commit; app data was not replaced: {msg}\n");
-                }
             }
         }
     } else if input == "/debuglog" {

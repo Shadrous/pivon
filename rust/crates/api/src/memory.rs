@@ -244,7 +244,9 @@ mod tests {
 
         let runtime = crate::chat::get_runtime_services().unwrap();
         let store = runtime.metadata_store();
-        store.create_session("s1", None, "Rebuild Session").unwrap();
+        store
+            .create_session("s1", None, "Rebuild Session", None)
+            .unwrap();
 
         let make_msg = |id: &str,
                         parent: Option<&str>,

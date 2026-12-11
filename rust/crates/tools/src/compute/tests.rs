@@ -142,7 +142,7 @@ async fn table_reconciles_filtered_csv_with_path_policy_and_branch_results() {
 
     let policy = Arc::new(PathPolicy::new(dir.clone()));
     let store = MetadataStore::open_in_memory().unwrap();
-    store.create_session("s1", None, "Calc").unwrap();
+    store.create_session("s1", None, "Calc", None).unwrap();
     let msg_id = "3f2a1c8b-1111-2222-3333-444444444444";
     store
         .add_session_message(&pivon_memory::metadata::MessageRecord {

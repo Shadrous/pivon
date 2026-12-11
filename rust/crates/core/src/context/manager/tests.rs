@@ -31,7 +31,7 @@ fn source_evidence_survives_reopen_and_branch_without_crossing_invocations() {
     let (session_id, branch_id) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = ContextManager::new(store.clone(), &config);
-        let session = manager.create_session(Some("Evidence"), None).unwrap();
+        let session = manager.create_session(Some("Evidence"), None, None).unwrap();
         let mut context = manager.bind_session(Some(&session.id)).unwrap();
         manager
             .record_user_message_in(&mut context, "Find two sources")
@@ -110,7 +110,7 @@ fn test_context_manager_full_lifecycle() {
 
     // 1. Create session
     let s = manager
-        .create_session(Some("Test Lifecycle"), None)
+        .create_session(Some("Test Lifecycle"), None, None)
         .unwrap();
     assert_eq!(s.title, "Test Lifecycle");
 
@@ -156,10 +156,10 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
         let store = MetadataStore::open(&database).unwrap();
         let manager = ContextManager::new(store.clone(), &config);
         let current = manager
-            .create_session(Some("Memory scope B"), None)
+            .create_session(Some("Memory scope B"), None, None)
             .unwrap();
         let other = store
-            .create_session("memory-scope-a", None, "Other")
+            .create_session("memory-scope-a", None, "Other", None)
             .unwrap();
         manager
             .record_user_message("Which language should I use for project code?")
@@ -208,7 +208,7 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
     let reopened = MetadataStore::open(&database).unwrap();
     let manager = ContextManager::new(reopened.clone(), &config);
     manager
-        .create_session(Some("Preference after restart"), None)
+        .create_session(Some("Preference after restart"), None, None)
         .unwrap();
     manager
         .record_user_message("Which language should I use for project code?")
@@ -345,7 +345,7 @@ fn test_switch_session_restores_latest_leaf_for_follow_up() {
     let manager = ContextManager::new(store, &config);
 
     let session = manager
-        .create_session(Some("Follow-up Test"), None)
+        .create_session(Some("Follow-up Test"), None, None)
         .unwrap();
     manager.record_user_message("My name is Ada.").unwrap();
     let assistant = manager
@@ -379,14 +379,14 @@ fn stream_context_survives_switch_and_branch_then_reloads_from_sqlite() {
     let (session_a, session_b, assistant_a) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = ContextManager::new(store.clone(), &PivonConfig::default());
-        let session_a = manager.create_session(Some("Stream A"), None).unwrap();
+        let session_a = manager.create_session(Some("Stream A"), None, None).unwrap();
         let mut stream_a = manager.bind_session(Some(&session_a.id)).unwrap();
         let user_a = manager
             .record_user_message_in(&mut stream_a, "belongs to A")
             .unwrap();
         manager.assemble_context_in(&stream_a, None).unwrap();
 
-        let session_b = manager.create_session(Some("Stream B"), None).unwrap();
+        let session_b = manager.create_session(Some("Stream B"), None, None).unwrap();
         let user_b = manager.record_user_message("belongs to B").unwrap();
         let _branch_b = manager
             .branch_from_message(&user_b.id, Some("B branch"))
@@ -435,7 +435,7 @@ fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
     let (session_id, final_leaf) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = ContextManager::new(store.clone(), &PivonConfig::default());
-        let session = manager.create_session(Some("Tool group"), None).unwrap();
+        let session = manager.create_session(Some("Tool group"), None, None).unwrap();
         let mut context = manager.bind_session(None).unwrap();
         manager
             .record_user_message_in(&mut context, "run two tools")
@@ -518,7 +518,7 @@ fn test_legacy_disconnected_roots_remain_in_context() {
     let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
     let session = manager
-        .create_session(Some("Legacy History"), None)
+        .create_session(Some("Legacy History"), None, None)
         .unwrap();
 
     manager
@@ -581,7 +581,7 @@ fn test_context_manager_system_prompt_is_grounded_with_tools() {
     let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
 
-    manager.create_session(Some("Grounded Test"), None).unwrap();
+    manager.create_session(Some("Grounded Test"), None, None).unwrap();
     manager.record_user_message("Check schedule").unwrap();
 
     let ctx = manager.assemble_context(None).unwrap();
@@ -600,7 +600,7 @@ fn transient_environment_refreshes_each_assembly_without_persisting_or_misaccoun
     let store = MetadataStore::open_in_memory().unwrap();
     let config = PivonConfig::default();
     let mut manager = ContextManager::new(store.clone(), &config);
-    let session = manager.create_session(Some("Environment"), None).unwrap();
+    let session = manager.create_session(Some("Environment"), None, None).unwrap();
     manager
         .record_user_message("Keep the original prompt")
         .unwrap();
@@ -670,7 +670,7 @@ fn test_context_stats_partitions_sum_to_assembled_tokens() {
     let manager = ContextManager::new(store, &config);
 
     manager
-        .create_session(Some("Partition Sum Test"), None)
+        .create_session(Some("Partition Sum Test"), None, None)
         .unwrap();
     manager.record_user_message("Hello, how are you?").unwrap();
     manager
@@ -702,7 +702,7 @@ fn test_context_stats_separates_tools_and_skills_overhead() {
     let manager = ContextManager::new(store, &config);
 
     manager
-        .create_session(Some("Harness Overhead Test"), None)
+        .create_session(Some("Harness Overhead Test"), None, None)
         .unwrap();
     let skill_call = [ToolCall {
         id: "call_1".to_string(),
@@ -759,7 +759,7 @@ async fn request_accounting_uses_exact_schema_and_sent_history_window() {
     let manager = ContextManager::new(store, &config);
 
     manager
-        .create_session(Some("Request Accounting"), None)
+        .create_session(Some("Request Accounting"), None, None)
         .unwrap();
     for index in 0..24 {
         manager
@@ -810,40 +810,6 @@ async fn request_accounting_uses_exact_schema_and_sent_history_window() {
 }
 
 #[test]
-fn restore_reset_clears_process_local_session_memory_and_accounting() {
-    let store = MetadataStore::open_in_memory().unwrap();
-    let config = PivonConfig::default();
-    let manager = ContextManager::new(store, &config);
-    let session = manager
-        .create_session(Some("before restore"), None)
-        .unwrap();
-    manager
-        .record_user_message("previous imported-state prompt")
-        .unwrap();
-    manager.inject_knowledge(InjectedChunk {
-        id: "restore-reset".into(),
-        source_path: "private-source.txt".into(),
-        content: "stale pinned reference".into(),
-        score: 0.9,
-        pinned: true,
-    });
-    manager.assemble_context(None).unwrap();
-    assert_eq!(
-        manager.active_session_id().as_deref(),
-        Some(session.id.as_str())
-    );
-    assert!(manager.get_context_stats().unwrap().injected_memory_chunks > 0);
-
-    manager.reset_after_restore();
-
-    assert_eq!(manager.active_session_id(), None);
-    assert_eq!(manager.get_active_leaf(), None);
-    let stats = manager.get_context_stats().unwrap();
-    assert_eq!(stats.injected_memory_chunks, 0);
-    assert_eq!(stats.assembled_tokens, 0);
-}
-
-#[test]
 fn branch_from_message_is_collision_free_and_indexes_episodic() {
     let root = std::env::temp_dir().join(format!(
         "pivon-branch-unique-{}-{}",
@@ -854,7 +820,7 @@ fn branch_from_message_is_collision_free_and_indexes_episodic() {
     let store = MetadataStore::open(&root.join("meta.db")).unwrap();
     let config = PivonConfig::default();
     let mut manager = ContextManager::new(store, &config);
-    let session = manager.create_session(Some("Root"), None).unwrap();
+    let session = manager.create_session(Some("Root"), None, None).unwrap();
     let u1 = manager
         .record_user_message("UniqueAlphaToken in root conversation")
         .unwrap();

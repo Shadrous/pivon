@@ -834,7 +834,7 @@ impl TaskScheduler {
             None => ContextManager::new(self.store.clone(), &config),
         };
         let session = match context_manager
-            .create_session(Some(&format!("Scheduled task: {description}")), None)
+            .create_session(Some(&format!("Scheduled task: {description}")), None, None)
         {
             Ok(session) => session,
             Err(error) => return Self::execution_error(error, None),

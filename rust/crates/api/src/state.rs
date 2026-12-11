@@ -11,7 +11,6 @@
 
 use crate::chat::CachedMcpTools;
 use crate::engine_setup::InstallOperation;
-use crate::export::BackupOperationRegistry;
 use crate::setup::download::ModelDownloadOperation;
 use pivon_core::config::PivonConfig;
 use pivon_core::context::ContextManager;
@@ -49,11 +48,6 @@ pub struct ApiState {
     pub(crate) daemon: OnceLock<Mutex<PivonDaemon>>,
     pub(crate) daemon_init: Mutex<()>,
 
-    // Backup / restore operations
-    pub(crate) next_restore_stage: AtomicU64,
-    pub(crate) next_backup_operation: AtomicU64,
-    pub(crate) backup_operations: Mutex<BackupOperationRegistry>,
-
     // Engine install operations
     pub(crate) next_install_id: AtomicU64,
     pub(crate) installs: Mutex<HashMap<u64, InstallOperation>>,
@@ -86,9 +80,6 @@ impl ApiState {
             mcp_policy_hook_registered: OnceLock::new(),
             daemon: OnceLock::new(),
             daemon_init: Mutex::new(()),
-            next_restore_stage: AtomicU64::new(1),
-            next_backup_operation: AtomicU64::new(1),
-            backup_operations: Mutex::new(BackupOperationRegistry::new()),
             next_install_id: AtomicU64::new(1),
             installs: Mutex::new(HashMap::new()),
             next_model_download_id: AtomicU64::new(1),

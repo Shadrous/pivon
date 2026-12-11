@@ -235,8 +235,8 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&project_root).unwrap();
-        store.create_session("session-a", None, "A").unwrap();
-        store.create_session("session-b", None, "B").unwrap();
+        store.create_session("session-a", None, "A", None).unwrap();
+        store.create_session("session-b", None, "B", None).unwrap();
         let add = |key: &str, text: &str, scope| {
             store
                 .remember_memory(NewMemory {
@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn memory_rendering_escapes_prompt_like_content_and_obeys_token_cap() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("session", None, "Test").unwrap();
+        store.create_session("session", None, "Test", None).unwrap();
         let record = store
             .remember_memory(NewMemory {
                 key: "favorite color".into(),
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn unrelated_query_has_no_injected_memories() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("session", None, "Test").unwrap();
+        store.create_session("session", None, "Test", None).unwrap();
         store
             .remember_memory(NewMemory {
                 key: "preferred language".into(),

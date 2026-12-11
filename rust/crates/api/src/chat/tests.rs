@@ -94,7 +94,7 @@ fn status_and_schema_do_not_replace_runtime_while_work_is_admitted() {
 
 #[test]
 fn test_api_session_lifecycle() {
-    let session = create_session(Some("API Test Session".to_string())).unwrap();
+    let session = create_session(Some("API Test Session".to_string()), None).unwrap();
     assert_eq!(session.title, "API Test Session");
 
     let sessions = list_sessions().unwrap();
@@ -116,7 +116,7 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
         .resolve_data_dir()
         .join("db")
         .join("pivon.db");
-    let parent = create_session(Some("Parent conversation".into())).unwrap();
+    let parent = create_session(Some("Parent conversation".into()), None).unwrap();
     let parent_message = get_context_manager()
         .unwrap()
         .lock()
@@ -404,7 +404,7 @@ fn api_engine_event_boundary_persists_complete_tool_groups() {
     let session = context_manager
         .lock()
         .unwrap()
-        .create_session(Some("API tool group"), None)
+        .create_session(Some("API tool group"), None, None)
         .unwrap();
     let stream_context = {
         let manager = context_manager.lock().unwrap();
@@ -573,7 +573,7 @@ fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
     let session = context_manager
         .lock()
         .unwrap()
-        .create_session(Some("cleanup uncertainty"), None)
+        .create_session(Some("cleanup uncertainty"), None, None)
         .unwrap();
     let stream_context = {
         let manager = context_manager.lock().unwrap();
@@ -652,7 +652,7 @@ fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
 fn source_event_and_durable_record_share_the_same_invocation_evidence() {
     let store = MetadataStore::open_in_memory().unwrap();
     let manager = Mutex::new(ContextManager::new(store.clone(), &PivonConfig::default()));
-    let session = manager.lock().unwrap().create_session(None, None).unwrap();
+    let session = manager.lock().unwrap().create_session(None, None, None).unwrap();
     let mut context = manager
         .lock()
         .unwrap()
@@ -996,7 +996,11 @@ fn offline_policy_immediately_clears_cached_mcp_tools() {
         .lock()
         .expect("MCP cache lock")
         .replace(CachedMcpTools {
-            key: McpCacheKey::for_config(&config),
+            key: McpCacheKey::for_workspace(
+                &config,
+                config.resolve_project_folder(),
+                Vec::new(),
+            ),
             tools: vec![probe],
         });
 
@@ -1033,7 +1037,10 @@ fn mcp_cache_invalidates_and_shuts_down_transports_when_workspace_changes() {
         ..Default::default()
     };
 
-    cache_mcp_tools(McpCacheKey::for_config(&cfg_a), vec![probe]);
+    cache_mcp_tools(
+        McpCacheKey::for_workspace(&cfg_a, cfg_a.resolve_project_folder(), Vec::new()),
+        vec![probe],
+    );
     assert!(cached_mcp_tools(&cfg_a, &cfg_a.resolve_project_folder(), &[]).is_some());
     assert_eq!(shutdowns.load(Ordering::SeqCst), 0);
 
@@ -1088,7 +1095,7 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
     {
         let store = MetadataStore::open(&db_path).unwrap();
         store
-            .create_session("s1", None, "Blocker3 Session")
+            .create_session("s1", None, "Blocker3 Session", None)
             .unwrap();
 
         // 1. Original secret turn with attachment.
@@ -1254,7 +1261,7 @@ fn persists_tool_protocol_before_a_turn_can_fail() {
     let store = MetadataStore::open_in_memory().unwrap();
     let manager = ContextManager::new(store.clone(), &PivonConfig::default());
     let session = manager
-        .create_session(Some("Interrupted tool turn"), None)
+        .create_session(Some("Interrupted tool turn"), None, None)
         .unwrap();
     let mut ctx = manager.bind_session(Some(&session.id)).unwrap();
     manager

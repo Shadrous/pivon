@@ -19,11 +19,10 @@ use crate::shell::hotkey::Binding;
 use crate::state::{self, AppState, Section as LibrarySection};
 use crate::theme::*;
 use gpui::{
-    div, prelude::*, px, AnyElement, Context, Entity, FontWeight, PathPromptOptions, SharedString,
-    Subscription, Task, Window,
+    div, prelude::*, px, AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Task,
+    Window,
 };
 use pivon_api::desktop::{self, AppFolder, ThinkingMode, ThinkingTier};
-use pivon_api::export::{BackupOperationKind, BackupOperationPhase, BackupOperationStatus};
 use pivon_core::config::PivonConfig;
 use pivon_core::hardware::VramSnapshot;
 use pivon_core::runtime::RuntimeConfigStatus;
@@ -55,7 +54,7 @@ const SECTIONS: [(Section, &str); 11] = [
     (Section::Resources, "Resources and sleep"),
     (Section::Search, "Search and sources"),
     (Section::Memory, "Memory"),
-    (Section::Data, "Data and backup"),
+    (Section::Data, "Data"),
     (Section::Shortcuts, "Shortcuts"),
     (Section::Advanced, "Advanced"),
     (Section::Setup, "Setup and dependencies"),
@@ -65,7 +64,6 @@ const SECTIONS: [(Section, &str); 11] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Confirm {
     WipeConversations,
-    RestoreBackup,
 }
 
 pub struct SettingsView {
@@ -95,10 +93,6 @@ pub struct SettingsView {
     trusted: Vec<TrustRecord>,
     preferences: Vec<DomainPreference>,
     trust_error: Option<String>,
-    backup_path: Option<std::path::PathBuf>,
-    backup: Option<BackupOperationStatus>,
-    backup_error: Option<String>,
-    validated_path: Option<std::path::PathBuf>,
     confirm: Option<Confirm>,
     /// The selected model's own sampling, keyed by its path.
     recommended_sampling: Option<(std::path::PathBuf, SamplingSettings)>,
@@ -207,10 +201,6 @@ impl SettingsView {
             trusted: Vec::new(),
             preferences: Vec::new(),
             trust_error: None,
-            backup_path: None,
-            backup: None,
-            backup_error: None,
-            validated_path: None,
             confirm: None,
             recommended_sampling: None,
             learned_fixes: Vec::new(),
@@ -545,107 +535,6 @@ impl SettingsView {
         }
     }
 
-    fn export_backup(&mut self, cx: &mut Context<Self>) {
-        state::run_or_toast(
-            cx,
-            "Backup failed",
-            || pivon_api::export::export_full_backup_to_file_detailed(None),
-            |summary, cx| {
-                if summary.missing_attachments.is_empty() {
-                    state::notify(
-                        cx,
-                        format!("Full backup exported to {}", summary.path.display()),
-                    );
-                } else {
-                    state::notify(
-                        cx,
-                        format!(
-                            "Backup exported to {} ({} missing attachment file(s) omitted)",
-                            summary.path.display(),
-                            summary.missing_attachments.len()
-                        ),
-                    );
-                }
-            },
-        );
-    }
-
-    fn choose_backup(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Validate backup".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |view, cx| {
-                view.backup_path = Some(path.clone());
-                view.validated_path = None;
-                view.start_backup(path, None, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn start_backup(
-        &mut self,
-        path: std::path::PathBuf,
-        confirmation: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
-        self.backup_error = None;
-        self.backup = None;
-        let started = match &confirmation {
-            Some(confirmation) => desktop::begin_backup_restore(path.clone(), confirmation.clone()),
-            None => desktop::begin_backup_validation(path.clone()),
-        };
-        let operation = match started {
-            Ok(id) => id,
-            Err(error) => {
-                self.backup_error = Some(format!("{error:#}"));
-                cx.notify();
-                return;
-            }
-        };
-        cx.notify();
-        runtime::poll_until(
-            cx,
-            Duration::from_millis(300),
-            move || pivon_api::export::get_full_backup_operation_status(operation),
-            move |view, status, cx| match status {
-                Ok(status) => {
-                    let terminal = matches!(
-                        status.phase,
-                        BackupOperationPhase::Completed
-                            | BackupOperationPhase::Failed
-                            | BackupOperationPhase::CommittedNeedsRefresh
-                    );
-                    if terminal && status.phase == BackupOperationPhase::Completed {
-                        if status.kind == BackupOperationKind::Validate {
-                            view.validated_path = Some(path.clone());
-                        } else {
-                            view.validated_path = None;
-                            view.app.update(cx, |s, cx| s.reload_sessions(cx));
-                            view.load_storage(cx);
-                        }
-                    }
-                    view.backup = Some(status);
-                    terminal
-                }
-                Err(error) => {
-                    view.backup_error = Some(format!("{error:#}"));
-                    true
-                }
-            },
-        );
-    }
-
     fn ask(&mut self, confirm: Confirm, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm = Some(confirm);
         self.confirm_input.update(cx, |i, cx| i.clear(cx));
@@ -676,11 +565,6 @@ impl SettingsView {
                     },
                 );
             }
-            Confirm::RestoreBackup => {
-                if let Some(path) = self.validated_path.clone() {
-                    self.start_backup(path, Some(typed), cx);
-                }
-            }
         }
         cx.notify();
     }
@@ -695,11 +579,6 @@ impl SettingsView {
                 "Delete all conversations?",
                 "Every conversation, message and summary is removed for good. Global and project memories stay.",
                 "Delete all",
-            ),
-            Confirm::RestoreBackup => (
-                "Restore this backup?",
-                "The stored conversations, memories, ranking data and tasks are replaced by the backup's contents.",
-                "Restore",
             ),
         };
         Some(

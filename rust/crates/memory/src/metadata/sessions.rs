@@ -11,18 +11,8 @@ impl MetadataStore {
     // Session Management & Persistence (M4)
     // ==========================================
 
-    /// Create a new session record in SQLite.
-    pub fn create_session(
-        &self,
-        id: &str,
-        parent_session_id: Option<&str>,
-        title: &str,
-    ) -> Result<SessionRecord> {
-        self.create_session_in_project(id, parent_session_id, title, None)
-    }
-
     /// Create a new session record in SQLite, optionally scoped to a project.
-    pub fn create_session_in_project(
+    pub fn create_session(
         &self,
         id: &str,
         parent_session_id: Option<&str>,
@@ -748,7 +738,7 @@ mod tests {
     #[test]
     fn multi_root_legacy_session_preserves_display_but_strict_ancestry_isolates_disclosure() {
         let store = MetadataStore::open_in_memory().expect("in-memory metadata store");
-        store.create_session("s1", None, "Multi-root").unwrap();
+        store.create_session("s1", None, "Multi-root", None).unwrap();
 
         // Root A (legacy disconnected root with distinct tool evidence).
         store
@@ -829,7 +819,7 @@ mod tests {
     #[test]
     fn summaries_with_equal_created_at_break_ties_by_rowid() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Ties").unwrap();
+        store.create_session("s1", None, "Ties", None).unwrap();
 
         let mk = |id: &str, level: usize, text: &str| SummaryRecord {
             id: id.to_string(),

@@ -235,21 +235,7 @@ async fn cli_explicit_index_and_consolidated_knowledge_search_remain_available()
 }
 
 #[test]
-fn restore_path_and_delete_confirmation_parsing_are_exact() {
-    assert_eq!(
-        parse_cli_restore_path(r#""C:\backup files\snapshot.json""#).unwrap(),
-        PathBuf::from(r#"C:\backup files\snapshot.json"#)
-    );
-    assert!(parse_cli_restore_path("   ").is_err());
-    assert!(is_exact_cli_delete_confirmation("DELETE\n"));
-    assert!(is_exact_cli_delete_confirmation("DELETE\r\n"));
-    assert!(!is_exact_cli_delete_confirmation(" DELETE\n"));
-    assert!(!is_exact_cli_delete_confirmation("DELETE \n"));
-    assert!(!is_exact_cli_delete_confirmation("delete\n"));
-}
-
-#[test]
-fn unified_api_backup_restore_and_vector_wipe_cover_attachments_and_workflows() {
+fn unified_api_vector_wipe_clears_index() {
     struct PrivateRoot(PathBuf);
     impl Drop for PrivateRoot {
         fn drop(&mut self) {
@@ -262,7 +248,7 @@ fn unified_api_backup_restore_and_vector_wipe_cover_attachments_and_workflows() 
         .unwrap()
         .as_nanos();
     let root = std::env::temp_dir().join(format!(
-        "pivon-cli-unified-backup-{}-{nonce}",
+        "pivon-cli-vector-wipe-{}-{nonce}",
         std::process::id()
     ));
     fs::create_dir_all(&root).unwrap();
@@ -276,106 +262,6 @@ fn unified_api_backup_restore_and_vector_wipe_cover_attachments_and_workflows() 
         ..PivonConfig::default()
     };
     pivon_api::settings::seed_config(config);
-
-    let coordinator = pivon_api::chat::runtime_coordinator().unwrap();
-    let store = coordinator.services().metadata_store();
-    store
-        .create_session("restored-session", None, "Restored")
-        .unwrap();
-
-    // Create a saved workflow and an attachment referenced by a message.
-    let wf_path = data_root.join("db").join("workflows.sqlite");
-    let wf_store = pivon_memory::workflows::WorkflowStore::open(&wf_path).unwrap();
-    wf_store
-        .save_workflow(&pivon_memory::workflows::WorkflowRecord {
-            id: "wf-1".to_owned(),
-            name: "release-check".to_owned(),
-            title: "Release Check".to_owned(),
-            triggers: vec!["release".to_owned()],
-            steps: vec!["Run tests".to_owned()],
-            scope: "global".to_owned(),
-            verified_count: 2,
-            embedding: None,
-            embedding_model: None,
-            created_at: 100,
-            updated_at: 100,
-        })
-        .unwrap();
-
-    let attachment =
-        pivon_api::attachments::import_bytes("note.png", b"\x89PNG\r\n\x1a\nfixture").unwrap();
-    let attachments_json = serde_json::to_string(&vec![attachment.clone()]).unwrap();
-    store
-        .add_session_message(&pivon_memory::MessageRecord {
-            id: "msg-1".to_owned(),
-            session_id: "restored-session".to_owned(),
-            parent_message_id: None,
-            role: "user".to_owned(),
-            content: Some("See image".to_owned()),
-            name: None,
-            tool_call_id: None,
-            tool_calls_json: None,
-            sources_json: None,
-            attachments_json: Some(attachments_json),
-            tool_outcome: None,
-            scrubbed: false,
-            token_count: 10,
-            created_at: 100,
-        })
-        .unwrap();
-
-    let backup_file = root.join("snapshot.json");
-    let summary =
-        pivon_api::export::export_full_backup_to_file_detailed(Some(&backup_file)).unwrap();
-    assert_eq!(summary.copied_attachments, 1);
-    assert!(summary.missing_attachments.is_empty());
-    assert_eq!(summary.workflow_count, 1);
-    assert!(pivon_api::attachments::backup_folder(&backup_file).is_dir());
-
-    // Mutate state, wipe attachment on disk, and verify restore brings everything back.
-    store
-        .create_session("discarded-session", None, "Discarded")
-        .unwrap();
-    wf_store.delete_workflow("wf-1").unwrap();
-    let _ = fs::remove_dir_all(data_root.join("attachments"));
-
-    let validation = pivon_api::export::validate_full_backup_file(&backup_file).unwrap();
-    assert_eq!(validation.session_count, 1);
-    assert_eq!(validation.workflow_count, 1);
-
-    let bad_confirm = pivon_api::export::restore_full_backup_from_file(&backup_file, "DELETE ");
-    assert!(bad_confirm.is_err());
-
-    // Simulate an unavailable live workflows.sqlite (a directory at its path):
-    // restore must fail BEFORE committing pivon.db so `discarded-session` is preserved.
-    drop(wf_store);
-    fs::remove_file(&wf_path).unwrap();
-    fs::create_dir(&wf_path).unwrap();
-    let blocked = pivon_api::export::restore_full_backup_from_file(&backup_file, "DELETE");
-    assert!(
-        blocked.is_err(),
-        "restore must fail when workflows.sqlite cannot be opened"
-    );
-    assert_eq!(
-        store.list_sessions().unwrap().len(),
-        2,
-        "conversation database must remain untouched when workflow prepare fails"
-    );
-    fs::remove_dir(&wf_path).unwrap();
-
-    let report = pivon_api::export::restore_full_backup_from_file(&backup_file, "DELETE").unwrap();
-    assert_eq!(report.session_count, 1);
-    assert_eq!(report.workflow_count, 1);
-    let restored_sessions = store.list_sessions().unwrap();
-    assert_eq!(restored_sessions.len(), 1);
-    assert_eq!(restored_sessions[0].id, "restored-session");
-    let wf_store = pivon_memory::workflows::WorkflowStore::open(&wf_path).unwrap();
-    let restored_workflows = wf_store.list_workflows().unwrap();
-    assert_eq!(restored_workflows.len(), 1);
-    assert_eq!(restored_workflows[0].name, "release-check");
-    let restored_attachment =
-        pivon_core::attachments::path_for(&data_root.join("attachments"), &attachment.id).unwrap();
-    assert!(restored_attachment.is_file());
 
     // Verify wipe_vector_cache clears index.tvec.
     let index_path = data_root.join("vectors").join("index.tvec");

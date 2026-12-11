@@ -156,7 +156,7 @@ async fn failure_server() -> (u16, tokio::task::JoinHandle<()>) {
 
 fn session_fixture(store: &MetadataStore) -> (String, Vec<MessageRecord>) {
     let session = store
-        .create_session("summary-session", None, "Summary")
+        .create_session("summary-session", None, "Summary", None)
         .unwrap();
     let messages = vec![message("user", "Keep this original message")];
     for item in &messages {
@@ -558,7 +558,7 @@ async fn accumulated_summary_prompt_respects_current_request_capacity() {
 fn second_manager_preserves_live_persisted_claim() {
     let store = MetadataStore::open_in_memory().unwrap();
     let session = store
-        .create_session("summary-session", None, "Summary")
+        .create_session("summary-session", None, "Summary", None)
         .unwrap();
     let owner = HierarchicalSummarizer::new(
         TokenCounter::new("127.0.0.1", 9),
@@ -589,7 +589,7 @@ fn manager_recovery_preserves_claim_when_owner_query_fails() {
     std::fs::create_dir_all(database.parent().unwrap()).unwrap();
     let store = MetadataStore::open(&database).unwrap();
     store
-        .create_session("summary-session", None, "Summary")
+        .create_session("summary-session", None, "Summary", None)
         .unwrap();
 
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -650,7 +650,7 @@ fn dead_process_claim_is_recovered_only_after_owner_exit() {
     std::fs::create_dir_all(database.parent().unwrap()).unwrap();
     let store = MetadataStore::open(&database).unwrap();
     store
-        .create_session("summary-session", None, "Summary")
+        .create_session("summary-session", None, "Summary", None)
         .unwrap();
 
     let mut child = Command::new(std::env::current_exe().unwrap())
@@ -981,7 +981,7 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
 
     let store = MetadataStore::open_in_memory().unwrap();
     let session = store
-        .create_session("l2-freshness-session", None, "Freshness")
+        .create_session("l2-freshness-session", None, "Freshness", None)
         .unwrap();
     let add_msg = |id: &str, role: &str, content: &str, created_at: u64| {
         let rec = MessageRecord {

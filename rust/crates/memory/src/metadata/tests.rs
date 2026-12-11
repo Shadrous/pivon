@@ -271,7 +271,7 @@ fn failed_query_only_transition_replaces_connection_with_read_only_database() {
         ProfileAdmissionMode::SharedReadOnly
     );
     assert!(store
-        .create_session("must-not-write", None, "must remain blocked")
+        .create_session("must-not-write", None, "must remain blocked", None)
         .is_err());
     let reopened = MetadataStore::open(&path).unwrap();
     assert!(reopened.get_session("must-not-write").unwrap().is_none());
@@ -307,7 +307,7 @@ fn failed_read_only_fallback_quarantines_all_sql_until_recovery() {
         "do not release profile admission when the owner cannot establish read-only mode"
     );
     assert!(store
-        .create_session("must-not-write", None, "must remain blocked")
+        .create_session("must-not-write", None, "must remain blocked", None)
         .is_err());
     assert!(store.list_sessions().is_err());
     drop(guard);
@@ -962,7 +962,7 @@ fn test_session_crud_and_summarizing_flag() {
     let store = MetadataStore::open_in_memory().unwrap();
 
     let s1 = store
-        .create_session("sess_1", None, "First Session")
+        .create_session("sess_1", None, "First Session", None)
         .unwrap();
     assert_eq!(s1.id, "sess_1");
     assert_eq!(s1.title, "First Session");
@@ -1007,13 +1007,13 @@ fn session_delete_rechecks_children_atomically_across_store_owners() {
     let deleting_owner = MetadataStore::open(&database).unwrap();
     let branching_owner = MetadataStore::open(&database).unwrap();
     deleting_owner
-        .create_session("parent", None, "Parent")
+        .create_session("parent", None, "Parent", None)
         .unwrap();
 
     // The second database owner adds a branch after the deleting owner
     // could have performed its own list-based preflight.
     branching_owner
-        .create_session("child", Some("parent"), "Child")
+        .create_session("child", Some("parent"), "Child", None)
         .unwrap();
     let error = deleting_owner
         .delete_session("parent")
@@ -1025,7 +1025,7 @@ fn session_delete_rechecks_children_atomically_across_store_owners() {
     branching_owner.delete_session("child").unwrap();
     deleting_owner.delete_session("parent").unwrap();
     let late_branch =
-        branching_owner.create_session("late-child", Some("parent"), "Must not outlive its parent");
+        branching_owner.create_session("late-child", Some("parent"), "Must not outlive its parent", None);
     assert!(late_branch.is_err());
     assert!(branching_owner.get_session("late-child").unwrap().is_none());
     let missing = deleting_owner
@@ -1051,7 +1051,7 @@ fn deleting_leaf_session_scrubs_pending_candidate_and_preserves_unrelated_memory
 
     let store = MetadataStore::open(&path).unwrap();
     store
-        .create_session("source-session", None, "Source leaf")
+        .create_session("source-session", None, "Source leaf", None)
         .unwrap();
     store
         .add_session_message(&MessageRecord {
@@ -1225,7 +1225,7 @@ fn deleting_leaf_session_scrubs_pending_candidate_and_preserves_unrelated_memory
 fn test_message_tree_branching_and_reconstruction() {
     let store = MetadataStore::open_in_memory().unwrap();
     store
-        .create_session("sess_tree", None, "Tree Test")
+        .create_session("sess_tree", None, "Tree Test", None)
         .unwrap();
 
     // 1. Root message (m1: user)
@@ -1328,7 +1328,7 @@ fn test_message_tree_branching_and_reconstruction() {
 fn test_hierarchical_summary_persistence() {
     let store = MetadataStore::open_in_memory().unwrap();
     store
-        .create_session("sess_sum", None, "Summary Test")
+        .create_session("sess_sum", None, "Summary Test", None)
         .unwrap();
 
     let s1 = SummaryRecord {
@@ -1451,7 +1451,7 @@ fn test_storage_stats_and_data_export_flow() {
 
     // 2. Populate session, messages, summaries, and seeds
     store
-        .create_session("sess_export", None, "Rust Architecture Discussion")
+        .create_session("sess_export", None, "Rust Architecture Discussion", None)
         .unwrap();
 
     let m1 = MessageRecord {
@@ -1532,13 +1532,7 @@ fn test_storage_stats_and_data_export_flow() {
     assert!(json_str.contains("sess_export"));
     assert!(json_str.contains("m_u1"));
 
-    // 6. Test Full Backup JSON
-    let backup_json = store.export_full_backup_json().unwrap();
-    assert!(backup_json.contains("\"version\": \"0.6.0\""));
-    assert!(backup_json.contains("sess_export"));
-    assert!(backup_json.contains("doc.rust-lang.org"));
-
-    // 7. Test Clear Session History
+    // 6. Test Clear Session History
     store.clear_session_history().unwrap();
     let stats_after_clear = store.get_storage_stats().unwrap();
     assert_eq!(stats_after_clear.session_count, 0);

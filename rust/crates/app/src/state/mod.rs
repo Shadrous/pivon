@@ -343,7 +343,7 @@ impl AppState {
                 let all_file_grants =
                     pivon_api::projects::list_all_file_grants().unwrap_or_default();
                 let sessions = chat::list_sessions()?;
-                let session = serialized(chat::open_empty_session)?;
+                let session = serialized(|| chat::open_empty_session(None))?;
                 let context = chat::get_context_stats().ok();
                 let skills = SkillCatalog::scan_snapshot();
                 let workflows = pivon_api::workflows::list_workflows().unwrap_or_default();
@@ -646,7 +646,7 @@ impl AppState {
                 serialized(|| -> anyhow::Result<_> {
                     let project = pivon_api::projects::add_project(&path)?;
                     let projects = pivon_api::projects::list_projects()?;
-                    let session = chat::open_empty_session_in_project(Some(project.id.clone()))?;
+                    let session = chat::open_empty_session(Some(project.id.clone()))?;
                     let sessions = chat::list_sessions()?;
                     let grants = pivon_api::projects::list_all_file_grants().unwrap_or_default();
                     Ok((project, projects, session, sessions, grants))
@@ -847,7 +847,7 @@ impl AppState {
         self.section = Section::Chat;
         cx.spawn(async move |this, cx| {
             let created = runtime::blocking(move || {
-                serialized(move || chat::open_empty_session_in_project(project_id))
+                serialized(move || chat::open_empty_session(project_id))
             })
             .await;
             let _ = this.update(cx, |state, cx| match created {
@@ -1792,7 +1792,8 @@ impl AppState {
                     let mut sessions = chat::list_sessions()?;
                     let mut next = active.clone();
                     if !sessions.iter().any(|s| s.id == active) {
-                        let created = chat::create_session(Some(chat::UNTITLED_SESSION.into()))?;
+                        let created =
+                            chat::create_session(Some(chat::UNTITLED_SESSION.into()), None)?;
                         next = created.id.clone();
                         sessions.insert(0, created);
                     } else {

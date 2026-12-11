@@ -450,7 +450,7 @@ mod tests {
     #[tokio::test]
     async fn dreamer_backfills_vectors_indexes_verified_tools_and_dedups_candidates() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Dream Test").unwrap();
+        store.create_session("s1", None, "Dream Test", None).unwrap();
 
         // 1. Unembedded episodic turn (lazy lexical backfill)
         let u1 = MessageRecord {
@@ -610,7 +610,7 @@ mod tests {
         let embedder = pivon_core::minilm::shared_embedder_at(&minilm_dir)
             .expect("local ONNX MiniLM weights required for live dreaming eval");
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s_eval", None, "Dream Eval").unwrap();
+        store.create_session("s_eval", None, "Dream Eval", None).unwrap();
 
         // 1. Seed 10 unembedded turns including a Turkish fact (zero lexical overlap with English query)
         let m_tr = MessageRecord {

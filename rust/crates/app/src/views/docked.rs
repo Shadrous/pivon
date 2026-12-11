@@ -800,7 +800,7 @@ impl Root {
                 .child(icon(Icon::Warning, theme.caution, px(16.)))
                 .child(div().flex_1().child(caption(
                     format!(
-                        "Interrupted file batch ({}) — inspect or safely undo changes in Settings > Data and backup.",
+                        "Interrupted file batch ({}) — inspect or safely undo changes in Settings > Data.",
                         batch.batch_id
                     ),
                     cx,

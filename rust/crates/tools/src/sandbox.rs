@@ -100,20 +100,9 @@ pub struct SandboxCommandSpec<'a> {
 }
 
 /// Build an OS-sandboxed `tokio::process::Command` confined to `canonical_root`
-/// with working directory `cwd`. Returns `Ok(None)` if this platform has no OS
-/// sandbox available.
+/// plus exact-file read-only grants in `extra_read_files`. Returns `Ok(None)` if
+/// this platform has no OS sandbox available.
 pub fn build_sandboxed_command(
-    cmd_str: &str,
-    canonical_root: &Path,
-    cwd: &Path,
-    allow_network: bool,
-) -> Result<Option<(Command, SandboxTempGuard)>> {
-    build_sandboxed_command_with_grants(cmd_str, canonical_root, cwd, allow_network, &[])
-}
-
-/// Build an OS-sandboxed `tokio::process::Command` confined to `canonical_root`
-/// plus exact-file read-only grants in `extra_read_files`.
-pub fn build_sandboxed_command_with_grants(
     cmd_str: &str,
     canonical_root: &Path,
     cwd: &Path,
@@ -361,6 +350,7 @@ mod tests {
             &canonical_root,
             &canonical_root,
             false,
+            &[],
         )
         .unwrap()
         .expect("macos sandbox");
@@ -379,6 +369,7 @@ mod tests {
             &canonical_root,
             &canonical_root,
             false,
+            &[],
         )
         .unwrap()
         .expect("macos sandbox");
@@ -407,6 +398,7 @@ mod tests {
                 &canonical_root,
                 &canonical_root,
                 false,
+                &[],
             )
             .unwrap()
             .expect("macos sandbox");
@@ -442,7 +434,7 @@ mod tests {
         let grants = vec![canonical_granted.clone()];
 
         // Reading granted file succeeds.
-        let (mut cmd, _guard) = build_sandboxed_command_with_grants(
+        let (mut cmd, _guard) = build_sandboxed_command(
             &format!("cat '{}'", canonical_granted.display()),
             &canonical_root,
             &canonical_root,
@@ -456,7 +448,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "granted-content");
 
         // Writing granted file fails.
-        let (mut cmd, _guard) = build_sandboxed_command_with_grants(
+        let (mut cmd, _guard) = build_sandboxed_command(
             &format!("echo mutate > '{}'", canonical_granted.display()),
             &canonical_root,
             &canonical_root,
@@ -469,7 +461,7 @@ mod tests {
         assert!(!out.status.success(), "writing granted file must fail");
 
         // Reading sibling file in same outside directory fails.
-        let (mut cmd, _guard) = build_sandboxed_command_with_grants(
+        let (mut cmd, _guard) = build_sandboxed_command(
             &format!("cat '{}'", sibling.display()),
             &canonical_root,
             &canonical_root,

@@ -129,7 +129,11 @@ mod tests {
             .lock()
             .expect("mcp_tools lock")
             .replace(CachedMcpTools {
-                key: McpCacheKey::for_config(config),
+                key: McpCacheKey::for_workspace(
+                    config,
+                    config.resolve_project_folder(),
+                    Vec::new(),
+                ),
                 tools: vec![probe],
             });
         shutdowns

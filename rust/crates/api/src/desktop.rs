@@ -81,7 +81,7 @@ fn prewarm_tools_schema(config: &PivonConfig) -> Option<Value> {
     let runtime = coordinator.services();
     let mut dispatcher =
         pivon_core::tool_dispatch::ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime.native_tools_for_scope(None, None));
+    dispatcher.register_all(runtime.native_tools_for_scope(None, None, None));
     if dispatcher.is_empty() {
         return None;
     }
@@ -875,27 +875,6 @@ pub fn export_session_debug_log(session_id: &str, target: Option<&Path>) -> Resu
         }
     }
     result
-}
-
-/// Begin validating a backup file in the background; poll the returned id
-/// with [`crate::export::get_full_backup_operation_status`].
-pub fn begin_backup_validation(path: PathBuf) -> Result<u64> {
-    let operation =
-        crate::export::begin_backup_operation(crate::export::BackupOperationKind::Validate)?;
-    let id = operation.operation_id();
-    std::thread::spawn(move || crate::export::run_full_backup_validation(path, operation));
-    Ok(id)
-}
-
-/// Begin a destructive restore in the background after exact confirmation.
-pub fn begin_backup_restore(path: PathBuf, destructive_confirmation: String) -> Result<u64> {
-    let operation =
-        crate::export::begin_backup_operation(crate::export::BackupOperationKind::Restore)?;
-    let id = operation.operation_id();
-    std::thread::spawn(move || {
-        crate::export::run_full_backup_restore(path, destructive_confirmation, operation)
-    });
-    Ok(id)
 }
 
 /// Embedding backend availability; never starts embeddings.

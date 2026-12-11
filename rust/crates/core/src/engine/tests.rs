@@ -1930,7 +1930,7 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
     let store = MetadataStore::open_in_memory().unwrap();
     let manager = crate::context::ContextManager::new(store.clone(), &config);
     let session = manager
-        .create_session(Some("Accounting fixture"), None)
+        .create_session(Some("Accounting fixture"), None, None)
         .unwrap();
     store
         .save_summary(&SummaryRecord {
@@ -2180,7 +2180,7 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
     let context = {
         let guard = manager.lock().unwrap();
         let session = guard
-            .create_session(Some("Memory request fixture"), None)
+            .create_session(Some("Memory request fixture"), None, None)
             .unwrap();
         guard
             .record_user_message("Which language should I use for project code?")
@@ -2445,7 +2445,7 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
     let (session_id, all_message_ids, snapshot) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = crate::context::ContextManager::new(store.clone(), &config);
-        let session = manager.create_session(Some("C01 boundary"), None).unwrap();
+        let session = manager.create_session(Some("C01 boundary"), None, None).unwrap();
         manager.record_user_message("old request").unwrap();
         let calls = vec![
             ToolCall {
@@ -2606,7 +2606,7 @@ async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
 
     let store = MetadataStore::open(&database).unwrap();
     let manager = crate::context::ContextManager::new(store, &config);
-    manager.create_session(Some("C01 overflow"), None).unwrap();
+    manager.create_session(Some("C01 overflow"), None, None).unwrap();
     manager
         .record_user_message(&"latest prompt ".repeat(10_000))
         .unwrap();

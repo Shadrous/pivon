@@ -736,7 +736,7 @@ mod tests {
     async fn list_honors_project_and_session_scopes() {
         let store = MetadataStore::open_in_memory().unwrap();
         store
-            .create_session("sess-1", None, "Test Session")
+            .create_session("sess-1", None, "Test Session", None)
             .unwrap();
         let tool = MemoryTool::new(store);
         let project_dir =

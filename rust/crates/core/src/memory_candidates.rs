@@ -666,7 +666,7 @@ mod tests {
     async fn injected_test_inference_creates_candidate_only_after_strict_parse() {
         let store = MetadataStore::open_in_memory().unwrap();
         store
-            .create_session("candidate-session", None, "candidate extraction test")
+            .create_session("candidate-session", None, "candidate extraction test", None)
             .unwrap();
         store
             .add_session_message(&MessageRecord {

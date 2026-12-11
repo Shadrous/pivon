@@ -184,20 +184,10 @@ impl RuntimeServices {
     }
 
     pub fn native_tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.native_tools_for_scope(None, None)
+        self.native_tools_for_scope(None, None, None)
     }
 
     pub fn native_tools_for_scope(
-        &self,
-        result_scope: Option<pivon_tools::read_result::ResultScopeHandle>,
-        approved_batch_plans: Option<pivon_tools::file_batch::ApprovedBatchPlanHandle>,
-    ) -> Vec<Arc<dyn Tool>> {
-        self.native_tools_for_turn(result_scope, approved_batch_plans, None)
-    }
-
-    /// Build native tools for a single turn, optionally overriding the
-    /// `PathPolicy` (for per-project workspaces and exact-file read grants).
-    pub fn native_tools_for_turn(
         &self,
         result_scope: Option<pivon_tools::read_result::ResultScopeHandle>,
         approved_batch_plans: Option<pivon_tools::file_batch::ApprovedBatchPlanHandle>,
@@ -754,7 +744,7 @@ mod tests {
         let runtime_lease = coordinator.services();
         let runtime_store = runtime_lease.metadata_store().clone();
         runtime_store
-            .create_session("preserve-on-refused-restore", None, "Original")
+            .create_session("preserve-on-refused-restore", None, "Original", None)
             .unwrap();
         runtime_store.commit_vector_generation(7).unwrap();
         let original_vector_state = runtime_store.get_vector_publication_state().unwrap();

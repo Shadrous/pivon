@@ -328,8 +328,7 @@ mod tests {
         assert_eq!(p1.id, p1_again.id);
         assert_eq!(store.list_projects()?.len(), 1);
 
-        let sess =
-            store.create_session_in_project("s1", None, "Chat in pivon", Some(&p1.id))?;
+        let sess = store.create_session("s1", None, "Chat in pivon", Some(&p1.id))?;
         assert_eq!(sess.project_id.as_deref(), Some(p1.id.as_str()));
 
         let g1 = store.grant_file_read(Some(&p1.id), "/tmp/outside/report.pdf")?;

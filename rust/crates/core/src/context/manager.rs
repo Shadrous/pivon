@@ -154,17 +154,8 @@ impl ContextManager {
         }
     }
 
-    /// Create a new session and set it as active.
-    pub fn create_session(
-        &self,
-        title: Option<&str>,
-        parent_session_id: Option<&str>,
-    ) -> Result<SessionRecord> {
-        self.create_session_in_project(title, parent_session_id, None)
-    }
-
     /// Create a new session optionally scoped to a project and set it as active.
-    pub fn create_session_in_project(
+    pub fn create_session(
         &self,
         title: Option<&str>,
         parent_session_id: Option<&str>,
@@ -179,7 +170,7 @@ impl ContextManager {
         let session_id = format!("sess_{}_{}", now, sequence);
         let session_title = title.unwrap_or("New conversation");
 
-        let record = self.metadata_store.create_session_in_project(
+        let record = self.metadata_store.create_session(
             &session_id,
             parent_session_id,
             session_title,
@@ -246,7 +237,7 @@ impl ContextManager {
             *self.active_leaf_id.lock().unwrap() = latest_leaf;
             Ok(latest)
         } else {
-            self.create_session(Some("Default Session"), None)
+            self.create_session(Some("Default Session"), None, None)
         }
     }
 
@@ -407,16 +398,6 @@ impl ContextManager {
     pub fn clear_ephemeral_knowledge(&self) {
         let mut mem = self.injected_memory.lock().unwrap();
         mem.clear_ephemeral();
-    }
-
-    /// Drop all process-local context state after an atomic database restore.
-    /// The same manager/store owner stays published; the next request selects
-    /// a session from the newly restored database.
-    pub fn reset_after_restore(&self) {
-        *self.active_session_id.lock().unwrap() = None;
-        *self.active_leaf_id.lock().unwrap() = None;
-        self.injected_memory.lock().unwrap().clear_all();
-        self.last_request_accounting.lock().unwrap().clear();
     }
 
     /// Record a user message to the active session tree.
@@ -667,7 +648,7 @@ impl ContextManager {
         let new_session_id = format!("sess_{}_{}_fork", now, sequence);
         let title = new_title.unwrap_or("Forked Conversation");
 
-        let forked_session = self.metadata_store.create_session_in_project(
+        let forked_session = self.metadata_store.create_session(
             &new_session_id,
             Some(&session.id),
             title,

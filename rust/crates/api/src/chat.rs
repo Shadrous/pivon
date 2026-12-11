@@ -42,11 +42,6 @@ pub(crate) struct McpCacheKey {
 }
 
 impl McpCacheKey {
-    #[cfg(test)]
-    pub(crate) fn for_config(config: &PivonConfig) -> Self {
-        Self::for_workspace(config, config.resolve_project_folder(), Vec::new())
-    }
-
     pub(crate) fn for_workspace(
         config: &PivonConfig,
         workspace: std::path::PathBuf,
@@ -241,19 +236,6 @@ fn get_context_manager() -> Result<&'static Mutex<ContextManager>> {
     let _ = state.context_manager.set(Mutex::new(manager));
 
     Ok(state.context_manager.get().unwrap())
-}
-
-/// Clear cached foreground/session material after a committed database restore.
-/// The caller must hold the runtime maintenance lease so no request can admit
-/// against the old in-memory context while this reset runs.
-pub(crate) fn reset_context_after_restore() -> Result<()> {
-    if let Some(manager) = crate::state::api_state().context_manager.get() {
-        manager
-            .lock()
-            .map_err(|_| anyhow::anyhow!("context manager mutex poisoned"))?
-            .reset_after_restore();
-    }
-    Ok(())
 }
 
 /// Apply prompt changes to the live context manager after settings persist.
@@ -483,19 +465,11 @@ pub(crate) fn get_all_tool_definitions() -> Result<Value> {
     Ok(Value::Array(definitions))
 }
 
-/// Create a new session via API.
-pub fn create_session(title: Option<String>) -> Result<SessionRecord> {
-    create_session_in_project(title, None)
-}
-
 /// Create a new session optionally scoped to a project via API.
-pub fn create_session_in_project(
-    title: Option<String>,
-    project_id: Option<String>,
-) -> Result<SessionRecord> {
+pub fn create_session(title: Option<String>, project_id: Option<String>) -> Result<SessionRecord> {
     let _runtime = get_runtime_services()?;
     let mgr = get_context_manager()?.lock().unwrap();
-    mgr.create_session_in_project(title.as_deref(), None, project_id.as_deref())
+    mgr.create_session(title.as_deref(), None, project_id.as_deref())
 }
 
 /// List all stored sessions via API.
@@ -514,15 +488,9 @@ pub fn is_untitled(title: &str) -> bool {
     title.trim().eq_ignore_ascii_case(UNTITLED_SESSION)
 }
 
-/// The newest unnamed session with no messages, made active; a new one when
-/// there is none. Launching or pressing New no longer piles up empty chats.
-pub fn open_empty_session() -> Result<SessionRecord> {
-    open_empty_session_in_project(None)
-}
-
 /// The newest unnamed empty session in `project_id` (`None` for General),
 /// made active; creates a new one in that scope if none exists.
-pub fn open_empty_session_in_project(project_id: Option<String>) -> Result<SessionRecord> {
+pub fn open_empty_session(project_id: Option<String>) -> Result<SessionRecord> {
     let sessions = list_sessions()?;
     let empty = sessions
         .iter()
@@ -535,7 +503,7 @@ pub fn open_empty_session_in_project(project_id: Option<String>) -> Result<Sessi
         });
     match empty {
         Some(session) => switch_session(session.id.clone()),
-        None => create_session_in_project(Some(UNTITLED_SESSION.into()), project_id),
+        None => create_session(Some(UNTITLED_SESSION.into()), project_id),
     }
 }
 
@@ -985,7 +953,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     });
     let approved_batch_plans = pivon_tools::file_batch::ApprovedBatchPlanHandle::default();
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime.native_tools_for_turn(
+    dispatcher.register_all(runtime.native_tools_for_scope(
         Some(result_scope.clone()),
         Some(approved_batch_plans.clone()),
         Some(turn_path_policy.clone()),
@@ -995,7 +963,7 @@ pub(crate) async fn send_message_stream_to_emitter(
         None => {
             let cache_key =
                 McpCacheKey::for_workspace(&config, workspace_root.clone(), granted_files.clone());
-            match pivon_core::mcp::configured_mcp_tools_for_workspace(
+            match pivon_core::mcp::configured_mcp_tools(
                 &config,
                 &workspace_root,
                 &granted_files,
