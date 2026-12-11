@@ -11,6 +11,7 @@ mod widgets;
 mod workspace;
 
 use super::engine::{EngineCard, EngineCardEvent};
+use super::setup::SetupView;
 use crate::assets::Icon;
 use crate::components::input::TextInput;
 use crate::components::*;
@@ -79,6 +80,7 @@ pub struct SettingsView {
     trust_filter: Entity<TextInput>,
     confirm_input: Entity<TextInput>,
     engine: Entity<EngineCard>,
+    setup: Option<Entity<SetupView>>,
     models: Vec<String>,
     model_error: Option<String>,
     estimated_vram_mb: Option<u64>,
@@ -106,7 +108,8 @@ pub struct SettingsView {
     extensions_busy: Option<String>,
     extensions_error: Option<(Option<String>, String)>,
     installed_extras: std::collections::BTreeSet<String>,
-    extras_busy: bool,
+    extras_expanded: bool,
+    extras_busy: Option<pivon_api::extras::Module>,
     extras_error: Option<String>,
     file_batches: Vec<pivon_memory::FileBatchRunRecord>,
     selected_batch: Option<(
@@ -145,6 +148,9 @@ impl SettingsView {
                 // so a later settings save does not revert them or clobber unsaved
                 // tuning/oMLX toggles in `view.draft.engine`.
                 let latest = pivon_api::settings::get_config();
+                if view.draft.server_path == view.saved.server_path {
+                    view.draft.server_path = latest.server_path.clone();
+                }
                 view.draft.engine.kind = latest.engine.kind;
                 view.draft.engine.bonsai_server_path = latest.engine.bonsai_server_path.clone();
                 view.draft.engine.omlx_executable = latest.engine.omlx_executable.clone();
@@ -201,6 +207,7 @@ impl SettingsView {
             trust_filter,
             confirm_input,
             engine,
+            setup: None,
             models: Vec::new(),
             model_error: None,
             estimated_vram_mb: None,
@@ -226,7 +233,8 @@ impl SettingsView {
             extensions_busy: None,
             extensions_error: None,
             installed_extras: Default::default(),
-            extras_busy: false,
+            extras_expanded: false,
+            extras_busy: None,
             extras_error: None,
             file_batches: Vec::new(),
             selected_batch: None,
@@ -261,6 +269,7 @@ impl SettingsView {
             Section::Extensions => self.load_extensions(cx),
             Section::Resources => self.refresh_vram(cx),
             Section::Search => self.load_trust(cx),
+            Section::Setup => self.app.update(cx, |s, cx| s.refresh_setup_status(cx)),
             Section::Data => {
                 self.load_storage(cx);
                 self.load_file_batches(cx);
@@ -270,6 +279,10 @@ impl SettingsView {
             _ => {}
         }
         cx.notify();
+    }
+
+    pub fn open_setup(&mut self, cx: &mut Context<Self>) {
+        self.select(Section::Setup, cx);
     }
 
     pub fn open_file_batch(&mut self, batch_id: String, cx: &mut Context<Self>) {
@@ -434,7 +447,7 @@ impl SettingsView {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving || self.extras_busy {
+        if self.saving || self.extras_busy.is_some() {
             return;
         }
         let (summon, dock) = match self.validate_shortcuts(cx) {
@@ -643,11 +656,10 @@ impl Render for SettingsView {
             Section::Shortcuts => self.shortcuts(cx),
             Section::Advanced => self.advanced(cx),
             Section::Setup => {
-                let setup = self.app.read(cx).setup_status.clone();
-                vec![
-                    any(self.heading("Setup and dependencies", cx)),
-                    any(super::setup::dependency_list(setup.as_ref(), cx)),
-                ]
+                let setup = self.setup.get_or_insert_with(|| {
+                    cx.new(|cx| SetupView::new(self.app.clone(), self.engine.clone(), cx))
+                });
+                vec![any(setup.clone())]
             }
         };
         let confirm = self.confirm_panel(cx);
@@ -880,7 +892,7 @@ impl Render for SettingsView {
                             if self.saving { "Saving…" } else { "Save" },
                         )
                         .accent()
-                        .disabled(self.saving || self.extras_busy)
+                        .disabled(self.saving || self.extras_busy.is_some())
                         .on_click(cx.listener(|v, _, _, cx| v.save(cx))),
                     ),
             )

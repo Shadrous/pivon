@@ -55,7 +55,6 @@ pub struct Root {
     pub(crate) handoff_input: Entity<TextInput>,
     handoff_revision: u64,
     pub(crate) settings: Option<Entity<settings::SettingsView>>,
-    pub(crate) setup: Option<Entity<setup::SetupView>>,
     pub(crate) library: library::Library,
     /// Expanded disclosure ids (thoughts, sources, tool details).
     pub(crate) expanded: HashSet<String>,
@@ -188,7 +187,6 @@ impl Root {
             handoff_input,
             handoff_revision: 0,
             settings: None,
-            setup: None,
             library: library::Library::default(),
             expanded: HashSet::new(),
             show_context: false,
@@ -255,26 +253,23 @@ impl Root {
 
     fn ensure_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let (mode, first_run, section) = (state.mode, state.first_run_required, state.section);
+        let (mode, section) = (state.mode, state.section);
         if mode == Mode::Settings && self.settings.is_none() {
             let app_state = self.state.clone();
             self.settings = Some(cx.new(|cx| settings::SettingsView::new(app_state, window, cx)));
         }
-        if mode == Mode::Settings {
-            if let (Some(settings), Some(batch_id)) = (
-                self.settings.as_ref(),
-                self.state
-                    .update(cx, |s, _| s.pending_settings_batch.take()),
-            ) {
-                settings.update(cx, |v, cx| v.open_file_batch(batch_id, cx));
+        if let Some(settings) = self.settings.as_ref().filter(|_| mode == Mode::Settings) {
+            let (setup, batch) = self.state.update(cx, |s, _| {
+                (
+                    std::mem::take(&mut s.pending_settings_setup),
+                    s.pending_settings_batch.take(),
+                )
+            });
+            if let Some(batch) = batch {
+                settings.update(cx, |v, cx| v.open_file_batch(batch, cx));
+            } else if setup {
+                settings.update(cx, |v, cx| v.open_setup(cx));
             }
-        }
-        if first_run && self.setup.is_none() {
-            let app_state = self.state.clone();
-            self.setup = Some(cx.new(|cx| setup::SetupView::new(app_state, window, cx)));
-        }
-        if !first_run && self.setup.is_some() && mode != Mode::Settings {
-            self.setup = None;
         }
         if mode == Mode::Docked && section != Section::Chat {
             self.library.ensure(section, self.state.clone(), window, cx);
@@ -288,14 +283,9 @@ impl Render for Root {
         let theme = *cx.theme();
         let state = self.state.read(cx);
         let mode = state.mode;
-        let first_run = state.first_run_required;
         let has_modal = state.modal.is_some();
         let surface = match mode {
             Mode::InputBar | Mode::Working => any(self.render_island(window, cx)),
-            Mode::Docked if first_run => match &self.setup {
-                Some(setup) => any(docked::frame(setup.clone().into_any_element(), self, cx)),
-                None => any(div()),
-            },
             Mode::Docked => any(self.render_docked(window, cx)),
             Mode::Settings => match &self.settings {
                 Some(settings) => any(settings.clone()),

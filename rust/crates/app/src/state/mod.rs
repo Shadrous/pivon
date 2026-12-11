@@ -159,7 +159,7 @@ pub struct AppState {
     pub workflows: Vec<pivon_memory::workflows::WorkflowRecord>,
     pub skill_sources: Vec<pivon_api::skills::SkillSourceStatus>,
     skill_ops: HashSet<String>,
-    pub first_run_required: bool,
+    pub pending_settings_setup: bool,
     pub setup_status: Option<SetupStatusDto>,
     pub setup_error: Option<String>,
     pub toasts: Vec<Toast>,
@@ -267,7 +267,7 @@ impl AppState {
             workflows: Vec::new(),
             skill_sources: Vec::new(),
             skill_ops: HashSet::new(),
-            first_run_required: false,
+            pending_settings_setup: false,
             setup_status: None,
             setup_error: None,
             toasts: Vec::new(),
@@ -364,12 +364,10 @@ impl AppState {
                 state.status = status;
                 match setup {
                     Ok(setup) => {
-                        state.first_run_required = !setup.local_chat_ready;
                         state.setup_status = Some(setup);
                         state.setup_error = None;
                     }
                     Err(error) => {
-                        state.first_run_required = true;
                         state.setup_error = Some(format!("{error:#}"));
                     }
                 }
@@ -402,14 +400,15 @@ impl AppState {
                         state.workflows = workflows;
                     }
                     Err(error) => {
-                        state.first_run_required = true;
-                        state.setup_error.get_or_insert(format!("{error:#}"));
+                        state.error(format!("Could not open conversations. {error:#}"), cx)
                     }
                 }
                 state.load_domain_prefs(cx);
-                if state.first_run_required {
-                    state.set_mode(Mode::Docked, cx);
-                } else {
+                if state
+                    .setup_status
+                    .as_ref()
+                    .is_some_and(|setup| setup.local_chat_ready)
+                {
                     state.preload_model(cx);
                 }
                 cx.notify();
@@ -432,26 +431,17 @@ impl AppState {
         .detach();
     }
 
-    /// Re-read setup status; leaves first-run mode once local chat is ready.
+    /// Re-read setup status after an installation or configuration change.
     pub fn refresh_setup_status(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let setup = runtime::run(pivon_api::setup::get_setup_status()).await;
             let _ = this.update(cx, |state, cx| {
                 match setup {
                     Ok(setup) => {
-                        let completed = state.first_run_required && setup.local_chat_ready;
                         state.setup_status = Some(setup);
                         state.setup_error = None;
                         state.config = pivon_api::settings::get_config();
-                        if completed {
-                            state.first_run_required = false;
-                            if state.sessions.is_empty() {
-                                state.boot(cx);
-                            }
-                            if state.mode != Mode::Settings {
-                                state.set_mode(Mode::InputBar, cx);
-                            }
-                        }
+                        state.refresh_input_modalities(cx);
                     }
                     Err(error) => state.setup_error = Some(format!("{error:#}")),
                 }
@@ -465,9 +455,6 @@ impl AppState {
 
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.quitting {
-            return;
-        }
-        if self.first_run_required && !matches!(mode, Mode::Docked | Mode::Settings) {
             return;
         }
         if mode == Mode::Settings && self.mode != Mode::Settings {
@@ -1097,6 +1084,15 @@ impl AppState {
         if prompt.is_empty() && attachments.is_empty() && file_refs.is_empty() {
             return false;
         }
+        if self.setup_status.as_ref().is_some_and(|setup| {
+            setup.engine_kind.is_managed()
+                && (setup.inference_runtime.installed == Some(false)
+                    || setup.inference_model.installed == Some(false))
+        }) {
+            self.pending_settings_setup = true;
+            self.open_settings(cx);
+            return false;
+        }
         if prompt.is_empty() && !file_refs.is_empty() {
             prompt = "Please inspect the referenced file(s).".to_string();
         }
@@ -1591,7 +1587,7 @@ impl AppState {
             };
             this.update(cx, |state, cx| {
                 state.config = pivon_api::settings::get_config();
-                state.refresh_input_modalities(cx);
+                state.refresh_setup_status(cx);
                 state.refresh_active_loop_head(cx);
                 if let Ok(effects) = &result {
                     if effects.summon_hotkey_changed {
@@ -1878,7 +1874,7 @@ impl AppState {
                 state.preloading = false;
                 state.status = status;
                 state.config = pivon_api::settings::get_config();
-                state.refresh_input_modalities(cx);
+                state.refresh_setup_status(cx);
                 state.refresh_active_loop_head(cx);
                 if let Err(error) = result {
                     state.error(format!("Could not switch models: {error:#}"), cx);

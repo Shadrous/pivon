@@ -1,4 +1,4 @@
-//! First-run setup as guided steps (engine, model, how it will run, check,
+//! Settings setup as guided steps (engine, model, how it will run, check,
 //! basics) with plain explanations for newcomers. Readiness, the model catalog and downloads are
 //! decided by `api::setup`; this view shows them and forwards choices.
 
@@ -183,8 +183,7 @@ fn fit_tone(fit: FitClass) -> Tone {
 }
 
 impl SetupView {
-    pub fn new(app: Entity<AppState>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let engine = cx.new(EngineCard::new);
+    pub fn new(app: Entity<AppState>, engine: Entity<EngineCard>, cx: &mut Context<Self>) -> Self {
         let runtime_path = cx.new(|cx| TextInput::new(cx, "Full path to llama-server"));
         let subs = vec![
             cx.subscribe(&engine, |view, _, EngineCardEvent::Saved, cx| {
@@ -192,7 +191,6 @@ impl SetupView {
                 view.preset_fits.clear();
                 view.load_presets(cx);
                 view.load_tuning(cx);
-                view.app.update(cx, |s, cx| s.refresh_setup_status(cx));
             }),
             cx.observe(&app, |view, app, cx| {
                 if let Some(status) = app.read(cx).setup_status.clone() {
@@ -566,6 +564,7 @@ impl SetupView {
             return;
         }
         self.download_error = None;
+        let _runtime = runtime::handle().enter();
         match setup_api::start_model_download(&preset) {
             Ok(status) => {
                 let id = status.operation_id;
@@ -922,7 +921,6 @@ impl SetupView {
     }
 
     fn help(&self, cx: &mut Context<Self>) -> Div {
-        let settings = self.app.clone();
         let mut el = card(cx).child(
             div()
                 .id("glossary-toggle")
@@ -960,7 +958,7 @@ impl SetupView {
         el.child(divider(cx))
             .child(subtitle("If something does not work"))
             .child(body_muted(
-                "Use Check again after changing a file. A red or orange badge in step 3 says what is missing. Local chat only needs the first two rows to be ready; everything else is optional. These checks look at files and local addresses; they never load a model.",
+                "Use Check again after changing a file. A red or orange badge in step 4 says what is missing. Local chat only needs the first two rows to be ready; everything else is optional. These checks look at files and local addresses; they never load a model.",
                 cx,
             ))
             .child(body_muted(
@@ -982,15 +980,6 @@ impl SetupView {
                                         state::notify_error(cx, format!("{error:#}"));
                                     }
                                 })
-                        }),
-                ),
-            )
-            .child(
-                div().flex().child(
-                    Button::new("setup-settings", "Open settings")
-                        .subtle()
-                        .on_click(move |_, _, cx| {
-                            settings.update(cx, |s, cx| s.open_settings(cx))
                         }),
                 ),
             )
@@ -1142,11 +1131,9 @@ impl Render for SetupView {
             .flex()
             .flex_col()
             .gap(SPACE_4)
-            .px(SPACE_6)
-            .py(SPACE_6)
-            .child(title("Set up Pivon"))
+            .child(title("Setup and dependencies"))
             .child(body_muted(
-                "Pivon runs an AI model on this computer, so your conversations stay here. It needs two things: an engine, the program that runs the model, and a model, the file that holds what the AI knows. This takes a few minutes, most of it waiting for the download.",
+                "For local chat, choose an engine and a model on this computer. If you choose an external server, it receives your chat requests and supplies the model.",
                 cx,
             ));
         if all_done {
@@ -1154,7 +1141,7 @@ impl Render for SetupView {
                 callout(Tone::Success, cx)
                     .child(strong("You are ready to chat"))
                     .child(body_muted(
-                        "Everything local chat needs is in place. Close this window and press your summon shortcut, or keep going to set up document search.",
+                        "Close Settings to start a conversation, or review the optional dependencies below.",
                         cx,
                     )),
             );
@@ -1238,6 +1225,6 @@ impl Render for SetupView {
             ))
             .child(self.help(cx));
 
-        scroll_column("setup-scroll").flex_1().w_full().child(body)
+        body
     }
 }

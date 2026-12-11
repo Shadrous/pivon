@@ -1,4 +1,5 @@
 mod mcp;
+mod provision;
 mod setup;
 
 #[cfg(test)]
@@ -354,6 +355,9 @@ async fn run_cli() -> Result<()> {
         println!("pivon-cli v{}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if args.get(1).is_some_and(|arg| arg == "setup") {
+        return provision::run(&args[2..]).await;
+    }
     let mcp_command = mcp::parse_cli_mcp_command(&args)?;
     if matches!(mcp_command, Some(mcp::CliMcpCommand::Help)) {
         mcp::print_mcp_help();
@@ -370,6 +374,7 @@ async fn run_cli() -> Result<()> {
         println!("  pivon-cli --config <path.toml> # Use custom configuration file");
         println!("  pivon-cli --prompt <text>      # Run single prompt and exit");
         println!("  pivon-cli --loops <1..4>       # Set curated Loop Head depth (1 = Off)");
+        println!("  pivon-cli setup --help         # Provision the default user profile");
         println!("  pivon-cli mcp list             # List curated MCP catalog entries");
         println!("  pivon-cli mcp install <id>     # Install a curated MCP server");
         println!("  pivon-cli mcp enable <id>      # Enable an installed curated MCP server");

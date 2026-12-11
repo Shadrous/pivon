@@ -218,6 +218,14 @@ pub async fn save_inference_runtime_path(path: String) -> Result<SetupStatusDto>
 
 pub(super) fn apply_runtime_path(config: &mut PivonConfig, path: &str) -> Result<()> {
     let validated = validate_selected_path(path, "llama-server executable", None)?;
+    #[cfg(unix)]
+    if let Ok(metadata) = validated.metadata() {
+        use std::os::unix::fs::PermissionsExt;
+        anyhow::ensure!(
+            metadata.permissions().mode() & 0o111 != 0,
+            "The selected llama-server file is not executable."
+        );
+    }
     if config.engine.kind == EngineKind::BonsaiLlama {
         config.engine.bonsai_server_path = Some(validated);
     } else {
@@ -1044,7 +1052,7 @@ pub(super) fn validate_selected_path(
     Ok(path)
 }
 
-pub(super) fn gguf_status(
+pub(crate) fn gguf_status(
     id: &str,
     label: &str,
     path: &Path,

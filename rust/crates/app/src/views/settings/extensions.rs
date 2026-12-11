@@ -11,10 +11,10 @@ impl SettingsView {
         install: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.extras_busy || self.saving {
+        if self.extras_busy.is_some() || self.saving {
             return;
         }
-        self.extras_busy = true;
+        self.extras_busy = Some(module);
         self.extras_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -24,7 +24,7 @@ impl SettingsView {
                 runtime::blocking(move || extras::set_enabled(module, enabled)).await
             };
             let _ = this.update(cx, |view, cx| {
-                view.extras_busy = false;
+                view.extras_busy = None;
                 match result {
                     Ok(enabled) => {
                         view.installed_extras.insert(module.id().to_owned());
@@ -44,11 +44,32 @@ impl SettingsView {
     }
 
     fn extras_card(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut extras = card(cx).child(strong("Pivon Extras"));
+        let chevron = if self.extras_expanded {
+            Icon::ChevronUp
+        } else {
+            Icon::ChevronDown
+        };
+        let mut extras =
+            card(cx).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(strong("Pivon Extras"))
+                    .child(Button::icon("extras-disclosure", chevron).small().on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.extras_expanded = !view.extras_expanded;
+                            cx.notify();
+                        }),
+                    )),
+            );
+        if !self.extras_expanded {
+            return any(extras);
+        }
         for info in MODULES {
             let module = info.module;
             let this = cx.entity().downgrade();
-            let disabled = self.extras_busy || self.saving || self.extensions_loading;
+            let disabled = self.extras_busy.is_some() || self.saving || self.extensions_loading;
             let control = if self.installed_extras.contains(module.id()) {
                 any(Switch::new(
                     module.id(),
@@ -61,7 +82,13 @@ impl SettingsView {
                         this.update(cx, |view, cx| view.change_extra(module, enabled, false, cx));
                 }))
             } else {
-                any(Button::new(module.id(), "Install")
+                let label = if self.extras_busy == Some(module) {
+                    "Installing…"
+                } else {
+                    "Install"
+                };
+                any(Button::new(module.id(), label)
+                    .accent()
                     .small()
                     .disabled(disabled)
                     .on_click(move |_, _, cx| {
@@ -184,8 +211,6 @@ impl SettingsView {
     }
 
     pub(super) fn extensions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![any(self.heading("Extensions", cx)), self.extras_card(cx)];
-
         let mut catalog_card = card(cx).child(detail_row(
             "Curated MCP extensions",
             Some("Local tool extensions verified by Pivon.".into()),
@@ -220,8 +245,11 @@ impl SettingsView {
             }
         }
 
-        out.push(any(catalog_card));
-        out
+        vec![
+            any(self.heading("Extensions", cx)),
+            any(catalog_card),
+            self.extras_card(cx),
+        ]
     }
 
     fn extension_row(&self, item: McpCatalogItem, cx: &mut Context<Self>) -> impl IntoElement {

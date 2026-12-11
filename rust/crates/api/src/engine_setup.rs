@@ -163,7 +163,30 @@ pub(crate) fn check_engine_selection(selection: &EngineSelectionDto) -> Vec<Comp
 /// Save a selection. An incompatible selection is not saved; its issues are
 /// returned for the UI to prompt with.
 pub fn save_engine_selection(selection: EngineSelectionDto) -> Result<EngineSaveResultDto> {
-    let issues = issues_for(&selection);
+    let mut issues = issues_for(&selection);
+    let previous = saved_selection(&crate::settings::get_config());
+    // Preserve idempotent setup while keeping a completely empty profile invalid.
+    let has_model = !selection.kind.is_managed()
+        || Path::new(selection.chat_model_path.trim()).exists()
+        || Path::new(selection.embedding_model_path.trim()).exists();
+    if has_model {
+        issues.retain(|issue| !unchanged_missing_dependency(issue, &previous, &selection));
+    }
+    if issues.is_empty()
+        && selection.kind.is_llama_server()
+        && Path::new(selection.chat_model_path.trim()).is_file()
+    {
+        let path = Path::new(selection.chat_model_path.trim());
+        let status =
+            crate::setup::gguf_status("inference_model", "Inference model file", path, false);
+        if status.ready != Some(true) {
+            let mut issue = path_issue(selection.kind, ModelRole::Chat, path);
+            issue.reason = status
+                .detail
+                .unwrap_or_else(|| "Select a readable GGUF model.".into());
+            issues.push(issue);
+        }
+    }
     if !issues.is_empty() {
         return Ok(EngineSaveResultDto {
             saved: false,
@@ -177,6 +200,30 @@ pub fn save_engine_selection(selection: EngineSelectionDto) -> Result<EngineSave
         issues: Vec::new(),
         selection: saved_selection(&config),
     })
+}
+
+// A profile may provision chat and its optional embeddings in either order.
+fn unchanged_missing_dependency(
+    issue: &CompatibilityIssueDto,
+    previous: &EngineSelectionDto,
+    selection: &EngineSelectionDto,
+) -> bool {
+    let unchanged = match issue.role {
+        ModelRole::Chat => {
+            previous.kind == selection.kind
+                && selection.kind.available_on_this_platform()
+                && previous.chat_model_path == selection.chat_model_path
+                && issue.model_path == selection.chat_model_path
+                && Path::new(&issue.model_path).is_absolute()
+        }
+        ModelRole::Embedding => {
+            previous.embedding_model_path == selection.embedding_model_path
+                && issue.model_path == selection.embedding_model_path
+        }
+    };
+    unchanged
+        && std::fs::metadata(&issue.model_path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn issues_for(selection: &EngineSelectionDto) -> Vec<CompatibilityIssueDto> {
@@ -859,6 +906,38 @@ mod tests {
         };
         let issues = check_engine_selection(&selection);
         assert_eq!(issues[0].reason, "Select the full path of the chat model.");
+    }
+
+    #[test]
+    fn existing_missing_dependencies_do_not_block_provisioning_the_other_role() {
+        let root = temp_root("partial-provisioning");
+        let previous = EngineSelectionDto {
+            kind: EngineKind::LlamaCpp,
+            chat_model_path: root.join("chat.gguf").display().to_string(),
+            embedding_model_path: root.join("embedding").display().to_string(),
+            separate_router_model: false,
+            router_model_path: String::new(),
+        };
+        let selection = EngineSelectionDto {
+            chat_model_path: root.join("new-chat.gguf").display().to_string(),
+            ..previous.clone()
+        };
+        let issues = issues_for(&selection);
+        assert!(issues.iter().any(|issue| issue.role == ModelRole::Chat
+            && !unchanged_missing_dependency(issue, &previous, &selection)));
+        assert!(issues.iter().any(|issue| issue.role == ModelRole::Embedding
+            && unchanged_missing_dependency(issue, &previous, &selection)));
+
+        let selection = EngineSelectionDto {
+            embedding_model_path: root.join("new-embedding").display().to_string(),
+            ..previous.clone()
+        };
+        let issues = issues_for(&selection);
+        assert!(issues.iter().any(|issue| issue.role == ModelRole::Chat
+            && unchanged_missing_dependency(issue, &previous, &selection)));
+        assert!(issues.iter().any(|issue| issue.role == ModelRole::Embedding
+            && !unchanged_missing_dependency(issue, &previous, &selection)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

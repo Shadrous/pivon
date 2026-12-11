@@ -24,7 +24,6 @@ pub(crate) fn frame(content: AnyElement, root: &Root, cx: &mut Context<Root>) ->
     let theme = *cx.theme();
     let to_bar = root.state.clone();
     let hide = root.state.clone();
-    let show_sidebar_controls = !root.state.read(cx).first_run_required;
     div()
         .size_full()
         .flex()
@@ -53,32 +52,30 @@ pub(crate) fn frame(content: AnyElement, root: &Root, cx: &mut Context<Root>) ->
                         crate::shell::native::begin_drag(window);
                     }
                 })
-                .when(show_sidebar_controls, |el| {
-                    el.child(
-                        Button::icon("strip-toggle-sidebar", Icon::Dock)
-                            .subtle()
-                            .small()
-                            .on_click(cx.listener(|root, _, _, cx| {
-                                root.sidebar_collapsed = !root.sidebar_collapsed;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::icon("strip-toggle-filter", Icon::Search)
-                            .subtle()
-                            .small()
-                            .on_click(cx.listener(|root, _, window, cx| {
-                                root.sidebar_collapsed = false;
-                                root.show_sidebar_filter = !root.show_sidebar_filter;
-                                if root.show_sidebar_filter {
-                                    root.sidebar_filter.read(cx).focus(window);
-                                } else {
-                                    root.sidebar_filter.update(cx, |i, cx| i.clear(cx));
-                                }
-                                cx.notify();
-                            })),
-                    )
-                })
+                .child(
+                    Button::icon("strip-toggle-sidebar", Icon::Dock)
+                        .subtle()
+                        .small()
+                        .on_click(cx.listener(|root, _, _, cx| {
+                            root.sidebar_collapsed = !root.sidebar_collapsed;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::icon("strip-toggle-filter", Icon::Search)
+                        .subtle()
+                        .small()
+                        .on_click(cx.listener(|root, _, window, cx| {
+                            root.sidebar_collapsed = false;
+                            root.show_sidebar_filter = !root.show_sidebar_filter;
+                            if root.show_sidebar_filter {
+                                root.sidebar_filter.read(cx).focus(window);
+                            } else {
+                                root.sidebar_filter.update(cx, |i, cx| i.clear(cx));
+                            }
+                            cx.notify();
+                        })),
+                )
                 .child(icon(Icon::Chat, theme.accent, px(16.)))
                 .child(
                     div()
@@ -156,10 +153,7 @@ impl Root {
             let mut project_sessions: Vec<&SessionRecord> = sessions
                 .iter()
                 .filter(|s| s.project_id.as_deref() == Some(project.id.as_str()))
-                .filter(|s| {
-                    project_matches
-                        || s.title.to_ascii_lowercase().contains(&filter_query)
-                })
+                .filter(|s| project_matches || s.title.to_ascii_lowercase().contains(&filter_query))
                 .collect();
             project_sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
             if !filter_query.is_empty() && !project_matches && project_sessions.is_empty() {
@@ -168,7 +162,10 @@ impl Root {
 
             let collapsed =
                 filter_query.is_empty() && self.collapsed_projects.contains(&project.id);
-            let grants_count = grant_counts.get(&Some(project.id.clone())).copied().unwrap_or(0);
+            let grants_count = grant_counts
+                .get(&Some(project.id.clone()))
+                .copied()
+                .unwrap_or(0);
             tree = tree.child(self.project_group(
                 Some(project.id.clone()),
                 project.name.clone(),
@@ -478,7 +475,9 @@ impl Root {
             })
             .child(
                 div()
-                    .id(SharedString::from(format!("project-new-chat-{collapse_key}")))
+                    .id(SharedString::from(format!(
+                        "project-new-chat-{collapse_key}"
+                    )))
                     .flex()
                     .items_center()
                     .justify_center()

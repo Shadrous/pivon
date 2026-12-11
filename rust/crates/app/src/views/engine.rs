@@ -1,4 +1,4 @@
-//! Engine and model selection shared by first-run setup and Settings. Every
+//! Engine and model selection shared by the Setup and Model sections of Settings. Every
 //! check, save and install decision is made by `api::engine_setup`.
 
 use crate::assets::Icon;
@@ -298,6 +298,7 @@ impl EngineCard {
     fn start_install(&mut self, kind: EngineKind, cx: &mut Context<Self>) {
         self.confirm_install = None;
         self.install_error = None;
+        let _runtime = runtime::handle().enter();
         match engines::start_engine_install(kind) {
             Ok(status) => {
                 let id = status.operation_id;
@@ -309,6 +310,9 @@ impl EngineCard {
                     |card, status, cx| match status {
                         Ok(status) => {
                             let finished = status.phase != EngineInstallPhase::Running;
+                            if status.phase == EngineInstallPhase::Completed {
+                                cx.emit(EngineCardEvent::Saved);
+                            }
                             card.install = Some(status);
                             if finished {
                                 card.load(true, cx);

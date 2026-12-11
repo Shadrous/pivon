@@ -13,13 +13,17 @@ cargo xtask prepare-runtimes
 cargo run --manifest-path rust/Cargo.toml -p pivon-app
 ```
 
-Run these from the repository root. `prepare-runtimes` downloads and verifies the pinned runtime artifacts. In **Set up Pivon**, choose an engine and point to an existing model or use the model catalog. Start with **Qwen3.5 4B** for general use or **LFM3 1.7B Q8** for lighter use. Install the optional ONNX MiniLM folder to use semantic search, conversation recall and workflow matching.
+Run these from the repository root. `prepare-runtimes` downloads and verifies the pinned runtime artifacts. In **Settings → Setup and dependencies**, choose an engine and point to an existing model or use the model catalog. Start with **Qwen3.5 4B** for general use or **LFM3 1.7B Q8** for lighter use. Install the optional ONNX MiniLM folder to use semantic search, conversation recall and workflow matching.
 
 The managed runtime supports upstream `llama.cpp`, a separate Bonsai `llama.cpp` build for supported ternary weights, and oMLX on Apple Silicon. You can also configure an external OpenAI-compatible endpoint. The Mac build uses a floating island and a docked workspace. The Windows portable build includes a managed SearXNG runtime. [Build and packaging guide](docs/BUILD.md)
 
 ```sh
 cargo run --manifest-path rust/Cargo.toml -p pivon-cli
 ```
+
+The desktop opens even if you have no engine or model yet. Sending a draft with missing local files opens Setup and keeps your draft. After setup, close Settings and send it again.
+
+For unattended setup, run `pivon-cli setup status`, `pivon-cli setup engines`, or `pivon-cli setup models` under the account that will run Pivon. These commands use the default profile without starting chat. Use `pivon-cli setup --help` for installation and existing-file options. Review engine install commands before using `install-engine <id> --yes`.
 
 Use `/help` inside the CLI. `--config <path.toml>` selects a profile configuration, `--prompt <text>` runs a single prompt, and `--version` reports the CLI version.
 

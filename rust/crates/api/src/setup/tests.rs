@@ -618,6 +618,12 @@ fn runtime_path_is_validated_and_other_settings_are_preserved() {
         model_file: "chat.gguf".into(),
         ..PivonConfig::default()
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(apply_runtime_path(&mut config, &runtime.to_string_lossy()).is_err());
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     apply_runtime_path(&mut config, &runtime.to_string_lossy()).unwrap();
 
     assert_eq!(config.server_path, runtime);
