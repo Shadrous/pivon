@@ -1,6 +1,6 @@
 //! Per-request tool routing.
 //!
-//! Tool selection is purely language-independent and structural: every
+//! Default tool selection is language-independent and structural: every
 //! policy-allowed native and external tool in `available` is reachable from
 //! turn 1 in any language regardless of MiniLM state, except `read_result`,
 //! which is structurally gated to appear only when a `#r` stored-result
@@ -111,6 +111,31 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
     }
 }
 
+/// Resolve the configured router against the host's already allowed tool set.
+pub fn route_tools_for_config(
+    config: &crate::config::PivonConfig,
+    messages: &[ChatMessage],
+    available: &[String],
+) -> ToolRoute {
+    let mut route = route_tools(messages, available);
+    if !config.extra_enabled(pivon_extra::Module::EnTrToolRouting) {
+        return route;
+    }
+    if let Some(prompt) = messages
+        .iter()
+        .rev()
+        .find(|message| message.role == crate::engine::MessageRole::User)
+        .and_then(|message| message.content.as_deref())
+    {
+        pivon_extra::routing::focus(prompt, &mut route.ordered_tools);
+        if route.ordered_tools.len() != route.tools.len() {
+            route.tools = route.ordered_tools.iter().cloned().collect();
+            route.reason = "en_tr_focused_tools";
+        }
+    }
+    route
+}
+
 pub(crate) fn needs_read_result(messages: &[ChatMessage]) -> bool {
     messages.iter().any(|message| {
         message
@@ -206,6 +231,34 @@ mod tests {
     fn standalone_result_handle_in_followup_enables_lookup() {
         assert!(needs_read_result(&[ChatMessage::user("Reopen #rabc01234")]));
         assert!(!needs_read_result(&[ChatMessage::user("#report #r123")]));
+    }
+
+    #[test]
+    fn focused_routing_is_opt_in_and_keeps_allowed_extras_and_result_lookup() {
+        use crate::config::PivonConfig;
+        let mut config = PivonConfig::default();
+        let messages = [ChatMessage::user(
+            "Bu faturanın toplam KDV tutarını hesapla #rabc01234",
+        )];
+        let tools = all_tools();
+        let default_route = route_tools_for_config(&config, &messages, &tools);
+        assert!(default_route.allows("shell_exec"));
+
+        config
+            .enabled_extras
+            .insert(pivon_extra::Module::EnTrToolRouting.id().into());
+        let focused = route_tools_for_config(&config, &messages, &tools);
+        assert!(!focused.allows("shell_exec"));
+        assert!(focused.allows("compute"));
+        assert!(focused.allows("mcp_github_create_issue"));
+        assert_eq!(
+            focused.ordered_tools.last().map(String::as_str),
+            Some("read_result")
+        );
+        assert_eq!(
+            route_tools_for_config(&config, &[ChatMessage::user("東京の天気")], &tools),
+            route_tools(&[ChatMessage::user("東京の天気")], &tools)
+        );
     }
 
     #[test]

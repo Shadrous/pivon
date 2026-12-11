@@ -97,6 +97,7 @@ pub struct RuntimeServices {
     rag_pipeline: Arc<RagPipeline>,
     policy: Arc<RuntimePolicyState>,
     path_policy: Option<Arc<pivon_tools::PathPolicy>>,
+    turkish_weekdays: bool,
 }
 
 impl RuntimeServices {
@@ -127,6 +128,7 @@ impl RuntimeServices {
             rag_pipeline,
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
             path_policy: config.effective_path_policy(),
+            turkish_weekdays: config.extra_enabled(pivon_extra::Module::TurkishDates),
         })
     }
 
@@ -152,6 +154,7 @@ impl RuntimeServices {
             rag_pipeline: self.rag_pipeline.clone(),
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
             path_policy: self.path_policy.clone(),
+            turkish_weekdays: self.turkish_weekdays,
         }
     }
 
@@ -162,6 +165,7 @@ impl RuntimeServices {
             rag_pipeline: self.rag_pipeline.clone(),
             policy: self.policy.clone(),
             path_policy,
+            turkish_weekdays: self.turkish_weekdays,
         }
     }
 
@@ -218,19 +222,19 @@ impl RuntimeServices {
             Some(override_policy) => override_policy,
             None => self.path_policy.clone(),
         };
-        native_tools_with_context(
-            &NativeToolContext::new(
-                self.metadata_store.clone(),
-                self.rag_pipeline.clone(),
-                self.trust_store.clone(),
-                self.trust_weight(),
-            )
-            .with_hardware_diagnostics_reader(hardware_reader)
-            .with_path_policy(effective_policy)
-            .with_result_scope(result_scope)
-            .with_approved_batch_plans(approved_batch_plans)
-            .with_query_embedder(Some(query_embedder)),
+        let mut context = NativeToolContext::new(
+            self.metadata_store.clone(),
+            self.rag_pipeline.clone(),
+            self.trust_store.clone(),
+            self.trust_weight(),
         )
+        .with_hardware_diagnostics_reader(hardware_reader)
+        .with_path_policy(effective_policy)
+        .with_result_scope(result_scope)
+        .with_approved_batch_plans(approved_batch_plans)
+        .with_query_embedder(Some(query_embedder));
+        context.turkish_weekdays = self.turkish_weekdays;
+        native_tools_with_context(&context)
     }
 
     pub fn trust_weight(&self) -> f64 {
@@ -395,6 +399,16 @@ impl RuntimeCoordinator {
                 state.active_revision = state.saved_revision;
             }
             state.active_config.internet_enabled = config.internet_enabled;
+            let turkish_weekdays = config.extra_enabled(pivon_extra::Module::TurkishDates);
+            if state.services.turkish_weekdays != turkish_weekdays {
+                let mut services = (*state.services).clone();
+                services.turkish_weekdays = turkish_weekdays;
+                state.services = Arc::new(services);
+            }
+            state
+                .active_config
+                .enabled_extras
+                .clone_from(&config.enabled_extras);
 
             if !same_data_root(&state.active_config, &config) {
                 state.pending_reason = Some(

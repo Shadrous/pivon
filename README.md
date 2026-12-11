@@ -37,6 +37,19 @@ Use `/help` inside the CLI. `--config <path.toml>` selects a profile configurati
 
 SQLite stores the conversation and task history, reviewed memory, grants and metadata. The local vector index can be rebuilt. **Settings → Data → Open data folder** opens the active profile. A configured remote model or online tool can send data to its endpoint. Pivon’s offline switch governs managed network routes.
 
+## Pivon Extras
+
+Open **Settings → Extensions → Pivon Extras** and toggle any module for the active profile. All four start off and work offline once enabled.
+
+| Module | When to use it |
+|---|---|
+| **English/Turkish tool routing** | Reduce the number of tool schemas on turns with recognized English or Turkish cues. Turns without a match use the default structural tool list. |
+| **English/Turkish action notes** | Flag when familiar action wording in a reply lacks a matching verified tool outcome. |
+| **English/Turkish citations** | Localize the appended source heading and filter common English and Turkish words when matching claims to sources. |
+| **Turkish dates** | Accept Turkish weekday names in the date tool and include the localized weekday in the result. |
+
+Tool approvals and network policy apply with every module enabled. The modules are built into Pivon from a pinned version of the public sibling repository. For controlled comparisons, the eval harness accepts a repeatable `--extra <module-id>` flag and records the enabled modules in its JSON report. [Pivon Extras source and contribution guide](https://github.com/Shadrous/pivon-extra) · [Eval flags](https://github.com/Shadrous/pivon-evals/tree/feat/harness-v2-evals#running-evals-expects-pivon-next-to-this-repo)
+
 ## How the harness works
 
 ```mermaid
@@ -53,7 +66,7 @@ flowchart LR
     O --> H[History and verified handoff]
 ```
 
-Pivon keeps routine tool availability structural so it works across languages without a keyword router. The harness repairs argument format, checks policy, detects repetition and preserves verified tool outcomes during context compaction. The model proposes a step. The runtime records what actually happened.
+By default, Pivon offers policy-allowed tools across languages, with stored-result lookup made available when the conversation references a result. The harness repairs argument format, checks policy, detects repetition and preserves verified tool outcomes during context compaction. The model proposes a step. The runtime records what actually happened.
 
 For episodic recall, the implementation combines ranked FTS5 results and MiniLM embedding matches inside the branch lineage. With one-based ranks $r_\ell$ and $r_s$ and semantic cosine similarity $c$, the rank-fusion contribution is
 
@@ -102,6 +115,8 @@ Record the fixture revision, weights and quantization, engine build, context and
 ## Verification
 
 On December 11, the Apple Silicon desktop and CLI ran a disposable profile with **LFM3 1.7B Q8, pinned llama.cpp b12387 and ONNX MiniLM**. Live checks covered chat and exact arithmetic, branching and handoff, Settings approval and persistence, a real file grant, batch copy and undo, indexing and retrieval, reviewed memory, local skill inspection, reminder controls and CLI sleep/wake. The workspace suite passed **758 tests**, with two ignored, and the deterministic routing smoke passed **61 checks across five languages**. [Live check details and platform limits](docs/USER_ACCEPTANCE.md#macos-live-smoke-2026-12-11)
+
+The later Extras check passed 760 workspace tests and four standalone module tests. All four switches persisted in the macOS desktop, and an offline LFM3 1.7B turn verified that Compute accepts `SALI` and returns `weekday_tr: Salı`. The eval switches are available for measuring model performance.
 
 The project targets Apple Silicon and consumer GPUs with roughly 4–12 GB VRAM. Context recommendations use observed hardware, model size and architecture. On discrete GPUs, the automatic budget reserves the larger of about 1 GiB or 15% before rounding down. Live Windows/NVIDIA acceptance is still pending, including the 4 GB floor. [Hardware budget implementation](rust/crates/core/src/tuning.rs) · [Open measurement gates](docs/IMPROVEMENT_PLAN.md)
 

@@ -1,8 +1,59 @@
 use super::*;
+use pivon_api::extras::{self, Module, MODULES};
 use pivon_api::mcp::{self, McpCatalogItem, McpTrustTier};
 use pivon_api::ApiState;
 
 impl SettingsView {
+    fn toggle_extra(&mut self, module: Module, enabled: bool, cx: &mut Context<Self>) {
+        if self.extras_busy || self.saving {
+            return;
+        }
+        self.extras_busy = true;
+        self.extras_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = runtime::blocking(move || extras::set_enabled(module, enabled)).await;
+            let _ = this.update(cx, |view, cx| {
+                view.extras_busy = false;
+                match result {
+                    Ok(enabled) => {
+                        view.saved.enabled_extras.clone_from(&enabled);
+                        view.draft.enabled_extras.clone_from(&enabled);
+                        view.app.update(cx, |app, cx| {
+                            app.config.enabled_extras = enabled;
+                            cx.notify();
+                        });
+                    }
+                    Err(error) => view.extras_error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn extras_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut extras = card(cx).child(strong("Pivon Extras"));
+        for info in MODULES {
+            let module = info.module;
+            let this = cx.entity().downgrade();
+            extras = extras.child(divider(cx)).child(detail_row(
+                info.name,
+                Some(info.description.into()),
+                Switch::new(module.id(), "", self.saved.extra_enabled(module))
+                    .disabled(self.extras_busy || self.saving)
+                    .on_toggle(move |enabled, _, cx| {
+                        let _ = this.update(cx, |view, cx| view.toggle_extra(module, enabled, cx));
+                    }),
+                cx,
+            ));
+        }
+        if let Some(error) = self.extras_error.clone() {
+            extras = extras.child(self.error_text(error, cx));
+        }
+        any(extras)
+    }
+
     pub(super) fn load_extensions(&mut self, cx: &mut Context<Self>) {
         self.extensions_loading = true;
         self.extensions_error = None;
@@ -100,7 +151,7 @@ impl SettingsView {
     }
 
     pub(super) fn extensions(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = vec![any(self.heading("Extensions", cx))];
+        let mut out = vec![any(self.heading("Extensions", cx)), self.extras_card(cx)];
 
         let mut catalog_card = card(cx).child(detail_row(
             "Curated MCP extensions",

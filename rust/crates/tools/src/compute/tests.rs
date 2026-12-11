@@ -5,6 +5,25 @@ use chrono::NaiveDate;
 use pivon_memory::ToolOutcomeStatus;
 use serde_json::json;
 
+#[tokio::test]
+async fn turkish_weekday_aliases_are_opt_in_and_still_validated() {
+    let date = json!({
+        "action": "date", "op": "next_weekday", "date": "2026-12-11", "weekday": "SALI"
+    });
+    assert!(ComputeTool::default().execute(date.clone()).await.is_err());
+    let localized = ComputeTool::default().with_turkish_weekdays(true);
+    let result: Value = serde_json::from_str(&localized.execute(date).await.unwrap()).unwrap();
+    assert_eq!(result["date"], "2026-12-15");
+    assert_eq!(result["iso_weekday"], 2);
+    assert_eq!(result["weekday_tr"], "Salı");
+    assert!(localized
+        .execute(json!({
+            "action": "date", "date": "2026-12-11", "weekday": "SALI", "days": 1
+        }))
+        .await
+        .is_err());
+}
+
 #[test]
 fn eval_exact_decimal_avoids_float_drift_and_supports_functions() {
     assert_eq!(eval_expression("0.1 + 0.2", None).unwrap(), "0.3");

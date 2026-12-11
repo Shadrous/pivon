@@ -4,6 +4,7 @@ pub mod chat;
 pub mod desktop;
 pub mod engine_setup;
 pub mod export;
+pub mod extras;
 pub mod handoff;
 pub mod loop_heads;
 pub mod mcp;

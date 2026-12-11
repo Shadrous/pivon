@@ -355,6 +355,9 @@ pub struct PivonConfig {
     /// Route tool schemas using `core/src/routing.rs` (direct all-policy tools).
     #[serde(default = "default_true")]
     pub tool_routing: bool,
+    /// Stable module IDs enabled explicitly for this profile.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub enabled_extras: std::collections::BTreeSet<String>,
     /// Tool-Gated Selective N=2 Verification: rewind a single failed
     /// deterministic argument/schema tool turn out of context and retry once
     /// with a brief failure constraint on the same single KV slot.
@@ -639,6 +642,7 @@ impl Default for PivonConfig {
             conversation_memory_learning_enabled: true,
             max_tool_turns: default_max_tool_turns(),
             tool_routing: true,
+            enabled_extras: std::collections::BTreeSet::new(),
             selective_verification: true,
             safe_mode: false,
             embedding_model_file: default_embedding_model(),
@@ -676,6 +680,14 @@ impl Default for PivonConfig {
 }
 
 impl PivonConfig {
+    pub fn extra_enabled(&self, module: pivon_extra::Module) -> bool {
+        self.enabled_extras.contains(module.id())
+    }
+
+    pub fn routes_tools(&self) -> bool {
+        self.tool_routing || self.extra_enabled(pivon_extra::Module::EnTrToolRouting)
+    }
+
     /// Keep user-configured persistent-memory injection bounded independently
     /// of the overall request context.
     pub fn validate_explicit_memory_token_cap(&self) -> anyhow::Result<()> {

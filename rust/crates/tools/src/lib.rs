@@ -398,6 +398,7 @@ pub struct NativeToolContext {
     pub query_embedder: Option<recall_history::QueryEmbedderFn>,
     pub embedding_model_id: Option<String>,
     pub session_id: Option<String>,
+    pub turkish_weekdays: bool,
 }
 
 impl NativeToolContext {
@@ -419,6 +420,7 @@ impl NativeToolContext {
             query_embedder: None,
             embedding_model_id: None,
             session_id: None,
+            turkish_weekdays: false,
         }
     }
 
@@ -563,11 +565,14 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
         .with_session_id(context.session_id.clone())
         .with_result_scope(context.result_scope.clone()),
     ));
-    tools.push(Arc::new(ComputeTool::with_context(
-        context.path_policy.clone(),
-        context.metadata_store.clone(),
-        context.result_scope.clone(),
-    )));
+    tools.push(Arc::new(
+        ComputeTool::with_context(
+            context.path_policy.clone(),
+            context.metadata_store.clone(),
+            context.result_scope.clone(),
+        )
+        .with_turkish_weekdays(context.turkish_weekdays),
+    ));
     tools.push(Arc::new(
         context
             .hardware_diagnostics_reader

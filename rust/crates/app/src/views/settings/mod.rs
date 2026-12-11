@@ -105,6 +105,8 @@ pub struct SettingsView {
     extensions_loading: bool,
     extensions_busy: Option<String>,
     extensions_error: Option<(Option<String>, String)>,
+    extras_busy: bool,
+    extras_error: Option<String>,
     file_batches: Vec<pivon_memory::FileBatchRunRecord>,
     selected_batch: Option<(
         pivon_memory::FileBatchRunRecord,
@@ -222,6 +224,8 @@ impl SettingsView {
             extensions_loading: false,
             extensions_busy: None,
             extensions_error: None,
+            extras_busy: false,
+            extras_error: None,
             file_batches: Vec::new(),
             selected_batch: None,
             batch_undo_report: None,
@@ -428,7 +432,7 @@ impl SettingsView {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.saving || self.extras_busy {
             return;
         }
         let (summon, dock) = match self.validate_shortcuts(cx) {
@@ -874,7 +878,7 @@ impl Render for SettingsView {
                             if self.saving { "Saving…" } else { "Save" },
                         )
                         .accent()
-                        .disabled(self.saving)
+                        .disabled(self.saving || self.extras_busy)
                         .on_click(cx.listener(|v, _, _, cx| v.save(cx))),
                     ),
             )

@@ -25,6 +25,7 @@ use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase, NativeDiagn
 use crate::tool_dispatch::{CleanupStatus, ToolCleanupError, ToolDispatcher, TOOL_CLEANUP_TIMEOUT};
 use anyhow::{Context, Result};
 use eventsource_stream::Eventsource;
+use pivon_extra::Module;
 use pivon_memory::SourceEvidence;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -63,6 +64,7 @@ struct TurnLoopState {
     prior_user_secrets: Vec<String>,
     offers_search: bool,
     earlier_citations: bool,
+    extra_outcomes: Option<Vec<pivon_extra::honesty::ToolOutcome>>,
 }
 
 struct PreparedTurnRequest {
@@ -134,7 +136,7 @@ impl InferenceEngine {
             }
             // Context preparation can introduce a stored-result handle mid-request.
             if turn == 0
-                || (self.config.tool_routing
+                || (self.config.routes_tools()
                     && !offers_tool(state.tools_schema.as_ref(), "read_result")
                     && crate::routing::needs_read_result(messages))
             {
@@ -277,6 +279,10 @@ impl InferenceEngine {
             prior_user_secrets: crate::secret_taint::extract_user_secrets(messages),
             offers_search: false,
             earlier_citations: has_earlier_citations(messages),
+            extra_outcomes: self
+                .config
+                .extra_enabled(Module::EnTrActionNotes)
+                .then(Vec::new),
         })
     }
 
@@ -1050,9 +1056,13 @@ impl InferenceEngine {
 
         let policy_or_repeat_block = skipped_calls
             || admitted.cancellation_observed
-            || results.iter().any(|r| matches!(r.outcome,
-                pivon_memory::ToolOutcomeStatus::Denied | pivon_memory::ToolOutcomeStatus::Cancelled
-            ));
+            || results.iter().any(|r| {
+                matches!(
+                    r.outcome,
+                    pivon_memory::ToolOutcomeStatus::Denied
+                        | pivon_memory::ToolOutcomeStatus::Cancelled
+                )
+            });
         let do_selective_n2 = admitted.may_selective_n2
             && !policy_or_repeat_block
             && !results.is_empty()
@@ -1116,6 +1126,15 @@ impl InferenceEngine {
             let mutating = dispatcher
                 .mutation_for_args(&tool_name, &arguments)
                 .unwrap_or(true);
+            if let Some(outcomes) = &mut state.extra_outcomes {
+                outcomes.push(pivon_extra::honesty::ToolOutcome {
+                    name: tool_name.clone(),
+                    arguments: arguments.clone(),
+                    success: outcome == pivon_memory::ToolOutcomeStatus::VerifiedSuccess,
+                    external_mutation: mutating
+                        && !crate::routing::is_known_native_tool(&tool_name),
+                });
+            }
             state
                 .loop_guard
                 .record(&tool_name, &arguments, success, mutating);
@@ -1314,10 +1333,15 @@ impl InferenceEngine {
             return Ok(None);
         }
 
-        if let Some(addendum) = crate::citations::citation_addendum(
+        let action_note = state.extra_outcomes.as_ref().and_then(|outcomes| {
+            pivon_extra::honesty::unsupported_action_correction(&final_content, outcomes)
+        });
+
+        if let Some(addendum) = crate::citations::citation_addendum_with_cues(
             &final_content,
             &state.request_sources,
             state.numbered_sources,
+            self.config.extra_enabled(Module::EnTrCitations),
         ) {
             info!("Appended a citation addendum");
             on_event(ToolEngineEvent::Decision {
@@ -1325,6 +1349,11 @@ impl InferenceEngine {
             })?;
             on_chunk(StreamChunkEvent::Content(addendum.clone()));
             final_content.push_str(&addendum);
+        }
+
+        if let Some(note) = action_note {
+            on_chunk(StreamChunkEvent::Content(note.clone()));
+            final_content.push_str(&note);
         }
 
         if final_content.trim().is_empty() {
@@ -1601,8 +1630,9 @@ where
 {
     let mut tools_schema = if dispatcher.is_empty() {
         None
-    } else if config.tool_routing {
-        let route = crate::routing::route_tools(messages, &dispatcher.list_tools());
+    } else if config.routes_tools() {
+        let route =
+            crate::routing::route_tools_for_config(config, messages, &dispatcher.list_tools());
         info!(
             "Tool routing ({}): offering {} of {} tools",
             route.reason,

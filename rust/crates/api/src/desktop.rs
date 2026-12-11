@@ -101,8 +101,10 @@ fn has_configured_mcp_servers(config: &PivonConfig) -> bool {
 
 fn prewarm_tools_schema(config: &PivonConfig) -> Option<Value> {
     // A native-only tool schema would mismatch the KV prefix of a real
-    // turn that also offers MCP tools, so warm the system prompt only.
-    if has_configured_mcp_servers(config) {
+    // turn with MCP tools or cue-based routing, so warm the system prompt only.
+    if has_configured_mcp_servers(config)
+        || config.extra_enabled(pivon_core::extras::Module::EnTrToolRouting)
+    {
         return None;
     }
     let coordinator = crate::chat::get_runtime_coordinator().ok()?;

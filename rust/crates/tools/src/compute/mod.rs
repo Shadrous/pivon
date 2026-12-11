@@ -23,6 +23,7 @@ pub struct ComputeTool {
     path_policy: Option<Arc<PathPolicy>>,
     store: Option<MetadataStore>,
     scope: Option<ResultScopeHandle>,
+    turkish_weekdays: bool,
 }
 
 impl ComputeTool {
@@ -31,6 +32,7 @@ impl ComputeTool {
             path_policy,
             store: None,
             scope: None,
+            turkish_weekdays: false,
         }
     }
 
@@ -43,7 +45,13 @@ impl ComputeTool {
             path_policy,
             store: Some(store),
             scope,
+            turkish_weekdays: false,
         }
+    }
+
+    pub fn with_turkish_weekdays(mut self, enabled: bool) -> Self {
+        self.turkish_weekdays = enabled;
+        self
     }
 }
 
@@ -93,7 +101,11 @@ impl Tool for ComputeTool {
                 },
                 "weekday": {
                     "type": "string",
-                    "description": "date(next_weekday): monday..sunday."
+                    "description": if self.turkish_weekdays {
+                        "date(next_weekday): monday..sunday or pazartesi..pazar."
+                    } else {
+                        "date(next_weekday): monday..sunday."
+                    }
                 },
                 "from_tz": {
                     "type": "string",
@@ -197,7 +209,7 @@ impl Tool for ComputeTool {
                     "result": result,
                 }))?)
             }
-            "date" => date::execute_date(&args),
+            "date" => date::execute_date(&args, self.turkish_weekdays),
             "table" => {
                 table::execute_table(
                     &args,

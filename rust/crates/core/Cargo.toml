@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+pivon-extra.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true

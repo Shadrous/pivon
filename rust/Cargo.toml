@@ -18,6 +18,7 @@ version = "0.1.0"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+pivon-extra = { git = "https://github.com/Shadrous/pivon-extra.git", rev = "ab9b474e9d85237f628f9afd06bfb739952b0745" }
 anyhow = "1.0"
 async-trait = "0.1"
 base64 = "0.22"

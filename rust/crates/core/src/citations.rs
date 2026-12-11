@@ -25,6 +25,15 @@ pub fn citation_addendum(
     sources: &[SourceEvidence],
     numbered: usize,
 ) -> Option<String> {
+    citation_addendum_with_cues(answer, sources, numbered, false)
+}
+
+pub(crate) fn citation_addendum_with_cues(
+    answer: &str,
+    sources: &[SourceEvidence],
+    numbered: usize,
+    language_cues: bool,
+) -> Option<String> {
     if sources.is_empty() {
         return None;
     }
@@ -51,7 +60,7 @@ pub fn citation_addendum(
         return Some(format!("\n\n⚠️ {list} does not match any returned source."));
     }
 
-    let supported = supporting_sources(answer, sources);
+    let supported = supporting_sources(answer, sources, language_cues);
     if supported.is_empty() {
         return None;
     }
@@ -67,7 +76,12 @@ pub fn citation_addendum(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    Some(format!("\n\nSources: {links}"))
+    let label = if language_cues {
+        pivon_extra::citations::source_label(answer)
+    } else {
+        "Sources"
+    };
+    Some(format!("\n\n{label}: {links}"))
 }
 
 /// Numbers cited as `[1]`, `[1, 2]` or `[1][2]`. Markdown links (`[text](url)`)
@@ -96,15 +110,22 @@ pub fn citation_markers(text: &str) -> BTreeSet<usize> {
 
 /// Sources whose title or snippet shares specific content with the answer,
 /// in the order the model saw them, deduplicated by URL.
-fn supporting_sources<'a>(answer: &str, sources: &'a [SourceEvidence]) -> Vec<&'a SourceEvidence> {
-    let answer_terms = content_terms(answer);
+fn supporting_sources<'a>(
+    answer: &str,
+    sources: &'a [SourceEvidence],
+    language_cues: bool,
+) -> Vec<&'a SourceEvidence> {
+    let answer_terms = content_terms(answer, language_cues);
     let mut seen = BTreeSet::new();
     let mut supported = Vec::new();
     for source in sources {
         if source.url.is_empty() || !seen.insert(source.url.as_str()) {
             continue;
         }
-        let source_terms = content_terms(&format!("{} {}", source.title, source.snippet));
+        let source_terms = content_terms(
+            &format!("{} {}", source.title, source.snippet),
+            language_cues,
+        );
         let shared: Vec<&String> = answer_terms.intersection(&source_terms).collect();
         let numeric = shared
             .iter()
@@ -121,7 +142,7 @@ fn supporting_sources<'a>(answer: &str, sources: &'a [SourceEvidence]) -> Vec<&'
 
 /// Distinctive terms: numbers (with their separators removed) and
 /// alphanumeric words of five or more characters.
-fn content_terms(text: &str) -> BTreeSet<String> {
+fn content_terms(text: &str, language_cues: bool) -> BTreeSet<String> {
     let lower = text.to_lowercase();
     let mut terms = BTreeSet::new();
     for raw in lower.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == ',')) {
@@ -141,7 +162,9 @@ fn content_terms(text: &str) -> BTreeSet<String> {
             continue;
         }
         for word in token.split(['.', ',']) {
-            if word.chars().count() >= 5 {
+            if word.chars().count() >= 5
+                && !(language_cues && pivon_extra::citations::is_common_term(word))
+            {
                 terms.insert(word.to_string());
             }
         }
