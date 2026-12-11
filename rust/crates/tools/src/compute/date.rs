@@ -1,23 +1,24 @@
 //! Deterministic calendar, weekday, business-day, and IANA timezone math.
 
+use crate::extras::WeekdayRules;
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Weekday};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 
-pub(super) fn execute_date(args: &Value, turkish_weekdays: bool) -> Result<String> {
-    execute_date_localized_at(args, Local::now().date_naive(), turkish_weekdays)
+pub(super) fn execute_date(args: &Value, weekday_rules: Option<&WeekdayRules>) -> Result<String> {
+    execute_date_localized_at(args, Local::now().date_naive(), weekday_rules)
 }
 
 #[cfg(test)]
 pub(crate) fn execute_date_at(args: &Value, host_today: NaiveDate) -> Result<String> {
-    execute_date_localized_at(args, host_today, false)
+    execute_date_localized_at(args, host_today, None)
 }
 
 pub(super) fn execute_date_localized_at(
     args: &Value,
     host_today: NaiveDate,
-    turkish_weekdays: bool,
+    weekday_rules: Option<&WeekdayRules>,
 ) -> Result<String> {
     let op = resolve_date_op(args)?;
     validate_date_fields(&op, args)?;
@@ -28,12 +29,12 @@ pub(super) fn execute_date_localized_at(
     };
 
     match op.as_str() {
-        "today" => format_date_json("today", host_today, None, turkish_weekdays),
-        "weekday" => format_date_json("weekday", anchor_date, None, turkish_weekdays),
+        "today" => format_date_json("today", host_today, None, weekday_rules),
+        "weekday" => format_date_json("weekday", anchor_date, None, weekday_rules),
         "next_weekday" => {
             let target_raw = optional_str(args, "weekday")
                 .context("compute date op='next_weekday' requires 'weekday'")?;
-            let target = parse_weekday(target_raw, turkish_weekdays)?;
+            let target = parse_weekday(target_raw, weekday_rules)?;
             let anchor_num = i64::from(anchor_date.weekday().num_days_from_monday());
             let target_num = i64::from(target.num_days_from_monday());
             let mut delta = (target_num - anchor_num).rem_euclid(7);
@@ -44,7 +45,7 @@ pub(super) fn execute_date_localized_at(
             format_date_json("next_weekday", next_date, Some(json!({
                 "anchor_date": anchor_date.format("%Y-%m-%d").to_string(),
                 "days_ahead": delta,
-            })), turkish_weekdays)
+            })), weekday_rules)
         }
         "add_days" => {
             let days = required_i64(args, "days", "add_days")?;
@@ -54,7 +55,7 @@ pub(super) fn execute_date_localized_at(
             format_date_json("add_days", result, Some(json!({
                 "anchor_date": anchor_date.format("%Y-%m-%d").to_string(),
                 "days_added": days,
-            })), turkish_weekdays)
+            })), weekday_rules)
         }
         "add_business_days" => {
             let days = required_i64(args, "days", "add_business_days")?;
@@ -62,7 +63,7 @@ pub(super) fn execute_date_localized_at(
             format_date_json("add_business_days", result, Some(json!({
                 "anchor_date": anchor_date.format("%Y-%m-%d").to_string(),
                 "business_days_added": days,
-            })), turkish_weekdays)
+            })), weekday_rules)
         }
         "diff_days" => {
             let date2_raw = optional_str(args, "date2")
@@ -99,7 +100,7 @@ fn format_date_json(
     op: &str,
     date: NaiveDate,
     extra: Option<Value>,
-    turkish_weekdays: bool,
+    weekday_rules: Option<&WeekdayRules>,
 ) -> Result<String> {
     let mut obj = serde_json::Map::new();
     obj.insert("op".into(), json!(op));
@@ -109,10 +110,9 @@ fn format_date_json(
         "iso_weekday".into(),
         json!(date.weekday().number_from_monday()),
     );
-    if turkish_weekdays {
-        let label =
-            pivon_extra::turkish_dates::weekday_label(date.weekday().number_from_monday() as u8);
-        obj.insert("weekday_tr".into(), json!(label));
+    if let Some(rules) = weekday_rules {
+        let label = &rules.labels[date.weekday().num_days_from_monday() as usize];
+        obj.insert(rules.field.clone(), json!(label));
     }
     if let Some(Value::Object(map)) = extra {
         for (k, v) in map {
@@ -217,11 +217,12 @@ fn parse_naive_date(raw: &str) -> Result<NaiveDate> {
     bail!("invalid date '{raw}'; expected YYYY-MM-DD or RFC3339 timestamp")
 }
 
-fn parse_weekday(raw: &str, turkish_weekdays: bool) -> Result<Weekday> {
-    if turkish_weekdays {
-        if let Some(day) = pivon_extra::turkish_dates::iso_weekday(raw) {
-            return Ok(Weekday::try_from(day - 1)?);
-        }
+fn parse_weekday(raw: &str, weekday_rules: Option<&WeekdayRules>) -> Result<Weekday> {
+    if let Some(day) = weekday_rules
+        .and_then(|rules| rules.aliases.get(&raw.trim().to_lowercase()))
+        .and_then(|day| day.checked_sub(1))
+    {
+        return Ok(Weekday::try_from(day)?);
     }
     match raw.trim().to_ascii_lowercase().as_str() {
         "mon" | "monday" => Ok(Weekday::Mon),

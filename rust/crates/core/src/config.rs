@@ -680,12 +680,23 @@ impl Default for PivonConfig {
 }
 
 impl PivonConfig {
-    pub fn extra_enabled(&self, module: pivon_extra::Module) -> bool {
+    pub fn extra_enabled(&self, module: crate::extras::Module) -> bool {
         self.enabled_extras.contains(module.id())
+            && module.read_installed(&self.resolve_data_dir()).is_ok()
+    }
+
+    pub(crate) fn extra_rules<T: serde::de::DeserializeOwned>(
+        &self,
+        module: crate::extras::Module,
+    ) -> Option<T> {
+        if !self.enabled_extras.contains(module.id()) {
+            return None;
+        }
+        module.load(&self.resolve_data_dir()).ok()
     }
 
     pub fn routes_tools(&self) -> bool {
-        self.tool_routing || self.extra_enabled(pivon_extra::Module::EnTrToolRouting)
+        self.tool_routing || self.extra_enabled(crate::extras::Module::EnTrToolRouting)
     }
 
     /// Keep user-configured persistent-memory injection bounded independently

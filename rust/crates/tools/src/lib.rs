@@ -1,4 +1,5 @@
 pub mod compute;
+pub mod extras;
 pub mod file_batch;
 pub mod file_ops;
 pub mod hardware_diagnostics;
@@ -398,7 +399,7 @@ pub struct NativeToolContext {
     pub query_embedder: Option<recall_history::QueryEmbedderFn>,
     pub embedding_model_id: Option<String>,
     pub session_id: Option<String>,
-    pub turkish_weekdays: bool,
+    pub weekday_rules: Option<Arc<extras::WeekdayRules>>,
 }
 
 impl NativeToolContext {
@@ -420,7 +421,7 @@ impl NativeToolContext {
             query_embedder: None,
             embedding_model_id: None,
             session_id: None,
-            turkish_weekdays: false,
+            weekday_rules: None,
         }
     }
 
@@ -571,7 +572,7 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
             context.metadata_store.clone(),
             context.result_scope.clone(),
         )
-        .with_turkish_weekdays(context.turkish_weekdays),
+        .with_weekday_rules(context.weekday_rules.clone()),
     ));
     tools.push(Arc::new(
         context

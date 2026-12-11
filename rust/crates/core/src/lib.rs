@@ -40,7 +40,8 @@ pub use engine::{
     ChatMessage, FunctionCall, InferenceEngine, MessageRole, StreamChunkEvent, ToolCall,
     ToolEngineEvent,
 };
-pub use pivon_extra as extras;
+pub use pivon_tools::extras;
+mod extra_actions;
 pub use process::{LlamaServerProcess, ProcessRegistry};
 pub use runtime::{
     RuntimeConfigStatus, RuntimeCoordinator, RuntimeLease, RuntimePolicy, RuntimeServices,

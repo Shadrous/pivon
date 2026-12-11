@@ -21,11 +21,12 @@ use super::{
 };
 use crate::config::{HostEnvironment, PivonConfig};
 use crate::context::{ContextAccounting, TokenCounter};
+use crate::extra_actions::{ActionRules, ToolOutcome};
+use crate::extras::Module;
 use crate::native_diagnostics::{runtime_diagnostic, DiagnosticPhase, NativeDiagnostic};
 use crate::tool_dispatch::{CleanupStatus, ToolCleanupError, ToolDispatcher, TOOL_CLEANUP_TIMEOUT};
 use anyhow::{Context, Result};
 use eventsource_stream::Eventsource;
-use pivon_extra::Module;
 use pivon_memory::SourceEvidence;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -64,7 +65,8 @@ struct TurnLoopState {
     prior_user_secrets: Vec<String>,
     offers_search: bool,
     earlier_citations: bool,
-    extra_outcomes: Option<Vec<pivon_extra::honesty::ToolOutcome>>,
+    action_rules: Option<ActionRules>,
+    extra_outcomes: Vec<ToolOutcome>,
 }
 
 struct PreparedTurnRequest {
@@ -279,10 +281,8 @@ impl InferenceEngine {
             prior_user_secrets: crate::secret_taint::extract_user_secrets(messages),
             offers_search: false,
             earlier_citations: has_earlier_citations(messages),
-            extra_outcomes: self
-                .config
-                .extra_enabled(Module::EnTrActionNotes)
-                .then(Vec::new),
+            action_rules: self.config.extra_rules(Module::EnTrActionNotes),
+            extra_outcomes: Vec::new(),
         })
     }
 
@@ -1126,8 +1126,8 @@ impl InferenceEngine {
             let mutating = dispatcher
                 .mutation_for_args(&tool_name, &arguments)
                 .unwrap_or(true);
-            if let Some(outcomes) = &mut state.extra_outcomes {
-                outcomes.push(pivon_extra::honesty::ToolOutcome {
+            if state.action_rules.is_some() {
+                state.extra_outcomes.push(ToolOutcome {
                     name: tool_name.clone(),
                     arguments: arguments.clone(),
                     success: outcome == pivon_memory::ToolOutcomeStatus::VerifiedSuccess,
@@ -1333,15 +1333,17 @@ impl InferenceEngine {
             return Ok(None);
         }
 
-        let action_note = state.extra_outcomes.as_ref().and_then(|outcomes| {
-            pivon_extra::honesty::unsupported_action_correction(&final_content, outcomes)
-        });
+        let action_note = state
+            .action_rules
+            .as_ref()
+            .and_then(|rules| rules.correction(&final_content, &state.extra_outcomes));
+        let citation_rules = self.config.extra_rules(Module::EnTrCitations);
 
         if let Some(addendum) = crate::citations::citation_addendum_with_cues(
             &final_content,
             &state.request_sources,
             state.numbered_sources,
-            self.config.extra_enabled(Module::EnTrCitations),
+            citation_rules.as_ref(),
         ) {
             info!("Appended a citation addendum");
             on_event(ToolEngineEvent::Decision {

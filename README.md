@@ -39,7 +39,7 @@ SQLite stores the conversation and task history, reviewed memory, grants and met
 
 ## Pivon Extras
 
-Open **Settings → Extensions → Pivon Extras** and toggle any module for the active profile. All four start off and work offline once enabled.
+Open **Settings → Extensions → Pivon Extras** and click **Install** next to any module. Installation verifies the download and activates it for the active profile immediately. Installed modules work offline and can be switched off from the same screen.
 
 | Module | When to use it |
 |---|---|
@@ -48,7 +48,7 @@ Open **Settings → Extensions → Pivon Extras** and toggle any module for the 
 | **English/Turkish citations** | Localize the appended source heading and filter common English and Turkish words when matching claims to sources. |
 | **Turkish dates** | Accept Turkish weekday names in the date tool and include the localized weekday in the result. |
 
-Tool approvals and network policy apply with every module enabled. The modules are built into Pivon from a pinned version of the public sibling repository. For controlled comparisons, the eval harness accepts a repeatable `--extra <module-id>` flag and records the enabled modules in its JSON report. [Pivon Extras source and contribution guide](https://github.com/Shadrous/pivon-extra) · [Eval flags](https://github.com/Shadrous/pivon-evals/tree/feat/harness-v2-evals#running-evals-expects-pivon-next-to-this-repo)
+Tool approvals and network policy apply with every module enabled. Pivon downloads the small rule packs from the public sibling repository using your online-tools setting. Profiles upgrading from the earlier bundled version install each pack once. For controlled comparisons, the eval harness accepts a repeatable `--extra <module-id>` flag and records the enabled modules in its JSON report. [Pivon Extras source and contribution guide](https://github.com/Shadrous/pivon-extra) · [Eval flags](https://github.com/Shadrous/pivon-evals/tree/feat/harness-v2-evals#running-evals-expects-pivon-next-to-this-repo)
 
 ## How the harness works
 
@@ -116,7 +116,7 @@ Record the fixture revision, weights and quantization, engine build, context and
 
 On December 11, the Apple Silicon desktop and CLI ran a disposable profile with **LFM3 1.7B Q8, pinned llama.cpp b12387 and ONNX MiniLM**. Live checks covered chat and exact arithmetic, branching and handoff, Settings approval and persistence, a real file grant, batch copy and undo, indexing and retrieval, reviewed memory, local skill inspection, reminder controls and CLI sleep/wake. The workspace suite passed **758 tests**, with two ignored, and the deterministic routing smoke passed **61 checks across five languages**. [Live check details and platform limits](docs/USER_ACCEPTANCE.md#macos-live-smoke-2026-12-11)
 
-The later Extras check passed 760 workspace tests and four standalone module tests. All four switches persisted in the macOS desktop, and an offline LFM3 1.7B turn verified that Compute accepts `SALI` and returns `weekday_tr: Salı`. The eval switches are available for measuring model performance.
+On macOS, all four Extras installed and activated from Settings. The shared runtime then used the downloaded weekday pack in an offline LFM3 1.7B turn and returned `weekday_tr: Salı` for `SALI`. The eval flags support controlled measurements of the rule packs.
 
 The project targets Apple Silicon and consumer GPUs with roughly 4–12 GB VRAM. Context recommendations use observed hardware, model size and architecture. On discrete GPUs, the automatic budget reserves the larger of about 1 GiB or 15% before rounding down. Live Windows/NVIDIA acceptance is still pending, including the 4 GB floor. [Hardware budget implementation](rust/crates/core/src/tuning.rs) · [Open measurement gates](docs/IMPROVEMENT_PLAN.md)
 

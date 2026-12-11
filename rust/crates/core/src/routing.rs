@@ -111,27 +111,55 @@ pub fn route_tools(messages: &[ChatMessage], available: &[String]) -> ToolRoute 
     }
 }
 
+#[derive(serde::Deserialize)]
+struct RouteGroup {
+    tools: Vec<String>,
+    cues: Vec<String>,
+}
+
 /// Resolve the configured router against the host's already allowed tool set.
 pub fn route_tools_for_config(
     config: &crate::config::PivonConfig,
     messages: &[ChatMessage],
     available: &[String],
 ) -> ToolRoute {
-    let mut route = route_tools(messages, available);
-    if !config.extra_enabled(pivon_extra::Module::EnTrToolRouting) {
+    let route = route_tools(messages, available);
+    let Some(groups) =
+        config.extra_rules::<Vec<RouteGroup>>(crate::extras::Module::EnTrToolRouting)
+    else {
         return route;
-    }
-    if let Some(prompt) = messages
+    };
+    let Some(prompt) = messages
         .iter()
         .rev()
         .find(|message| message.role == crate::engine::MessageRole::User)
         .and_then(|message| message.content.as_deref())
+    else {
+        return route;
+    };
+    focus_route(route, prompt, &groups)
+}
+
+fn focus_route(mut route: ToolRoute, prompt: &str, groups: &[RouteGroup]) -> ToolRoute {
+    let prompt = prompt.to_lowercase();
+    let matched: Vec<_> = groups
+        .iter()
+        .filter(|group| group.cues.iter().any(|cue| prompt.contains(cue)))
+        .collect();
+    if !matched
+        .iter()
+        .any(|group| group.tools.iter().any(|name| route.tools.contains(name)))
     {
-        pivon_extra::routing::focus(prompt, &mut route.ordered_tools);
-        if route.ordered_tools.len() != route.tools.len() {
-            route.tools = route.ordered_tools.iter().cloned().collect();
-            route.reason = "en_tr_focused_tools";
-        }
+        return route;
+    }
+    route.ordered_tools.retain(|tool| {
+        tool == "compute"
+            || !groups.iter().any(|group| group.tools.contains(tool))
+            || matched.iter().any(|group| group.tools.contains(tool))
+    });
+    if route.ordered_tools.len() != route.tools.len() {
+        route.tools = route.ordered_tools.iter().cloned().collect();
+        route.reason = "focused_tools";
     }
     route
 }
@@ -246,8 +274,21 @@ mod tests {
 
         config
             .enabled_extras
-            .insert(pivon_extra::Module::EnTrToolRouting.id().into());
-        let focused = route_tools_for_config(&config, &messages, &tools);
+            .insert(crate::extras::Module::EnTrToolRouting.id().into());
+        assert_eq!(
+            route_tools_for_config(&config, &messages, &tools),
+            default_route
+        );
+        let groups: Vec<RouteGroup> = serde_json::from_value(serde_json::json!([
+            {"tools": ["compute"], "cues": ["hesapla"]},
+            {"tools": ["shell_exec"], "cues": ["command"]}
+        ]))
+        .unwrap();
+        assert_eq!(
+            focus_route(default_route.clone(), "東京の天気", &groups),
+            default_route
+        );
+        let focused = focus_route(default_route, "hesapla", &groups);
         assert!(!focused.allows("shell_exec"));
         assert!(focused.allows("compute"));
         assert!(focused.allows("mcp_github_create_issue"));

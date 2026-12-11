@@ -97,7 +97,7 @@ pub struct RuntimeServices {
     rag_pipeline: Arc<RagPipeline>,
     policy: Arc<RuntimePolicyState>,
     path_policy: Option<Arc<pivon_tools::PathPolicy>>,
-    turkish_weekdays: bool,
+    weekday_rules: Option<Arc<crate::extras::WeekdayRules>>,
 }
 
 impl RuntimeServices {
@@ -128,7 +128,9 @@ impl RuntimeServices {
             rag_pipeline,
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
             path_policy: config.effective_path_policy(),
-            turkish_weekdays: config.extra_enabled(pivon_extra::Module::TurkishDates),
+            weekday_rules: config
+                .extra_rules(crate::extras::Module::TurkishDates)
+                .map(Arc::new),
         })
     }
 
@@ -154,7 +156,7 @@ impl RuntimeServices {
             rag_pipeline: self.rag_pipeline.clone(),
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
             path_policy: self.path_policy.clone(),
-            turkish_weekdays: self.turkish_weekdays,
+            weekday_rules: self.weekday_rules.clone(),
         }
     }
 
@@ -165,7 +167,7 @@ impl RuntimeServices {
             rag_pipeline: self.rag_pipeline.clone(),
             policy: self.policy.clone(),
             path_policy,
-            turkish_weekdays: self.turkish_weekdays,
+            weekday_rules: self.weekday_rules.clone(),
         }
     }
 
@@ -233,7 +235,7 @@ impl RuntimeServices {
         .with_result_scope(result_scope)
         .with_approved_batch_plans(approved_batch_plans)
         .with_query_embedder(Some(query_embedder));
-        context.turkish_weekdays = self.turkish_weekdays;
+        context.weekday_rules = self.weekday_rules.clone();
         native_tools_with_context(&context)
     }
 
@@ -399,17 +401,6 @@ impl RuntimeCoordinator {
                 state.active_revision = state.saved_revision;
             }
             state.active_config.internet_enabled = config.internet_enabled;
-            let turkish_weekdays = config.extra_enabled(pivon_extra::Module::TurkishDates);
-            if state.services.turkish_weekdays != turkish_weekdays {
-                let mut services = (*state.services).clone();
-                services.turkish_weekdays = turkish_weekdays;
-                state.services = Arc::new(services);
-            }
-            state
-                .active_config
-                .enabled_extras
-                .clone_from(&config.enabled_extras);
-
             if !same_data_root(&state.active_config, &config) {
                 state.pending_reason = Some(
                     "data-root changes require application restart; the saved root is not active"
@@ -417,6 +408,19 @@ impl RuntimeCoordinator {
                 );
                 return Ok(status_for(&state));
             }
+
+            let weekday_rules = config
+                .extra_rules(crate::extras::Module::TurkishDates)
+                .map(Arc::new);
+            if state.services.weekday_rules != weekday_rules {
+                let mut services = (*state.services).clone();
+                services.weekday_rules = weekday_rules;
+                state.services = Arc::new(services);
+            }
+            state
+                .active_config
+                .enabled_extras
+                .clone_from(&config.enabled_extras);
 
             if !owner_config_changed(&state.active_config, &config) {
                 state.active_config = config;

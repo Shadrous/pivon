@@ -9,6 +9,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+use crate::extras::WeekdayRules;
 use crate::path_policy::PathPolicy;
 use crate::read_result::ResultScopeHandle;
 use crate::{Tool, ToolCapability};
@@ -23,7 +24,7 @@ pub struct ComputeTool {
     path_policy: Option<Arc<PathPolicy>>,
     store: Option<MetadataStore>,
     scope: Option<ResultScopeHandle>,
-    turkish_weekdays: bool,
+    weekday_rules: Option<Arc<WeekdayRules>>,
 }
 
 impl ComputeTool {
@@ -32,7 +33,7 @@ impl ComputeTool {
             path_policy,
             store: None,
             scope: None,
-            turkish_weekdays: false,
+            weekday_rules: None,
         }
     }
 
@@ -45,12 +46,12 @@ impl ComputeTool {
             path_policy,
             store: Some(store),
             scope,
-            turkish_weekdays: false,
+            weekday_rules: None,
         }
     }
 
-    pub fn with_turkish_weekdays(mut self, enabled: bool) -> Self {
-        self.turkish_weekdays = enabled;
+    pub fn with_weekday_rules(mut self, rules: Option<Arc<WeekdayRules>>) -> Self {
+        self.weekday_rules = rules;
         self
     }
 }
@@ -101,10 +102,10 @@ impl Tool for ComputeTool {
                 },
                 "weekday": {
                     "type": "string",
-                    "description": if self.turkish_weekdays {
-                        "date(next_weekday): monday..sunday or pazartesi..pazar."
+                    "description": if let Some(rules) = &self.weekday_rules {
+                        format!("date(next_weekday): monday..sunday or {}.", rules.labels.join(", "))
                     } else {
-                        "date(next_weekday): monday..sunday."
+                        "date(next_weekday): monday..sunday.".to_string()
                     }
                 },
                 "from_tz": {
@@ -209,7 +210,7 @@ impl Tool for ComputeTool {
                     "result": result,
                 }))?)
             }
-            "date" => date::execute_date(&args, self.turkish_weekdays),
+            "date" => date::execute_date(&args, self.weekday_rules.as_deref()),
             "table" => {
                 table::execute_table(
                     &args,

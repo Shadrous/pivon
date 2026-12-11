@@ -25,14 +25,21 @@ pub fn citation_addendum(
     sources: &[SourceEvidence],
     numbered: usize,
 ) -> Option<String> {
-    citation_addendum_with_cues(answer, sources, numbered, false)
+    citation_addendum_with_cues(answer, sources, numbered, None)
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct CitationRules {
+    stopwords: BTreeSet<String>,
+    characters: String,
+    label: String,
 }
 
 pub(crate) fn citation_addendum_with_cues(
     answer: &str,
     sources: &[SourceEvidence],
     numbered: usize,
-    language_cues: bool,
+    rules: Option<&CitationRules>,
 ) -> Option<String> {
     if sources.is_empty() {
         return None;
@@ -60,7 +67,7 @@ pub(crate) fn citation_addendum_with_cues(
         return Some(format!("\n\n⚠️ {list} does not match any returned source."));
     }
 
-    let supported = supporting_sources(answer, sources, language_cues);
+    let supported = supporting_sources(answer, sources, rules);
     if supported.is_empty() {
         return None;
     }
@@ -76,11 +83,9 @@ pub(crate) fn citation_addendum_with_cues(
         })
         .collect::<Vec<_>>()
         .join(" · ");
-    let label = if language_cues {
-        pivon_extra::citations::source_label(answer)
-    } else {
-        "Sources"
-    };
+    let label = rules
+        .filter(|rules| answer.chars().any(|ch| rules.characters.contains(ch)))
+        .map_or("Sources", |rules| rules.label.as_str());
     Some(format!("\n\n{label}: {links}"))
 }
 
@@ -113,19 +118,16 @@ pub fn citation_markers(text: &str) -> BTreeSet<usize> {
 fn supporting_sources<'a>(
     answer: &str,
     sources: &'a [SourceEvidence],
-    language_cues: bool,
+    rules: Option<&CitationRules>,
 ) -> Vec<&'a SourceEvidence> {
-    let answer_terms = content_terms(answer, language_cues);
+    let answer_terms = content_terms(answer, rules);
     let mut seen = BTreeSet::new();
     let mut supported = Vec::new();
     for source in sources {
         if source.url.is_empty() || !seen.insert(source.url.as_str()) {
             continue;
         }
-        let source_terms = content_terms(
-            &format!("{} {}", source.title, source.snippet),
-            language_cues,
-        );
+        let source_terms = content_terms(&format!("{} {}", source.title, source.snippet), rules);
         let shared: Vec<&String> = answer_terms.intersection(&source_terms).collect();
         let numeric = shared
             .iter()
@@ -142,7 +144,7 @@ fn supporting_sources<'a>(
 
 /// Distinctive terms: numbers (with their separators removed) and
 /// alphanumeric words of five or more characters.
-fn content_terms(text: &str, language_cues: bool) -> BTreeSet<String> {
+fn content_terms(text: &str, rules: Option<&CitationRules>) -> BTreeSet<String> {
     let lower = text.to_lowercase();
     let mut terms = BTreeSet::new();
     for raw in lower.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == ',')) {
@@ -163,7 +165,7 @@ fn content_terms(text: &str, language_cues: bool) -> BTreeSet<String> {
         }
         for word in token.split(['.', ',']) {
             if word.chars().count() >= 5
-                && !(language_cues && pivon_extra::citations::is_common_term(word))
+                && !rules.is_some_and(|rules| rules.stopwords.contains(word))
             {
                 terms.insert(word.to_string());
             }

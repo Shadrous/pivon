@@ -4,7 +4,13 @@ use pivon_api::mcp::{self, McpCatalogItem, McpTrustTier};
 use pivon_api::ApiState;
 
 impl SettingsView {
-    fn toggle_extra(&mut self, module: Module, enabled: bool, cx: &mut Context<Self>) {
+    fn change_extra(
+        &mut self,
+        module: Module,
+        enabled: bool,
+        install: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.extras_busy || self.saving {
             return;
         }
@@ -12,11 +18,16 @@ impl SettingsView {
         self.extras_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = runtime::blocking(move || extras::set_enabled(module, enabled)).await;
+            let result = if install {
+                runtime::run(extras::install(module)).await
+            } else {
+                runtime::blocking(move || extras::set_enabled(module, enabled)).await
+            };
             let _ = this.update(cx, |view, cx| {
                 view.extras_busy = false;
                 match result {
                     Ok(enabled) => {
+                        view.installed_extras.insert(module.id().to_owned());
                         view.saved.enabled_extras.clone_from(&enabled);
                         view.draft.enabled_extras.clone_from(&enabled);
                         view.app.update(cx, |app, cx| {
@@ -37,14 +48,31 @@ impl SettingsView {
         for info in MODULES {
             let module = info.module;
             let this = cx.entity().downgrade();
+            let disabled = self.extras_busy || self.saving || self.extensions_loading;
+            let control = if self.installed_extras.contains(module.id()) {
+                any(Switch::new(
+                    module.id(),
+                    "",
+                    self.saved.enabled_extras.contains(module.id()),
+                )
+                .disabled(disabled)
+                .on_toggle(move |enabled, _, cx| {
+                    let _ =
+                        this.update(cx, |view, cx| view.change_extra(module, enabled, false, cx));
+                }))
+            } else {
+                any(Button::new(module.id(), "Install")
+                    .small()
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        let _ =
+                            this.update(cx, |view, cx| view.change_extra(module, true, true, cx));
+                    }))
+            };
             extras = extras.child(divider(cx)).child(detail_row(
                 info.name,
                 Some(info.description.into()),
-                Switch::new(module.id(), "", self.saved.extra_enabled(module))
-                    .disabled(self.extras_busy || self.saving)
-                    .on_toggle(move |enabled, _, cx| {
-                        let _ = this.update(cx, |view, cx| view.toggle_extra(module, enabled, cx));
-                    }),
+                control,
                 cx,
             ));
         }
@@ -59,9 +87,14 @@ impl SettingsView {
         self.extensions_error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = runtime::blocking(|| mcp::list_catalog(ApiState::global())).await;
+            let (installed_extras, result) = runtime::blocking(|| {
+                let installed = extras::installed(&pivon_api::settings::get_config());
+                (installed, mcp::list_catalog(ApiState::global()))
+            })
+            .await;
             let _ = this.update(cx, |view, cx| {
                 view.extensions_loading = false;
+                view.installed_extras = installed_extras;
                 match result {
                     Ok(items) => {
                         view.extensions = items;

@@ -11,7 +11,13 @@ async fn turkish_weekday_aliases_are_opt_in_and_still_validated() {
         "action": "date", "op": "next_weekday", "date": "2026-12-11", "weekday": "SALI"
     });
     assert!(ComputeTool::default().execute(date.clone()).await.is_err());
-    let localized = ComputeTool::default().with_turkish_weekdays(true);
+    let rules = serde_json::from_value(json!({
+        "field": "weekday_tr",
+        "labels": ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"],
+        "aliases": {"sali": 2}
+    }))
+    .unwrap();
+    let localized = ComputeTool::default().with_weekday_rules(Some(Arc::new(rules)));
     let result: Value = serde_json::from_str(&localized.execute(date).await.unwrap()).unwrap();
     assert_eq!(result["date"], "2026-12-15");
     assert_eq!(result["iso_weekday"], 2);
