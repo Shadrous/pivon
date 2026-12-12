@@ -545,10 +545,7 @@ pub(crate) fn scrub_message_in_tx(
             let mut current: &ScrubGraphRow = row;
             let mut nearest_assistant: Option<&ScrubGraphRow> = None;
             let mut reached_target = false;
-            loop {
-                let Some(parent_id) = current.parent_message_id.as_deref() else {
-                    break;
-                };
+            while let Some(parent_id) = current.parent_message_id.as_deref() {
                 if parent_id == message_id {
                     reached_target = true;
                     break;
@@ -1629,11 +1626,12 @@ impl MetadataStore {
 
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        type LiveToolRow = Option<(String, Option<String>, Option<String>, Option<String>, i64)>;
         let mut indexed = 0usize;
         for (id, sid, parent_id, summary, created_at, emb) in prepared {
             // Publish only if the live tool row still formats to the exact
             // summary snapshot (same session, name, outcome, and content).
-            let live: Option<(String, Option<String>, Option<String>, Option<String>, i64)> = tx
+            let live: LiveToolRow = tx
                 .query_row(
                     "SELECT session_id, name, content, tool_outcome, COALESCE(scrubbed, 0)
                      FROM messages WHERE id = ?1 AND role = 'tool'",
