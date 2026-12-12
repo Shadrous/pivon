@@ -245,5 +245,77 @@ pub fn nearest_edge(center: Point<Pixels>, screen: &Screen) -> (Edge, f32) {
     }
 }
 
+/// Area of the frame covered by one display, in square points; 0 when the
+/// frame does not touch it.
+pub fn overlap_area(frame: Bounds<Pixels>, display: Bounds<Pixels>) -> f32 {
+    let left = f32::from(frame.origin.x).max(f32::from(display.origin.x));
+    let right = (f32::from(frame.origin.x) + f32::from(frame.size.width))
+        .min(f32::from(display.origin.x) + f32::from(display.size.width));
+    let top = f32::from(frame.origin.y).max(f32::from(display.origin.y));
+    let bottom = (f32::from(frame.origin.y) + f32::from(frame.size.height))
+        .min(f32::from(display.origin.y) + f32::from(display.size.height));
+    let width = right - left;
+    let height = bottom - top;
+    if width > 0.0 && height > 0.0 {
+        width * height
+    } else {
+        0.0
+    }
+}
+
+/// The display a released frame belongs to: the one containing its centre,
+/// else the one it overlaps most (a frame dropped in a gap between
+/// displays), else the primary. The first display wins ties. None only
+/// when there are no displays.
+pub fn released_display<T: Copy + PartialEq>(
+    frame: Bounds<Pixels>,
+    displays: &[(T, Bounds<Pixels>)],
+    primary: T,
+) -> Option<T> {
+    let center = frame.center();
+    if let Some((id, _)) = displays.iter().find(|(_, bounds)| bounds.contains(&center)) {
+        return Some(*id);
+    }
+    let mut greatest: Option<(T, f32)> = None;
+    for (id, bounds) in displays {
+        let area = overlap_area(frame, *bounds);
+        let wins = match greatest {
+            None => area > 0.0,
+            Some((_, best)) => area > best,
+        };
+        if wins {
+            greatest = Some((*id, area));
+        }
+    }
+    if let Some((id, _)) = greatest {
+        return Some(id);
+    }
+    displays
+        .iter()
+        .find(|(id, _)| *id == primary)
+        .map(|(id, _)| *id)
+        .or_else(|| displays.first().map(|(id, _)| *id))
+}
+
+/// The display to place on: the retained ID while that display exists,
+/// otherwise the primary (or the first display when the primary is not
+/// listed). None only when there are no displays.
+pub fn resolve_display<T: Copy + PartialEq>(
+    displays: &[(T, Bounds<Pixels>)],
+    retained: Option<T>,
+    primary: T,
+) -> Option<T> {
+    if let Some(id) = retained {
+        if displays.iter().any(|(known, _)| *known == id) {
+            return Some(id);
+        }
+    }
+    displays
+        .iter()
+        .find(|(id, _)| *id == primary)
+        .map(|(id, _)| *id)
+        .or_else(|| displays.first().map(|(id, _)| *id))
+}
+
 #[cfg(test)]
 mod tests;

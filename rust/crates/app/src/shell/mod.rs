@@ -15,13 +15,47 @@ use crate::state::{self, AppEvent, AppState, Mode};
 use crate::theme::Theme;
 use crate::views::{Island, Root};
 use gpui::{
-    point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, Pixels,
+    point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, DisplayId, Entity, Pixels,
     Subscription, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowHandle,
     WindowKind, WindowOptions,
 };
 use native::Curve;
 use placement::{Edge, Screen, Shape};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How often the single-instance summon file may be probed. The 120 ms poll
+/// tick still runs for the hotkey, tray, approvals and card measurement;
+/// only this filesystem probe is gated.
+const SUMMON_PROBE_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Monotonic gate for the summon-file probe: the first check is due at
+/// once, then at most one probe per SUMMON_PROBE_INTERVAL (start to
+/// start), so probes can never be enqueued overlapping.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SummonProbeGate {
+    last_probe: Option<Duration>,
+}
+
+impl SummonProbeGate {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether a probe should run at elapsed (a monotonic Instant
+    /// elapsed); records the probe time when it is due.
+    fn take_if_due(&mut self, elapsed: Duration) -> bool {
+        let due = match self.last_probe {
+            None => true,
+            Some(last) => elapsed
+                .checked_sub(last)
+                .is_some_and(|since| since >= SUMMON_PROBE_INTERVAL),
+        };
+        if due {
+            self.last_probe = Some(elapsed);
+        }
+        due
+    }
+}
 
 pub struct Shell {
     state: Entity<AppState>,
@@ -44,6 +78,11 @@ pub struct Shell {
     /// The edge and position the island was last placed at, to follow a
     /// change made in Settings.
     placed: Option<(Edge, f32)>,
+    /// Display chosen by the last floating drop, kept in memory only
+    /// (never persisted). None until a drop, so the island follows the
+    /// primary display; a missing ID falls back to primary at the next
+    /// placement.
+    display_id: Option<DisplayId>,
     _subscription: Subscription,
 }
 
@@ -97,20 +136,33 @@ impl Shell {
             opened_for: None,
             dragging: false,
             placed: None,
+            display_id: None,
             _subscription: subscription,
         };
         let label = state.read(cx).config.hotkey_summon.clone();
         shell.bind_summon(&label, cx);
-        cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(120))
-                .await;
-            let summon_requested = crate::runtime::blocking(instance::take_summon_request).await;
-            if this
-                .update(cx, |shell, cx| shell.poll(summon_requested, cx))
-                .is_err()
-            {
-                break;
+        cx.spawn(async move |this, cx| {
+            let started = Instant::now();
+            let mut probe_gate = SummonProbeGate::new();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                // Only the filesystem probe is gated (first tick at once,
+                // then at most once per 500 ms); the poll itself still
+                // runs every tick, and awaiting the blocking probe below
+                // keeps probes from overlapping.
+                let summon_requested = if probe_gate.take_if_due(started.elapsed()) {
+                    crate::runtime::blocking(instance::take_summon_request).await
+                } else {
+                    false
+                };
+                if this
+                    .update(cx, |shell, cx| shell.poll(summon_requested, cx))
+                    .is_err()
+                {
+                    break;
+                }
             }
         })
         .detach();
@@ -182,16 +234,64 @@ impl Shell {
         }
     }
 
-    fn screen(cx: &App) -> Screen {
-        let display = cx
-            .primary_display()
-            .map(|d| d.bounds())
-            .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.))));
+    fn screen_for_display(display: Bounds<Pixels>) -> Screen {
         Screen {
             display,
             area: native::visible_area(display).unwrap_or_else(|| placement::work_area(display)),
             notch: native::notch(display),
         }
+    }
+
+    /// The primary display's screen: the normal-window policy, and the
+    /// fallback whenever no floating display has been chosen.
+    fn primary_screen(cx: &App) -> Screen {
+        let display = cx
+            .primary_display()
+            .map(|d| d.bounds())
+            .unwrap_or_else(|| Bounds::new(point(px(0.), px(0.)), size(px(1440.), px(900.))));
+        Self::screen_for_display(display)
+    }
+
+    /// Snapshot of the current displays as (ID, bounds) pairs.
+    fn display_snapshot(cx: &App) -> Vec<(DisplayId, Bounds<Pixels>)> {
+        let displays = cx.displays();
+        if displays.is_empty() {
+            return cx
+                .primary_display()
+                .map(|d| vec![(d.id(), d.bounds())])
+                .unwrap_or_default();
+        }
+        displays.iter().map(|d| (d.id(), d.bounds())).collect()
+    }
+
+    fn primary_display_id(cx: &App, displays: &[(DisplayId, Bounds<Pixels>)]) -> Option<DisplayId> {
+        cx.primary_display()
+            .map(|d| d.id())
+            .or_else(|| displays.first().map(|d| d.0))
+    }
+
+    /// Screen of the display retained from the last floating drop, or the
+    /// primary when none was chosen yet or it has gone away. A retained ID
+    /// that no longer resolves is replaced by the primary here, so the
+    /// next placement clamps onto the primary; an unchosen (None) display
+    /// keeps following the primary.
+    fn screen(&mut self, cx: &App) -> Screen {
+        let displays = Self::display_snapshot(cx);
+        if displays.is_empty() {
+            return Self::primary_screen(cx);
+        }
+        let primary = Self::primary_display_id(cx, &displays).unwrap_or(displays[0].0);
+        let chosen =
+            placement::resolve_display(&displays, self.display_id, primary).unwrap_or(primary);
+        if self.display_id.is_some() {
+            self.display_id = Some(chosen);
+        }
+        let display = displays
+            .iter()
+            .find(|(id, _)| *id == chosen)
+            .map(|(_, bounds)| *bounds)
+            .unwrap_or(displays[0].1);
+        Self::screen_for_display(display)
     }
 
     fn edge(&self, cx: &App) -> (Edge, f32) {
@@ -202,18 +302,28 @@ impl Shell {
         )
     }
 
-    fn island_bounds(&self, shape: Shape, cx: &App) -> Bounds<Pixels> {
+    fn island_bounds(&mut self, shape: Shape, cx: &App) -> Bounds<Pixels> {
         let (edge, along) = self.edge(cx);
-        placement::island_bounds(shape, edge, along, &Self::screen(cx))
+        let screen = self.screen(cx);
+        placement::island_bounds(shape, edge, along, &screen)
     }
 
-    fn options(&self, mode: Mode, cx: &App) -> WindowOptions {
-        let display = cx.primary_display();
+    fn options(&mut self, mode: Mode, cx: &App) -> WindowOptions {
         let floating = is_floating(mode);
-        let bounds = if floating {
-            self.island_bounds(Shape::for_mode(mode), cx)
+        // Floating windows open on the display retained from the last drop
+        // (island_bounds resolves it, falling back to primary); normal
+        // windows keep the primary-display policy.
+        let (bounds, display_id) = if floating {
+            let bounds = self.island_bounds(Shape::for_mode(mode), cx);
+            let display_id = self
+                .display_id
+                .or_else(|| cx.primary_display().map(|d| d.id()));
+            (bounds, display_id)
         } else {
-            placement::window_bounds(mode, Self::screen(cx).area)
+            (
+                placement::window_bounds(mode, Self::primary_screen(cx).area),
+                cx.primary_display().map(|d| d.id()),
+            )
         };
         // The island is made borderless before it is first shown, so AppKit
         // never pushes it below the menu bar (see `native::make_island`).
@@ -223,7 +333,7 @@ impl Shell {
         let focus = !native::SUPPORTED;
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            display_id: display.map(|d| d.id()),
+            display_id,
             titlebar: if floating {
                 None
             } else {
@@ -297,7 +407,12 @@ impl Shell {
         };
         let shape = Shape::for_mode(mode);
         let (edge, _) = self.edge(cx);
-        let inset = px(placement::card_inset_top(edge, &Self::screen(cx)));
+        let present_screen = if floating {
+            self.screen(cx)
+        } else {
+            Self::primary_screen(cx)
+        };
+        let inset = px(placement::card_inset_top(edge, &present_screen));
         let previous = self.window.take();
         if !floating {
             cx.activate(true);
@@ -389,7 +504,8 @@ impl Shell {
         let target = self.island_bounds(to, cx);
         let (edge, along) = self.edge(cx);
         self.placed = Some((edge, along));
-        let inset = px(placement::card_inset_top(edge, &Self::screen(cx)));
+        let screen = self.screen(cx);
+        let inset = px(placement::card_inset_top(edge, &screen));
         let curve = if self.shape.grows_to(to) {
             Curve::Grow
         } else {
@@ -508,7 +624,6 @@ impl Shell {
             return;
         }
         let state = self.state.read(cx);
-        let rest_shape = crate::views::island::rest_shape(state, cx);
         let edge = (
             Edge::from_config(&state.config.latch_position),
             state.config.island_along,
@@ -530,8 +645,13 @@ impl Shell {
             }
         }
         // The resting pill follows its label (Thinking, Answering, a tool).
-        if self.shape.is_rest() && self.shape != rest_shape {
-            self.reshape(rest_shape, cx);
+        // The label measurement only runs while resting; the edge and card
+        // height updates above run on every tick regardless.
+        if self.shape.is_rest() {
+            let rest_shape = crate::views::island::rest_shape(state, cx);
+            if self.shape != rest_shape {
+                self.reshape(rest_shape, cx);
+            }
         }
     }
 
@@ -645,7 +765,16 @@ impl Shell {
         let Ok(frame) = handle.update(cx, |_, window, _| window.bounds()) else {
             return;
         };
-        let (edge, along) = placement::nearest_edge(frame.center(), &Self::screen(cx));
+        // The display the frame was released on (by centre, then greatest
+        // overlap, then primary) is retained in memory for later
+        // reshapes; only edge/along are persisted, as before.
+        let displays = Self::display_snapshot(cx);
+        if let Some(primary) = Self::primary_display_id(cx, &displays) {
+            self.display_id = placement::released_display(frame, &displays, primary)
+                .or_else(|| displays.first().map(|d| d.0));
+        }
+        let screen = self.screen(cx);
+        let (edge, along) = placement::nearest_edge(frame.center(), &screen);
         self.state.update(cx, |s, cx| {
             s.update_quick_config(
                 |c| {
@@ -657,7 +786,6 @@ impl Shell {
         });
         let shape = self.shape;
         self.placed = Some((edge, along));
-        let screen = Self::screen(cx);
         let target = placement::island_bounds(shape, edge, along, &screen);
         let inset = px(placement::card_inset_top(edge, &screen));
         let _ = handle.update(cx, |root, window, cx| {
@@ -678,5 +806,45 @@ impl Shell {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summon_probe_is_immediate_then_at_most_once_per_500ms() {
+        let mut gate = SummonProbeGate::new();
+        let mut probes = Vec::new();
+        for tick in (0..=1_800).step_by(120) {
+            if gate.take_if_due(Duration::from_millis(tick)) {
+                probes.push(tick);
+            }
+        }
+        assert_eq!(probes.first(), Some(&0));
+        assert!(probes.windows(2).all(|pair| pair[1] - pair[0] >= 500));
+        // 16 ticks at 120 ms, but only the bounded probes occur.
+        assert_eq!(probes, vec![0, 600, 1_200, 1_800]);
+    }
+
+    #[test]
+    fn summon_probe_delivers_one_consumed_request() {
+        // Simulated request file: a probe consumes it once, as remove_file
+        // does in instance::take_summon_request.
+        let mut pending = false;
+        let mut gate = SummonProbeGate::new();
+        let mut delivered = 0;
+        for tick in (0..=1_200).step_by(120) {
+            if tick == 240 {
+                pending = true;
+            }
+            if gate.take_if_due(Duration::from_millis(tick)) && pending {
+                pending = false;
+                delivered += 1;
+            }
+        }
+        assert_eq!(delivered, 1);
+        assert!(!pending);
     }
 }
