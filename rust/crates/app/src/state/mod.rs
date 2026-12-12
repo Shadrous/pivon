@@ -21,7 +21,7 @@ use pivon_core::context::ContextStats;
 use pivon_memory::{
     FileGrantRecord, MemoryRecord, MessageRecord, ProjectRecord, ScheduledTaskRecord, SessionRecord,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 use stream::SessionStream;
@@ -608,9 +608,117 @@ impl AppState {
             .unwrap_or_else(|| chat::UNTITLED_SESSION.into())
     }
 
+    /// Trimmed contents of scrubbed rows in `records`. A legacy scrubbed row
+    /// may still carry populated text; the flag alone drives every filter
+    /// below, never the (possibly NULLed) fields.
+    fn scrubbed_texts(records: &[MessageRecord]) -> BTreeSet<String> {
+        records
+            .iter()
+            .filter(|record| record.scrubbed)
+            .filter_map(|record| record.content.as_deref())
+            .map(|content| content.trim().to_string())
+            .filter(|content| !content.is_empty())
+            .collect()
+    }
+
+    fn scrubbed_answer_texts(records: &[MessageRecord]) -> BTreeSet<String> {
+        records
+            .iter()
+            .filter(|record| record.scrubbed && record.role == "assistant")
+            .filter_map(|record| record.content.as_deref())
+            .map(|content| content.trim().to_string())
+            .filter(|content| !content.is_empty())
+            .collect()
+    }
+
+    /// Records as safe to display: scrubbed rows keep identity and the flag
+    /// but lose every text-bearing field, so neither their own rendering nor
+    /// a later answer's evidence collection in `transcript::build` can read
+    /// deleted text, sources or tool payloads from them.
+    fn live_records_for_display(records: &[MessageRecord]) -> Vec<MessageRecord> {
+        records
+            .iter()
+            .map(|record| {
+                if !record.scrubbed {
+                    return record.clone();
+                }
+                let mut live = record.clone();
+                live.content = None;
+                live.name = None;
+                live.tool_call_id = None;
+                live.tool_calls_json = None;
+                live.sources_json = None;
+                live.attachments_json = None;
+                live.tool_outcome = None;
+                live
+            })
+            .collect()
+    }
+
+    fn thoughts_without_scrubbed_answers(
+        thoughts: &[(String, String)],
+        scrubbed_answers: &BTreeSet<String>,
+    ) -> Vec<(String, String)> {
+        thoughts
+            .iter()
+            .filter(|(answer, _)| !scrubbed_answers.contains(answer.trim()))
+            .cloned()
+            .collect()
+    }
+
+    fn local_item_is_scrubbed(item: &TranscriptItem, scrubbed: &BTreeSet<String>) -> bool {
+        match item {
+            TranscriptItem::User { content, .. } => scrubbed.contains(content.trim()),
+            TranscriptItem::Assistant { content, .. } => scrubbed.contains(content.trim()),
+            _ => false,
+        }
+    }
+
+    /// True only when `message_id` belongs to the turn still generating in
+    /// its own session: the persisted user prompt equal to the live stream's
+    /// prompt, or any record from that prompt onward in the branch.
+    fn message_turn_is_active(
+        records: &[MessageRecord],
+        streams: &HashMap<String, SessionStream>,
+        message_id: &str,
+    ) -> bool {
+        let Some((target_idx, target)) = records
+            .iter()
+            .enumerate()
+            .find(|(_, record)| record.id == message_id)
+        else {
+            return false;
+        };
+        let Some(stream) = streams.get(&target.session_id) else {
+            return false;
+        };
+        if !stream.generating || stream.terminal {
+            return false;
+        }
+        let Some((prompt_idx, _)) = records.iter().enumerate().rev().find(|(_, record)| {
+            record.session_id == target.session_id
+                && record.role == "user"
+                && record.content.as_deref().map(str::trim) == Some(stream.prompt.trim())
+        }) else {
+            return false;
+        };
+        target_idx >= prompt_idx
+    }
+
     fn rebuild_transcript(&mut self) {
+        let scrubbed = Self::scrubbed_texts(&self.records);
+        let scrubbed_answers = Self::scrubbed_answer_texts(&self.records);
+        if !scrubbed_answers.is_empty() {
+            self.thoughts =
+                Self::thoughts_without_scrubbed_answers(&self.thoughts, &scrubbed_answers);
+        }
+        if !scrubbed.is_empty() {
+            self.local_items
+                .retain(|item| !Self::local_item_is_scrubbed(item, &scrubbed));
+        }
         let thoughts = self.thoughts.clone();
-        let mut items = transcript::build(&self.records, |content| {
+        let live_records = Self::live_records_for_display(&self.records);
+        let mut items = transcript::build(&live_records, |content| {
             thoughts
                 .iter()
                 .rev()
@@ -1498,7 +1606,11 @@ impl AppState {
         }
         let response = stream.response.trim().to_string();
         let thought = stream.thought.trim().to_string();
-        if !thought.is_empty() && !response.is_empty() {
+        // A completion landing after its turn was deleted (a reload raced
+        // the stream) must not resurrect the answer or its cached thought.
+        let response_scrubbed = self.active_session == session_id
+            && Self::scrubbed_answer_texts(&self.records).contains(response.as_str());
+        if !thought.is_empty() && !response.is_empty() && !response_scrubbed {
             self.thoughts.push((response.clone(), thought.clone()));
             if self.thoughts.len() > 64 {
                 self.thoughts.remove(0);
@@ -1517,7 +1629,7 @@ impl AppState {
         if stream.tools.iter().any(|t| t.name == "file_batch") {
             self.refresh_interrupted_batch(cx);
         }
-        let assistant = if response.is_empty() {
+        let assistant = if response.is_empty() || response_scrubbed {
             None
         } else {
             Some(TranscriptItem::Assistant {
@@ -1590,9 +1702,21 @@ impl AppState {
                 let alive = this.update(cx, |state, cx| {
                     let known: HashSet<String> =
                         state.memory_suggestions.iter().map(|m| m.id.clone()).collect();
+                    let scrubbed_ids: HashSet<String> = state
+                        .records
+                        .iter()
+                        .filter(|record| record.scrubbed)
+                        .map(|record| record.id.clone())
+                        .collect();
                     let fresh: Vec<MemoryRecord> = candidates
                         .into_iter()
                         .filter(|record| !known.contains(&record.id))
+                        .filter(|record| {
+                            record
+                                .source_message_id
+                                .as_deref()
+                                .map_or(true, |source| !scrubbed_ids.contains(source))
+                        })
                         .collect();
                     if !fresh.is_empty() {
                         state.memory_suggestions.extend(fresh);
@@ -2505,6 +2629,84 @@ impl AppState {
         .detach();
     }
 
+    /// Drop every in-memory copy of a just-deleted turn: its cached thought
+    /// (keyed by answer text), local and retained rendered items carrying
+    /// its text, paired tool texts, and memory suggestions sourced from it
+    /// or its paired tools. Records refresh via the reload that follows a
+    /// successful delete; this runs before that reload so the text is gone
+    /// from view state even if the reload is still in flight. On failure
+    /// nothing here runs and the user's view is preserved.
+    fn drop_deleted_message_caches(&mut self, message_id: &str) {
+        let mut affected_ids: HashSet<String> = HashSet::from([message_id.to_string()]);
+        let mut affected_texts: BTreeSet<String> = BTreeSet::new();
+        let mut target_session: Option<String> = None;
+        if let Some(target_idx) = self.records.iter().position(|r| r.id == message_id) {
+            let target = self.records[target_idx].clone();
+            target_session = Some(target.session_id.clone());
+            if let Some(content) = target
+                .content
+                .as_deref()
+                .map(str::trim)
+                .filter(|content| !content.is_empty())
+            {
+                affected_texts.insert(content.to_string());
+            }
+            if target.role == "assistant" {
+                let call_ids: HashSet<String> = target
+                    .tool_calls_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    .and_then(|value| value.as_array().cloned())
+                    .map(|calls| {
+                        calls
+                            .iter()
+                            .filter_map(|call| {
+                                call.get("id").and_then(|id| id.as_str()).map(str::to_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !call_ids.is_empty() {
+                    for record in &self.records {
+                        if record.role == "tool"
+                            && record
+                                .tool_call_id
+                                .as_ref()
+                                .is_some_and(|id| call_ids.contains(id))
+                        {
+                            affected_ids.insert(record.id.clone());
+                            if let Some(content) = record
+                                .content
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|content| !content.is_empty())
+                            {
+                                affected_texts.insert(content.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !affected_texts.is_empty() {
+            self.thoughts
+                .retain(|(answer, _)| !affected_texts.contains(answer.trim()));
+            self.local_items
+                .retain(|item| !Self::local_item_is_scrubbed(item, &affected_texts));
+            if let Some(session_id) = &target_session {
+                if let Some(items) = self.retained_local_items.get_mut(session_id) {
+                    items.retain(|item| !Self::local_item_is_scrubbed(item, &affected_texts));
+                }
+            }
+        }
+        self.memory_suggestions.retain(|record| {
+            record
+                .source_message_id
+                .as_deref()
+                .map_or(true, |source| !affected_ids.contains(source))
+        });
+    }
+
     pub fn confirm_forget_provenance(&mut self, message_id: String, cx: &mut Context<Self>) {
         if let Some(Modal::ForgetProvenance { busy, error, .. }) = self.modal.as_mut() {
             if *busy {
@@ -2514,11 +2716,27 @@ impl AppState {
             *error = None;
             cx.notify();
         }
+        // Refuse deletion of the turn still generating: its late completion
+        // (stream commit, cached thought, in-flight reasoning) could
+        // otherwise restore the deleted text after the delete lands.
+        if Self::message_turn_is_active(&self.records, &self.streams, &message_id) {
+            if let Some(Modal::ForgetProvenance { busy, error, .. }) = self.modal.as_mut() {
+                *busy = false;
+                *error = Some(
+                    "This turn is still generating. Wait for it to finish before deleting it."
+                        .to_string(),
+                );
+            }
+            cx.notify();
+            return;
+        }
+        let deleted_id = message_id.clone();
         let active_sid = self.active_session.clone();
         cx.spawn(async move |this, cx| {
             let res = runtime::blocking(move || pivon_api::forget_message(message_id)).await;
             let _ = this.update(cx, |state, cx| match res {
                 Ok(true) => {
+                    state.drop_deleted_message_caches(&deleted_id);
                     state.modal = None;
                     state.highlighted_message_id = None;
                     state.toast(
@@ -3195,5 +3413,196 @@ mod draft_ownership_tests {
             stream.terminal = true;
         }
         assert_eq!(AppState::pending_approval_target(&streams), None);
+    }
+
+    fn source_json(url: &str) -> String {
+        format!(
+            r#"[{{"source_id":"1","url":"{url}","title":"t","snippet":"s","domain":"example.org","provider":"searxng","relevance_score":0.5,"rank_score":0.5,"domain_prior_score":0.0,"legacy_rating_count":0,"domain_preference":null,"preference_available":true}}]"#
+        )
+    }
+
+    #[test]
+    fn p1_fixture_scrubbed_display_helpers_keep_sibling_thought_and_drop_deleted_evidence() {
+        const MARKER: &str = "P1_DELETED_MARKER_7F3A9C";
+        let mut deleted = record("assistant", &format!("Calling writer for {MARKER}"));
+        deleted.id = "p1-malformed-assistant".to_string();
+        deleted.scrubbed = true;
+        deleted.tool_calls_json = Some(
+            r#"[{"id":"p1-call-1","function":{"name":"write_file","arguments":"{}"}}]"#
+                .to_string(),
+        );
+        deleted.sources_json = Some(source_json("https://example.org/deleted"));
+        let mut deleted_tool = record("tool", &format!("Wrote {MARKER} to note.txt"));
+        deleted_tool.id = "p1-malformed-tool-1".to_string();
+        deleted_tool.scrubbed = true;
+        deleted_tool.tool_call_id = Some("p1-call-1".to_string());
+        deleted_tool.sources_json = Some(source_json("https://example.org/deleted"));
+        let mut sibling_tool = record("tool", "Sibling wrote independently");
+        sibling_tool.id = "p1-sibling-tool".to_string();
+        sibling_tool.tool_call_id = Some("p1-sibling-call".to_string());
+        sibling_tool.sources_json = Some(source_json("https://example.org/sibling"));
+        let mut sibling_assistant = record("assistant", "");
+        sibling_assistant.id = "p1-sibling-assistant".to_string();
+        sibling_assistant.tool_calls_json = Some(
+            r#"[{"id":"p1-sibling-call","function":{"name":"write_file","arguments":"{}"}}]"#
+                .to_string(),
+        );
+
+        let mut sibling_answer = record("assistant", "sibling calling");
+        sibling_answer.id = "p1-sibling-answer".to_string();
+
+        let records = vec![
+            record("user", "root context"),
+            deleted,
+            deleted_tool,
+            record("assistant", "done"),
+            record("user", "sibling request"),
+            sibling_assistant,
+            sibling_tool,
+            sibling_answer,
+        ];
+
+        let live = AppState::live_records_for_display(&records);
+        for scrubbed in live.iter().filter(|record| record.scrubbed) {
+            assert_eq!(scrubbed.content, None);
+            assert_eq!(scrubbed.tool_calls_json, None);
+            assert_eq!(scrubbed.sources_json, None);
+            assert_eq!(scrubbed.tool_call_id, None);
+        }
+        assert_eq!(
+            live.last().unwrap().content.as_deref(),
+            Some("Sibling wrote independently")
+        );
+
+        let thoughts = vec![
+            (
+                format!("Calling writer for {MARKER}"),
+                "deleted thought".to_string(),
+            ),
+            ("sibling calling".to_string(), "sibling thought".to_string()),
+            ("done".to_string(), "followup thought".to_string()),
+        ];
+        let kept = AppState::thoughts_without_scrubbed_answers(
+            &thoughts,
+            &AppState::scrubbed_answer_texts(&records),
+        );
+        assert_eq!(
+            kept,
+            vec![
+                ("sibling calling".to_string(), "sibling thought".to_string()),
+                ("done".to_string(), "followup thought".to_string()),
+            ]
+        );
+
+        let items = crate::state::transcript::build(&live, |_| None);
+        for item in &items {
+            match item {
+                TranscriptItem::User { content, .. }
+                | TranscriptItem::Assistant { content, .. } => {
+                    assert!(!content.contains(MARKER), "rendered scrubbed marker");
+                }
+                _ => {}
+            }
+        }
+        let sibling_urls: Vec<String> = items
+            .iter()
+            .filter_map(|item| match item {
+                TranscriptItem::Assistant {
+                    id, sources, ..
+                } if id == "p1-sibling-answer" => Some(sources),
+                _ => None,
+            })
+            .flat_map(|sources| sources.iter().map(|source| source.url.clone()))
+            .collect();
+        assert!(
+            sibling_urls.iter().any(|url| url == "https://example.org/sibling"),
+            "sibling evidence retained"
+        );
+        assert!(
+            items.iter().all(|item| match item {
+                TranscriptItem::Assistant { sources, .. } => sources
+                    .iter()
+                    .all(|source| source.url != "https://example.org/deleted"),
+                _ => true,
+            }),
+            "deleted evidence dropped from every answer"
+        );
+    }
+
+    #[test]
+    fn stale_thought_completion_cannot_resurrect_deleted_answer() {
+        let mut deleted = record("assistant", "answer-x");
+        deleted.id = "p1-adjacent-assistant".to_string();
+        deleted.scrubbed = true;
+        let records = vec![deleted];
+        let answers = AppState::scrubbed_answer_texts(&records);
+
+        let mut thoughts = vec![
+            ("answer-x".to_string(), "thought-x".to_string()),
+            ("answer-y".to_string(), "thought-y".to_string()),
+        ];
+        thoughts = AppState::thoughts_without_scrubbed_answers(&thoughts, &answers);
+        assert_eq!(thoughts, vec![("answer-y".to_string(), "thought-y".to_string())]);
+
+        // Simulated stale completion: the late commit pushes the deleted
+        // answer's thought again; the next rebuild filter drops it again.
+        thoughts.push(("answer-x".to_string(), "late thought".to_string()));
+        let again = AppState::thoughts_without_scrubbed_answers(&thoughts, &answers);
+        assert_eq!(again, thoughts[..1]);
+    }
+
+    #[test]
+    fn active_turn_guard_refuses_only_the_generating_turn() {
+        let mut root = record("user", "root context");
+        root.id = "p1-root".to_string();
+        let mut prompt = record("user", "prompt-x");
+        prompt.id = "p1-deleted-user".to_string();
+        let mut adjacent = record("assistant", "valid adjacent turn");
+        adjacent.id = "p1-adjacent-assistant".to_string();
+        let records = vec![root, prompt, adjacent];
+
+        let mut streams: HashMap<String, SessionStream> = HashMap::new();
+        streams.insert(
+            "session-a".to_string(),
+            SessionStream::new(7, "prompt-x".to_string(), false),
+        );
+        assert!(AppState::message_turn_is_active(
+            &records,
+            &streams,
+            "p1-deleted-user"
+        ));
+        assert!(!AppState::message_turn_is_active(
+            &records,
+            &streams,
+            "p1-root"
+        ));
+        assert!(!AppState::message_turn_is_active(
+            &records,
+            &streams,
+            "p1-missing"
+        ));
+
+        let mut foreign: HashMap<String, SessionStream> = HashMap::new();
+        foreign.insert(
+            "session-b".to_string(),
+            SessionStream::new(7, "prompt-x".to_string(), false),
+        );
+        assert!(!AppState::message_turn_is_active(
+            &records,
+            &foreign,
+            "p1-deleted-user"
+        ));
+
+        streams.get_mut("session-a").unwrap().terminal = true;
+        assert!(!AppState::message_turn_is_active(
+            &records,
+            &streams,
+            "p1-deleted-user"
+        ));
+        assert!(!AppState::message_turn_is_active(
+            &records,
+            &HashMap::new(),
+            "p1-deleted-user"
+        ));
     }
 }

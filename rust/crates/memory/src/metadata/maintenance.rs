@@ -41,12 +41,20 @@ impl MetadataStore {
     }
 
     /// Export a single conversation session as formatted GitHub-Flavored Markdown.
+    /// Scrubbed rows are filtered out before any text is assembled, so a
+    /// legacy scrubbed row with populated fields contributes nothing.
     pub fn export_session_markdown(&self, session_id: &str) -> Result<String> {
         let session = self
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
 
-        let messages = self.get_strict_branch_messages(session_id, None)?;
+        // Filter scrubbed rows before assembling any exported text, so
+        // populated legacy fields on a scrubbed row cannot leak.
+        let messages: Vec<_> = self
+            .get_strict_branch_messages(session_id, None)?
+            .into_iter()
+            .filter(|message| !message.scrubbed)
+            .collect();
         let summaries = self.get_summaries(session_id, None)?;
 
         let mut md = String::new();
@@ -119,13 +127,21 @@ impl MetadataStore {
         Ok(md)
     }
 
-    /// Export a single conversation session as JSON.
+    /// Export a single conversation session as JSON. Scrubbed rows are
+    /// filtered out before serialization, including legacy rows whose
+    /// fields were never NULLed.
     pub fn export_session_json(&self, session_id: &str) -> Result<String> {
         let session = self
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
 
-        let messages = self.get_strict_branch_messages(session_id, None)?;
+        // Filter scrubbed rows before assembling any exported text, so
+        // populated legacy fields on a scrubbed row cannot leak.
+        let messages: Vec<_> = self
+            .get_strict_branch_messages(session_id, None)?
+            .into_iter()
+            .filter(|message| !message.scrubbed)
+            .collect();
         let summaries = self.get_summaries(session_id, None)?;
 
         let payload = serde_json::json!({

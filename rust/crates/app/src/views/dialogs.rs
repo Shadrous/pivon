@@ -332,7 +332,7 @@ impl Root {
                         }),
                 )
                 .child(
-                    Button::new("prov-forget", "Forget")
+                    Button::new("prov-forget", "Delete message")
                         .critical()
                         .small()
                         .on_click(move |_, _, cx| {
@@ -422,7 +422,7 @@ impl Root {
                     .items_center()
                     .gap(SPACE_2)
                     .child(icon(Icon::Trash, theme.critical, px(18.)))
-                    .child(subtitle("Permanently forget this turn?")),
+                    .child(subtitle("Permanently delete this turn?")),
             )
             .child(body_muted(
                 format!(
