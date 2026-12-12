@@ -210,7 +210,7 @@ fn top_island_wraps_the_secondary_displays_notch() {
         Some((200., 38.)),
     );
     let rest = island_bounds(Shape::Rest { label: 0 }, Edge::Top, 0.5, &s);
-    assert_eq!(rest.height, px(38.));
+    assert_eq!(rest.size.height, px(38.));
     assert!(rest.size.width > px(200.));
     assert_eq!(rest.origin.x + rest.size.width / 2.0, px(-960.));
     assert_eq!(rest.origin.y, px(0.));
