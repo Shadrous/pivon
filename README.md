@@ -6,6 +6,8 @@ The GPUI desktop app and CLI share the same Rust runtime. Run a compatible model
 
 [Get started](#get-started) · [What Pivon does](#what-pivon-does) · [How the harness works](#how-the-harness-works) · [Evaluation results](#evaluation-results) · [Verification](#verification)
 
+**Help test Pivon.** We’re looking for hardware testers, design partners and infrastructure sponsors. [Try a two-minute file workflow](docs/marketing/DEMO.md) or [see how to support the project](docs/marketing/SUPPORT.md).
+
 ## Get started
 
 ```sh
@@ -81,6 +83,8 @@ $$
 A missing candidate contributes zero for that list. Exact identifiers and recency can also affect final ordering. [Recall implementation](rust/crates/memory/src/metadata/episodic.rs) · [Runtime contracts](AGENTS.md)
 
 ## Evaluation results
+
+[Recent evidence and limitations](docs/marketing/EVIDENCE.md) · [Response formatting](docs/FILE_RESPONSE_FORMAT.md) · [Agent comparison audit](docs/QWEN_AND_BONSAI.md)
 
 The sibling eval repo records fixture-based tool use, real-profile chores, engine timing, and branch recall separately. The following results come from **recorded December 10 runs**. The later live macOS checks below exercise the desktop and CLI and have a different purpose.
 
