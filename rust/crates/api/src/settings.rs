@@ -39,7 +39,10 @@ pub fn seed_config(config: PivonConfig) -> Result<()> {
     }
     match crate::state::api_state().config.set(Mutex::new(config)) {
         Ok(()) => Ok(()),
-        Err(config) => {
+        Err(cell) => {
+            let config = cell
+                .into_inner()
+                .map_err(|_| anyhow::anyhow!("configuration cache lock poisoned"))?;
             // Another thread published first; replace through its lock so
             // this seed is not lost to the initialization race.
             let lock = crate::state::api_state()
