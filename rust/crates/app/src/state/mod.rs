@@ -178,7 +178,6 @@ pub struct AppState {
     pub highlighted_message_id: Option<String>,
     pub context: Option<ContextStats>,
     pub skills: Vec<SkillManifest>,
-    pub workflows: Vec<pivon_memory::workflows::WorkflowRecord>,
     pub skill_sources: Vec<pivon_api::skills::SkillSourceStatus>,
     skill_ops: HashSet<String>,
     pub pending_settings_setup: bool,
@@ -297,7 +296,6 @@ impl AppState {
             highlighted_message_id: None,
             context: None,
             skills: Vec::new(),
-            workflows: Vec::new(),
             skill_sources: Vec::new(),
             skill_ops: HashSet::new(),
             pending_settings_setup: false,
@@ -384,7 +382,6 @@ impl AppState {
                 let session = serialized(|| chat::open_empty_session(None))?;
                 let context = chat::get_context_stats().ok();
                 let skills = SkillCatalog::scan_snapshot();
-                let workflows = pivon_api::workflows::list_workflows().unwrap_or_default();
                 Ok((
                     hardware,
                     projects,
@@ -393,7 +390,6 @@ impl AppState {
                     session,
                     context,
                     skills,
-                    workflows,
                 ))
             })
             .await;
@@ -418,7 +414,6 @@ impl AppState {
                         session,
                         context,
                         skills,
-                        workflows,
                     )) => {
                         state.hardware = Some(hardware);
                         state.projects = projects;
@@ -435,7 +430,6 @@ impl AppState {
                         state.context = context;
                         state.skills = skills.skills;
                         state.skill_sources = skills.sources;
-                        state.workflows = workflows;
                     }
                     Err(error) => {
                         state.error(format!("Could not open conversations. {error:#}"), cx)
@@ -449,20 +443,6 @@ impl AppState {
                 {
                     state.preload_model(cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Reload saved procedural workflows from SQLite off the UI thread.
-    pub fn reload_workflows(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let workflows =
-                runtime::blocking(|| pivon_api::workflows::list_workflows().unwrap_or_default())
-                    .await;
-            let _ = this.update(cx, |state, cx| {
-                state.workflows = workflows;
                 cx.notify();
             });
         })

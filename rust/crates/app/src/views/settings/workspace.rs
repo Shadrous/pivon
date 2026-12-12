@@ -36,53 +36,6 @@ impl SettingsView {
                 cx,
             ))));
 
-        // Saved procedural workflows (`1.17`): list and delete.
-        let workflows = self.app.read(cx).workflows.clone();
-        let mut wf_card = card(cx).child(detail_row(
-            "Saved workflows",
-            Some(SharedString::from(if workflows.is_empty() {
-                "No saved workflows yet.".to_string()
-            } else {
-                format!(
-                    "{} saved {}. Trigger with /wf <name> in the composer.",
-                    workflows.len(),
-                    if workflows.len() == 1 { "workflow" } else { "workflows" }
-                )
-            })),
-            div(),
-            cx,
-        ));
-        for wf in workflows {
-            let wf_id = wf.id.clone();
-            let title = format!("/wf {} — {}", wf.name, wf.title);
-            let meta = format!("{} steps · verified {}×", wf.steps.len(), wf.verified_count);
-            wf_card = wf_card.child(divider(cx)).child(detail_row(
-                title,
-                Some(SharedString::from(meta)),
-                Button::new(SharedString::from(format!("delete-wf-{wf_id}")), "Delete").on_click(
-                    cx.listener(move |view, _, _, cx| {
-                        let wf_id = wf_id.clone();
-                        let app = view.app.clone();
-                        cx.spawn(async move |this, cx| {
-                            let refreshed = crate::runtime::blocking(move || {
-                                let _ = pivon_api::workflows::delete_workflow(&wf_id);
-                                pivon_api::workflows::list_workflows().unwrap_or_default()
-                            })
-                            .await;
-                            let _ = app.update(cx, |s, cx| {
-                                s.workflows = refreshed;
-                                cx.notify();
-                            });
-                            let _ = this.update(cx, |_, cx| cx.notify());
-                        })
-                        .detach();
-                    }),
-                ),
-                cx,
-            ));
-        }
-        out.push(any(wf_card));
-
         // Durable per-file read grants across projects & General.
         let app_state = self.app.read(cx);
         let grants = app_state.all_file_grants.clone();

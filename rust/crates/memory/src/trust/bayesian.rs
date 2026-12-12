@@ -1,24 +1,11 @@
-//! Bayesian trust score smoothing and adjustment module.
-//! Uses a neutral prior (5.0) with an adjustable confidence weight to ensure
-//! single anomalous ratings do not violently skew domain reputations.
+//! Trust-score constants and composite rank blending for search results.
+//! Explicit domain preferences (±1) are stored separately in `store`; this
+//! module only blends a stored trust score with relevance for ranking.
 
 pub const DEFAULT_NEUTRAL_PRIOR: f64 = 5.0;
 pub const DEFAULT_PRIOR_WEIGHT: f64 = 3.0;
 pub const MIN_TRUST_SCORE: f64 = 1.0;
 pub const MAX_TRUST_SCORE: f64 = 10.0;
-
-/// Calculates the posterior mean from its persisted sufficient statistics.
-pub fn calculate_bayesian_score(
-    prior_score: f64,
-    prior_weight: f64,
-    feedback_sum: f64,
-    feedback_count: i64,
-) -> f64 {
-    let count = feedback_count.max(0) as f64;
-    let denominator = prior_weight + count;
-    let score = (prior_score * prior_weight + feedback_sum) / denominator;
-    (score * 100.0).round() / 100.0
-}
 
 /// Calculate composite rank score by blending relevance (0.0 to 1.0) with normalized trust (0.1 to 1.0)
 pub fn calculate_composite_rank_score(

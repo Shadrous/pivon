@@ -5,7 +5,6 @@ pub mod retriever;
 pub mod sources;
 pub mod trust;
 pub mod vector_store;
-pub mod workflows;
 
 pub mod net {
     /// Returns true when `host` refers to the local loopback interface
@@ -46,7 +45,7 @@ pub use metadata::{
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use sources::{is_citable_source_url, source_identity, SourceEvidence};
 pub use trust::{
-    calculate_bayesian_score, calculate_composite_rank_score, normalize_domain, DomainPreference,
+    calculate_composite_rank_score, normalize_domain, DomainPreference,
     TrustRecord, TrustStore, TrustTier,
 };
 pub use vector_store::{QuantizationLevel, QuantizedVector, TurboVecEntry, TurboVecIndex};

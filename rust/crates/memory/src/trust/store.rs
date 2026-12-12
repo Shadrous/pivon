@@ -1,5 +1,5 @@
 use crate::trust::bayesian::{
-    calculate_bayesian_score, DEFAULT_NEUTRAL_PRIOR, DEFAULT_PRIOR_WEIGHT, MAX_TRUST_SCORE,
+    DEFAULT_NEUTRAL_PRIOR, DEFAULT_PRIOR_WEIGHT, MAX_TRUST_SCORE,
     MIN_TRUST_SCORE,
 };
 use crate::trust::seeds::{get_curated_seed_domains, TrustTier};
@@ -410,51 +410,6 @@ impl TrustStore {
         }
     }
 
-    /// Records a new rating feedback for a domain and applies Bayesian smoothing.
-    pub fn record_rating(&self, raw_domain: &str, new_rating: f64) -> Result<TrustRecord> {
-        let domain = normalize_domain(raw_domain);
-        if domain.is_empty() {
-            anyhow::bail!("Cannot record rating for empty domain.");
-        }
-        validate_score(new_rating)?;
-
-        let conn = self.conn()?;
-        let initial_score =
-            calculate_bayesian_score(DEFAULT_NEUTRAL_PRIOR, DEFAULT_PRIOR_WEIGHT, new_rating, 1);
-        conn.execute(
-            "INSERT INTO source_trust (
-                domain, trust_score, total_ratings, feedback_sum, feedback_count,
-                prior_score, prior_weight, statistics_version
-             ) VALUES (?1, ?2, 1, ?3, 1, ?4, ?5, ?6)
-             ON CONFLICT(domain) DO UPDATE SET
-                 trust_score = round(
-                     (source_trust.prior_score * source_trust.prior_weight
-                         + source_trust.feedback_sum + excluded.feedback_sum)
-                     / (source_trust.prior_weight
-                         + source_trust.feedback_count + excluded.feedback_count), 2
-                 ),
-                 total_ratings = source_trust.feedback_count + excluded.feedback_count,
-                 feedback_sum = source_trust.feedback_sum + excluded.feedback_sum,
-                 feedback_count = source_trust.feedback_count + excluded.feedback_count,
-                 statistics_version = ?6;",
-            params![
-                domain,
-                initial_score,
-                new_rating,
-                DEFAULT_NEUTRAL_PRIOR,
-                DEFAULT_PRIOR_WEIGHT,
-                TRUST_SCHEMA_VERSION,
-            ],
-        )?;
-
-        let mut stmt = conn.prepare(
-            "SELECT domain, trust_score, total_ratings FROM source_trust WHERE domain = ?1;",
-        )?;
-        Ok(stmt.query_row(params![domain], |row| {
-            Ok(TrustRecord::new(row.get(0)?, row.get(1)?, row.get(2)?))
-        })?)
-    }
-
     /// Explicitly sets or overrides a domain's trust score.
     pub fn set_domain_trust(
         &self,
@@ -542,7 +497,6 @@ impl TrustStore {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::thread;
 
     fn unique_db_path(label: &str) -> PathBuf {
         static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
@@ -589,10 +543,12 @@ mod tests {
         assert_eq!(unknown.trust_score, 5.0);
         assert_eq!(unknown.total_ratings, 0);
 
-        // Record positive rating
-        let rated = store.record_rating("random-new-tech-blog.io", 9.0).unwrap();
+        // Explicitly set a trust score through the live path.
+        let rated = store
+            .set_domain_trust("random-new-tech-blog.io", 6.0, None)
+            .unwrap();
         assert_eq!(rated.trust_score, 6.0);
-        assert_eq!(rated.total_ratings, 1);
+        assert_eq!(rated.total_ratings, 0);
 
         // List domains
         let list = store.list_domains(10, 0, None).unwrap();
@@ -659,18 +615,56 @@ mod tests {
     }
 
     #[test]
-    fn test_record_rating_does_not_reapply_prior_to_feedback() {
-        let store = TrustStore::open_in_memory().expect("Should open in-memory store");
+    fn domain_preference_good_bad_are_scoped_idempotent_and_clear_to_neutral() {
+        let path = unique_db_path("domain-preference-good-bad");
+        let store = TrustStore::open(&path).unwrap();
+        let good_before = store.get_domain_trust("good.example").unwrap();
+        let bad_before = store.get_domain_trust("bad.example").unwrap();
 
-        store
-            .record_rating("bayesian-regression.invalid", 10.0)
+        // Good (+1): url normalizes to the whole domain; repeating is idempotent.
+        let good = store
+            .set_domain_preference("https://www.good.example/article", Some(1))
+            .unwrap()
             .unwrap();
-        let second = store
-            .record_rating("bayesian-regression.invalid", 1.0)
-            .unwrap();
+        assert_eq!(good, DomainPreference { domain: "good.example".into(), preference: 1 });
+        assert_eq!(
+            store.set_domain_preference("good.example", Some(1)).unwrap(),
+            Some(good.clone())
+        );
+        // Bad (-1) on a different domain only.
+        store.set_domain_preference("bad.example", Some(-1)).unwrap();
 
-        assert_eq!(second.total_ratings, 2);
-        assert_eq!(second.trust_score, 5.2);
+        // Other domains stay neutral, and stored trust scores are untouched.
+        assert_eq!(store.get_domain_preference("other.example").unwrap(), None);
+        assert_eq!(store.get_domain_trust("good.example").unwrap(), good_before);
+        assert_eq!(store.get_domain_trust("bad.example").unwrap(), bad_before);
+        assert!(store.set_domain_preference("good.example", Some(0)).is_err());
+        drop(store);
+
+        // Preferences survive reopen; the untouched domain remains neutral.
+        let reopened = TrustStore::open(&path).unwrap();
+        assert_eq!(reopened.get_domain_preference("good.example").unwrap(), Some(good));
+        assert_eq!(
+            reopened.get_domain_preference("bad.example").unwrap().map(|p| p.preference),
+            Some(-1)
+        );
+        assert_eq!(reopened.get_domain_preference("other.example").unwrap(), None);
+
+        // Switching replaces, clearing returns only that domain to neutral.
+        reopened.set_domain_preference("good.example", Some(-1)).unwrap();
+        assert_eq!(
+            reopened.get_domain_preference("good.example").unwrap().map(|p| p.preference),
+            Some(-1)
+        );
+        assert!(reopened.set_domain_preference("good.example", None).unwrap().is_none());
+        assert_eq!(reopened.get_domain_preference("good.example").unwrap(), None);
+        assert_eq!(
+            reopened.get_domain_preference("bad.example").unwrap().map(|p| p.preference),
+            Some(-1)
+        );
+        assert_eq!(reopened.get_domain_trust("good.example").unwrap(), good_before);
+        drop(reopened);
+        remove_db_files(&path);
     }
 
     #[test]
@@ -710,10 +704,10 @@ mod tests {
     }
 
     #[test]
-    fn test_seed_strength_is_not_feedback_and_feedback_survives_seeding() {
+    fn test_seed_strength_is_not_feedback_and_explicit_score_survives_seeding() {
         let store = TrustStore::open_in_memory().unwrap();
         let rated = store
-            .record_rating("feedback-preserved.invalid", 9.0)
+            .set_domain_trust("feedback-preserved.invalid", 9.0, None)
             .unwrap();
         store.ensure_seeded().unwrap();
         assert_eq!(
@@ -725,17 +719,19 @@ mod tests {
 
         let seeded = store.get_domain_trust("doc.rust-lang.org").unwrap();
         assert_eq!(seeded.total_ratings, 0);
-        let after_feedback = store.record_rating("doc.rust-lang.org", 1.0).unwrap();
-        assert_eq!(after_feedback.total_ratings, 1);
-        assert_eq!(after_feedback.trust_score, 9.82);
+        let explicit = store
+            .set_domain_trust("doc.rust-lang.org", 1.0, None)
+            .unwrap();
+        assert_eq!(explicit.total_ratings, 0);
+        assert_eq!(explicit.trust_score, 1.0);
     }
 
     #[test]
-    fn test_invalid_ratings_are_rejected_without_persisting_a_row() {
+    fn test_invalid_trust_scores_are_rejected_without_persisting_a_row() {
         let store = TrustStore::open_in_memory().unwrap();
         for rating in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, 10.1] {
             assert!(store
-                .record_rating("invalid-rating.invalid", rating)
+                .set_domain_trust("invalid-rating.invalid", rating, None)
                 .is_err());
         }
 
@@ -745,62 +741,37 @@ mod tests {
     }
 
     #[test]
-    fn test_ratings_persist_across_store_restart() {
+    fn test_explicit_trust_score_persists_across_store_restart() {
         let path = unique_db_path("restart");
         {
             let store = TrustStore::open(&path).unwrap();
-            store.record_rating("restart.example", 10.0).unwrap();
+            store
+                .set_domain_trust("restart.example", 10.0, None)
+                .unwrap();
         }
         {
             let store = TrustStore::open(&path).unwrap();
-            let record = store.record_rating("restart.example", 1.0).unwrap();
-            assert_eq!(record.total_ratings, 2);
-            assert_eq!(record.trust_score, 5.2);
+            let record = store.get_domain_trust("restart.example").unwrap();
+            assert_eq!(record.total_ratings, 0);
+            assert_eq!(record.trust_score, 10.0);
         }
-        remove_db_files(&path);
-    }
-
-    #[test]
-    fn test_concurrent_independent_stores_atomically_accumulate_feedback() {
-        let path = unique_db_path("concurrent");
-        let seed_store = TrustStore::open(&path).unwrap();
-        seed_store
-            .set_domain_trust("concurrent.example", 5.0, Some(3))
-            .unwrap();
-        drop(seed_store);
-
-        let mut handles = Vec::new();
-        for _ in 0..16 {
-            let path = path.clone();
-            handles.push(thread::spawn(move || {
-                let store = TrustStore::open(&path).unwrap();
-                store
-                    .record_rating("https://WWW.concurrent.example./path", 10.0)
-                    .unwrap();
-            }));
-        }
-        for handle in handles {
-            handle.join().unwrap();
-        }
-
-        let store = TrustStore::open(&path).unwrap();
-        let record = store.get_domain_trust("concurrent.example").unwrap();
-        assert_eq!(record.total_ratings, 16);
-        assert_eq!(record.trust_score, 9.21);
         remove_db_files(&path);
     }
 
     #[test]
     fn test_read_paths_succeed_under_query_only_mode() {
         let store = TrustStore::open_in_memory().unwrap();
-        store.record_rating("readonly.example", 8.5).unwrap();
+        store
+            .set_domain_trust("readonly.example", 8.5, None)
+            .unwrap();
         {
             let conn = store.conn().unwrap();
             conn.execute_batch("PRAGMA query_only = ON;").unwrap();
         }
         let record = store.get_domain_trust("readonly.example").unwrap();
         assert_eq!(record.domain, "readonly.example");
-        assert_eq!(record.total_ratings, 1);
+        assert_eq!(record.trust_score, 8.5);
+        assert_eq!(record.total_ratings, 0);
         let listed = store.list_domains(20, 0, Some("readonly")).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].domain, "readonly.example");
@@ -810,7 +781,7 @@ mod tests {
     fn test_delete_domain_accepts_urls_with_ports_and_paths() {
         let store = TrustStore::open_in_memory().unwrap();
         store
-            .record_rating("https://crates.io:443/crates/tokio", 9.0)
+            .set_domain_trust("https://crates.io:443/crates/tokio", 9.0, None)
             .unwrap();
         assert!(store
             .delete_domain("https://crates.io:443/crates/tokio")

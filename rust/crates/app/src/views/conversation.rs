@@ -885,19 +885,23 @@ impl Root {
             let id = format!("{key}-{index}");
             let url = source.url.clone();
             let link_ok = url.starts_with("http://") || url.starts_with("https://");
-            let vote =
-                |value: Option<i8>, label: &str, glyph: Icon, active: bool, disabled: bool| {
-                    let state = self.state.clone();
-                    let domain = domain.clone();
-                    Button::icon(SharedString::from(format!("pref-{label}-{id}")), glyph)
-                        .subtle()
-                        .small()
-                        .selected(active)
-                        .disabled(disabled)
-                        .on_click(move |_, _, cx| {
-                            state.update(cx, |s, cx| s.set_domain_pref(domain.clone(), value, cx))
-                        })
-                };
+            let pref_domain = if domain.is_empty() {
+                source.domain.clone()
+            } else {
+                domain.clone()
+            };
+            let vote = |value: Option<i8>, label: &str, active: bool, disabled: bool| {
+                let state = self.state.clone();
+                let domain = domain.clone();
+                Button::new(SharedString::from(format!("pref-{label}-{id}")), label)
+                    .subtle()
+                    .small()
+                    .selected(active)
+                    .disabled(disabled)
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |s, cx| s.set_domain_pref(domain.clone(), value, cx))
+                    })
+            };
             el = el.child(
                 div()
                     .flex()
@@ -965,37 +969,19 @@ impl Root {
                                         "Saving…".to_string()
                                     } else {
                                         format!(
-                                            "Domain preference: {}",
+                                            "Domain preference for {pref_domain}: {}",
                                             match preference {
-                                                Some(1) => "prefer",
-                                                Some(-1) => "avoid",
+                                                Some(1) => "Good (prefer)",
+                                                Some(-1) => "Bad (avoid)",
                                                 _ => "none",
                                             }
                                         )
                                     },
                                     cx,
                                 )))
-                                .child(vote(
-                                    Some(1),
-                                    "up",
-                                    Icon::ArrowUp,
-                                    preference == Some(1),
-                                    busy,
-                                ))
-                                .child(vote(
-                                    Some(-1),
-                                    "down",
-                                    Icon::ArrowDown,
-                                    preference == Some(-1),
-                                    busy,
-                                ))
-                                .child(vote(
-                                    None,
-                                    "clear",
-                                    Icon::Close,
-                                    false,
-                                    busy || preference.is_none(),
-                                )),
+                                .child(vote(Some(1), "Good", preference == Some(1), busy))
+                                .child(vote(Some(-1), "Bad", preference == Some(-1), busy))
+                                .child(vote(None, "Clear", false, busy || preference.is_none())),
                         )
                     })
                     .when(!source.preference_available, |el| {
@@ -1014,7 +1000,7 @@ impl Root {
         }
         el.when(sources.iter().any(|s| s.preference_available), |el| {
             el.child(caption(
-                "Votes apply to the whole domain and update every matching card.",
+                "Good and Bad apply to the whole domain shown on each card and update every matching card. Clear returns a domain to neutral.",
                 cx,
             ))
         })

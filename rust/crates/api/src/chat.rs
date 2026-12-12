@@ -1119,29 +1119,6 @@ pub(crate) async fn send_message_stream_to_emitter(
             user.content = Some(format!("{block}\n\n{text}"));
         }
     }
-    // Inject matched procedural workflow (`1.17`) as request-only advisory
-    // guidance (never stored, never mutates static system prompt prefix).
-    // Captured next to the referenced-files block so TurnHooks::prepare_request
-    // can re-apply it after reassembling context during the tool loop.
-    let workflow_advisory_block = (!answer_only)
-        .then(|| {
-            crate::workflows::match_workflow_for_message(&config, &message)
-                .ok()
-                .flatten()
-        })
-        .flatten()
-        .map(|wf| wf.render_advisory_block());
-    if let Some(ref block) = workflow_advisory_block {
-        if let Some(user_idx) = chat_messages
-            .iter()
-            .rposition(|m| m.role == pivon_core::MessageRole::User)
-        {
-            let user = &mut chat_messages[user_idx];
-            let text = user.content.take().unwrap_or_default();
-            user.content = Some(format!("{block}\n\n{text}"));
-        }
-    }
-
     let tool_cancel = cancel_token.clone();
     let approval_emitter = emitter.clone();
     let approval_path_policy = turn_path_policy;
@@ -1299,7 +1276,6 @@ pub(crate) async fn send_message_stream_to_emitter(
                 prepare_request: {
                     let stream_context = stream_context.clone();
                     let referenced_files_block = referenced_files_block.clone();
-                    let workflow_advisory_block = workflow_advisory_block.clone();
                     move |_: usize,
                           messages: &mut Vec<pivon_core::engine::ChatMessage>|
                           -> Result<Option<pivon_core::context::ContextAccounting>> {
@@ -1313,17 +1289,6 @@ pub(crate) async fn send_message_stream_to_emitter(
                         let mut assembled =
                             guard.assemble_submission(&context, tools_schema.as_ref(), &planning_counter, answer_only)?;
                         if let Some(ref block) = referenced_files_block {
-                            if let Some(user_idx) = assembled
-                                .messages
-                                .iter()
-                                .rposition(|m| m.role == pivon_core::MessageRole::User)
-                            {
-                                let user = &mut assembled.messages[user_idx];
-                                let text = user.content.take().unwrap_or_default();
-                                user.content = Some(format!("{block}\n\n{text}"));
-                            }
-                        }
-                        if let Some(ref block) = workflow_advisory_block {
                             if let Some(user_idx) = assembled
                                 .messages
                                 .iter()

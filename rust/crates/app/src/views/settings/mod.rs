@@ -165,10 +165,6 @@ impl SettingsView {
                 if view.draft.embedding_model_file == view.saved.embedding_model_file {
                     view.draft.embedding_model_file = latest.embedding_model_file.clone();
                 }
-                view.draft.separate_router_model = latest.separate_router_model;
-                if view.draft.router_model_path == view.saved.router_model_path {
-                    view.draft.router_model_path = latest.router_model_path.clone();
-                }
                 view.saved = latest;
                 view.app.update(cx, |s, cx| {
                     s.refresh_setup_status(cx);
@@ -263,7 +259,6 @@ impl SettingsView {
                 self.refresh_loop_heads(cx);
             }
             Section::Workspace => self.app.update(cx, |s, cx| {
-                s.reload_workflows(cx);
                 s.refresh_file_grants(cx);
             }),
             Section::Extensions => self.load_extensions(cx),

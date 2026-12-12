@@ -3,7 +3,6 @@
 //! One lazy `Arc<OnnxMiniLmEmbedder>` (~139 MiB physical memory) is shared across:
 //! - Local RAG (`EmbeddingProvider`)
 //! - Episodic conversation recall
-//! - Procedural workflow matching (`1.17`)
 
 use crate::config::PivonConfig;
 use pivon_memory::{is_valid_onnx_embedder_dir, OnnxMiniLmEmbedder};
@@ -28,11 +27,6 @@ fn cache() -> &'static CacheSlot {
 fn active_slot() -> &'static Mutex<Option<Arc<OnnxMiniLmEmbedder>>> {
     static ACTIVE: OnceLock<Mutex<Option<Arc<OnnxMiniLmEmbedder>>>> = OnceLock::new();
     ACTIVE.get_or_init(|| Mutex::new(None))
-}
-
-fn active_router_slot() -> &'static Mutex<Option<Arc<OnnxMiniLmEmbedder>>> {
-    static ACTIVE_ROUTER: OnceLock<Mutex<Option<Arc<OnnxMiniLmEmbedder>>>> = OnceLock::new();
-    ACTIVE_ROUTER.get_or_init(|| Mutex::new(None))
 }
 
 /// Locate an installed in-process ONNX MiniLM folder for `config` (unified / RAG role).
@@ -78,28 +72,9 @@ pub fn resolve_onnx_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
     None
 }
 
-/// Locate the ONNX MiniLM folder for workflow matching.
-///
-/// Uses `config.effective_router_model_path()` when `separate_router_model` is
-/// enabled with a distinct valid ONNX folder; otherwise shares `resolve_onnx_minilm_dir`.
-pub fn resolve_router_minilm_dir(config: &PivonConfig) -> Option<PathBuf> {
-    if let Some(router_path) = config.effective_router_model_path() {
-        if is_valid_onnx_embedder_dir(&router_path) {
-            return Some(router_path);
-        }
-    }
-    resolve_onnx_minilm_dir(config)
-}
-
 /// Return (and cache) the shared in-process `OnnxMiniLmEmbedder` for `config`.
 pub fn shared_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
     let dir = resolve_onnx_minilm_dir(config)?;
-    shared_embedder_at(&dir).ok()
-}
-
-/// Return (and cache) the routing `OnnxMiniLmEmbedder` (same `Arc` as RAG unless distinct).
-pub fn router_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
-    let dir = resolve_router_minilm_dir(config)?;
     shared_embedder_at(&dir).ok()
 }
 
@@ -129,7 +104,7 @@ pub fn active_embedder() -> Option<Arc<OnnxMiniLmEmbedder>> {
 }
 
 /// Return the active ONNX MiniLM embedder, lazily installing it from `config` if present on disk.
-/// Re-resolves like the router twin: a stale active instance (config now
+/// A stale active instance (config now
 /// points elsewhere, or the weights/tokenizer on disk were replaced) is
 /// replaced by the freshly shared embedder, and a resolution failure clears
 /// the active slot instead of returning the stale instance unconditionally.
@@ -142,39 +117,16 @@ pub fn ensure_active_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbe
     Some(embedder)
 }
 
-/// Return the active routing ONNX MiniLM embedder, lazily installing it from `config`.
-/// Shares the exact same `Arc` as `ensure_active_embedder` when unified or same-path.
-/// Clears any stale active router when resolution fails.
-pub fn ensure_active_router_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
-    let Some(embedder) = router_embedder(config) else {
-        set_active_router_embedder(None);
-        return None;
-    };
-    set_active_router_embedder(Some(Arc::clone(&embedder)));
-    if config.effective_router_model_path().is_none() && active_embedder().is_none() {
-        set_active_embedder(Some(Arc::clone(&embedder)));
-    }
-    Some(embedder)
-}
-
 /// Preload the in-process ONNX MiniLM embedder(s) ahead of the first user turn
 /// so startup absorbs session initialization. No-op when the optional ONNX model
 /// is not installed on disk.
 pub fn preload_embedders(config: &PivonConfig) {
     let _ = ensure_active_embedder(config);
-    let _ = ensure_active_router_embedder(config);
 }
 
 /// Install or clear the process-wide active ONNX MiniLM embedder.
 pub fn set_active_embedder(embedder: Option<Arc<OnnxMiniLmEmbedder>>) {
     if let Ok(mut guard) = active_slot().lock() {
-        *guard = embedder;
-    }
-}
-
-/// Install or clear the process-wide active routing ONNX MiniLM embedder.
-pub fn set_active_router_embedder(embedder: Option<Arc<OnnxMiniLmEmbedder>>) {
-    if let Ok(mut guard) = active_router_slot().lock() {
         *guard = embedder;
     }
 }
@@ -193,11 +145,6 @@ pub fn unload_active_embedder() -> bool {
 
     if let Some(active) = active_embedder() {
         collect(active);
-    }
-    if let Ok(guard) = active_router_slot().lock() {
-        if let Some(router) = guard.as_ref() {
-            collect(Arc::clone(router));
-        }
     }
     if let Ok(mut guard) = cache().lock() {
         guard.retain(|_, weak| {

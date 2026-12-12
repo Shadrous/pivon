@@ -29,7 +29,6 @@ pub mod thinking;
 pub mod tool_dispatch;
 pub mod tuning;
 pub mod windows;
-pub mod workflows;
 
 pub use context::{
     AssembledContext, ContextAccounting, ContextBudget, ContextManager, ContextStats,

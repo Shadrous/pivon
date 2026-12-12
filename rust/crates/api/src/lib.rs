@@ -16,7 +16,6 @@ pub mod setup;
 pub mod skills;
 pub mod state;
 pub mod system;
-pub mod workflows;
 
 pub mod learned_fixes {
     use anyhow::Result;

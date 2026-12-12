@@ -1315,7 +1315,9 @@ fn reset_trust_scores_preserves_domain_preferences_and_seeds_canonical_columns()
     trust
         .set_domain_preference("lowtrust.example", Some(-1))
         .unwrap();
-    trust.record_rating("doc.rust-lang.org", 1.0).unwrap();
+    trust
+        .set_domain_trust("doc.rust-lang.org", 1.0, None)
+        .unwrap();
 
     let count = store.reset_trust_scores_to_curated().unwrap();
     assert!(count > 30);
