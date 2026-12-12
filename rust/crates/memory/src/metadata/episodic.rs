@@ -512,7 +512,7 @@ pub(crate) fn scrub_message_in_tx(
     let mut paired_tool_ids: Vec<String> =
         collect_tool_descendants(&by_id, &children, message_id);
     if matches!(linkage, ToolCallLinkage::Known(_)) {
-        let paired_set: HashSet<&str> = paired_tool_ids.iter().map(String::as_str).collect();
+        let paired_set: HashSet<String> = paired_tool_ids.iter().cloned().collect();
         for row in &graph {
             if row.role != "tool" || paired_set.contains(row.id.as_str()) {
                 continue;
