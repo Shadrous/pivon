@@ -213,9 +213,9 @@ impl Root {
             .disabled(needs_files)
             .on_click(move |_, _, cx| {
                 let text = composer.read(cx).text().to_string();
-                if state.update(cx, |s, cx| s.submit_draft(text, true, cx)) {
-                    composer.update(cx, |i, cx| i.clear(cx));
-                }
+                // Cleared on UserMessageRecorded acceptance by the root
+                // observer, not at spawn, so rejection can restore it.
+                let _ = state.update(cx, |s, cx| s.submit_draft(text, true, cx));
             });
         div()
             .id("answer-now-help")
@@ -241,9 +241,9 @@ impl Root {
                 .accent()
                 .on_click(move |_, _, cx| {
                     let text = composer.read(cx).text().to_string();
-                    if state.update(cx, |s, cx| s.submit(text, cx)) {
-                        composer.update(cx, |i, cx| i.clear(cx));
-                    }
+                    // Cleared on UserMessageRecorded acceptance by the root
+                    // observer, not at spawn, so rejection can restore it.
+                    let _ = state.update(cx, |s, cx| s.submit(text, cx));
                 })
         }
     }

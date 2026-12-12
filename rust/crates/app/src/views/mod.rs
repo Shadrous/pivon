@@ -22,7 +22,7 @@ use gpui::{
     actions, div, prelude::*, px, App, Context, Entity, FocusHandle, KeyBinding, Subscription,
     Window,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 actions!(pivon, [Escape, ToggleDock, NewSession]);
 
@@ -81,6 +81,13 @@ pub struct Root {
     focus: FocusHandle,
     dock_label: String,
     last_session: String,
+    /// Composer text saved per session on switch-away, restored on
+    /// switch-back, so one session's draft never overwrites another's.
+    draft_texts: HashMap<String, String>,
+    /// (session, stream) held texts already applied to the composer.
+    applied_held_text: HashSet<(String, u64)>,
+    /// (session, stream) accepted drafts whose clear was decided.
+    decided_accepted_clears: HashSet<(String, u64)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,6 +110,9 @@ impl Root {
                 let mode = s.mode;
                 let active_session = s.active_session.clone();
                 let dock = s.config.hotkey_dock.clone();
+                let pending_held_text = s.pending_held_text.get(&active_session).cloned();
+                let pending_accepted_clear =
+                    s.pending_accepted_clear.get(&active_session).cloned();
                 let handoff_sync = match &s.modal {
                     Some(crate::state::Modal::HandoffBrief {
                         draft: Some(draft),
@@ -111,12 +121,52 @@ impl Root {
                     }) => Some((draft.clone(), *revision)),
                     _ => None,
                 };
-                if mode != Mode::Settings && root.settings.is_some() {
+                if !AppState::settings_draft_retained(mode) && root.settings.is_some() {
                     root.settings = None;
                 }
                 if active_session != root.last_session {
-                    root.last_session = active_session;
+                    let previous_session = std::mem::take(&mut root.last_session);
+                    root.last_session = active_session.clone();
                     root.expanded.clear();
+                    if !previous_session.is_empty() {
+                        let outgoing = root.composer.read(cx).text().to_string();
+                        if outgoing.is_empty() {
+                            root.draft_texts.remove(&previous_session);
+                        } else {
+                            root.draft_texts.insert(previous_session, outgoing);
+                        }
+                    }
+                    let incoming = root
+                        .draft_texts
+                        .get(&active_session)
+                        .cloned()
+                        .unwrap_or_default();
+                    if root.composer.read(cx).text() != incoming {
+                        root.composer
+                            .update(cx, |input, cx| input.set_text(incoming, cx));
+                    }
+                }
+                if let Some((stream_id, held_text)) = pending_held_text {
+                    if root
+                        .applied_held_text
+                        .insert((active_session.clone(), stream_id))
+                    {
+                        let current = root.composer.read(cx).text().to_string();
+                        if AppState::held_text_should_apply(&current, &held_text) {
+                            root.composer
+                                .update(cx, |input, cx| input.set_text(held_text, cx));
+                        }
+                    }
+                }
+                if let Some((stream_id, accepted_text)) = pending_accepted_clear {
+                    if root
+                        .decided_accepted_clears
+                        .insert((active_session.clone(), stream_id))
+                    {
+                        if root.composer.read(cx).text() == accepted_text {
+                            root.composer.update(cx, |input, cx| input.clear(cx));
+                        }
+                    }
                 }
                 if dock != root.dock_label {
                     root.dock_label = dock.clone();
@@ -147,10 +197,11 @@ impl Root {
             cx.subscribe(&composer, |root, input, event, cx| match event {
                 InputEvent::Submit => {
                     let text = input.read(cx).text().to_string();
-                    let sent = root.state.update(cx, |s, cx| s.submit(text, cx));
-                    if sent {
-                        input.update(cx, |i, cx| i.clear(cx));
-                    }
+                    // No clear here: the text stays until UserMessageRecorded
+                    // acceptance, so a pre-persistence rejection can restore
+                    // it (see the observer above). Sync rejections keep it
+                    // because submit returns false without clearing either.
+                    let _ = root.state.update(cx, |s, cx| s.submit(text, cx));
                 }
                 InputEvent::Escape => root.state.update(cx, |s, cx| s.escape(cx)),
                 InputEvent::Changed => cx.notify(),
@@ -204,6 +255,9 @@ impl Root {
             focus: cx.focus_handle(),
             dock_label,
             last_session,
+            draft_texts: HashMap::new(),
+            applied_held_text: HashSet::new(),
+            decided_accepted_clears: HashSet::new(),
             _subscriptions: subscriptions,
         }
     }

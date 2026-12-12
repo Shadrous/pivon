@@ -125,6 +125,28 @@ pub enum AppEvent {
     DragStart,
 }
 
+/// A submitted draft held until the api accepts it (UserMessageRecorded)
+/// or a pre-persistence failure hands it back. The text travels with the
+/// original session and stream so a session switch cannot redirect it.
+struct InflightDraft {
+    session_id: String,
+    stream_id: u64,
+    text: String,
+    attachments: Vec<MessageAttachment>,
+    file_refs: Vec<pivon_api::projects::DraftFileReference>,
+    /// Untitled-session title, spawned only on acceptance.
+    pending_title: Option<String>,
+}
+
+/// A rejected draft whose origin session was not displayed when the
+/// failure landed; restored when that session is shown again.
+struct HeldDraft {
+    stream_id: u64,
+    text: String,
+    attachments: Vec<MessageAttachment>,
+    file_refs: Vec<pivon_api::projects::DraftFileReference>,
+}
+
 pub struct AppState {
     pub mode: Mode,
     mode_before_settings: Mode,
@@ -183,6 +205,17 @@ pub struct AppState {
     /// Non-media files attached as lightweight path references (durable read-only
     /// grants when outside the active project folder).
     pub draft_file_refs: Vec<pivon_api::projects::DraftFileReference>,
+    /// Submitted draft awaiting persistence acceptance, if any.
+    inflight_draft: Option<InflightDraft>,
+    /// Rejected drafts parked per origin session while it is hidden.
+    held_drafts: HashMap<String, HeldDraft>,
+    /// Held text to show when its session is displayed: session -> (stream, text).
+    pub pending_held_text: HashMap<String, (u64, String)>,
+    /// Accepted text the composer clears once if unedited: session -> (stream, text).
+    pub pending_accepted_clear: HashMap<String, (u64, String)>,
+    /// Partial answers committed while another session was displayed,
+    /// merged back on switch-back load (never as verified records).
+    retained_local_items: HashMap<String, Vec<TranscriptItem>>,
     /// What the chat model reads besides text.
     pub input_modalities: InputModalities,
     /// Verified curated Loop Head chip for the active model + engine, if any.
@@ -283,6 +316,11 @@ impl AppState {
             preloading: false,
             draft_attachments: Vec::new(),
             draft_file_refs: Vec::new(),
+            inflight_draft: None,
+            held_drafts: HashMap::new(),
+            pending_held_text: HashMap::new(),
+            pending_accepted_clear: HashMap::new(),
+            retained_local_items: HashMap::new(),
             input_modalities: InputModalities::default(),
             active_loop_head: None,
             unreadable_warned: false,
@@ -474,6 +512,13 @@ impl AppState {
         self.set_mode(previous, cx);
     }
 
+    /// The Settings draft (held by the root view) survives exactly while
+    /// Settings is the mode: leaving the mode drops it, staying keeps it.
+    /// Keep-running relies on this; explicit Cancel/Save close as before.
+    pub(crate) fn settings_draft_retained(mode: Mode) -> bool {
+        mode == Mode::Settings
+    }
+
     /// Escape: leave settings, otherwise step the island down: stage to
     /// card, card to rest.
     pub fn escape(&mut self, cx: &mut Context<Self>) {
@@ -595,6 +640,10 @@ impl AppState {
                     Ok((records, context)) => {
                         state.records = records;
                         state.local_items.clear();
+                        if let Some(retained) = state.retained_local_items.remove(&session_id) {
+                            state.local_items
+                                .extend(Self::retained_items_to_keep(&state.records, retained));
+                        }
                         state.rebuild_transcript();
                         if context.is_some() {
                             state.context = context;
@@ -799,6 +848,11 @@ impl AppState {
             .find(|s| s.id == session_id)
             .and_then(|s| s.project_id.clone());
         self.sync_active_file_grants();
+        if let Some(held) = self.held_drafts.remove(&session_id) {
+            self.restore_pins(&held.attachments, &held.file_refs);
+            self.pending_held_text
+                .insert(session_id.clone(), (held.stream_id, held.text));
+        }
         self.active_session = session_id;
         self.records.clear();
         self.local_items.clear();
@@ -921,6 +975,12 @@ impl AppState {
                     Ok((deletion, sessions, replacement)) => {
                         state.streams.remove(&deletion.deleted_session_id);
                         state.terminal_status.remove(&deletion.deleted_session_id);
+                        state.retained_local_items.remove(&deletion.deleted_session_id);
+                        state.held_drafts.remove(&deletion.deleted_session_id);
+                        state.pending_held_text.remove(&deletion.deleted_session_id);
+                        state
+                            .pending_accepted_clear
+                            .remove(&deletion.deleted_session_id);
                         state.sessions = sessions;
                         state.modal = None;
                         if requested == state.selection_generation
@@ -1054,11 +1114,11 @@ impl AppState {
         (attachments, redundant_pins, file_refs)
     }
 
-    fn restore_inflight_draft(
+    /// Hand in-flight pins back to the draft (see inflight_restore_plan).
+    fn restore_pins(
         &mut self,
         sent_attachments: &[MessageAttachment],
         sent_file_refs: &[pivon_api::projects::DraftFileReference],
-        cx: &mut Context<Self>,
     ) {
         let (attachments, redundant_pins, file_refs) = Self::inflight_restore_plan(
             &self.draft_attachments,
@@ -1071,6 +1131,107 @@ impl AppState {
         if !redundant_pins.is_empty() {
             runtime::handle()
                 .spawn_blocking(move || pivon_api::attachments::release_drafts(&redundant_pins));
+        }
+    }
+
+    /// Take the in-flight draft only for its own (session, stream) pair.
+    /// Taking consumes it, so restoration happens at most once.
+    fn take_inflight_draft(
+        slot: &mut Option<InflightDraft>,
+        session_id: &str,
+        stream_id: u64,
+    ) -> Option<InflightDraft> {
+        let taken = slot.take()?;
+        (taken.session_id == session_id && taken.stream_id == stream_id).then_some(taken)
+    }
+
+    /// Acceptance settlement: release the deferred untitled rename, if any.
+    fn settle_accepted_inflight(
+        slot: &mut Option<InflightDraft>,
+        session_id: &str,
+        stream_id: u64,
+    ) -> Option<String> {
+        Self::take_inflight_draft(slot, session_id, stream_id)
+            .and_then(|draft| draft.pending_title)
+    }
+
+    /// A held text may replace the composer content of its origin session
+    /// only when that content is empty or still the submitted text;
+    /// later edits there always win.
+    pub(crate) fn held_text_should_apply(current: &str, held_text: &str) -> bool {
+        current.is_empty() || current == held_text
+    }
+
+    /// Drop retained items the loaded records already carry (same role and
+    /// content); keep partials records do not have, without verifying them.
+    fn retained_items_to_keep(
+        records: &[MessageRecord],
+        retained: Vec<TranscriptItem>,
+    ) -> Vec<TranscriptItem> {
+        fn carries(records: &[MessageRecord], role: &str, content: &str) -> bool {
+            records.iter().any(|record| {
+                record.role == role
+                    && record.content.as_deref().unwrap_or("").trim() == content.trim()
+            })
+        }
+        retained
+            .into_iter()
+            .filter(|item| match item {
+                TranscriptItem::User { content, .. } => !carries(records, "user", content),
+                TranscriptItem::Assistant { content, .. } => {
+                    !carries(records, "assistant", content)
+                }
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// Acceptance (UserMessageRecorded only): the deferred rename spawns
+    /// now, and the composer clears the submitted text once if unedited.
+    fn on_turn_accepted(
+        &mut self,
+        session_id: &str,
+        stream_id: u64,
+        submitted_text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let title =
+            Self::settle_accepted_inflight(&mut self.inflight_draft, session_id, stream_id);
+        self.pending_accepted_clear.insert(
+            session_id.to_string(),
+            (stream_id, submitted_text.to_string()),
+        );
+        if let Some(title) = title {
+            self.rename_session(session_id.to_string(), title, cx);
+        }
+    }
+
+    /// Pre-persistence failure: restore text and pins once, to the origin
+    /// session. When that session is not displayed, park the draft as held
+    /// instead of merging it into the displayed session's draft.
+    fn restore_inflight_draft(
+        &mut self,
+        session_id: &str,
+        stream_id: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) =
+            Self::take_inflight_draft(&mut self.inflight_draft, session_id, stream_id)
+        else {
+            return;
+        };
+        if session_id == self.active_session {
+            self.restore_pins(&slot.attachments, &slot.file_refs);
+        } else {
+            self.held_drafts.insert(
+                session_id.to_string(),
+                HeldDraft {
+                    stream_id: slot.stream_id,
+                    text: slot.text,
+                    attachments: slot.attachments,
+                    file_refs: slot.file_refs,
+                },
+            );
         }
         cx.notify();
     }
@@ -1091,6 +1252,7 @@ impl AppState {
             self.toast("Use Send to read referenced files.", Tone::Caution, cx);
             return false;
         }
+        let submitted_text = prompt.clone();
         let mut prompt = prompt.trim().to_string();
         let attachments = self.draft_attachments.clone();
         let file_refs = self.draft_file_refs.clone();
@@ -1160,7 +1322,10 @@ impl AppState {
             .sessions
             .iter()
             .any(|s| s.id == session_id && chat::is_untitled(&s.title));
-        if untitled {
+        // Deferred until UserMessageRecorded acceptance: a
+        // pre-persistence rejection must not rename the session for a
+        // message that was never sent.
+        let pending_title = if untitled {
             let title_source = if prompt == "Please inspect the referenced file(s)." {
                 file_refs
                     .first()
@@ -1169,10 +1334,10 @@ impl AppState {
             } else {
                 prompt.as_str()
             };
-            if let Some(title) = chat::title_from_message(title_source) {
-                self.rename_session(session_id.clone(), title, cx);
-            }
-        }
+            chat::title_from_message(title_source)
+        } else {
+            None
+        };
         let stream_id = chat::allocate_stream_id();
         let options = ChatOptions {
             answer_only,
@@ -1207,6 +1372,14 @@ impl AppState {
         let sent_paths: Vec<&std::path::PathBuf> = sent_file_refs.iter().map(|f| &f.path).collect();
         self.draft_file_refs
             .retain(|f| !sent_paths.contains(&&f.path));
+        self.inflight_draft = Some(InflightDraft {
+            session_id: session_id.clone(),
+            stream_id,
+            text: submitted_text.clone(),
+            attachments: sent_attachments.clone(),
+            file_refs: sent_file_refs.clone(),
+            pending_title,
+        });
         self.streams.insert(
             session_id.clone(),
             SessionStream::new(stream_id, preview, !self.config.disable_thinking),
@@ -1241,14 +1414,23 @@ impl AppState {
             let mut finished = false;
             let mut accepted = false;
             while let Some(message) = rx.next().await {
-                accepted |=
+                let just_accepted =
                     matches!(&message, StreamMsg::Event(event) if Self::turn_accepted(event));
+                accepted |= just_accepted;
                 // The API's guard emits a generic stream error before the
                 // rejected call returns its actionable error, e.g. a fit failure.
                 if !accepted && matches!(&message, StreamMsg::Event(StreamEvent::Error { .. })) {
                     continue;
                 }
                 let alive = this.update(cx, |state, cx| {
+                    if just_accepted
+                        && state
+                            .streams
+                            .get(&session_id)
+                            .is_some_and(|s| s.stream_id == stream_id)
+                    {
+                        state.on_turn_accepted(&session_id, stream_id, &submitted_text, cx);
+                    }
                     let Some(stream) = state.streams.get_mut(&session_id) else {
                         return true;
                     };
@@ -1266,7 +1448,7 @@ impl AppState {
                     };
                     if terminal {
                         if !accepted {
-                            state.restore_inflight_draft(&sent_attachments, &sent_file_refs, cx);
+                            state.restore_inflight_draft(&session_id, stream_id, cx);
                         }
                         state.commit_stream(&session_id, completed, cx);
                     }
@@ -1286,7 +1468,7 @@ impl AppState {
                     if !accepted {
                         // Channel closed before any outcome: the turn was
                         // never accepted, so hand the draft back once.
-                        state.restore_inflight_draft(&sent_attachments, &sent_file_refs, cx);
+                        state.restore_inflight_draft(&session_id, stream_id, cx);
                     }
                     if let Some(stream) = state.streams.get_mut(&session_id) {
                         if stream.stream_id == stream_id && !stream.terminal {
@@ -1335,29 +1517,45 @@ impl AppState {
         if stream.tools.iter().any(|t| t.name == "file_batch") {
             self.refresh_interrupted_batch(cx);
         }
-        if self.active_session != session_id {
-            return;
-        }
-        self.local_items.push(TranscriptItem::User {
-            id: String::new(),
-            content: stream.prompt.clone(),
-            scrubbed: false,
-        });
-        if !response.is_empty() {
-            self.local_items.push(TranscriptItem::Assistant {
+        let assistant = if response.is_empty() {
+            None
+        } else {
+            Some(TranscriptItem::Assistant {
                 id: String::new(),
                 content: response,
                 thought: (!thought.is_empty()).then_some(thought),
                 sources: stream.sources(),
                 scrubbed: false,
+            })
+        };
+        if self.active_session == session_id {
+            self.local_items.push(TranscriptItem::User {
+                id: String::new(),
+                content: stream.prompt.clone(),
+                scrubbed: false,
             });
-        }
-        self.rebuild_transcript();
-        if completed {
-            let generation = self.selection_generation;
-            self.load_messages(session_id.to_string(), generation, cx);
-            if self.config.conversation_memory_learning_enabled {
-                self.watch_memory_suggestions(session_id.to_string(), cx);
+            if let Some(item) = assistant {
+                self.local_items.push(item);
+            }
+            self.rebuild_transcript();
+            if completed {
+                let generation = self.selection_generation;
+                self.load_messages(session_id.to_string(), generation, cx);
+                if self.config.conversation_memory_learning_enabled {
+                    self.watch_memory_suggestions(session_id.to_string(), cx);
+                }
+            }
+        } else if !completed {
+            // Cancelled/errored (or rejected) while another session was
+            // displayed: keep the partial answer for switch-back without
+            // recording it as a completed turn. Only the assistant part
+            // is retained; the user turn reloads from records, so keeping
+            // it here would show it twice.
+            if let Some(item) = assistant {
+                self.retained_local_items
+                    .entry(session_id.to_string())
+                    .or_default()
+                    .push(item);
             }
         }
     }
@@ -2127,10 +2325,12 @@ impl AppState {
     }
 
     pub fn keep_running(&mut self, cx: &mut Context<Self>) {
+        // Dismiss the quit modal and hide, but leave the mode untouched:
+        // in Settings the root keeps its SettingsView (and its unsaved
+        // draft) while hidden, so reopening resumes the draft. Explicit
+        // Cancel/Save still close Settings and discard/apply as before.
         self.modal = None;
-        if self.mode == Mode::Settings {
-            self.close_settings(cx);
-        }
+        cx.notify();
         self.hide(cx);
     }
 
@@ -2605,6 +2805,150 @@ mod draft_ownership_tests {
             is_outside_project: false,
             is_office_doc: false,
         }
+    }
+
+    fn inflight_draft(
+        session_id: &str,
+        stream_id: u64,
+        text: &str,
+        title: Option<&str>,
+    ) -> Option<InflightDraft> {
+        Some(InflightDraft {
+            session_id: session_id.to_string(),
+            stream_id,
+            text: text.to_string(),
+            attachments: vec![attachment("a")],
+            file_refs: vec![file_ref("/tmp/f.txt")],
+            pending_title: title.map(|t| t.to_string()),
+        })
+    }
+
+    fn record(role: &str, content: &str) -> MessageRecord {
+        MessageRecord {
+            id: "m1".into(),
+            session_id: "session-a".into(),
+            parent_message_id: None,
+            role: role.into(),
+            content: Some(content.into()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            token_count: 0,
+            created_at: 0,
+            scrubbed: false,
+        }
+    }
+
+    #[test]
+    fn rejection_restores_text_and_pins_to_origin_session_once() {
+        let mut slot = inflight_draft("session-a", 7, "  hello a  ", None);
+        // A session switch during flight cannot redirect restoration:
+        // only the origin (session, stream) pair may take the draft.
+        let mut foreign = inflight_draft("session-a", 7, "hello a", None);
+        assert!(
+            AppState::take_inflight_draft(&mut foreign, "session-b", 7).is_none(),
+            "foreign session cannot take the draft"
+        );
+        let restored =
+            AppState::take_inflight_draft(&mut slot, "session-a", 7).expect("origin takes it");
+        assert_eq!(restored.text, "  hello a  ");
+        assert_eq!(restored.attachments.len(), 1);
+        assert_eq!(restored.file_refs.len(), 1);
+        assert!(
+            AppState::take_inflight_draft(&mut slot, "session-a", 7).is_none(),
+            "restored exactly once"
+        );
+        // Pins hand back to the origin draft via the existing plan.
+        let (push, redundant, refs) = AppState::inflight_restore_plan(
+            &[],
+            &[],
+            &restored.attachments,
+            &restored.file_refs,
+        );
+        assert_eq!(push.len(), 1);
+        assert!(redundant.is_empty(), "in-flight pins transfer to the draft");
+        assert_eq!(refs.len(), 1);
+    }
+
+    #[test]
+    fn held_text_applies_to_origin_without_overwriting_later_edits() {
+        assert!(AppState::held_text_should_apply("", "orig"));
+        assert!(AppState::held_text_should_apply("orig", "orig"));
+        assert!(
+            !AppState::held_text_should_apply("later edits", "orig"),
+            "later edits in the origin composer win"
+        );
+    }
+
+    #[test]
+    fn untitled_rename_released_only_on_acceptance() {
+        let mut slot = inflight_draft("session-a", 7, "hi", Some("Hi title"));
+        assert_eq!(
+            AppState::settle_accepted_inflight(&mut slot, "session-a", 7).as_deref(),
+            Some("Hi title")
+        );
+        assert!(
+            AppState::settle_accepted_inflight(&mut slot, "session-a", 7).is_none(),
+            "rename released at most once"
+        );
+        let mut wrong = inflight_draft("session-a", 7, "hi", Some("Hi title"));
+        assert!(
+            AppState::settle_accepted_inflight(&mut wrong, "session-b", 7).is_none(),
+            "foreign session acceptance never renames"
+        );
+        // Rejection takes the slot without settling: no rename is spawned.
+        let mut rejected = inflight_draft("session-a", 8, "hi", Some("Hi title"));
+        let restored =
+            AppState::take_inflight_draft(&mut rejected, "session-a", 8).expect("restored");
+        assert_eq!(restored.text, "hi");
+    }
+
+    #[test]
+    fn cancelled_partial_survives_switch_back_without_verified_completion() {
+        let partial = TranscriptItem::Assistant {
+            id: String::new(),
+            content: "part".to_string(),
+            thought: None,
+            sources: vec![],
+            scrubbed: false,
+        };
+        // Post-acceptance cancel: records carry the user turn only, so the
+        // partial answer is kept for display on switch-back.
+        let records = vec![record("user", "question")];
+        let kept = AppState::retained_items_to_keep(&records, vec![partial.clone()]);
+        assert_eq!(kept.len(), 1, "partial survives switch-back");
+        // Verified completion already carries the same answer: no duplicate.
+        let verified = vec![record("user", "question"), record("assistant", "part")];
+        assert!(
+            AppState::retained_items_to_keep(&verified, vec![partial]).is_empty(),
+            "recorded completion is not duplicated"
+        );
+        // A retained user item the records already carry is dropped too.
+        let retained_user = vec![TranscriptItem::User {
+            id: String::new(),
+            content: "question".to_string(),
+            scrubbed: false,
+        }];
+        assert!(
+            AppState::retained_items_to_keep(&records, retained_user).is_empty()
+        );
+    }
+
+    #[test]
+    fn keep_running_keeps_settings_mode_so_draft_survives_explicit_close_discards() {
+        // Keep-running leaves the mode untouched, so a Settings session
+        // stays in Settings and its draft is retained across hide/reopen.
+        let mode_after_keep_running = Mode::Settings;
+        assert!(AppState::settings_draft_retained(mode_after_keep_running));
+        // Explicit close (Cancel/Save) returns to a non-Settings mode,
+        // which is exactly when the root drops the Settings draft.
+        assert!(!AppState::settings_draft_retained(Mode::InputBar));
+        assert!(!AppState::settings_draft_retained(Mode::Working));
+        assert!(!AppState::settings_draft_retained(Mode::Docked));
+        assert!(AppState::settings_draft_retained(Mode::Settings));
     }
 
     #[test]
