@@ -361,15 +361,6 @@ pub struct PivonConfig {
     /// Route tool schemas using `core/src/routing.rs` (direct all-policy tools).
     #[serde(default = "default_true")]
     pub tool_routing: bool,
-    /// Start with a small tool set and offer expansion for this request.
-    #[serde(default)]
-    pub progressive_tools: bool,
-    /// Offer only discovery until the model asks for the routed operation set.
-    #[serde(default)]
-    pub defer_tools: bool,
-    /// An omitted value preserves the original progressive-tools behavior.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured_answers: Option<bool>,
     /// Stable module IDs enabled explicitly for this profile.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub enabled_extras: std::collections::BTreeSet<String>,
@@ -718,9 +709,6 @@ impl Default for PivonConfig {
             conversation_memory_learning_enabled: true,
             max_tool_turns: default_max_tool_turns(),
             tool_routing: true,
-            progressive_tools: false,
-            defer_tools: false,
-            structured_answers: None,
             enabled_extras: std::collections::BTreeSet::new(),
             selective_verification: false,
             safe_mode: false,
@@ -1805,6 +1793,33 @@ mod tests {
         let explicit: PivonConfig = toml::from_str(&serialized).unwrap();
         assert!(!explicit.selective_verification);
         assert!(!PivonConfig::default().selective_verification);
+    }
+
+    #[test]
+    fn legacy_progressive_keys_load_harmlessly_without_rewriting_the_profile() {
+        let root = private_test_root("legacy-progressive-keys");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.toml");
+        let serialized = toml::to_string(&PivonConfig::default()).unwrap();
+        for key in ["progressive_tools", "defer_tools", "structured_answers"] {
+            assert!(!serialized.contains(key), "default profile must not serialize {key}");
+        }
+        let legacy = serialized.replace(
+            "tool_routing = true",
+            "tool_routing = true\nprogressive_tools = true\ndefer_tools = true\nstructured_answers = true",
+        );
+        assert_ne!(legacy, serialized);
+        fs::write(&path, &legacy).unwrap();
+
+        let loaded = PivonConfig::load(&path)
+            .expect("legacy progressive keys must load harmlessly");
+        assert!(loaded.tool_routing);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            legacy,
+            "loading must not rewrite the profile"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

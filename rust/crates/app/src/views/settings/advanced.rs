@@ -173,15 +173,6 @@ impl SettingsView {
                 ))
                 .child(divider(cx))
                 .child(self.switch_row(
-                    "progressive-tools",
-                    "Progressive tools (experimental)",
-                    "Start with file reads, directory listing, project search and calculation. The model can request the remaining tools and submit an answer directly.",
-                    d.progressive_tools,
-                    |c, v| c.progressive_tools = v,
-                    cx,
-                ))
-                .child(divider(cx))
-                .child(self.switch_row(
                     "selective-verification",
                     "Selective verification (experimental)",
                     "Retry one failed read-only call once after re-checking its arguments. One extra read-only attempt can add latency. Profiles without this setting now load it as off; an explicit saved on or off is kept.",

@@ -4722,46 +4722,204 @@ fn template_count_preserves_original_estimate_and_generation_reserve() {
     assert_eq!(accounting.generation_reserve, 4096);
 }
 
-#[tokio::test]
-async fn progressive_discovery_and_answer_use_normal_finalization() {
+struct DeniedFixtureTool;
+
+#[async_trait]
+impl Tool for DeniedFixtureTool {
+    fn name(&self) -> &str {
+        "write_file"
+    }
+    fn description(&self) -> &str {
+        "Denied fixture write."
+    }
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object", "properties": {"path": {"type": "string"}}})
+    }
+    fn is_mutating(&self) -> bool {
+        true
+    }
+    async fn execute(&self, _args: Value) -> Result<String> {
+        Ok("must not run after denial".to_string())
+    }
+}
+
+fn snapshot_config() -> PivonConfig {
+    let mut config = PivonConfig::default();
+    config.context_length = 16384;
+    config.max_tokens = 256;
+    config.max_tool_turns = 4;
+    config.thinking_budgets = Some([512, 1024, 2048]);
+    config
+}
+
+fn offered_tool_names(payload: &Value) -> Vec<String> {
+    payload
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn assert_no_synthetic_controls(payload: &Value) {
+    let rendered = payload.to_string();
+    for fragment in [
+        "discover_tools",
+        "submit_answer",
+        "available tool list is now expanded",
+        "Submit the final answer separately",
+        "Use one offered action with its required arguments",
+    ] {
+        assert!(!rendered.contains(fragment), "synthetic fragment {fragment:?} in {rendered}");
+    }
+}
+
+fn direct_route_names(messages: &[ChatMessage]) -> Vec<String> {
+    crate::routing::route_tools(
+        messages,
+        &["search".to_string(), "write_file".to_string(), "read_result".to_string()],
+    )
+    .ordered_tools
+}
+
+async fn capture_direct_requests(
+    mut config: PivonConfig,
+    messages: Vec<ChatMessage>,
+    deltas: Vec<Value>,
+    approve: bool,
+    requests: usize,
+) -> Vec<Value> {
     ProcessRegistry::global().mark_ready_for_test().await;
-    let action = |name: &str, args: Value| json!({"tool_calls":[{"index":0,"id":"ctrl","type":"function","function":{"name":name,"arguments":args.to_string()}}]});
-    let (port, mut captured) = scripted_transport(vec![
-        action("discover_tools", json!({})),
-        action("submit_answer", json!({"answer":"Merhaba"})),
-    ])
-    .await;
+    let (port, mut captured) = scripted_transport(deltas).await;
+    config.server_host = "127.0.0.1".into();
+    config.server_port = port;
     let engine = InferenceEngine {
         client: reqwest::Client::new(),
-        config: PivonConfig {
-            progressive_tools: true,
-            context_length: 8192,
-            max_tokens: 256,
-            server_host: "127.0.0.1".into(),
-            server_port: port,
-            ..PivonConfig::default()
-        },
+        config,
     };
     let mut dispatcher = ToolDispatcher::new();
     dispatcher.register(Arc::new(SearchFixtureTool));
-    let mut messages = vec![ChatMessage::user("Selam")];
+    dispatcher.register(Arc::new(DeniedFixtureTool));
+    dispatcher.register(Arc::new(ReadOnlyNamedTool(
+        "read_result",
+        "Read stored output",
+    )));
+    let mut messages = messages;
     let answer = engine
-        .chat_with_tools(
-            &mut messages,
-            &dispatcher,
-            |_, _| panic!("control requested approval"),
-            |_| Ok(()),
-        )
+        .chat_with_tools(&mut messages, &dispatcher, |_, _| approve, |_| Ok(()))
         .await
         .unwrap();
-    assert_eq!(answer, "Merhaba");
-    assert_eq!(messages.last().unwrap().content.as_deref(), Some("Merhaba"));
-    let first = captured.recv().await.unwrap();
-    let next = captured.recv().await.unwrap();
-    assert!(helpers::offers_tool(first.get("tools"), "discover_tools"));
-    assert!(!helpers::offers_tool(first.get("tools"), "search"));
-    assert!(helpers::offers_tool(next.get("tools"), "search"));
-    assert!(!helpers::offers_tool(next.get("tools"), "discover_tools"));
+    assert!(!answer.is_empty());
+    let mut payloads = Vec::new();
+    for _ in 0..requests {
+        payloads.push(captured.recv().await.unwrap());
+    }
+    payloads
+}
+
+#[tokio::test]
+async fn production_snapshot_normal_config_thinking_on_offers_direct_route_only() {
+    let messages = vec![ChatMessage::user("What is the capital of France?")];
+    let expected = direct_route_names(&messages);
+    let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_eq!(expected_refs, ["search", "write_file"]);
+    let payloads = capture_direct_requests(
+        snapshot_config(),
+        messages,
+        vec![json!({"content": "Paris."})],
+        true,
+        1,
+    )
+    .await;
+    assert_eq!(offered_tool_names(&payloads[0]), expected);
+    assert_no_synthetic_controls(&payloads[0]);
+    assert_eq!(payloads[0]["chat_template_kwargs"]["enable_thinking"], json!(true));
+}
+
+#[tokio::test]
+async fn production_snapshot_legacy_config_offers_direct_route_only() {
+    let serialized = toml::to_string(&PivonConfig::default()).unwrap();
+    let legacy = serialized.replace(
+        "tool_routing = true",
+        "tool_routing = true\nprogressive_tools = true\ndefer_tools = true\nstructured_answers = true",
+    );
+    assert_ne!(legacy, serialized);
+    let mut config: PivonConfig = toml::from_str(&legacy).unwrap();
+    config.context_length = 16384;
+    config.max_tokens = 256;
+    config.max_tool_turns = 4;
+    config.thinking_budgets = Some([512, 1024, 2048]);
+    let messages = vec![ChatMessage::user("What is the capital of France?")];
+    let expected = direct_route_names(&messages);
+    let payloads = capture_direct_requests(config, messages, vec![json!({"content": "Paris."})], true, 1).await;
+    assert_eq!(offered_tool_names(&payloads[0]), expected);
+    assert_no_synthetic_controls(&payloads[0]);
+}
+
+#[tokio::test]
+async fn production_snapshot_denied_tool_offers_no_synthetic_controls() {
+    let messages = vec![ChatMessage::user("Write a note to notes.txt")];
+    let expected = direct_route_names(&messages);
+    let call = json!({"tool_calls": [{"index": 0, "id": "call_write", "type": "function", "function": {"name": "write_file", "arguments": json!({"path": "notes.txt"}).to_string()}}]});
+    let payloads = capture_direct_requests(
+        snapshot_config(),
+        messages,
+        vec![call, json!({"content": "Understood, I will not write it."})],
+        false,
+        2,
+    )
+    .await;
+    assert_eq!(payloads.len(), 2);
+    for payload in &payloads {
+        assert_eq!(offered_tool_names(payload), expected);
+        assert_no_synthetic_controls(payload);
+    }
+    assert_eq!(payloads[1].get("tool_choice").and_then(Value::as_str), Some("none"));
+}
+
+#[tokio::test]
+async fn production_snapshot_stored_result_handle_offers_read_result_last() {
+    let messages = vec![ChatMessage::user("Reopen #rabc01234 and summarize it")];
+    let expected = direct_route_names(&messages);
+    let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_eq!(expected_refs, ["search", "write_file", "read_result"]);
+    let payloads = capture_direct_requests(
+        snapshot_config(),
+        messages,
+        vec![json!({"content": "Summary."})],
+        true,
+        1,
+    )
+    .await;
+    assert_eq!(offered_tool_names(&payloads[0]), expected);
+    assert_no_synthetic_controls(&payloads[0]);
+}
+
+#[tokio::test]
+async fn production_snapshot_thinking_off_offers_direct_route_only() {
+    let mut config = snapshot_config();
+    config.disable_thinking = true;
+    let messages = vec![ChatMessage::user("What is the capital of France?")];
+    let expected = direct_route_names(&messages);
+    let payloads = capture_direct_requests(config, messages, vec![json!({"content": "Paris."})], true, 1).await;
+    assert_eq!(offered_tool_names(&payloads[0]), expected);
+    assert_no_synthetic_controls(&payloads[0]);
+    assert_eq!(payloads[0]["chat_template_kwargs"]["enable_thinking"], json!(false));
+}
+
+#[tokio::test]
+async fn production_snapshot_non_english_offers_direct_route_only() {
+    let messages = vec![ChatMessage::user("Merhaba, yarın saat onda hatırlatır mısın?")];
+    let expected = direct_route_names(&messages);
+    let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+    assert_eq!(expected_refs, ["search", "write_file"]);
+    let payloads = capture_direct_requests(snapshot_config(), messages, vec![json!({"content": "Tabii."})], true, 1).await;
+    assert_eq!(offered_tool_names(&payloads[0]), expected);
+    assert_no_synthetic_controls(&payloads[0]);
 }
 
 #[test]

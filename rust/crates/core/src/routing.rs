@@ -303,6 +303,27 @@ mod tests {
     }
 
     #[test]
+    fn direct_route_has_no_synthetic_controls_with_handle_in_any_language() {
+        for prompt in ["Reopen #rabc01234", "Turkce ozet icin #rabc01234 sonucunu ac"] {
+            let route = route_tools(&[ChatMessage::user(prompt)], &all_tools());
+            assert!(!route.allows("discover_tools"), "{prompt}");
+            assert!(!route.allows("submit_answer"), "{prompt}");
+            assert!(route.allows("read_result"), "{prompt}");
+            assert_eq!(
+                route.ordered_tools.last().map(String::as_str),
+                Some("read_result"),
+                "{prompt}"
+            );
+            assert_eq!(route.reason, "structural_handles", "{prompt}");
+        }
+        let plain = route_tools(&[ChatMessage::user("Merhaba")], &all_tools());
+        assert!(!plain.allows("discover_tools"));
+        assert!(!plain.allows("submit_answer"));
+        assert!(!plain.allows("read_result"));
+        assert_eq!(plain.reason, "all_policy_tools");
+    }
+
+    #[test]
     fn read_result_stays_available_when_recently_used() {
         let messages = vec![
             ChatMessage::user("Inspect output"),
