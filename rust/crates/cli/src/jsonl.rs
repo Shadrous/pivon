@@ -11,9 +11,14 @@ async fn send(line: &str) -> Result<String> {
         .as_str()
         .filter(|p| !p.trim().is_empty())
         .context("Expected a nonempty prompt string")?;
+    let answer_only = input
+        .get("answer_only")
+        .map(|v| v.as_bool().context("Expected a boolean answer_only"))
+        .transpose()?
+        .unwrap_or(false);
     let session = chat::create_session(None, None)?;
     chat::switch_session(session.id)?;
-    chat::send_message_stream(prompt.to_owned(), None, move |event| {
+    let emit = move |event: StreamEvent| {
         let record = match event {
             StreamEvent::ToolApprovalRequired {
                 request_id,
@@ -35,8 +40,24 @@ async fn send(line: &str) -> Result<String> {
             _ => return,
         };
         println!("{record}");
-    })
-    .await
+    };
+    if answer_only {
+        pivon_api::desktop::start_chat(
+            chat::allocate_stream_id(),
+            prompt.to_owned(),
+            Vec::new(),
+            Vec::new(),
+            None,
+            pivon_api::desktop::ChatOptions {
+                answer_only: true,
+                ..Default::default()
+            },
+            emit,
+        )
+        .await
+    } else {
+        chat::send_message_stream(prompt.to_owned(), None, emit).await
+    }
 }
 
 pub(super) async fn run() -> Result<()> {

@@ -43,6 +43,7 @@ struct TurnLoopState {
     semantic_accounting: ContextAccounting,
     diagnostic: Option<Arc<NativeDiagnostic>>,
     searched_this_request: bool,
+    fresh_file_read: bool,
     request_sources: Vec<SourceEvidence>,
     numbered_sources: usize,
     loop_guard: crate::loop_guard::LoopGuard,
@@ -331,6 +332,7 @@ impl InferenceEngine {
             semantic_accounting: initial_accounting.unwrap_or_default(),
             diagnostic: runtime_diagnostic()?,
             searched_this_request: false,
+            fresh_file_read: false,
             request_sources: Vec::new(),
             numbered_sources: 0,
             loop_guard: crate::loop_guard::LoopGuard::new(),
@@ -416,6 +418,12 @@ impl InferenceEngine {
             append_to_latest_tool_or_user(&mut prepared_messages, &note);
         }
         wrap_untrusted_tool_outputs(&mut prepared_messages);
+        if std::mem::take(&mut state.fresh_file_read)
+            && !answer_now
+            && !offers_tool(state.tools_schema.as_ref(), progressive::SUBMIT)
+        {
+            super::helpers::remind_file_reply_format(&mut prepared_messages);
+        }
         attach_failure_notes(&mut prepared_messages, &state.failure_notes);
         if answer_now && !state.rescue_turn {
             append_to_latest_tool_or_user(&mut prepared_messages, FORCED_ANSWER_NOTE);
@@ -1260,6 +1268,13 @@ impl InferenceEngine {
             }
         }
 
+        // Never encourage terse replies for a failed, denied or mixed batch.
+        state.fresh_file_read = !results.is_empty()
+            && results.iter().all(|r| {
+                r.tool_name == "read_file"
+                    && r.success
+                    && r.outcome == pivon_memory::ToolOutcomeStatus::VerifiedSuccess
+            });
         let mut first_retry_summary: Option<(String, String)> = None;
         for result in results {
             let ToolExecutionRecord {

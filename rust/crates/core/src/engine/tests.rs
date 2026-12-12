@@ -4762,3 +4762,31 @@ async fn progressive_discovery_and_answer_use_normal_finalization() {
     assert!(helpers::offers_tool(next.get("tools"), "search"));
     assert!(!helpers::offers_tool(next.get("tools"), "discover_tools"));
 }
+
+#[test]
+fn file_reply_reminder_keeps_the_result_and_user_request_intact() {
+    let original = vec![
+        ChatMessage::user("番号だけ"),
+        ChatMessage::tool("id,ref\n1,009", "read1", "read_file"),
+    ];
+    let mut request = original.clone();
+    wrap_untrusted_tool_outputs(&mut request);
+    remind_file_reply_format(&mut request);
+    assert_eq!(request[0].content, original[0].content);
+    assert_eq!(original[1].content.as_deref(), Some("id,ref\n1,009"));
+    let output = request[1].content.as_deref().unwrap();
+    assert!(output.contains("1,009\n</tool_output>\n\nFollow the user"));
+}
+
+#[test]
+fn file_reply_reminder_never_targets_old_reads_or_other_messages() {
+    for last in [
+        ChatMessage::user("Explain it"),
+        ChatMessage::tool("result", "other", "compute"),
+    ] {
+        let mut request = vec![ChatMessage::tool("old", "read1", "read_file"), last];
+        remind_file_reply_format(&mut request);
+        assert_eq!(request[0].content.as_deref(), Some("old"));
+        assert!(!request[1].content.as_ref().unwrap().contains("value alone"));
+    }
+}

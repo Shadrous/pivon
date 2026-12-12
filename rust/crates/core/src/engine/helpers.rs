@@ -186,6 +186,17 @@ pub(super) fn wrap_untrusted_tool_outputs(messages: &mut [ChatMessage]) {
     }
 }
 
+/// Keep the reminder outside untrusted file data and out of persisted history.
+pub(super) fn remind_file_reply_format(messages: &mut [ChatMessage]) {
+    if let Some(last) = messages.last_mut() {
+        if last.role == MessageRole::Tool && last.name.as_deref() == Some("read_file") {
+            if let Some(content) = last.content.as_mut() {
+                content.push_str("\n\nFollow the user's requested format. If they asked for only a value and you found it, reply with that value alone, without a label, Markdown or explanation.");
+            }
+        }
+    }
+}
+
 /// Append a request-only note to the latest tool result (keeping earlier
 /// turns' prompt prefix untouched), falling back to the latest user message.
 pub(super) fn append_to_latest_tool_or_user(messages: &mut [ChatMessage], note: &str) {
