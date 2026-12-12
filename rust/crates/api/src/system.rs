@@ -656,7 +656,15 @@ mod tests {
 
         let runs = crate::desktop::list_scheduled_task_runs(&task_id).unwrap();
         assert_eq!(runs.len(), 1);
+        #[cfg(any(windows, target_os = "macos"))]
         assert_eq!(runs[0].status, "success");
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert_eq!(runs[0].status, "failed");
+            assert!(runs[0].error.as_deref().is_some_and(|e| {
+                e.contains("desktop notifications are unavailable on this platform")
+            }));
+        }
 
         assert!(cancel_scheduled_task(&task_id).unwrap());
         let after_cancel = pivon_memory::MetadataStore::open(&database)

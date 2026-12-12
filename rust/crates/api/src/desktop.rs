@@ -251,6 +251,8 @@ pub async fn toggle_sleep() -> Result<SleepToggle> {
 /// Per-request overrides chosen in the frontend's quick toggles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChatOptions {
+    /// Send this draft without native or MCP tools. Never persisted.
+    pub answer_only: bool,
     pub thinking_mode: Option<ThinkingMode>,
     pub thinking_level: Option<u8>,
     pub enable_internet: Option<bool>,
@@ -261,6 +263,7 @@ impl ChatOptions {
     /// Options that mirror the saved quick settings.
     pub fn from_config(config: &PivonConfig) -> Self {
         Self {
+            answer_only: false,
             thinking_mode: Some(config.thinking_mode()),
             thinking_level: Some(config.thinking_level),
             enable_internet: Some(config.internet_enabled),
@@ -315,7 +318,7 @@ where
         attachments,
         referenced_files,
         session_id,
-        Some(effective_config(&options)),
+        Some(options),
         emitter,
     )
     .await
@@ -1128,6 +1131,7 @@ mod tests {
     fn chat_options_apply_thinking_level_and_internet_policy() {
         let previous_policy = ToolExecutionPolicy::current().internet_enabled();
         let config = effective_config(&ChatOptions {
+            answer_only: false,
             thinking_mode: Some(ThinkingMode::On),
             thinking_level: Some(3),
             enable_internet: Some(false),
@@ -1144,6 +1148,7 @@ mod tests {
     #[test]
     fn chat_options_clamp_invalid_thinking_levels() {
         let config = effective_config(&ChatOptions {
+            answer_only: false,
             thinking_mode: Some(ThinkingMode::On),
             thinking_level: Some(255),
             enable_internet: None,

@@ -470,51 +470,80 @@ impl MetadataStore {
             }
         }
 
-        let map: std::collections::HashMap<String, MessageRecord> = all_messages
+        Self::select_lineage(all_messages, leaf_message_id)
+    }
+
+    /// Recall needs content and provenance, but never serialized media, calls or evidence.
+    pub(super) fn recall_lineage(
+        &self,
+        session_id: &str,
+        leaf: Option<&str>,
+    ) -> Result<Vec<MessageRecord>> {
+        let messages = {
+            let conn = self.conn()?;
+            // Preserve message_from_row's column order. Only implicit leaf selection
+            // depends on chronological order.
+            let mut sql = String::from(
+                "SELECT id, session_id, parent_message_id, role, content, name,
+                        NULL, NULL, NULL, 0, created_at, NULL, tool_outcome, COALESCE(scrubbed, 0)
+                 FROM messages WHERE session_id = ?1",
+            );
+            if leaf.is_none() {
+                sql.push_str(" ORDER BY created_at ASC, rowid ASC");
+            }
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![session_id], super::message_from_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Self::select_lineage(messages, leaf)
+    }
+
+    fn select_lineage(
+        messages: Vec<MessageRecord>,
+        leaf: Option<&str>,
+    ) -> Result<Vec<MessageRecord>> {
+        let positions: std::collections::HashMap<_, _> = messages
             .iter()
-            .map(|m| (m.id.clone(), m.clone()))
+            .enumerate()
+            .map(|(i, m)| (m.id.as_str(), i))
             .collect();
-
-        // Determine starting leaf message
-        let leaf_id = match leaf_message_id {
-            Some(id) => id.to_string(),
+        let mut next = match leaf {
+            Some(id) => positions.get(id).copied(),
             None => {
-                // Find true leaf messages (messages not referenced as parent by any other message)
-                let parent_ids: std::collections::HashSet<String> = all_messages
+                let parents: std::collections::HashSet<_> = messages
                     .iter()
-                    .filter_map(|m| m.parent_message_id.clone())
+                    .filter_map(|m| m.parent_message_id.as_deref())
                     .collect();
-
-                all_messages
+                messages
                     .iter()
-                    .rfind(|m| !parent_ids.contains(&m.id))
-                    .map(|m| m.id.clone())
-                    .unwrap_or_else(|| {
-                        all_messages
-                            .last()
-                            .map(|m| m.id.clone())
-                            .unwrap_or_default()
-                    })
+                    .rposition(|m| !parents.contains(m.id.as_str()))
+                    .or_else(|| messages.len().checked_sub(1))
             }
         };
-
-        let mut branch = Vec::new();
-        let mut visited = std::collections::HashSet::new();
-        let mut curr_id = Some(leaf_id);
-
-        while let Some(id) = curr_id {
-            if !visited.insert(id.clone()) {
-                anyhow::bail!("Cycle detected in session message lineage at '{id}'");
+        let mut visited = vec![false; messages.len()];
+        let mut indices = Vec::new();
+        while let Some(i) = next {
+            if visited[i] {
+                anyhow::bail!(
+                    "Cycle detected in session message lineage at '{}'",
+                    messages[i].id
+                );
             }
-            if let Some(msg) = map.get(&id) {
-                branch.push(msg.clone());
-                curr_id = msg.parent_message_id.clone();
-            } else {
-                break;
-            }
+            visited[i] = true;
+            indices.push(i);
+            next = messages[i]
+                .parent_message_id
+                .as_deref()
+                .and_then(|id| positions.get(id).copied());
         }
-
-        branch.reverse();
+        drop(positions);
+        // Move records in branch order without cloning their payloads.
+        let mut slots: Vec<_> = messages.into_iter().map(Some).collect();
+        let branch = indices
+            .into_iter()
+            .rev()
+            .map(|i| slots[i].take().expect("lineage indices are unique"))
+            .collect();
         Ok(branch)
     }
 

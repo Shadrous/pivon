@@ -1,6 +1,7 @@
 mod client;
 mod helpers;
 mod prompt_count;
+mod progressive;
 mod protocol;
 mod stream_parser;
 mod turn_loop;
@@ -11,7 +12,7 @@ pub(crate) use client::{
     format_host_port, inference_client, is_loopback_host, read_inference_response_body,
     send_inference_request, streaming_inference_client,
 };
-use helpers::{apply_llama_strict_tool_schemas, move_environment_to_latest_user_message};
+use helpers::apply_llama_strict_tool_schemas;
 pub use protocol::{
     ChatMessage, FunctionCall, MessageMedia, MessageRole, ModelRequestMetrics, ModelRequestOutcome,
     StreamChunkEvent, ToolCall, ToolEngineEvent,
@@ -179,7 +180,7 @@ impl InferenceEngine {
 
     /// Fire-and-forget background KV-cache prefix prewarm for local managed
     /// engines (`llama.cpp` / `oMLX`). Sends a single 1-token completion with
-    /// the exact static grounded system prompt (and optional core tool schemas)
+    /// the current grounded system prompt (and optional core tool schemas)
     /// so the engine's KV prefix cache is already hot before the user types.
     ///
     /// Never runs for external APIs, never mutates conversation state, never
@@ -217,10 +218,9 @@ impl InferenceEngine {
         let Ok(client) = inference_client(std::time::Duration::from_secs(60)) else {
             return;
         };
-        let static_system =
-            crate::config::strip_host_environment_block(&config.build_grounded_system_prompt());
+        let system = config.build_grounded_system_prompt();
         maybe_apply_strict_tool_schemas(config, &mut tools_schema);
-        let messages = [ChatMessage::system(static_system)];
+        let messages = [ChatMessage::system(system)];
         let tool_choice = tools_schema.as_ref().map(|_| "auto");
         let num_loops = match config.effective_num_loops() {
             n if n > 1 => Some(n),
@@ -333,7 +333,6 @@ impl InferenceEngine {
             prepared.push(ChatMessage::system(&grounded));
         }
 
-        move_environment_to_latest_user_message(&mut prepared, environment);
         prepared
     }
 

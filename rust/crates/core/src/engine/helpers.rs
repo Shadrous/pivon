@@ -1,72 +1,9 @@
 use super::client::INFERENCE_TIMEOUT;
 use super::protocol::{ChatMessage, MessageRole, ToolCall};
-use crate::config::HostEnvironment;
 use crate::tool_dispatch::ToolDispatcher;
 use serde_json::Value;
 use std::collections::HashMap;
 use tracing::info;
-
-/// Move the host environment block (date, time, OS) from the system message
-/// to its own app-only exchange one exchange before the latest user message,
-/// in the outgoing request only.
-///
-/// The engine reuses the prompt it already processed only up to the first
-/// changed token. In the system message the clock would change that prefix
-/// every minute and force the system prompt, the tool schemas and the whole
-/// conversation to be read again (~2,700 tokens, about 13 s for Qwen3.5-4B
-/// on an M1). Here only the block and the last exchange are re-read.
-/// Without a user message the block stays in the system message.
-///
-/// The block goes in a user turn of its own, acknowledged by a short
-/// assistant turn, never inside the user's words. Appended to "Hi", small
-/// models answered the block instead of the greeting ("Sure, how can I
-/// help?", "I don't have a specific request yet"). Right before the latest
-/// message, they read an unclear follow-up ("Who??") as a question about the
-/// block they had just "Noted.", so it sits before the previous user message
-/// and the latest one follows a real reply. On the first message there is no
-/// earlier one and it goes right before it. A second system message would be
-/// cleaner, but some templates (Qwen3.5) reject one after the first.
-pub(super) fn move_environment_to_latest_user_message(
-    messages: &mut Vec<ChatMessage>,
-    environment: &HostEnvironment,
-) {
-    let is_user = |message: &ChatMessage| {
-        message.role == MessageRole::User
-            && message.name.as_deref() != Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
-    };
-    let Some(latest_user) = messages.iter().rposition(is_user) else {
-        return;
-    };
-    let mut at = messages[..latest_user]
-        .iter()
-        .rposition(is_user)
-        .unwrap_or(latest_user);
-    // Keep recalled memories next to the message they were recalled for.
-    while at > 0
-        && messages[at - 1].name.as_deref() == Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
-    {
-        at -= 1;
-    }
-    if let Some(system) = messages
-        .first_mut()
-        .filter(|message| message.role == MessageRole::System)
-    {
-        if let Some(content) = system.content.as_mut() {
-            *content = crate::config::strip_host_environment_block(content);
-        }
-    }
-    let block = crate::config::host_environment_block(environment);
-    messages.splice(
-        at..at,
-        [
-            ChatMessage::user(block),
-            ChatMessage::assistant(HOST_ENVIRONMENT_ACK),
-        ],
-    );
-}
-
-/// The assistant turn that closes the app-only environment exchange.
-pub(super) const HOST_ENVIRONMENT_ACK: &str = "Noted.";
 
 /// Tighten OpenAI tool parameter schemas for `llama.cpp`'s lazy tool-call
 /// grammar (`1.18`): sets `"additionalProperties": false` on object parameter

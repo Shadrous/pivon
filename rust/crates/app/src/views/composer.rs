@@ -199,6 +199,30 @@ impl Root {
         .with_priority(1)
     }
 
+    fn answer_button(&self, cx: &Context<Self>) -> impl IntoElement {
+        let state = self.state.clone();
+        let composer = self.composer.clone();
+        let needs_files = !state.read(cx).draft_file_refs.is_empty();
+        let help = if needs_files {
+            "Use Send to read the referenced files."
+        } else {
+            "Send once without tools or live host details. Keep the current thinking setting."
+        };
+        let button = Button::new("answer-now", "Answer now")
+            .small()
+            .disabled(needs_files)
+            .on_click(move |_, _, cx| {
+                let text = composer.read(cx).text().to_string();
+                if state.update(cx, |s, cx| s.submit_draft(text, true, cx)) {
+                    composer.update(cx, |i, cx| i.clear(cx));
+                }
+            });
+        div()
+            .id("answer-now-help")
+            .child(button)
+            .tooltip(move |_, cx| cx.new(|_| Tip(help.into())).into())
+    }
+
     /// Send, or Stop while the displayed session is generating.
     pub(crate) fn send_button(&self, cx: &Context<Self>) -> impl IntoElement {
         let generating = self
@@ -279,6 +303,14 @@ impl Root {
                     .child(self.model_chip(compact, cx))
                     .child(spacer)
                     .when(compact, |el| el.child(self.card_controls(cx)))
+                    .when(
+                        !self
+                            .state
+                            .read(cx)
+                            .active_stream()
+                            .is_some_and(|s| s.generating),
+                        |el| el.child(self.answer_button(cx)),
+                    )
                     .child(self.send_button(cx)),
             )
     }

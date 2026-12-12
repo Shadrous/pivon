@@ -342,6 +342,9 @@ pub struct ModelRequestMetrics {
     pub completion_tokens: Option<u64>,
     pub prompt_ms: Option<f64>,
     pub predicted_ms: Option<f64>,
+    /// Time to the first nonempty reasoning, text or tool delta, excluding role headers.
+    #[serde(default)]
+    pub first_delta_ms: Option<u64>,
     pub elapsed_ms: u64,
     #[serde(default)]
     pub tools_offered: Vec<String>,

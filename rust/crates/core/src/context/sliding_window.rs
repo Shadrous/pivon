@@ -101,21 +101,9 @@ impl ContextAccounting {
         let mut explicit_memory_present = false;
         let mut included_history_messages = 0;
 
-        let mut after_environment = false;
         for message in messages.iter().skip(1) {
             let tokens = token_counter.estimate_message(message);
-            // The app-only environment exchange (block, then its short
-            // acknowledgement) is sent and counted, but it is not history.
-            let environment = message.role == MessageRole::User
-                && message
-                    .content
-                    .as_deref()
-                    .is_some_and(|text| text.starts_with("<host_environment>"));
-            let acknowledgement = std::mem::replace(&mut after_environment, environment)
-                && message.role == MessageRole::Assistant;
-            if environment || acknowledgement {
-                convo_tokens += tokens;
-            } else if is_explicit_memory_message(message) {
+            if is_explicit_memory_message(message) {
                 explicit_memory_tokens += tokens;
                 explicit_memory_present = true;
             } else if message.role == MessageRole::Tool

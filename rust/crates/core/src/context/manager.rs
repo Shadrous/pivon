@@ -714,6 +714,17 @@ impl ContextManager {
         tools_schema: Option<&Value>,
         token_counter: &TokenCounter,
     ) -> Result<AssembledContext> {
+        self.assemble_submission(context, tools_schema, token_counter, false)
+    }
+
+    /// Budget the chosen prompt before selecting history and recalled memories.
+    pub fn assemble_submission(
+        &self,
+        context: &SessionContext,
+        tools_schema: Option<&Value>,
+        token_counter: &TokenCounter,
+        answer_only: bool,
+    ) -> Result<AssembledContext> {
         let session = self.require_session(context)?;
         let leaf_id = context.leaf_id.as_deref();
 
@@ -742,8 +753,11 @@ impl ContextManager {
             project_root.as_deref(),
             latest_user,
         )?;
-        let environment = (self.environment_provider)();
-        let system_prompt = refresh_host_environment_block(&self.system_prompt, &environment);
+        let system_prompt = if answer_only {
+            self.model_config.direct_answer_prompt()
+        } else {
+            refresh_host_environment_block(&self.system_prompt, &(self.environment_provider)())
+        };
 
         // A measured window belongs to a single submission with a fixed
         // thinking level. Keep its full active reserve instead of reserving

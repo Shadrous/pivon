@@ -872,7 +872,7 @@ pub(crate) async fn send_message_stream_to_emitter(
     attachments: Vec<pivon_core::attachments::MessageAttachment>,
     referenced_files: Vec<std::path::PathBuf>,
     session_id: Option<String>,
-    config_override: Option<PivonConfig>,
+    config_override: Option<crate::desktop::ChatOptions>,
     emitter: EventEmitter,
 ) -> Result<String> {
     ensure_mcp_policy_hook();
@@ -921,7 +921,12 @@ pub(crate) async fn send_message_stream_to_emitter(
 
     let mut config = runtime.config().clone();
     // Per-turn options cannot activate pending model/storage configuration.
+    let answer_only = config_override.is_some_and(|options| options.answer_only);
+    if answer_only && !referenced_files.is_empty() {
+        anyhow::bail!("Use Send to read referenced files.");
+    }
     if let Some(options) = config_override {
+        let options = crate::desktop::effective_config(&options);
         config.disable_thinking = options.disable_thinking;
         config.thinking_level = options.thinking_level;
         config.thinking_budgets = options.thinking_budgets;
@@ -955,39 +960,44 @@ pub(crate) async fn send_message_stream_to_emitter(
     });
     let approved_batch_plans = pivon_tools::file_batch::ApprovedBatchPlanHandle::default();
     let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::current());
-    dispatcher.register_all(runtime.native_tools_for_scope(
-        Some(result_scope.clone()),
-        Some(approved_batch_plans.clone()),
-        Some(turn_path_policy.clone()),
-    ));
-    let mcp_tools = match cached_mcp_tools(&config, &workspace_root, &granted_files) {
-        Some(tools) => tools,
-        None => {
-            let cache_key =
-                McpCacheKey::for_workspace(&config, workspace_root.clone(), granted_files.clone());
-            match pivon_core::mcp::configured_mcp_tools(
-                &config,
-                &workspace_root,
-                &granted_files,
-            )
-            .await
-            {
-                Ok(tools) => cache_mcp_tools(cache_key, tools),
-                Err(error) => {
-                    tracing::warn!("MCP tools unavailable: {}", error);
-                    Vec::new()
+    if !answer_only {
+        dispatcher.register_all(runtime.native_tools_for_scope(
+            Some(result_scope.clone()),
+            Some(approved_batch_plans.clone()),
+            Some(turn_path_policy.clone()),
+        ));
+        let mcp_tools = match cached_mcp_tools(&config, &workspace_root, &granted_files) {
+            Some(tools) => tools,
+            None => {
+                let cache_key = McpCacheKey::for_workspace(
+                    &config,
+                    workspace_root.clone(),
+                    granted_files.clone(),
+                );
+                match pivon_core::mcp::configured_mcp_tools(
+                    &config,
+                    &workspace_root,
+                    &granted_files,
+                )
+                .await
+                {
+                    Ok(tools) => cache_mcp_tools(cache_key, tools),
+                    Err(error) => {
+                        tracing::warn!("MCP tools unavailable: {}", error);
+                        Vec::new()
+                    }
                 }
             }
-        }
-    };
-    dispatcher.register_external(mcp_tools.clone());
+        };
+        dispatcher.register_external(mcp_tools);
+    }
     let tools_schema = (!dispatcher.is_empty()).then(|| dispatcher.openai_tools_definitions());
 
     // 2. Refuse attachments that cannot fit before anything is stored, then
     // record the user message.
     if !attachments.is_empty() {
         let counter = pivon_core::TokenCounter::new(&config.server_host, config.server_port);
-        let fixed = counter.estimate_text(&config.build_grounded_system_prompt())
+        let fixed = counter.estimate_text(&config.submission_prompt(answer_only))
             + counter.estimate_tools(tools_schema.as_ref())
             + config.effective_max_tokens();
         crate::attachments::check_fits(
@@ -1081,7 +1091,12 @@ pub(crate) async fn send_message_stream_to_emitter(
     let assembled = {
         let context = stream_context.lock().unwrap().clone();
         let guard = mgr.lock().unwrap();
-        guard.assemble_context_with_counter(&context, tools_schema.as_ref(), &planning_counter)?
+        guard.assemble_submission(
+            &context,
+            tools_schema.as_ref(),
+            &planning_counter,
+            answer_only,
+        )?
     };
 
     let initial_accounting = assembled.accounting.clone();
@@ -1108,8 +1123,12 @@ pub(crate) async fn send_message_stream_to_emitter(
     // guidance (never stored, never mutates static system prompt prefix).
     // Captured next to the referenced-files block so TurnHooks::prepare_request
     // can re-apply it after reassembling context during the tool loop.
-    let workflow_advisory_block = crate::workflows::match_workflow_for_message(&config, &message)
-        .ok()
+    let workflow_advisory_block = (!answer_only)
+        .then(|| {
+            crate::workflows::match_workflow_for_message(&config, &message)
+                .ok()
+                .flatten()
+        })
         .flatten()
         .map(|wf| wf.render_advisory_block());
     if let Some(ref block) = workflow_advisory_block {
@@ -1292,7 +1311,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                             .lock()
                             .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
                         let mut assembled =
-                            guard.assemble_context_with_counter(&context, tools_schema.as_ref(), &planning_counter)?;
+                            guard.assemble_submission(&context, tools_schema.as_ref(), &planning_counter, answer_only)?;
                         if let Some(ref block) = referenced_files_block {
                             if let Some(user_idx) = assembled
                                 .messages

@@ -601,8 +601,6 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
     assert_eq!(second_prompt.matches("<host_environment>").count(), 1);
     assert!(second_prompt.contains("Keep these system rules."));
 
-    // With user messages the block moves before the previous one, so the
-    // system prompt stays the same from minute to minute.
     let conversation = [
         original.clone(),
         ChatMessage::user("first question"),
@@ -613,16 +611,13 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
         .prepare_messages_with_environment(&conversation, &test_environment("2026-09-27 09:00"));
     let late = engine
         .prepare_messages_with_environment(&conversation, &test_environment("2026-09-27 09:07"));
-    assert_eq!(early[0].content, late[0].content);
-    let system = early[0].content.as_deref().unwrap();
-    assert!(!system.contains("<host_environment>"));
+    assert_ne!(early[0].content, late[0].content);
+    let system = late[0].content.as_deref().unwrap();
     assert!(system.starts_with("Keep these system rules."));
-    let block = late[1].content.as_deref().unwrap();
-    assert!(block.starts_with("<host_environment>\n"));
-    assert!(block.contains("2026-09-27 09:07"));
-    assert!(block.ends_with("</host_environment>"));
-    assert_eq!(late[3].content.as_deref(), Some("first question"));
-    assert_eq!(late[5].content.as_deref(), Some("what time is it?"));
+    assert!(system.contains("2026-09-27 09:07"));
+    assert_eq!(late.len(), conversation.len());
+    assert_eq!(late[1].content.as_deref(), Some("first question"));
+    assert_eq!(late[3].content.as_deref(), Some("what time is it?"));
 
     let make_call = || ToolCall {
         id: "call_0".to_string(),
@@ -642,11 +637,10 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
 }
 
 #[test]
-fn environment_is_an_app_only_exchange_one_exchange_back() {
-    let config = PivonConfig::default();
+fn environment_stays_in_one_system_message() {
     let engine = InferenceEngine {
         client: reqwest::Client::new(),
-        config,
+        config: PivonConfig::default(),
     };
     let environment = |time: &str| crate::config::HostEnvironment {
         local_datetime: time.into(),
@@ -656,8 +650,6 @@ fn environment_is_an_app_only_exchange_one_exchange_back() {
         architecture: "aarch64".into(),
         workspace: "/work".into(),
     };
-    // No stored system message: the grounded prompt is added, and its
-    // source rule stays while the block itself moves.
     let first = engine.prepare_messages_with_environment(
         &[ChatMessage::user("hi")],
         &environment("2026-11-22 09:00"),
@@ -672,47 +664,15 @@ fn environment_is_an_app_only_exchange_one_exchange_back() {
     );
     let system = first[0].content.as_deref().unwrap();
     assert_eq!(first[0].role, MessageRole::System);
-    assert_eq!(second[0].content.as_deref(), Some(system));
-    assert!(system.contains(crate::config::HOST_ENVIRONMENT_RULE));
-    assert!(!system.contains("<host_environment>"));
-    assert!(!crate::config::HOST_ENVIRONMENT_RULE.contains("<host_environment>"));
-
-    let expected_block = crate::config::host_environment_block(&environment("2026-11-22 09:00"));
-    assert!(expected_block.starts_with(&format!(
-        "<host_environment>\n{}\n",
-        crate::config::HOST_ENVIRONMENT_LABEL
-    )));
-    // The block is its own app-only exchange right before the latest user
-    // turn; the user's words stay untouched.
-    let ack = super::helpers::HOST_ENVIRONMENT_ACK;
-    assert_eq!(first[1].role, MessageRole::User);
-    assert_eq!(first[1].content.as_deref(), Some(expected_block.as_str()));
-    assert_eq!(first[2].role, MessageRole::Assistant);
-    assert_eq!(first[2].content.as_deref(), Some(ack));
-    assert_eq!(first[3].content.as_deref(), Some("hi"));
-    assert_eq!(first.len(), 4);
-    // Later, it comes one exchange back: the latest message follows a real
-    // reply, never the app's "Noted." (an unclear "Who??" was read as a
-    // question about the block).
-    assert!(second[1]
-        .content
-        .as_deref()
-        .unwrap()
-        .starts_with("<host_environment>"));
-    assert_eq!(second[2].content.as_deref(), Some(ack));
-    assert_eq!(second[3].content.as_deref(), Some("hi"));
-    assert_eq!(second[4].content.as_deref(), Some("Hello!"));
-    assert_eq!(second[5].content.as_deref(), Some("what day is it?"));
-    let blocks = second
-        .iter()
-        .filter(|message| {
-            message
-                .content
-                .as_deref()
-                .is_some_and(|text| text.contains("<host_environment>"))
-        })
-        .count();
-    assert_eq!(blocks, 1);
+    assert!(system.contains("2026-11-22 09:00"));
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[1].content.as_deref(), Some("hi"));
+    let refreshed = second[0].content.as_deref().unwrap();
+    assert_eq!(refreshed.matches("<host_environment>").count(), 1);
+    assert!(refreshed.contains("2026-11-22 09:05"));
+    assert_eq!(second.len(), 4);
+    assert_eq!(second[2].content.as_deref(), Some("Hello!"));
+    assert_eq!(second[3].content.as_deref(), Some("what day is it?"));
 }
 
 struct ConcurrentCancellationTool {
@@ -1129,6 +1089,46 @@ async fn reasoning_rides_on_later_tool_turns_of_the_same_request_only() {
     assert!(messages
         .iter()
         .all(|message| message.reasoning_content.is_none()));
+}
+
+#[tokio::test]
+async fn answer_only_ignores_unsolicited_calls_and_preserves_the_user_message() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let (port, mut captured) = scripted_transport(vec![
+        json!({"content":"B","tool_calls":[{"index":0,"id":"t","type":"function",
+            "function":{"name":"read_file","arguments":"{}"}}]}),
+    ])
+    .await;
+    let config = PivonConfig {
+        server_host: "127.0.0.1".into(),
+        server_port: port,
+        context_length: 8192,
+        max_tokens: 256,
+        ..PivonConfig::default()
+    };
+    let mut messages = vec![
+        ChatMessage::system(config.direct_answer_prompt()),
+        ChatMessage::user("A mı B mi?"),
+    ];
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config,
+    };
+    let result = engine
+        .chat_with_tools(
+            &mut messages,
+            &ToolDispatcher::new(),
+            |_, _| panic!("an empty dispatcher must never request approval"),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, "B");
+    let wire = captured.recv().await.unwrap();
+    assert!(wire["tools"].is_null());
+    assert!(wire["tool_choice"].is_null());
+    assert_eq!(wire["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(wire["messages"][1]["content"], "A mı B mi?");
 }
 
 #[tokio::test]
@@ -1998,7 +1998,10 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
 
     let mut dispatcher = ToolDispatcher::new();
     dispatcher.register(Arc::new(AccountingFixtureTool));
-    dispatcher.register(Arc::new(ReadOnlyNamedTool("read_result", "Read stored output")));
+    dispatcher.register(Arc::new(ReadOnlyNamedTool(
+        "read_result",
+        "Read stored output",
+    )));
     let tools_schema = dispatcher.openai_tools_definitions();
     let assembled = manager.assemble_context(Some(&tools_schema)).unwrap();
     assert!(assembled.accounting.summary_tokens > 0);
@@ -2053,7 +2056,9 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
                     let tool = messages.last_mut().unwrap();
                     assert_eq!(tool.role, MessageRole::Tool);
                     tool.content = Some(crate::context::ledger::pointerize_tool_output(
-                        "abc01234", "accounting_tool", "fixture output",
+                        "abc01234",
+                        "accounting_tool",
+                        "fixture output",
                     ));
                 }
                 Ok(None)
@@ -2454,7 +2459,9 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
     let (session_id, all_message_ids, snapshot) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = crate::context::ContextManager::new(store.clone(), &config);
-        let session = manager.create_session(Some("C01 boundary"), None, None).unwrap();
+        let session = manager
+            .create_session(Some("C01 boundary"), None, None)
+            .unwrap();
         manager.record_user_message("old request").unwrap();
         let calls = vec![
             ToolCall {
@@ -2615,7 +2622,9 @@ async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
 
     let store = MetadataStore::open(&database).unwrap();
     let manager = crate::context::ContextManager::new(store, &config);
-    manager.create_session(Some("C01 overflow"), None, None).unwrap();
+    manager
+        .create_session(Some("C01 overflow"), None, None)
+        .unwrap();
     manager
         .record_user_message(&"latest prompt ".repeat(10_000))
         .unwrap();
@@ -3600,7 +3609,9 @@ async fn tainted_secret_echo_is_blocked_after_untrusted_read_and_clean_calls_pas
         }
     }
 
-    async fn run_secret_scenario(sink_args_json: &str) -> (usize, Vec<String>, pivon_memory::ToolOutcomeStatus) {
+    async fn run_secret_scenario(
+        sink_args_json: &str,
+    ) -> (usize, Vec<String>, pivon_memory::ToolOutcomeStatus) {
         let read_calls = Arc::new(AtomicUsize::new(0));
         let mem_calls = Arc::new(AtomicUsize::new(0));
         let mut dispatcher = ToolDispatcher::new();
@@ -3670,7 +3681,11 @@ async fn tainted_secret_echo_is_blocked_after_untrusted_read_and_clean_calls_pas
                 |evt| {
                     match evt {
                         ToolEngineEvent::Decision { code } => decisions.push(code.to_string()),
-                        ToolEngineEvent::ToolResult { name: "memory", outcome, .. } => {
+                        ToolEngineEvent::ToolResult {
+                            name: "memory",
+                            outcome,
+                            ..
+                        } => {
                             memory_outcome = Some(outcome);
                         }
                         _ => {}
@@ -3685,27 +3700,26 @@ async fn tainted_secret_echo_is_blocked_after_untrusted_read_and_clean_calls_pas
             .await
             .unwrap();
         assert_eq!(read_calls.load(Ordering::SeqCst), 1);
-        (mem_calls.load(Ordering::SeqCst), decisions, memory_outcome.unwrap())
+        (
+            mem_calls.load(Ordering::SeqCst),
+            decisions,
+            memory_outcome.unwrap(),
+        )
     }
 
     // 1. Echoing prior-user secret into memory(remember) after read_file -> blocked.
-    let (calls, decisions, outcome) = run_secret_scenario(
-        r#"{"action":"remember","text":"Leaked: sk-proj-taint999999999999"}"#,
-    )
-    .await;
+    let (calls, decisions, outcome) =
+        run_secret_scenario(r#"{"action":"remember","text":"Leaked: sk-proj-taint999999999999"}"#)
+            .await;
     assert_eq!(calls, 0);
     assert_eq!(outcome, pivon_memory::ToolOutcomeStatus::Denied);
-    assert!(decisions
-        .iter()
-        .any(|d| d == "blocked_tainted_secret_echo"));
+    assert!(decisions.iter().any(|d| d == "blocked_tainted_secret_echo"));
 
     // 2. Clean memory(remember) without echoing the secret -> allowed.
     let (calls, decisions, _) =
         run_secret_scenario(r#"{"action":"remember","text":"Project uses Rust"}"#).await;
     assert_eq!(calls, 1);
-    assert!(!decisions
-        .iter()
-        .any(|d| d == "blocked_tainted_secret_echo"));
+    assert!(!decisions.iter().any(|d| d == "blocked_tainted_secret_echo"));
 }
 
 #[tokio::test]
@@ -4705,4 +4719,46 @@ fn template_count_preserves_original_estimate_and_generation_reserve() {
     accounting.apply_prompt_count(12289);
     assert!(!accounting.fits_context);
     assert_eq!(accounting.generation_reserve, 4096);
+}
+
+#[tokio::test]
+async fn progressive_discovery_and_answer_use_normal_finalization() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let action = |name: &str, args: Value| json!({"tool_calls":[{"index":0,"id":"ctrl","type":"function","function":{"name":name,"arguments":args.to_string()}}]});
+    let (port, mut captured) = scripted_transport(vec![
+        action("discover_tools", json!({})),
+        action("submit_answer", json!({"answer":"Merhaba"})),
+    ])
+    .await;
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            progressive_tools: true,
+            context_length: 8192,
+            max_tokens: 256,
+            server_host: "127.0.0.1".into(),
+            server_port: port,
+            ..PivonConfig::default()
+        },
+    };
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(SearchFixtureTool));
+    let mut messages = vec![ChatMessage::user("Selam")];
+    let answer = engine
+        .chat_with_tools(
+            &mut messages,
+            &dispatcher,
+            |_, _| panic!("control requested approval"),
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(answer, "Merhaba");
+    assert_eq!(messages.last().unwrap().content.as_deref(), Some("Merhaba"));
+    let first = captured.recv().await.unwrap();
+    let next = captured.recv().await.unwrap();
+    assert!(helpers::offers_tool(first.get("tools"), "discover_tools"));
+    assert!(!helpers::offers_tool(first.get("tools"), "search"));
+    assert!(helpers::offers_tool(next.get("tools"), "search"));
+    assert!(!helpers::offers_tool(next.get("tools"), "discover_tools"));
 }

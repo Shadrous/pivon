@@ -616,6 +616,19 @@ fn upsert_episodic_turn_tx(
     tx: &rusqlite::Transaction<'_>,
     turn: EpisodicTurnRow<'_>,
 ) -> Result<()> {
+    tx.execute(
+        "DELETE FROM episodic_turns_fts WHERE message_id = ?1",
+        params![turn.message_id],
+    )?;
+    insert_episodic_turn_tx(tx, turn)
+}
+
+// The rebuild clears its entire FTS scope in this same transaction. A second
+// delete per row would scan the growing FTS table for an unindexed message ID.
+fn insert_episodic_turn_tx(
+    tx: &rusqlite::Transaction<'_>,
+    turn: EpisodicTurnRow<'_>,
+) -> Result<()> {
     let (blob, dim, model_name): (Option<Vec<u8>>, Option<i64>, Option<&str>) = match turn.embedding
     {
         Some((vec, model)) if !vec.is_empty() => (
@@ -658,10 +671,6 @@ fn upsert_episodic_turn_tx(
             dim,
             model_name,
         ],
-    )?;
-    tx.execute(
-        "DELETE FROM episodic_turns_fts WHERE message_id = ?1",
-        params![turn.message_id],
     )?;
     tx.execute(
         "INSERT INTO episodic_turns_fts (message_id, session_id, content) VALUES (?1, ?2, ?3)",
@@ -830,7 +839,7 @@ impl MetadataStore {
             }
 
             let emb_ref = emb.as_ref().map(|(vec, m)| (vec.as_slice(), m.as_str()));
-            upsert_episodic_turn_tx(
+            insert_episodic_turn_tx(
                 &tx,
                 EpisodicTurnRow {
                     message_id: &id,
@@ -929,14 +938,15 @@ impl MetadataStore {
 
         // 1. Resolve strict active branch lineage.
         let branch_messages = self
-            .get_strict_branch_messages(session_id, leaf_message_id)
+            .recall_lineage(session_id, leaf_message_id)
             .context("failed to resolve branch lineage for episodic recall")?;
         if branch_messages.is_empty() {
             return Ok(Vec::new());
         }
 
-        let mut lineage_index: HashMap<String, usize> = HashMap::new();
-        let mut msg_lookup: HashMap<String, &MessageRecord> = HashMap::new();
+        let mut lineage_index: HashMap<&str, usize> = HashMap::with_capacity(branch_messages.len());
+        let mut msg_lookup: HashMap<&str, &MessageRecord> =
+            HashMap::with_capacity(branch_messages.len());
         for (idx, msg) in branch_messages.iter().enumerate() {
             if exclude_message_id.is_some_and(|excluded| excluded == msg.id) {
                 continue;
@@ -948,8 +958,8 @@ impl MetadataStore {
             if (is_conversational || is_verified_action_tool)
                 && msg.content.as_deref().is_some_and(|c| !c.trim().is_empty())
             {
-                lineage_index.insert(msg.id.clone(), idx + 1);
-                msg_lookup.insert(msg.id.clone(), msg);
+                lineage_index.insert(msg.id.as_str(), idx + 1);
+                msg_lookup.insert(msg.id.as_str(), msg);
             }
         }
         if lineage_index.is_empty() {
@@ -1039,7 +1049,7 @@ impl MetadataStore {
                 })?;
                 for row in rows {
                     let (mid, rank) = row?;
-                    if lineage_index.contains_key(&mid) {
+                    if lineage_index.contains_key(mid.as_str()) {
                         // BM25 in SQLite is negative (more negative = better match).
                         lexical_ranked.push((mid, -rank));
                         if lexical_ranked.len() >= 64 {
@@ -1057,9 +1067,9 @@ impl MetadataStore {
                 for (mid, msg) in &msg_lookup {
                     let lower = msg.content.as_deref().unwrap_or_default().to_lowercase();
                     if exact_tokens.iter().any(|tok| lower.contains(tok))
-                        && !existing_lex.contains(mid)
+                        && !existing_lex.contains(*mid)
                     {
-                        lexical_ranked.push((mid.clone(), 5.0));
+                        lexical_ranked.push(((*mid).to_owned(), 5.0));
                     }
                 }
             }
@@ -1092,12 +1102,12 @@ impl MetadataStore {
             })?;
             for row in rows {
                 let (mid, blob, embedding_dim, embedding_model) = row?;
-                if !lineage_index.contains_key(&mid) {
+                if !lineage_index.contains_key(mid.as_str()) {
                     continue;
                 }
                 let dim_mismatch = embedding_dim != Some(expected_dim);
-                let model_mismatch = expected_embedding_model
-                    .is_some_and(|m| embedding_model.as_deref() != Some(m));
+                let model_mismatch =
+                    expected_embedding_model.is_some_and(|m| embedding_model.as_deref() != Some(m));
                 if dim_mismatch || model_mismatch {
                     skipped_mismatched += 1;
                     continue;
@@ -1148,7 +1158,7 @@ impl MetadataStore {
 
         if !exact_tokens.is_empty() {
             for (mid, (score, matched_lex, _)) in fused.iter_mut() {
-                if let Some(msg) = msg_lookup.get(mid) {
+                if let Some(msg) = msg_lookup.get(mid.as_str()) {
                     let lower = msg.content.as_deref().unwrap_or_default().to_lowercase();
                     if exact_tokens.iter().any(|tok| lower.contains(tok)) {
                         *score += 0.05;
@@ -1162,17 +1172,28 @@ impl MetadataStore {
         //     after the initial branch snapshot was taken.
         let live_ids: HashSet<String> = {
             let conn = self.conn()?;
-            let mut stmt = conn.prepare(
-                "SELECT id FROM messages
-                 WHERE session_id = ?1
-                   AND COALESCE(scrubbed, 0) = 0
-                   AND content IS NOT NULL
-                   AND TRIM(content) != ''",
-            )?;
-            let rows = stmt
-                .query_map(params![session_id], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<HashSet<_>>>()?;
-            rows
+            let live = "SELECT id FROM messages WHERE session_id = ?1
+                     AND COALESCE(scrubbed, 0) = 0
+                     AND content IS NOT NULL AND TRIM(content) != ''";
+            // Limit the final source check to ranked candidates for sparse
+            // queries. Keep a session scan for broad semantic result sets.
+            let mut ids = HashSet::new();
+            if fused.len() <= 256 {
+                let candidates = serde_json::to_string(&fused.keys().collect::<Vec<_>>())?;
+                let sql = format!("{live} AND id IN (SELECT value FROM json_each(?2))");
+                let mut stmt = conn.prepare(&sql)?;
+                for id in
+                    stmt.query_map(params![session_id, candidates], |r| r.get::<_, String>(0))?
+                {
+                    ids.insert(id?);
+                }
+            } else {
+                let mut stmt = conn.prepare(live)?;
+                for id in stmt.query_map(params![session_id], |r| r.get::<_, String>(0))? {
+                    ids.insert(id?);
+                }
+            }
+            ids
         };
 
         let mut hits: Vec<EpisodicHit> = fused
@@ -1181,12 +1202,12 @@ impl MetadataStore {
                 if !live_ids.contains(&mid) {
                     return None;
                 }
-                let msg = msg_lookup.get(&mid)?;
-                let turn_index = *lineage_index.get(&mid)?;
+                let msg = msg_lookup.get(mid.as_str())?;
+                let turn_index = *lineage_index.get(mid.as_str())?;
                 let excerpt = make_excerpt(msg.content.as_deref().unwrap_or_default(), 320);
                 Some(EpisodicHit {
                     message_id: mid,
-                    session_id: msg.session_id.clone(),
+                    session_id: session_id.to_owned(),
                     role: msg.role.clone(),
                     created_at: msg.created_at,
                     turn_index,
@@ -1456,6 +1477,34 @@ mod tests {
         };
         store.add_session_message(&msg).unwrap();
         msg
+    }
+
+    #[test]
+    fn repeated_scoped_rebuild_preserves_other_sessions_and_one_fts_row_per_id() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        for sid in ["one", "two"] {
+            store.create_session(sid, None, sid, None).unwrap();
+            let msg = add_turn(&store, sid, sid, None, "user", "ZX123456");
+            store.index_episodic_turn(&msg, None).unwrap();
+            store.index_episodic_turn(&msg, None).unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                store.rebuild_episodic_index(Some("one"), |_| None).unwrap(),
+                1
+            );
+        }
+        for sid in ["one", "two"] {
+            let count: i64 = store.conn().unwrap().query_row(
+                "SELECT COUNT(*) FROM episodic_turns_fts WHERE session_id = ?1 AND message_id = ?1",
+                [sid], |row| row.get(0)).unwrap();
+            assert_eq!(count, 1);
+            let hits = store
+                .search_episodic_history(sid, None, "ZX123456", None, 6)
+                .unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].session_id, sid);
+        }
     }
 
     #[test]

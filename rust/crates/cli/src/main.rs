@@ -1,3 +1,4 @@
+mod jsonl;
 mod mcp;
 mod provision;
 mod setup;
@@ -344,6 +345,7 @@ async fn main() -> Result<()> {
 
 async fn run_cli() -> Result<()> {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
@@ -372,6 +374,7 @@ async fn run_cli() -> Result<()> {
         println!("Usage:");
         println!("  pivon-cli                      # Interactive chat with default config");
         println!("  pivon-cli --config <path.toml> # Use custom configuration file");
+        println!("  pivon-cli --jsonl              # One JSON prompt per line, fresh sessions, deny approvals");
         println!("  pivon-cli --prompt <text>      # Run single prompt and exit");
         println!("  pivon-cli --loops <1..4>       # Set curated Loop Head depth (1 = Off)");
         println!("  pivon-cli setup --help         # Provision the default user profile");
@@ -388,6 +391,7 @@ async fn run_cli() -> Result<()> {
     let (config_path, explicit_config) =
         cli_config_path(&args, pivon_core::config::ensure_user_config_file)?;
     let loops_arg = parse_cli_loops_arg(&args)?;
+    let mut json_lines = false;
     let mut single_prompt: Option<String> = None;
     if mcp_command.is_none() {
         let mut i = 1;
@@ -395,6 +399,9 @@ async fn run_cli() -> Result<()> {
             let arg = &args[i];
             if arg == "--config" || arg == "-c" {
                 i += 2;
+            } else if arg == "--jsonl" {
+                json_lines = true;
+                i += 1;
             } else if arg == "--prompt" || arg == "-p" {
                 let prompt = args
                     .get(i + 1)
@@ -447,6 +454,12 @@ async fn run_cli() -> Result<()> {
     pivon_tools::page_reader::set_enabled(config.search_page_reading);
     let tool_count = runtime_coordinator.services().native_tools().len();
 
+    if json_lines {
+        anyhow::ensure!(single_prompt.is_none(), "--jsonl conflicts with --prompt");
+        let result = jsonl::run().await;
+        pivon_api::desktop::shutdown_for_signal().await?;
+        return result;
+    }
     print_banner(&config, &active_session, tool_count);
 
     println!("⏳ Loading model... (this may take a moment)");

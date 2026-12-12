@@ -1078,6 +1078,19 @@ impl AppState {
     /// Send a prompt in the displayed session. Returns false (keeping the
     /// draft) when it cannot be sent.
     pub fn submit(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
+        self.submit_draft(prompt, false, cx)
+    }
+
+    pub fn submit_draft(
+        &mut self,
+        prompt: String,
+        answer_only: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if answer_only && !self.draft_file_refs.is_empty() {
+            self.toast("Use Send to read referenced files.", Tone::Caution, cx);
+            return false;
+        }
         let mut prompt = prompt.trim().to_string();
         let attachments = self.draft_attachments.clone();
         let file_refs = self.draft_file_refs.clone();
@@ -1130,7 +1143,7 @@ impl AppState {
             let config =
                 pivon_api::desktop::effective_config(&ChatOptions::from_config(&self.config));
             let counter = pivon_core::TokenCounter::new(&config.server_host, config.server_port);
-            let fixed = counter.estimate_text(&config.build_grounded_system_prompt())
+            let fixed = counter.estimate_text(&config.submission_prompt(answer_only))
                 + config.effective_max_tokens();
             if let Err(error) = pivon_api::attachments::check_fits(
                 &config,
@@ -1161,7 +1174,10 @@ impl AppState {
             }
         }
         let stream_id = chat::allocate_stream_id();
-        let options = ChatOptions::from_config(&self.config);
+        let options = ChatOptions {
+            answer_only,
+            ..ChatOptions::from_config(&self.config)
+        };
         self.terminal_status.remove(&session_id);
         // Below, the draft transfers to this submission as sole pin owner
         // until the api signals persistence (UserMessageRecorded); an early

@@ -661,9 +661,42 @@ fn test_context_manager_system_prompt_is_grounded_with_tools() {
 
     assert!(content.contains("<host_environment>"));
     assert!(content.contains("<tool_calling_guidance>"));
-    assert!(content.contains("schedule_task"));
-    assert!(content.contains("list_scheduled_tasks"));
-    assert!(content.contains("cancel_scheduled_task"));
+    assert!(!content.contains("schedule_task"));
+    assert!(!content.contains("list_scheduled_tasks"));
+    assert!(!content.contains("cancel_scheduled_task"));
+}
+
+#[test]
+fn direct_answer_is_one_submission_and_keeps_custom_instructions_and_history() {
+    let config = PivonConfig {
+        system_prompt: "Yanıtı kısa tut.".into(),
+        ..PivonConfig::default()
+    };
+    let manager = ContextManager::new(MetadataStore::open_in_memory().unwrap(), &config);
+    manager.create_session(Some("Direct"), None, None).unwrap();
+    manager.record_user_message("Önceki mesaj").unwrap();
+    manager
+        .record_assistant_message(Some("Tamam."), None)
+        .unwrap();
+    manager.record_user_message("Şimdi?").unwrap();
+    let session = manager.bind_session(None).unwrap();
+    let direct = manager
+        .assemble_submission(&session, None, &manager.token_counter, true)
+        .unwrap();
+    let system = direct.messages[0].content.as_deref().unwrap();
+    assert!(system.starts_with("Yanıtı kısa tut."));
+    assert!(!system.contains("<host_environment>"));
+    assert!(!system.contains("<tool_calling_guidance>"));
+    assert_eq!(direct.messages[1].content.as_deref(), Some("Önceki mesaj"));
+    assert_eq!(direct.messages[3].content.as_deref(), Some("Şimdi?"));
+    let next = manager.assemble_context(None).unwrap();
+    let normal = next.messages[0].content.as_deref().unwrap();
+    assert!(normal.contains("<host_environment>"));
+    assert!(normal.contains("<tool_calling_guidance>"));
+    assert_eq!(
+        serde_json::json!(direct.messages[1..]),
+        serde_json::json!(next.messages[1..])
+    );
 }
 
 #[test]

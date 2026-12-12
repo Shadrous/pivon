@@ -8,6 +8,7 @@ use super::helpers::{
     CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
     UNFINISHED_ANSWER,
 };
+use super::progressive::{self, Action};
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, ChatStreamTimings,
     ChatStreamUsage, FunctionCall, GenerationGuard, MessageRole, ModelRequestMetrics,
@@ -64,6 +65,7 @@ struct TurnLoopState {
     untrusted_content_read: bool,
     prior_user_secrets: Vec<String>,
     offers_search: bool,
+    expanded: bool,
     earlier_citations: bool,
     action_rules: Option<ActionRules>,
     extra_outcomes: Vec<ToolOutcome>,
@@ -140,6 +142,7 @@ impl InferenceEngine {
             }
             // Context preparation can introduce a stored-result handle mid-request.
             if turn == 0
+                || (state.expanded && state.tools_schema.is_none())
                 || (self.config.routes_tools()
                     && !offers_tool(state.tools_schema.as_ref(), "read_result")
                     && crate::routing::needs_read_result(messages))
@@ -150,10 +153,20 @@ impl InferenceEngine {
                     dispatcher,
                     &mut hooks.on_event,
                 )?;
+                if progressive::enabled(&self.config) {
+                    if let Some(Value::Array(defs)) = &mut state.tools_schema {
+                        progressive::configure(defs, state.expanded, &self.config);
+                    }
+                }
                 state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
             }
-            let mut prepared =
-                self.prepare_turn_request(turn, messages, &mut state, &mut hooks.on_event)?;
+            let mut prepared = self.prepare_turn_request(
+                turn,
+                messages,
+                dispatcher.is_empty(),
+                &mut state,
+                &mut hooks.on_event,
+            )?;
             self.check_capacity(
                 turn,
                 &mut prepared,
@@ -195,6 +208,61 @@ impl InferenceEngine {
                 continue;
             }
 
+            if progressive::enabled(&self.config)
+                && !dispatcher.is_empty()
+                && streamed.stop.is_none()
+            {
+                match progressive::classify(
+                    &streamed.partial_tool_calls,
+                    state.tools_schema.as_ref(),
+                    prepared.answer_now,
+                ) {
+                    Action::Normal => {}
+                    action => {
+                        if !streamed.full_response.is_empty() {
+                            (hooks.on_chunk)(StreamChunkEvent::Retract(std::mem::take(
+                                &mut streamed.full_response,
+                            )));
+                        }
+                        match action {
+                            Action::Answer(answer) => {
+                                (hooks.on_event)(ToolEngineEvent::Decision {
+                                    code: "submitted_answer",
+                                })?;
+                                (hooks.on_chunk)(StreamChunkEvent::Content(answer.clone()));
+                                streamed.full_response = answer;
+                                streamed.partial_tool_calls.clear();
+                                if let Some(content) = self.finalize_turn(
+                                    &prepared,
+                                    streamed,
+                                    messages,
+                                    &mut state,
+                                    &mut hooks.on_event,
+                                    &mut hooks.on_chunk,
+                                )? {
+                                    return Ok(content);
+                                }
+                            }
+                            Action::Expand => {
+                                state.expanded = true;
+                                state.tools_schema = None;
+                                state.request_note = Some(progressive::EXPANDED);
+                                (hooks.on_event)(ToolEngineEvent::Decision {
+                                    code: "tools_expanded",
+                                })?;
+                            }
+                            Action::Invalid => {
+                                state.request_note = Some(progressive::INVALID);
+                                (hooks.on_event)(ToolEngineEvent::Decision {
+                                    code: "invalid_control",
+                                })?;
+                            }
+                            Action::Normal => unreachable!(),
+                        }
+                        continue;
+                    }
+                }
+            }
             let partial_calls = std::mem::take(&mut streamed.partial_tool_calls);
             if let Some(admitted) = self
                 .admit_tool_calls(
@@ -285,6 +353,7 @@ impl InferenceEngine {
             untrusted_content_read: has_prior_untrusted_content(messages),
             prior_user_secrets: crate::secret_taint::extract_user_secrets(messages),
             offers_search: false,
+            expanded: false,
             earlier_citations: has_earlier_citations(messages),
             action_rules: self.config.extra_rules(Module::EnTrActionNotes),
             extra_outcomes: Vec::new(),
@@ -296,6 +365,7 @@ impl InferenceEngine {
         &self,
         turn: usize,
         messages: &[ChatMessage],
+        answer_only: bool,
         state: &mut TurnLoopState,
         on_event: &mut E,
     ) -> Result<PreparedTurnRequest>
@@ -313,12 +383,33 @@ impl InferenceEngine {
             on_event(ToolEngineEvent::Decision { code: "answer_now" })?;
         }
 
-        let mut prepared_messages =
-            self.prepare_messages_with_environment(messages, &state.environment);
+        let mut prepared_messages = if answer_only {
+            // The API already assembled the direct prompt, including any summaries.
+            // A caller supplying only a user message still gets the safety guidance.
+            let mut prepared = messages.to_vec();
+            if !matches!(prepared.first(), Some(m) if m.role == MessageRole::System) {
+                prepared.insert(0, ChatMessage::system(self.config.direct_answer_prompt()));
+            }
+            prepared
+        } else {
+            self.prepare_messages_with_environment(messages, &state.environment)
+        };
+        if !answer_now
+            && progressive::enabled(&self.config)
+            && offers_tool(state.tools_schema.as_ref(), progressive::SUBMIT)
+        {
+            append_to_latest_user_message(&mut prepared_messages, progressive::GUIDE);
+        }
         if state.latest_user_has_attachments {
             append_to_latest_user_message(&mut prepared_messages, ATTACHED_FILES_NOTE);
         }
-        if let Some(note) = state.request_note {
+        let note = match state.request_note {
+            Some(progressive::EXPANDED | progressive::INVALID) => {
+                state.request_note.take().filter(|_| !answer_now)
+            }
+            other => other,
+        };
+        if let Some(note) = note {
             append_to_latest_user_message(&mut prepared_messages, note);
         }
         if let Some(note) = state.selective_retry_note.take() {
@@ -507,6 +598,7 @@ impl InferenceEngine {
                     request_started,
                     None,
                     None,
+                    None,
                     ModelRequestOutcome::Cancelled,
                     Some("cancel"),
                 )?;
@@ -520,6 +612,7 @@ impl InferenceEngine {
                     &prepared.accounting,
                     req_body.tools.as_ref(),
                     request_started,
+                    None,
                     None,
                     None,
                     ModelRequestOutcome::Failed,
@@ -543,6 +636,7 @@ impl InferenceEngine {
                 request_started,
                 None,
                 None,
+                None,
                 ModelRequestOutcome::Failed,
                 Some("stream"),
             )?;
@@ -556,6 +650,7 @@ impl InferenceEngine {
         let mut partial_tool_calls: Vec<PartialToolCall> = Vec::new();
         let thinking_enabled = prepared.thinking_this_turn;
         let mut first_sse_event = false;
+        let mut first_delta_ms = None;
         let mut stream_error: Option<String> = None;
         let mut thought_watch = crate::stream_watch::RepetitionDetector::new();
         let mut answer_watch = crate::stream_watch::RepetitionDetector::new();
@@ -605,6 +700,7 @@ impl InferenceEngine {
                         &prepared.accounting,
                         req_body.tools.as_ref(),
                         request_started,
+                        first_delta_ms,
                         stream_usage.as_ref(),
                         stream_timings.as_ref(),
                         if cancelled {
@@ -646,6 +742,13 @@ impl InferenceEngine {
                             stop_code.store(1, std::sync::atomic::Ordering::Relaxed);
                         }
                         let delta = choice.delta;
+                        if first_delta_ms.is_none()
+                            && (delta.content.as_ref().is_some_and(|v| !v.is_empty())
+                                || delta.reasoning_content.as_ref().is_some_and(|v| !v.is_empty())
+                                || delta.tool_calls.as_ref().is_some_and(|v| !v.is_empty()))
+                        {
+                            first_delta_ms = Some(request_started.elapsed().as_millis() as u64);
+                        }
                         if let Some(reasoning) = delta.reasoning_content {
                             if !reasoning.is_empty() {
                                 emit_chunk(StreamChunkEvent::Thought(reasoning));
@@ -690,6 +793,7 @@ impl InferenceEngine {
             &prepared.accounting,
             req_body.tools.as_ref(),
             request_started,
+            first_delta_ms,
             stream_usage.as_ref(),
             stream_timings.as_ref(),
             outcome,
@@ -760,7 +864,7 @@ impl InferenceEngine {
         } else {
             Some(streamed_tool_calls)
         };
-        if prepared.answer_now {
+        if prepared.answer_now || dispatcher.is_empty() {
             if detected_tool_calls.is_some() {
                 warn!("Ignored tool calls on a turn that asked for an answer");
                 on_event(ToolEngineEvent::Decision {
@@ -772,6 +876,17 @@ impl InferenceEngine {
             detected_tool_calls = try_extract_embedded_tool_call(full_response, dispatcher);
         }
 
+        if progressive::enabled(&self.config)
+            && detected_tool_calls.as_ref().is_some_and(|calls| {
+                calls.iter().any(|call| {
+                    let name = call.function.name.as_str();
+                    matches!(name, progressive::SUBMIT | progressive::MORE)
+                        || !offers_tool(state.tools_schema.as_ref(), name)
+                })
+            })
+        {
+            anyhow::bail!("Tool call outside the active tool set");
+        }
         let mut raw_call_arguments = HashMap::new();
         if let Some(calls) = detected_tool_calls.as_mut() {
             ensure_unique_tool_call_ids(calls);
@@ -1458,6 +1573,7 @@ fn record_attempt_outcome<E>(
     accounting: &ContextAccounting,
     tools: Option<&Value>,
     request_started: std::time::Instant,
+    first_delta_ms: Option<u64>,
     stream_usage: Option<&ChatStreamUsage>,
     stream_timings: Option<&ChatStreamTimings>,
     outcome: ModelRequestOutcome,
@@ -1473,6 +1589,7 @@ where
         request_started.elapsed().as_millis() as u64,
         outcome,
     );
+    request_metrics.first_delta_ms = first_delta_ms;
     request_metrics.tools_offered = tools
         .and_then(Value::as_array)
         .into_iter()
