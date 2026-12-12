@@ -478,10 +478,10 @@ fn fingerprint_model_dir(path: &Path) -> String {
     for (name, size) in &files {
         hasher.update(name.as_bytes());
         hasher.update(size.to_le_bytes());
-        if name.ends_with(".json") || name.ends_with(".onnx") {
-            if !hash_file_into(&mut hasher, &path.join(name)) {
-                return "unavailable".to_string();
-            }
+        if (name.ends_with(".json") || name.ends_with(".onnx"))
+            && !hash_file_into(&mut hasher, &path.join(name))
+        {
+            return "unavailable".to_string();
         }
     }
     if let Some(model_path) = find_onnx_model_file(path) {
