@@ -1,8 +1,11 @@
-use anyhow::{Context, Result};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::Result;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
+#[cfg(any(target_os = "macos", test))]
 use uuid::Uuid;
 
 /// Honest OS-level shell sandbox availability for UI and policy checks.
