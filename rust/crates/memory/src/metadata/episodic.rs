@@ -246,23 +246,75 @@ fn make_excerpt(content: &str, max_chars: usize) -> String {
     out
 }
 
-/// Extract tool-call IDs from a serialized `tool_calls_json` array so child
-/// `role = 'tool'` rows linked to a forgotten assistant turn can be scrubbed.
-fn extract_tool_call_ids(tool_calls_json: Option<&str>) -> Vec<String> {
-    let Some(raw) = tool_calls_json else {
-        return Vec::new();
+/// Tool-call linkage parsed from a serialized tool_calls_json array. Unknown
+/// means the stored value is present but cannot prove an exact call-ID set
+/// (malformed JSON, non-array, or entries without string ids).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolCallLinkage {
+    Known(Vec<String>),
+    Unknown,
+}
+
+fn tool_call_linkage(tool_calls_json: Option<&str>) -> ToolCallLinkage {
+    let Some(raw) = tool_calls_json.filter(|raw| !raw.trim().is_empty()) else {
+        return ToolCallLinkage::Known(Vec::new());
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return Vec::new();
+        return ToolCallLinkage::Unknown;
     };
-    val.as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.get("id").and_then(|v| v.as_str()).map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(items) = val.as_array() else {
+        return ToolCallLinkage::Unknown;
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            return ToolCallLinkage::Unknown;
+        };
+        ids.push(id.to_string());
+    }
+    ToolCallLinkage::Known(ids)
+}
+
+/// One lightweight session-graph row used to find paired tool results by
+/// durable parent/call linkage without matching on message text.
+struct ScrubGraphRow {
+    id: String,
+    parent_message_id: Option<String>,
+    role: String,
+    tool_call_id: Option<String>,
+    tool_calls_json: Option<String>,
+}
+
+/// Collect the contiguous tool-only descendant chain under `start_id`:
+/// tool rows parented (transitively through tool rows) to the start, stopping
+/// at the first non-tool child so a later turn is never crossed.
+fn collect_tool_descendants(
+    by_id: &HashMap<&str, &ScrubGraphRow>,
+    children: &HashMap<String, Vec<String>>,
+    start_id: &str,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut visited: HashSet<String> = HashSet::from([start_id.to_string()]);
+    let mut queue: Vec<String> = vec![start_id.to_string()];
+    while let Some(current) = queue.first().cloned() {
+        queue.remove(0);
+        let Some(child_ids) = children.get(current.as_str()) else {
+            continue;
+        };
+        for child_id in child_ids {
+            if !visited.insert(child_id.clone()) {
+                continue;
+            }
+            let Some(child) = by_id.get(child_id.as_str()) else {
+                continue;
+            };
+            if child.role == "tool" {
+                out.push(child.id.clone());
+                queue.push(child.id.clone());
+            }
+        }
+    }
+    out
 }
 
 fn source_references_message(
@@ -415,7 +467,135 @@ pub(crate) fn scrub_message_in_tx(
         return Ok(false);
     };
 
-    let linked_tool_call_ids = extract_tool_call_ids(tool_calls_json.as_deref());
+    // Paired tool results are found by durable linkage, never by text: the
+    // contiguous tool-only descendant chain under this turn (parent links
+    // through tool rows, stopping at the next non-tool turn boundary), plus,
+    // when tool_calls_json parses exactly, same-session rows carrying one of
+    // its call IDs. When the stored JSON is malformed the parent chain is
+    // the only safe linkage; a tool row in this session that the chain and
+    // its own accounting assistant cannot prove belongs elsewhere makes
+    // ownership undeterminable, so fail here and let the caller's
+    // transaction roll back instead of leaking or collateral-scrubbing.
+    let linkage = tool_call_linkage(tool_calls_json.as_deref());
+    let known_call_ids: Vec<String> = match &linkage {
+        ToolCallLinkage::Known(ids) => ids.clone(),
+        ToolCallLinkage::Unknown => Vec::new(),
+    };
+
+    let graph: Vec<ScrubGraphRow> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, parent_message_id, role, tool_call_id, tool_calls_json
+             FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![session_id], |row| {
+                Ok(ScrubGraphRow {
+                    id: row.get(0)?,
+                    parent_message_id: row.get(1)?,
+                    role: row.get(2)?,
+                    tool_call_id: row.get(3)?,
+                    tool_calls_json: row.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    let by_id: HashMap<&str, &ScrubGraphRow> =
+        graph.iter().map(|row| (row.id.as_str(), row)).collect();
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    for row in &graph {
+        if let Some(parent_id) = &row.parent_message_id {
+            children.entry(parent_id.clone()).or_default().push(row.id.clone());
+        }
+    }
+
+    let mut paired_tool_ids: Vec<String> =
+        collect_tool_descendants(&by_id, &children, message_id);
+    if matches!(linkage, ToolCallLinkage::Known(_)) {
+        let paired_set: HashSet<&str> = paired_tool_ids.iter().map(String::as_str).collect();
+        for row in &graph {
+            if row.role != "tool" || paired_set.contains(row.id.as_str()) {
+                continue;
+            }
+            let Some(call_id) = row.tool_call_id.as_deref() else {
+                continue;
+            };
+            if !known_call_ids.iter().any(|id| id.as_str() == call_id) {
+                continue;
+            }
+            paired_tool_ids.push(row.id.clone());
+            for descendant_id in collect_tool_descendants(&by_id, &children, &row.id) {
+                if !paired_tool_ids.contains(&descendant_id) {
+                    paired_tool_ids.push(descendant_id);
+                }
+            }
+        }
+    }
+
+    if matches!(linkage, ToolCallLinkage::Unknown) {
+        let paired_set: HashSet<&str> = paired_tool_ids.iter().map(String::as_str).collect();
+        for row in &graph {
+            if row.role != "tool"
+                || row.id == message_id
+                || paired_set.contains(row.id.as_str())
+            {
+                continue;
+            }
+            let mut seen: HashSet<String> = HashSet::from([row.id.clone()]);
+            let mut current: &ScrubGraphRow = row;
+            let mut nearest_assistant: Option<&ScrubGraphRow> = None;
+            let mut reached_target = false;
+            loop {
+                let Some(parent_id) = current.parent_message_id.as_deref() else {
+                    break;
+                };
+                if parent_id == message_id {
+                    reached_target = true;
+                    break;
+                }
+                if !seen.insert(parent_id.to_string()) {
+                    anyhow::bail!(
+                        "cannot determine paired tool ownership for message '{message_id}': ancestry cycle at '{parent_id}'"
+                    );
+                }
+                let Some(parent) = by_id.get(parent_id) else {
+                    anyhow::bail!(
+                        "cannot determine paired tool ownership for message '{message_id}': missing ancestor '{parent_id}'"
+                    );
+                };
+                if nearest_assistant.is_none() && parent.role == "assistant" {
+                    nearest_assistant = Some(parent);
+                }
+                current = parent;
+            }
+            if reached_target {
+                // A non-tool turn boundary intervenes (otherwise the chain
+                // walk above would have paired this row), so it is provably
+                // a later turn, not this turn's tool result.
+                continue;
+            }
+            let accounted = nearest_assistant.is_some_and(|assistant| {
+                if collect_tool_descendants(&by_id, &children, &assistant.id)
+                    .contains(&row.id)
+                {
+                    return true;
+                }
+                match tool_call_linkage(assistant.tool_calls_json.as_deref()) {
+                    ToolCallLinkage::Known(ids) => row
+                        .tool_call_id
+                        .as_deref()
+                        .is_some_and(|call_id| ids.iter().any(|id| id.as_str() == call_id)),
+                    ToolCallLinkage::Unknown => false,
+                }
+            });
+            if !accounted {
+                anyhow::bail!(
+                    "cannot determine paired tool ownership for message '{message_id}': tool row '{}' is not accounted for by any other turn",
+                    row.id
+                );
+            }
+        }
+    }
 
     // 1. Permanently scrub the source turn payload (content, tool-call arguments,
     //    source snippets, attachment references, tool outcome) while preserving
@@ -433,33 +613,24 @@ pub(crate) fn scrub_message_in_tx(
         params![message_id],
     )?;
 
-    // 1b. Scrub any `role = 'tool'` messages paired with tool calls from this
-    //     forgotten assistant turn so their payloads never leak, and collect
-    //     their message_ids so their episodic index rows are also deleted.
+    // 1b. Scrub every paired tool result (payload, name, stored arguments,
+    //     sources, attachment references, outcome) and collect their IDs so
+    //     their episodic index rows are also deleted below.
     let mut scrubbed_ids = vec![message_id.to_string()];
-    for call_id in &linked_tool_call_ids {
-        {
-            let mut stmt = tx.prepare(
-                "SELECT id FROM messages
-                 WHERE session_id = ?1 AND role = 'tool' AND tool_call_id = ?2",
-            )?;
-            let ids =
-                stmt.query_map(params![session_id, call_id], |row| row.get::<_, String>(0))?;
-            for id in ids {
-                scrubbed_ids.push(id?);
-            }
-        }
+    for tool_id in &paired_tool_ids {
         tx.execute(
             "UPDATE messages
              SET content = NULL,
                  name = NULL,
+                 tool_calls_json = NULL,
                  sources_json = NULL,
                  attachments_json = NULL,
                  tool_outcome = NULL,
                  scrubbed = 1
-             WHERE session_id = ?1 AND role = 'tool' AND tool_call_id = ?2",
-            params![session_id, call_id],
+             WHERE session_id = ?1 AND id = ?2",
+            params![session_id, tool_id],
         )?;
+        scrubbed_ids.push(tool_id.clone());
     }
 
     // 1c. Scrub derived recall excerpts and provenance snippets in other
@@ -508,31 +679,64 @@ pub(crate) fn scrub_message_in_tx(
         let mut kept_sources = Vec::new();
         let mut updated_sources: Option<Option<String>> = None;
 
+        // Malformed provenance cannot prove it does not cite a scrubbed
+        // turn: drop the stored sources, and whole-result invalidate any
+        // derived recall output, instead of silently keeping the snippet.
+        let mut sources_unparseable = false;
         if let Some(raw_sources) = other_sources_json.as_deref() {
-            if let Ok(sources) =
-                serde_json::from_str::<Vec<crate::sources::SourceEvidence>>(raw_sources)
-            {
-                for s in sources {
-                    if source_references_message(&s, &session_id, message_id) {
-                        removed_sources.push(s);
-                    } else {
-                        kept_sources.push(s);
+            match serde_json::from_str::<Vec<crate::sources::SourceEvidence>>(raw_sources) {
+                Ok(sources) => {
+                    for s in sources {
+                        if scrubbed_ids
+                            .iter()
+                            .any(|id| source_references_message(&s, &session_id, id))
+                        {
+                            removed_sources.push(s);
+                        } else {
+                            kept_sources.push(s);
+                        }
+                    }
+                    if !removed_sources.is_empty() {
+                        updated_sources = if kept_sources.is_empty() {
+                            Some(None)
+                        } else {
+                            Some(serde_json::to_string(&kept_sources).ok())
+                        };
                     }
                 }
-                if !removed_sources.is_empty() {
-                    updated_sources = if kept_sources.is_empty() {
-                        Some(None)
-                    } else {
-                        Some(serde_json::to_string(&kept_sources).ok())
-                    };
+                Err(_) => {
+                    sources_unparseable = true;
+                    updated_sources = Some(None);
                 }
             }
         }
 
-        let updated_content = if other_role == "tool"
+        let updated_content = if sources_unparseable
+            && other_role == "tool"
+            && other_name.as_deref() == Some("recall_history")
+            && other_content.is_some()
+        {
+            Some(RECALL_SCRUBBED_PLACEHOLDER.to_string())
+        } else if other_role == "tool"
             && (other_name.as_deref() == Some("recall_history") || !removed_sources.is_empty())
         {
             other_content.as_deref().and_then(|c| {
+                // Exact-token pass for every scrubbed ID in one sweep so a
+                // sibling excerpt block is never whole-invalidated just
+                // because the first scrubbed ID had no token present.
+                let needles: Vec<String> =
+                    scrubbed_ids.iter().map(|id| format!("| msg:{id} |")).collect();
+                if let Some(kept_lines) =
+                    filter_recall_lines(c, |line| needles.iter().any(|n| line.contains(n.as_str())))
+                {
+                    let has_remaining_entry =
+                        kept_lines.iter().any(|line| is_recall_entry_header(line));
+                    return Some(if has_remaining_entry {
+                        kept_lines.join("\n")
+                    } else {
+                        RECALL_SCRUBBED_PLACEHOLDER.to_string()
+                    });
+                }
                 scrub_recall_output_for_message(c, message_id, &removed_sources, &kept_sources)
             })
         } else {
@@ -573,14 +777,17 @@ pub(crate) fn scrub_message_in_tx(
         params![session_id],
     )?;
 
-    // 4. Scrub any active/confirmed explicit memories derived from this source message
-    //    (preserving already-rejected candidate markers).
+    // 4. Scrub any candidate/confirmed explicit memories derived from this
+    //    message or a paired tool result (preserving already-rejected
+    //    candidate markers).
+    let scrubbed_ids_json = serde_json::to_string(&scrubbed_ids)?;
     let mut stmt = tx.prepare(
         "SELECT id, revision FROM explicit_memories
-         WHERE source_message_id = ?1 AND state NOT IN ('forgotten', 'rejected')",
+         WHERE source_message_id IN (SELECT value FROM json_each(?1))
+           AND state NOT IN ('forgotten', 'rejected')",
     )?;
     let linked: Vec<(String, i64)> = stmt
-        .query_map(params![message_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map(params![scrubbed_ids_json], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(stmt);
 
@@ -702,16 +909,25 @@ impl MetadataStore {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        // Never re-index a scrubbed message.
-        let is_scrubbed: i64 = tx
+        // Never index a scrubbed, replaced, or missing source: the live row
+        // must still be the exact turn this snapshot was taken from.
+        let live: Option<(String, String, Option<String>, i64)> = tx
             .query_row(
-                "SELECT COALESCE(scrubbed, 0) FROM messages WHERE id = ?1",
+                "SELECT session_id, role, content, COALESCE(scrubbed, 0) FROM messages WHERE id = ?1",
                 params![msg.id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .optional()?
-            .unwrap_or(0);
-        if is_scrubbed != 0 {
+            .optional()?;
+        let source_current = live.is_some_and(|(sid, role, live_content, scrubbed)| {
+            sid == msg.session_id
+                && role == msg.role
+                && scrubbed == 0
+                && live_content
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|live| live == content)
+        });
+        if !source_current {
             tx.commit()?;
             return Ok(());
         }
@@ -995,17 +1211,6 @@ impl MetadataStore {
             if !missing.is_empty() {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 for msg in missing {
-                    let is_scrubbed: i64 = tx
-                        .query_row(
-                            "SELECT COALESCE(scrubbed, 0) FROM messages WHERE id = ?1",
-                            params![msg.id],
-                            |row| row.get(0),
-                        )
-                        .optional()?
-                        .unwrap_or(0);
-                    if is_scrubbed != 0 {
-                        continue;
-                    }
                     let Some(content) = msg
                         .content
                         .as_deref()
@@ -1014,6 +1219,28 @@ impl MetadataStore {
                     else {
                         continue;
                     };
+                    // The lineage snapshot may predate a forget: publish
+                    // only if the live row is still this exact turn.
+                    let live: Option<(String, String, Option<String>, i64)> = tx
+                        .query_row(
+                            "SELECT session_id, role, content, COALESCE(scrubbed, 0) FROM messages WHERE id = ?1",
+                            params![msg.id],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        )
+                        .optional()?;
+                    let source_current =
+                        live.is_some_and(|(sid, role, live_content, scrubbed)| {
+                            sid == session_id
+                                && role == msg.role
+                                && scrubbed == 0
+                                && live_content
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .is_some_and(|live| live == content)
+                        });
+                    if !source_current {
+                        continue;
+                    }
                     upsert_episodic_turn_tx(
                         &tx,
                         EpisodicTurnRow {
@@ -1290,7 +1517,7 @@ impl MetadataStore {
         let mut prepared = Vec::with_capacity(pending.len());
         for (mid, content) in pending {
             if let Some((vec, model)) = embed_fn(&content) {
-                prepared.push((mid, vec, model));
+                prepared.push((mid, content, vec, model));
             }
         }
         if prepared.is_empty() {
@@ -1300,16 +1527,24 @@ impl MetadataStore {
         let mut conn = self.conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut updated = 0usize;
-        for (mid, vec, model) in prepared {
-            let is_live: i64 = tx
+        for (mid, snapshot_content, vec, model) in prepared {
+            // Publish only if the live source still formats to the exact
+            // indexed text the embedding was computed from.
+            let live: Option<(String, Option<String>, Option<String>, i64)> = tx
                 .query_row(
-                    "SELECT COUNT(*) FROM messages
-                     WHERE id = ?1 AND COALESCE(scrubbed, 0) = 0 AND content IS NOT NULL",
+                    "SELECT role, name, content, COALESCE(scrubbed, 0) FROM messages WHERE id = ?1",
                     params![mid],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
-                .unwrap_or(0);
-            if is_live == 0 {
+                .optional()?;
+            let source_current = live.is_some_and(|(role, name, content, scrubbed)| {
+                scrubbed == 0
+                    && content
+                        .as_deref()
+                        .and_then(|live| format_episodic_content(&role, name.as_deref(), live))
+                        .is_some_and(|live_indexed| live_indexed == snapshot_content)
+            });
+            if !source_current {
                 continue;
             }
             let blob = encode_f32_le(&vec);
@@ -1317,8 +1552,8 @@ impl MetadataStore {
             let n = tx.execute(
                 "UPDATE episodic_turns
                  SET embedding = ?1, embedding_dim = ?2, embedding_model = ?3
-                 WHERE message_id = ?4 AND embedding IS NULL",
-                params![blob, dim, model, mid],
+                 WHERE message_id = ?4 AND embedding IS NULL AND content = ?5",
+                params![blob, dim, model, mid, snapshot_content],
             )?;
             updated += n;
         }
@@ -1389,15 +1624,26 @@ impl MetadataStore {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut indexed = 0usize;
         for (id, sid, parent_id, summary, created_at, emb) in prepared {
-            let is_live: i64 = tx
+            // Publish only if the live tool row still formats to the exact
+            // summary snapshot (same session, name, outcome, and content).
+            let live: Option<(String, Option<String>, Option<String>, Option<String>, i64)> = tx
                 .query_row(
-                    "SELECT COUNT(*) FROM messages
-                     WHERE id = ?1 AND COALESCE(scrubbed, 0) = 0 AND content IS NOT NULL",
+                    "SELECT session_id, name, content, tool_outcome, COALESCE(scrubbed, 0)
+                     FROM messages WHERE id = ?1 AND role = 'tool'",
                     params![id],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
                 )
-                .unwrap_or(0);
-            if is_live == 0 {
+                .optional()?;
+            let source_current = live.is_some_and(|(live_sid, name, content, outcome, scrubbed)| {
+                live_sid == sid
+                    && scrubbed == 0
+                    && outcome.as_deref() == Some("verified_success")
+                    && content
+                        .as_deref()
+                        .and_then(|live| format_episodic_content("tool", name.as_deref(), live))
+                        .is_some_and(|live_summary| live_summary == summary)
+            });
+            if !source_current {
                 continue;
             }
             let emb_ref = emb.as_ref().map(|(v, m)| (v.as_slice(), m.as_str()));

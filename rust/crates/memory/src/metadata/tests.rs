@@ -1413,3 +1413,552 @@ fn export_session_json_isolates_active_strict_branch() {
     assert!(exported.contains("ACTIVE_BRANCH_MSG"));
     assert!(!exported.contains("SIBLING_BRANCH_MSG"));
 }
+
+const P1_MARKER: &str = "P1_DELETED_MARKER_7F3A9C";
+
+fn p1_message(
+    id: &str,
+    parent: Option<&str>,
+    role: &str,
+    content: &str,
+    created_at: u64,
+) -> MessageRecord {
+    MessageRecord {
+        id: id.to_string(),
+        session_id: "p1-session".to_string(),
+        parent_message_id: parent.map(str::to_string),
+        role: role.to_string(),
+        content: Some(content.to_string()),
+        name: None,
+        tool_call_id: None,
+        tool_calls_json: None,
+        sources_json: None,
+        attachments_json: None,
+        tool_outcome: None,
+        scrubbed: false,
+        token_count: 8,
+        created_at,
+    }
+}
+
+fn p1_snapshot_fixture() -> MetadataStore {
+    let store = MetadataStore::open_in_memory().unwrap();
+    store
+        .create_session("p1-session", None, "P1 Snapshot", None)
+        .unwrap();
+    for msg in [
+        p1_message("p1-root", None, "user", "root context", 1),
+        p1_message(
+            "p1-deleted-user",
+            Some("p1-root"),
+            "user",
+            &format!("the code is {P1_MARKER}"),
+            2,
+        ),
+        p1_message(
+            "p1-adjacent-assistant",
+            Some("p1-deleted-user"),
+            "assistant",
+            "valid adjacent turn",
+            3,
+        ),
+        p1_message(
+            "p1-sibling-user",
+            Some("p1-root"),
+            "user",
+            &format!("the code is {P1_MARKER}"),
+            4,
+        ),
+    ] {
+        store.add_session_message(&msg).unwrap();
+    }
+    store
+        .save_summary(&SummaryRecord {
+            id: "p1-prior-l1".to_string(),
+            session_id: "p1-session".to_string(),
+            level: 1,
+            start_message_id: Some("p1-root".to_string()),
+            end_message_id: Some("p1-root".to_string()),
+            summary_text: "root summary".to_string(),
+            token_count: 2,
+            created_at: 1,
+            method: "llm".to_string(),
+            degraded: false,
+            failure_reason: None,
+        })
+        .unwrap();
+    store
+}
+
+fn p1_covered_and_prior(
+    store: &MetadataStore,
+) -> (Vec<MessageRecord>, Vec<SummaryRecord>, Vec<SummaryRecord>) {
+    let all = store.get_session_messages("p1-session").unwrap();
+    let covered: Vec<MessageRecord> = all
+        .iter()
+        .filter(|m| m.id == "p1-deleted-user" || m.id == "p1-adjacent-assistant")
+        .cloned()
+        .collect();
+    let ancestors = store
+        .capture_summary_source_ancestors("p1-session", &covered)
+        .unwrap();
+    let prior = store.get_summaries("p1-session", None).unwrap();
+    (covered, ancestors, prior)
+}
+
+fn p1_summary_record(id: &str) -> SummaryRecord {
+    SummaryRecord {
+        id: id.to_string(),
+        session_id: "p1-session".to_string(),
+        level: 1,
+        start_message_id: Some("p1-deleted-user".to_string()),
+        end_message_id: Some("p1-adjacent-assistant".to_string()),
+        summary_text: format!("summary mentioning {P1_MARKER}"),
+        token_count: 4,
+        created_at: 9,
+        method: "llm".to_string(),
+        degraded: false,
+        failure_reason: None,
+    }
+}
+
+#[test]
+fn summary_snapshot_allows_appended_tail_but_rejects_scrubbed_covered_ancestor_and_prior() {
+    // Append-only success: a tail appended after capture is outside the
+    // covered prefix and must not invalidate publication.
+    {
+        let store = p1_snapshot_fixture();
+        let (covered, ancestors, prior) = p1_covered_and_prior(&store);
+        assert_eq!(
+            ancestors.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["p1-root"]
+        );
+        assert!(store.try_claim_session_summarizing("p1-session", 41).unwrap());
+        store
+            .add_session_message(&p1_message(
+                "p1-tail-user",
+                Some("p1-adjacent-assistant"),
+                "user",
+                "appended tail turn",
+                5,
+            ))
+            .unwrap();
+        let record = p1_summary_record("p1-l1-append-ok");
+        assert!(store
+            .save_summary_if_snapshot_current(&record, "P1 Snapshot", 41, &covered, &ancestors, &prior)
+            .unwrap());
+        let summaries = store.get_summaries("p1-session", None).unwrap();
+        assert!(summaries.iter().any(|s| s.id == "p1-l1-append-ok"));
+        assert!(summaries.iter().any(|s| s.id == "p1-prior-l1"));
+    }
+
+    // Covered scrub after capture: the row is retained (count unchanged)
+    // and the claim still matches, yet publication must be rejected.
+    {
+        let store = p1_snapshot_fixture();
+        let (covered, ancestors, prior) = p1_covered_and_prior(&store);
+        let count_before = store.get_session_messages("p1-session").unwrap().len();
+        assert!(store.try_claim_session_summarizing("p1-session", 42).unwrap());
+        assert!(store.forget_message("p1-deleted-user").unwrap());
+        let messages = store.get_session_messages("p1-session").unwrap();
+        assert_eq!(messages.len(), count_before, "scrub retains the row");
+        let deleted = messages.iter().find(|m| m.id == "p1-deleted-user").unwrap();
+        assert!(deleted.scrubbed);
+        assert_eq!(deleted.content, None);
+        let record = p1_summary_record("p1-l1-stale-covered");
+        assert!(!store
+            .save_summary_if_snapshot_current(&record, "P1 Snapshot", 42, &covered, &ancestors, &prior)
+            .unwrap());
+        assert!(store.get_summaries("p1-session", None).unwrap().is_empty());
+        // Unrelated same-text sibling control and the adjacent turn survive.
+        let sibling = messages.iter().find(|m| m.id == "p1-sibling-user").unwrap();
+        assert_eq!(sibling.content.as_deref(), Some(format!("the code is {P1_MARKER}").as_str()));
+        assert!(!sibling.scrubbed);
+        let adjacent = messages
+            .iter()
+            .find(|m| m.id == "p1-adjacent-assistant")
+            .unwrap();
+        assert_eq!(adjacent.content.as_deref(), Some("valid adjacent turn"));
+    }
+
+    // Ancestor scrub after capture, isolated with an empty prior set so
+    // only ancestor revalidation can reject.
+    {
+        let store = p1_snapshot_fixture();
+        let all = store.get_session_messages("p1-session").unwrap();
+        let covered: Vec<MessageRecord> = all
+            .iter()
+            .filter(|m| m.id == "p1-adjacent-assistant")
+            .cloned()
+            .collect();
+        let ancestors = store
+            .capture_summary_source_ancestors("p1-session", &covered)
+            .unwrap();
+        assert_eq!(
+            ancestors.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["p1-deleted-user", "p1-root"]
+        );
+        assert!(store.try_claim_session_summarizing("p1-session", 43).unwrap());
+        assert!(store.forget_message("p1-root").unwrap());
+        let record = p1_summary_record("p1-l1-stale-ancestor");
+        assert!(!store
+            .save_summary_if_snapshot_current(&record, "P1 Snapshot", 43, &covered, &ancestors, &[])
+            .unwrap());
+        assert!(store.get_summaries("p1-session", None).unwrap().is_empty());
+    }
+
+    // Prior-summary removal after capture, isolated with covered and
+    // ancestors intact.
+    {
+        let store = p1_snapshot_fixture();
+        let (covered, ancestors, prior) = p1_covered_and_prior(&store);
+        assert!(store.try_claim_session_summarizing("p1-session", 44).unwrap());
+        {
+            let conn = store.conn().unwrap();
+            conn.execute("DELETE FROM summaries WHERE id = 'p1-prior-l1'", [])
+                .unwrap();
+        }
+        let record = p1_summary_record("p1-l1-stale-prior");
+        assert!(!store
+            .save_summary_if_snapshot_current(&record, "P1 Snapshot", 44, &covered, &ancestors, &prior)
+            .unwrap());
+        assert!(store.get_summaries("p1-session", None).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn forget_malformed_tool_calls_scrubs_paired_tools_and_preserves_sibling_after_reopen() {
+    use crate::metadata::explicit_memory::{
+        MemoryFilter, MemoryProvenance, MemoryScope, MemoryState, NewMemory, NewMemoryCandidate,
+    };
+
+    let (root, path) = scheduled_test_db("p1-malformed-reopen");
+    let build = |store: &MetadataStore| {
+        store
+            .create_session("p1-session", None, "P1 Malformed", None)
+            .unwrap();
+        let malformed_assistant = MessageRecord {
+            id: "p1-malformed-assistant".to_string(),
+            session_id: "p1-session".to_string(),
+            parent_message_id: Some("p1-root".to_string()),
+            role: "assistant".to_string(),
+            content: Some(format!("Calling writer for {P1_MARKER}")),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: Some(
+                "[{\"id\":\"p1-call-1\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"unterminated"
+                    .to_string(),
+            ),
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            scrubbed: false,
+            token_count: 9,
+            created_at: 2,
+        };
+        let tool_sources = serde_json::to_string(&vec![crate::sources::SourceEvidence {
+            source_id: "history:p1-malformed-assistant".to_string(),
+            url: "pivon://history/p1-session/p1-malformed-assistant".to_string(),
+            title: "Turn #2 (assistant)".to_string(),
+            snippet: format!("Calling writer for {P1_MARKER}"),
+            domain: "conversation-history".to_string(),
+            provider: "episodic_recall".to_string(),
+            relevance_score: 1.0,
+            rank_score: 1.0,
+            domain_prior_score: 1.0,
+            legacy_rating_count: 0,
+            domain_preference: None,
+            preference_available: false,
+        }])
+        .unwrap();
+        let mut tool1 = p1_message(
+            "p1-malformed-tool-1",
+            Some("p1-malformed-assistant"),
+            "tool",
+            &format!("Wrote {P1_MARKER} to note.txt"),
+            3,
+        );
+        tool1.name = Some("write_file".to_string());
+        tool1.tool_call_id = Some("p1-call-1".to_string());
+        tool1.sources_json = Some(tool_sources);
+        tool1.attachments_json =
+            Some("[{\"id\":\"p1-shared-attachment\",\"name\":\"note.txt\"}]".to_string());
+        tool1.tool_outcome = Some(ToolOutcomeStatus::VerifiedSuccess);
+        let mut tool2 = p1_message(
+            "p1-malformed-tool-2",
+            Some("p1-malformed-tool-1"),
+            "tool",
+            &format!("shell echoed {P1_MARKER}"),
+            4,
+        );
+        tool2.name = Some("shell_exec".to_string());
+        tool2.tool_call_id = Some("p1-call-2".to_string());
+        tool2.tool_outcome = Some(ToolOutcomeStatus::VerifiedSuccess);
+        let mut sibling_assistant =
+            p1_message("p1-sibling-assistant", Some("p1-sibling-user"), "assistant", "sibling calling", 7);
+        sibling_assistant.tool_calls_json = Some(
+            "[{\"id\":\"p1-sibling-call\",\"name\":\"write_file\",\"arguments\":\"{}\"}]".to_string(),
+        );
+        let mut sibling_tool = p1_message(
+            "p1-sibling-tool",
+            Some("p1-sibling-assistant"),
+            "tool",
+            &format!("Sibling wrote {P1_MARKER} independently"),
+            8,
+        );
+        sibling_tool.name = Some("write_file".to_string());
+        sibling_tool.tool_call_id = Some("p1-sibling-call".to_string());
+        sibling_tool.tool_outcome = Some(ToolOutcomeStatus::VerifiedSuccess);
+        for msg in [
+            p1_message("p1-root", None, "user", "root context", 1),
+            malformed_assistant.clone(),
+            tool1,
+            tool2,
+            p1_message("p1-followup-assistant", Some("p1-malformed-tool-2"), "assistant", "done", 5),
+            p1_message("p1-sibling-user", Some("p1-root"), "user", "sibling request", 6),
+            sibling_assistant,
+            sibling_tool,
+        ] {
+            store.add_session_message(&msg).unwrap();
+        }
+        store.index_episodic_turn(&malformed_assistant, None).unwrap();
+        store
+            .index_verified_tool_outcomes(10, |_| Some((vec![1.0, 0.0], "p1-test-model".to_string())))
+            .unwrap();
+        store
+            .save_summary(&SummaryRecord {
+                id: "p1-malformed-summary".to_string(),
+                session_id: "p1-session".to_string(),
+                level: 1,
+                start_message_id: Some("p1-root".to_string()),
+                end_message_id: Some("p1-malformed-assistant".to_string()),
+                summary_text: format!("summary {P1_MARKER}"),
+                token_count: 4,
+                created_at: 9,
+                method: "llm".to_string(),
+                degraded: false,
+                failure_reason: None,
+            })
+            .unwrap();
+        let tool_memory = store
+            .remember_memory(NewMemory {
+                key: "p1_tool_fact".to_string(),
+                text: format!("tool wrote {P1_MARKER}"),
+                scope: MemoryScope::Session {
+                    session_id: "p1-session".to_string(),
+                },
+                source_session_id: Some("p1-session".to_string()),
+                source_message_id: Some("p1-malformed-tool-1".to_string()),
+                provenance: MemoryProvenance::Conversation,
+            })
+            .unwrap();
+        let sibling_memory = store
+            .remember_memory(NewMemory {
+                key: "p1_sibling_fact".to_string(),
+                text: format!("Sibling wrote {P1_MARKER} independently"),
+                scope: MemoryScope::Session {
+                    session_id: "p1-session".to_string(),
+                },
+                source_session_id: Some("p1-session".to_string()),
+                source_message_id: Some("p1-sibling-tool".to_string()),
+                provenance: MemoryProvenance::Conversation,
+            })
+            .unwrap();
+        let epoch = store.memory_revision_epoch().unwrap();
+        let candidate = match store
+            .create_conversation_memory_candidates(
+                "p1-session",
+                "p1-root",
+                &epoch,
+                vec![NewMemoryCandidate {
+                    key: "p1_root_fact".to_string(),
+                    text: "root context".to_string(),
+                    evidence: "root context".to_string(),
+                }],
+            )
+            .unwrap()
+        {
+            crate::metadata::explicit_memory::MemoryCandidateCreation::Created(mut records) => {
+                assert_eq!(records.len(), 1);
+                records.remove(0)
+            }
+            crate::metadata::explicit_memory::MemoryCandidateCreation::Stale => {
+                panic!("fresh candidate epoch must be accepted")
+            }
+        };
+        (tool_memory, sibling_memory, candidate)
+    };
+
+    let assert_scrubbed_state = |store: &MetadataStore,
+                                  tool_memory_id: &str,
+                                  sibling_memory_id: &str,
+                                  candidate_id: &str| {
+        let messages = store.get_session_messages("p1-session").unwrap();
+        let by_id: std::collections::HashMap<&str, &MessageRecord> =
+            messages.iter().map(|m| (m.id.as_str(), m)).collect();
+        for id in ["p1-malformed-assistant", "p1-malformed-tool-1", "p1-malformed-tool-2"] {
+            let row = by_id[id];
+            assert!(row.scrubbed, "{id} must be scrubbed");
+            assert_eq!(row.content, None, "{id} content must be scrubbed");
+            assert_eq!(row.name, None, "{id} name must be scrubbed");
+            assert_eq!(row.tool_calls_json, None, "{id} tool calls must be scrubbed");
+            assert_eq!(row.sources_json, None, "{id} sources must be scrubbed");
+            assert_eq!(row.attachments_json, None, "{id} attachments must be scrubbed");
+            assert_eq!(row.tool_outcome, None, "{id} outcome must be scrubbed");
+            let serialized = serde_json::to_string(row).unwrap();
+            assert!(!serialized.contains(P1_MARKER), "{id} row leaked the marker");
+            assert!(!serialized.contains("note.txt"), "{id} row leaked tool payload");
+        }
+        assert_eq!(by_id["p1-followup-assistant"].content.as_deref(), Some("done"));
+        assert_eq!(by_id["p1-root"].content.as_deref(), Some("root context"));
+        let sibling_tool = by_id["p1-sibling-tool"];
+        assert!(!sibling_tool.scrubbed);
+        assert_eq!(
+            sibling_tool.content.as_deref(),
+            Some(format!("Sibling wrote {P1_MARKER} independently").as_str())
+        );
+        assert!(store.get_summaries("p1-session", None).unwrap().is_empty());
+        let memories = store
+            .list_memories(MemoryFilter {
+                include_forgotten: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let tool_memory = memories.iter().find(|m| m.id == tool_memory_id).unwrap();
+        assert_eq!(tool_memory.state, MemoryState::Forgotten);
+        assert_eq!(tool_memory.text, None);
+        assert_eq!(tool_memory.key, None);
+        let sibling_memory = memories.iter().find(|m| m.id == sibling_memory_id).unwrap();
+        assert_eq!(sibling_memory.state, MemoryState::Confirmed);
+        assert_eq!(
+            sibling_memory.text.as_deref(),
+            Some(format!("Sibling wrote {P1_MARKER} independently").as_str())
+        );
+        let candidate = memories.iter().find(|m| m.id == candidate_id).unwrap();
+        assert_eq!(candidate.state, MemoryState::Candidate);
+        assert_eq!(candidate.text.as_deref(), Some("root context"));
+    };
+
+    let (tool_memory, sibling_memory, candidate) = {
+        let store = MetadataStore::open(&path).unwrap();
+        let ids = build(&store);
+        let before = store
+            .search_episodic_history("p1-session", Some("p1-followup-assistant"), P1_MARKER, None, 10)
+            .unwrap();
+        assert!(
+            before.iter().any(|hit| hit.message_id.starts_with("p1-malformed")),
+            "precondition: marker must be searchable before forget: {before:?}"
+        );
+        assert!(store.forget_message("p1-malformed-assistant").unwrap());
+        assert_scrubbed_state(&store, &ids.0.id, &ids.1.id, &ids.2.id);
+        let after = store
+            .search_episodic_history("p1-session", Some("p1-followup-assistant"), P1_MARKER, None, 10)
+            .unwrap();
+        assert!(after.is_empty(), "forgotten branch leaked after forget: {after:?}");
+        let sibling_hits = store
+            .search_episodic_history("p1-session", Some("p1-sibling-tool"), P1_MARKER, None, 10)
+            .unwrap();
+        assert!(
+            sibling_hits.iter().any(|hit| hit.message_id == "p1-sibling-tool"),
+            "sibling control must remain searchable: {sibling_hits:?}"
+        );
+        assert!(
+            sibling_hits.iter().all(|hit| !hit.message_id.starts_with("p1-malformed")),
+            "search leaked a scrubbed row: {sibling_hits:?}"
+        );
+        ids
+    };
+    let reopened = MetadataStore::open(&path).unwrap();
+    assert_scrubbed_state(&reopened, &tool_memory.id, &sibling_memory.id, &candidate.id);
+    let rebuilt = reopened
+        .rebuild_episodic_index(Some("p1-session"), |_| {
+            Some((vec![1.0, 0.0], "p1-test-model".to_string()))
+        })
+        .unwrap();
+    assert_eq!(rebuilt, 5, "only the five retained turns may be re-indexed");
+    let after_rebuild = reopened
+        .search_episodic_history("p1-session", Some("p1-followup-assistant"), P1_MARKER, None, 10)
+        .unwrap();
+    assert!(after_rebuild.is_empty(), "marker resurfaced after rebuild: {after_rebuild:?}");
+    let sibling_after_rebuild = reopened
+        .search_episodic_history("p1-session", Some("p1-sibling-tool"), P1_MARKER, None, 10)
+        .unwrap();
+    assert!(sibling_after_rebuild
+        .iter()
+        .any(|hit| hit.message_id == "p1-sibling-tool"));
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn forget_malformed_tool_calls_with_orphan_tool_rolls_back_visibly() {
+    let store = MetadataStore::open_in_memory().unwrap();
+    store
+        .create_session("p1-ambig-session", None, "P1 Ambiguous", None)
+        .unwrap();
+    let mut root = p1_message("p1-ambig-root", None, "user", "root context", 1);
+    root.session_id = "p1-ambig-session".to_string();
+    let mut assistant = p1_message(
+        "p1-ambig-assistant",
+        Some("p1-ambig-root"),
+        "assistant",
+        &format!("Calling writer for {P1_MARKER}"),
+        2,
+    );
+    assistant.session_id = "p1-ambig-session".to_string();
+    assistant.tool_calls_json = Some(
+        "[{\"id\":\"p1-ambig-call\",\"type\":\"function\",\"function\":{\"name\":\"write_file\",\"arguments\":\"unterminated"
+            .to_string(),
+    );
+    let mut orphan = p1_message(
+        "p1-ambig-orphan-tool",
+        Some("p1-missing-parent"),
+        "tool",
+        &format!("Wrote {P1_MARKER}"),
+        3,
+    );
+    orphan.session_id = "p1-ambig-session".to_string();
+    orphan.name = Some("write_file".to_string());
+    orphan.tool_call_id = Some("p1-ambig-call".to_string());
+    orphan.tool_outcome = Some(ToolOutcomeStatus::VerifiedSuccess);
+    for msg in [root, assistant, orphan] {
+        store.add_session_message(&msg).unwrap();
+    }
+    store
+        .save_summary(&SummaryRecord {
+            id: "p1-ambig-summary".to_string(),
+            session_id: "p1-ambig-session".to_string(),
+            level: 1,
+            start_message_id: Some("p1-ambig-root".to_string()),
+            end_message_id: Some("p1-ambig-assistant".to_string()),
+            summary_text: format!("summary {P1_MARKER}"),
+            token_count: 4,
+            created_at: 4,
+            method: "llm".to_string(),
+            degraded: false,
+            failure_reason: None,
+        })
+        .unwrap();
+
+    let error = store
+        .forget_message("p1-ambig-assistant")
+        .expect_err("ambiguous malformed linkage must fail visibly");
+    assert!(
+        error.to_string().contains("cannot determine paired tool ownership"),
+        "unexpected error: {error:#}"
+    );
+
+    // Rollback: nothing was scrubbed.
+    let messages = store.get_session_messages("p1-ambig-session").unwrap();
+    let assistant = messages.iter().find(|m| m.id == "p1-ambig-assistant").unwrap();
+    assert!(!assistant.scrubbed);
+    assert_eq!(
+        assistant.content.as_deref(),
+        Some(format!("Calling writer for {P1_MARKER}").as_str())
+    );
+    assert!(assistant.tool_calls_json.is_some());
+    let orphan = messages.iter().find(|m| m.id == "p1-ambig-orphan-tool").unwrap();
+    assert!(!orphan.scrubbed);
+    assert_eq!(orphan.content.as_deref(), Some(format!("Wrote {P1_MARKER}").as_str()));
+    assert_eq!(store.get_summaries("p1-ambig-session", None).unwrap().len(), 1);
+}

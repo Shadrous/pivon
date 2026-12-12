@@ -158,11 +158,10 @@ fn session_fixture(store: &MetadataStore) -> (String, Vec<MessageRecord>) {
     let session = store
         .create_session("summary-session", None, "Summary", None)
         .unwrap();
-    let messages = vec![message("user", "Keep this original message")];
-    for item in &messages {
-        let mut item = item.clone();
+    let mut messages = vec![message("user", "Keep this original message")];
+    for item in &mut messages {
         item.session_id = session.id.clone();
-        store.add_session_message(&item).unwrap();
+        store.add_session_message(item).unwrap();
     }
     (session.id, messages)
 }
@@ -1141,5 +1140,346 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
         .is_none());
     assert_eq!(request_count.load(Ordering::SeqCst), calls_before);
 
+    server.abort();
+}
+
+const P1_SUMMARY_MARKER: &str = "P1_DELETED_MARKER_7F3A9C";
+
+fn p1_summarizer_record(
+    session_id: &str,
+    id: &str,
+    parent: Option<&str>,
+    role: &str,
+    content: &str,
+    created_at: u64,
+) -> MessageRecord {
+    MessageRecord {
+        id: id.to_string(),
+        session_id: session_id.to_string(),
+        parent_message_id: parent.map(str::to_string),
+        role: role.to_string(),
+        content: Some(content.to_string()),
+        name: None,
+        tool_call_id: None,
+        tool_calls_json: None,
+        sources_json: None,
+        attachments_json: None,
+        tool_outcome: None,
+        scrubbed: false,
+        token_count: 8,
+        created_at,
+    }
+}
+
+/// Build the canonical P1 fixture and return the covered block exactly as
+/// read back from the store (the slice a compaction would consume).
+fn p1_race_fixture(store: &MetadataStore, session_id: &str) -> Vec<MessageRecord> {
+    store
+        .create_session(session_id, None, "P1 Races", None)
+        .unwrap();
+    for msg in [
+        p1_summarizer_record(session_id, "p1-root", None, "user", "root context", 1),
+        p1_summarizer_record(
+            session_id,
+            "p1-deleted-user",
+            Some("p1-root"),
+            "user",
+            &format!("the code is {P1_SUMMARY_MARKER}"),
+            2,
+        ),
+        p1_summarizer_record(
+            session_id,
+            "p1-adjacent-assistant",
+            Some("p1-deleted-user"),
+            "assistant",
+            "valid adjacent turn",
+            3,
+        ),
+        p1_summarizer_record(
+            session_id,
+            "p1-sibling-user",
+            Some("p1-root"),
+            "user",
+            &format!("the code is {P1_SUMMARY_MARKER}"),
+            4,
+        ),
+    ] {
+        store.add_session_message(&msg).unwrap();
+    }
+    store
+        .save_summary(&SummaryRecord {
+            id: "p1-prior-l1".to_string(),
+            session_id: session_id.to_string(),
+            level: 1,
+            start_message_id: Some("p1-root".to_string()),
+            end_message_id: Some("p1-root".to_string()),
+            summary_text: "root summary".to_string(),
+            token_count: 2,
+            created_at: 1,
+            method: "llm".to_string(),
+            degraded: false,
+            failure_reason: None,
+        })
+        .unwrap();
+    store
+        .get_session_messages(session_id)
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.id == "p1-deleted-user" || m.id == "p1-adjacent-assistant")
+        .collect()
+}
+
+fn assert_p1_sibling_and_adjacent_intact(store: &MetadataStore, session_id: &str) {
+    let messages = store.get_session_messages(session_id).unwrap();
+    let sibling = messages.iter().find(|m| m.id == "p1-sibling-user").unwrap();
+    assert!(!sibling.scrubbed);
+    assert_eq!(
+        sibling.content.as_deref(),
+        Some(format!("the code is {P1_SUMMARY_MARKER}").as_str())
+    );
+    let adjacent = messages
+        .iter()
+        .find(|m| m.id == "p1-adjacent-assistant")
+        .unwrap();
+    assert_eq!(adjacent.content.as_deref(), Some("valid adjacent turn"));
+}
+
+#[tokio::test]
+async fn background_compaction_rejects_marker_deleted_before_claim() {
+    let _lock = INFERENCE_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    crate::ProcessRegistry::global().mark_ready_for_test().await;
+    let store = MetadataStore::open_in_memory().unwrap();
+    let covered = p1_race_fixture(&store, "p1-session");
+    let (port, _accepted, _release, server) =
+        response_server(&format!("summary {P1_SUMMARY_MARKER}"), false).await;
+    let summarizer = Arc::new(HierarchicalSummarizer::new(
+        TokenCounter::new("127.0.0.1", port),
+        "127.0.0.1",
+        port,
+        "fixture.gguf",
+    ));
+    // Race window 1 barrier: the covered input read above happens-before
+    // this completed forget, which happens-before spawn/claim below.
+    assert!(store.forget_message("p1-deleted-user").unwrap());
+    let task = summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), "p1-session".to_string(), covered)
+        .await
+        .unwrap()
+        .expect("claim still succeeds after the delete");
+    task.await.unwrap();
+    assert!(
+        store.get_summaries("p1-session", None).unwrap().is_empty(),
+        "stale summary must not publish after a pre-claim delete"
+    );
+    assert_p1_sibling_and_adjacent_intact(&store, "p1-session");
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn background_compaction_rejects_marker_deleted_after_claim_before_save() {
+    let _lock = INFERENCE_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    crate::ProcessRegistry::global().mark_ready_for_test().await;
+    let store = MetadataStore::open_in_memory().unwrap();
+    let covered = p1_race_fixture(&store, "p1-session");
+    let (port, accepted, release, server) =
+        response_server(&format!("summary {P1_SUMMARY_MARKER}"), true).await;
+    let summarizer = Arc::new(HierarchicalSummarizer::new(
+        TokenCounter::new("127.0.0.1", port),
+        "127.0.0.1",
+        port,
+        "fixture.gguf",
+    ));
+    let task = summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), "p1-session".to_string(), covered)
+        .await
+        .unwrap()
+        .expect("first attempt claims the session");
+    // Race window 2 barrier: the claim is held and inference is in flight
+    // when the delete lands; release only after the forget completes.
+    accepted.await.unwrap();
+    assert!(store.forget_message("p1-deleted-user").unwrap());
+    release.unwrap().send(()).unwrap();
+    task.await.unwrap();
+    assert!(
+        store.get_summaries("p1-session", None).unwrap().is_empty(),
+        "stale summary must not publish after an in-flight delete"
+    );
+    assert_p1_sibling_and_adjacent_intact(&store, "p1-session");
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn background_compaction_publishes_when_only_appended_tail_arrives() {
+    let _lock = INFERENCE_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    crate::ProcessRegistry::global().mark_ready_for_test().await;
+    let store = MetadataStore::open_in_memory().unwrap();
+    let covered = p1_race_fixture(&store, "p1-session");
+    let (port, accepted, release, server) = response_server("append summary ok", true).await;
+    let summarizer = Arc::new(HierarchicalSummarizer::new(
+        TokenCounter::new("127.0.0.1", port),
+        "127.0.0.1",
+        port,
+        "fixture.gguf",
+    ));
+    let task = summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), "p1-session".to_string(), covered)
+        .await
+        .unwrap()
+        .expect("first attempt claims the session");
+    accepted.await.unwrap();
+    store
+        .add_session_message(&p1_summarizer_record(
+            "p1-session",
+            "p1-tail-user",
+            Some("p1-adjacent-assistant"),
+            "user",
+            "appended after capture",
+            5,
+        ))
+        .unwrap();
+    release.unwrap().send(()).unwrap();
+    task.await.unwrap();
+    let summaries = store.get_summaries("p1-session", Some(1)).unwrap();
+    assert!(
+        summaries
+            .iter()
+            .any(|s| s.summary_text == "append summary ok"),
+        "append-only tail must not invalidate publication: {summaries:?}"
+    );
+    assert!(summaries.iter().any(|s| s.id == "p1-prior-l1"));
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn background_compaction_rejects_deleted_marker_in_fallback_writer() {
+    let _lock = INFERENCE_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    crate::ProcessRegistry::global().mark_ready_for_test().await;
+    let store = MetadataStore::open_in_memory().unwrap();
+    let covered = p1_race_fixture(&store, "p1-session");
+    let (port, server) = failure_server().await;
+    let summarizer = Arc::new(HierarchicalSummarizer::new(
+        TokenCounter::new("127.0.0.1", port),
+        "127.0.0.1",
+        port,
+        "fixture.gguf",
+    ));
+    // The covered read happens-before this forget; the extractive fallback
+    // below would quote the marker bullet if it were allowed to publish.
+    assert!(store.forget_message("p1-deleted-user").unwrap());
+    let task = summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), "p1-session".to_string(), covered)
+        .await
+        .unwrap()
+        .expect("claim still succeeds after the delete");
+    task.await.unwrap();
+    assert!(store.get_summaries("p1-session", None).unwrap().is_empty());
+    assert_p1_sibling_and_adjacent_intact(&store, "p1-session");
+    let _ = server.await;
+}
+
+#[test]
+fn heuristic_block_summary_fallback_is_bounded_within_live_budget() {
+    let messages: Vec<MessageRecord> = (0..64).map(|_| message("user", &"x".repeat(200))).collect();
+    let summary = HierarchicalSummarizer::heuristic_block_summary(&messages);
+    assert!(
+        summary.len() <= 2400,
+        "fallback exceeded the live summary budget"
+    );
+    assert!(
+        summary.lines().count() <= 16,
+        "fallback bullets were not bounded"
+    );
+}
+
+#[tokio::test]
+async fn background_compaction_rejects_level2_when_delete_lands_during_consolidation() {
+    let _lock = INFERENCE_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    crate::ProcessRegistry::global().mark_ready_for_test().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (accepted2_tx, accepted2_rx) = oneshot::channel::<()>();
+    let (release2_tx, release2_rx) = oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        let mut accepted2_tx = Some(accepted2_tx);
+        let mut release2_rx = Some(release2_rx);
+        let mut count = 0usize;
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            count += 1;
+            let mut buf = vec![0u8; 16384];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            let _ = n;
+            if count == 2 {
+                let _ = accepted2_tx.take().unwrap().send(());
+                let _ = release2_rx.take().unwrap().await;
+            }
+            let reply = if count == 1 {
+                "L1 new summary".to_string()
+            } else {
+                format!("L2 summary {P1_SUMMARY_MARKER}")
+            };
+            let body = serde_json::json!({
+                "choices": [{"message": {"content": reply}}]
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    let store = MetadataStore::open_in_memory().unwrap();
+    let covered = p1_race_fixture(&store, "p1-session");
+    let summarizer = Arc::new(HierarchicalSummarizer::new(
+        TokenCounter::new("127.0.0.1", port),
+        "127.0.0.1",
+        port,
+        "fixture.gguf",
+    ));
+    let task = summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), "p1-session".to_string(), covered)
+        .await
+        .unwrap()
+        .expect("first attempt claims the session");
+    // Level 1 has published by now and Level 2 inference is in flight
+    // behind this barrier when the delete lands.
+    accepted2_rx.await.unwrap();
+    assert!(store.forget_message("p1-deleted-user").unwrap());
+    release2_tx.send(()).unwrap();
+    task.await.unwrap();
+    let summaries = store.get_summaries("p1-session", None).unwrap();
+    assert!(
+        summaries.iter().all(|s| s.level != 2),
+        "stale Level 2 summary must not publish: {summaries:?}"
+    );
+    assert!(
+        summaries.is_empty(),
+        "scrub must also clear the Level 1 rows"
+    );
+    assert_p1_sibling_and_adjacent_intact(&store, "p1-session");
     server.abort();
 }

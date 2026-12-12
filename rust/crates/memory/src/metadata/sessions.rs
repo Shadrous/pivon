@@ -5,6 +5,7 @@ use super::{
 };
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
+use std::collections::{HashMap, HashSet};
 
 /// Derive the compact 8-character `#r` handle prefix for a message ID.
 ///
@@ -666,6 +667,145 @@ impl MetadataStore {
             || message_count as usize != expected_message_count
         {
             return Ok(false);
+        }
+
+        transaction.execute(
+            "INSERT INTO summaries (id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                &summary.id,
+                &summary.session_id,
+                summary.level as i64,
+                &summary.start_message_id,
+                &summary.end_message_id,
+                &summary.summary_text,
+                summary.token_count as i64,
+                summary.created_at as i64,
+                &summary.method,
+                i64::from(summary.degraded),
+                &summary.failure_reason,
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
+    /// Capture the non-covered ancestors of a covered summary block from the
+    /// live branch at input-read time. Covered records themselves must be
+    /// captured by the caller from the exact slice fed to the summarizer;
+    /// this walk only adds their parent chain (same session, following
+    /// parent_message_id) so a later ancestor scrub/replacement is visible
+    /// at publication. Sibling branches are never walked.
+    pub fn capture_summary_source_ancestors(
+        &self,
+        session_id: &str,
+        covered: &[MessageRecord],
+    ) -> Result<Vec<MessageRecord>> {
+        if covered.iter().any(|m| m.session_id != session_id) {
+            anyhow::bail!("covered summary source belongs to a different session");
+        }
+        let all = self.get_session_messages(session_id)?;
+        let by_id: HashMap<&str, &MessageRecord> =
+            all.iter().map(|m| (m.id.as_str(), m)).collect();
+        let mut seen: HashSet<String> = covered.iter().map(|m| m.id.clone()).collect();
+        let mut ancestors = Vec::new();
+        for msg in covered {
+            let mut chain_seen: HashSet<&str> = HashSet::new();
+            let mut next = msg.parent_message_id.as_deref();
+            while let Some(parent_id) = next {
+                if !chain_seen.insert(parent_id) {
+                    anyhow::bail!(
+                        "cycle in summary source ancestry at '{parent_id}'"
+                    );
+                }
+                if seen.contains(parent_id) {
+                    break;
+                }
+                let Some(parent) = by_id.get(parent_id) else {
+                    break;
+                };
+                ancestors.push((*parent).clone());
+                seen.insert(parent_id.to_string());
+                next = parent.parent_message_id.as_deref();
+            }
+        }
+        Ok(ancestors)
+    }
+
+    /// Publish a summary only if the exact covered sources, their captured
+    /// ancestors, and the prior summaries it depended on are unchanged in
+    /// the publication transaction, and the session title plus
+    /// owner/attempt claim still match. Session updated_at and the total
+    /// message count are intentionally not compared: a purely appended
+    /// tail outside the covered prefix must not invalidate the summary,
+    /// while a scrub (which retains the row) or any in-place replacement
+    /// of a covered/ancestor/prior-summary row is rejected above.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_summary_if_snapshot_current(
+        &self,
+        summary: &SummaryRecord,
+        expected_title: &str,
+        expected_attempt_id: u64,
+        covered_sources: &[MessageRecord],
+        source_ancestors: &[MessageRecord],
+        prior_summaries: &[SummaryRecord],
+    ) -> Result<bool> {
+        if covered_sources.is_empty()
+            || covered_sources
+                .iter()
+                .chain(source_ancestors.iter())
+                .any(|m| m.session_id != summary.session_id)
+            || prior_summaries
+                .iter()
+                .any(|s| s.session_id != summary.session_id)
+        {
+            return Ok(false);
+        }
+        let mut conn = self.conn()?;
+        let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let current = transaction
+            .query_row(
+                "SELECT title, is_summarizing, summarizing_owner, summarizing_attempt FROM sessions WHERE id = ?1",
+                params![&summary.session_id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((title, is_summarizing, summarizing_owner, summarizing_attempt)) = current
+        else {
+            return Ok(false);
+        };
+        let current_owner = current_process_owner_id()?;
+        if title != expected_title
+            || !is_summarizing
+            || summarizing_owner.as_deref() != Some(current_owner.as_str())
+            || summarizing_attempt != Some(expected_attempt_id as i64)
+        {
+            return Ok(false);
+        }
+        const MESSAGE_SELECT: &str = "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome, COALESCE(scrubbed, 0) FROM messages WHERE id = ?1";
+        for expected in covered_sources.iter().chain(source_ancestors.iter()) {
+            let live: Option<MessageRecord> = transaction
+                .query_row(MESSAGE_SELECT, params![expected.id], super::message_from_row)
+                .optional()?;
+            if live.as_ref() != Some(expected) {
+                return Ok(false);
+            }
+        }
+        const SUMMARY_SELECT: &str = "SELECT id, session_id, level, start_message_id, end_message_id, summary_text, token_count, created_at, method, degraded, failure_reason FROM summaries WHERE id = ?1";
+        for expected in prior_summaries {
+            let live: Option<SummaryRecord> = transaction
+                .query_row(SUMMARY_SELECT, params![expected.id], super::summary_from_row)
+                .optional()?;
+            if live.as_ref() != Some(expected) {
+                return Ok(false);
+            }
         }
 
         transaction.execute(

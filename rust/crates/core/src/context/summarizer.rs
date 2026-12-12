@@ -335,13 +335,18 @@ impl HierarchicalSummarizer {
     }
 
     pub fn heuristic_block_summary(messages: &[MessageRecord]) -> String {
+        // Bound the extractive fallback within the existing live-summary
+        // budget (2400 chars) so a degraded writer cannot publish an
+        // unbounded block that later levels must ingest.
+        const MAX_FALLBACK_BULLETS: usize = 16;
+        const MAX_FALLBACK_CHARS: usize = 2400;
         let mut bullet_points = Vec::new();
         for msg in messages {
             if msg.role == "user" {
                 if let Some(text) = &msg.content {
                     let first_line = text.lines().next().unwrap_or("").trim();
                     let preview = truncate_at_char_boundary(first_line, 100);
-                    if !preview.is_empty() {
+                    if !preview.is_empty() && bullet_points.len() < MAX_FALLBACK_BULLETS {
                         let suffix = if preview.len() < first_line.len() {
                             "..."
                         } else {
@@ -350,12 +355,12 @@ impl HierarchicalSummarizer {
                         bullet_points.push(format!("• User: {}{}", preview, suffix));
                     }
                 }
-            } else if msg.role == "tool" {
+            } else if msg.role == "tool" && bullet_points.len() < MAX_FALLBACK_BULLETS {
                 let name = msg.name.as_deref().unwrap_or("tool");
                 bullet_points.push(format!("• Tool: executed '{}'", name));
             } else if msg.role == "assistant" {
                 if let Some(text) = &msg.content {
-                    if !text.is_empty() && bullet_points.len() < 8 {
+                    if !text.is_empty() && bullet_points.len() < MAX_FALLBACK_BULLETS {
                         let first_line = text.lines().next().unwrap_or("").trim();
                         let preview = truncate_at_char_boundary(first_line, 120);
                         bullet_points.push(format!(
@@ -374,7 +379,8 @@ impl HierarchicalSummarizer {
         if bullet_points.is_empty() {
             "• Conversation turns completed.".to_string()
         } else {
-            bullet_points.join("\n")
+            let joined = bullet_points.join("\n");
+            truncate_at_char_boundary(&joined, MAX_FALLBACK_CHARS).to_string()
         }
     }
 
@@ -417,27 +423,34 @@ impl HierarchicalSummarizer {
         if messages_to_compact.is_empty() {
             return Ok(None);
         }
+        let Some(session) = metadata_store.get_session(&session_id)? else {
+            return Ok(None);
+        };
+        // Capture the publication snapshot at this original input read,
+        // before claiming: the exact covered slice handed to the
+        // summarizer, its live branch ancestors, and every prior summary
+        // for the session. A delete landing after this point (before or
+        // after the claim) is then caught by revalidation inside the
+        // publication transaction, not by session revision counters.
+        let prior_summaries = metadata_store.get_summaries(&session_id, None)?;
         if let (Some(start_id), Some(end_id)) = (
             messages_to_compact.first().map(|m| m.id.as_str()),
             messages_to_compact.last().map(|m| m.id.as_str()),
         ) {
-            let existing_l1 = metadata_store.get_summaries(&session_id, Some(1))?;
-            if existing_l1.iter().any(|summary| {
-                summary.start_message_id.as_deref() == Some(start_id)
+            if prior_summaries.iter().any(|summary| {
+                summary.level == 1
+                    && summary.start_message_id.as_deref() == Some(start_id)
                     && summary.end_message_id.as_deref() == Some(end_id)
             }) {
                 return Ok(None);
             }
         }
-        let Some(session) = metadata_store.get_session(&session_id)? else {
-            return Ok(None);
-        };
+        let source_ancestors =
+            metadata_store.capture_summary_source_ancestors(&session_id, &messages_to_compact)?;
+        let expected_title = session.title;
         let Some(claim) = self.claim(&metadata_store, &session_id)? else {
             return Ok(None);
         };
-        let expected_message_count = metadata_store.get_session_messages(&session_id)?.len();
-        let expected_updated_at = session.updated_at;
-        let expected_title = session.title;
         let runtime = self.runtime.clone();
         let task = tokio::spawn(async move {
             // The HTTP helper takes its own inference lease, but this outer
@@ -448,9 +461,9 @@ impl HierarchicalSummarizer {
                 metadata_store,
                 session_id,
                 messages_to_compact,
-                expected_updated_at,
+                source_ancestors,
+                prior_summaries,
                 expected_title,
-                expected_message_count,
                 claim,
             })
             .await;
@@ -488,9 +501,9 @@ impl HierarchicalSummarizer {
             metadata_store,
             session_id,
             messages_to_compact,
-            expected_updated_at,
+            source_ancestors,
+            prior_summaries,
             expected_title,
-            expected_message_count,
             claim,
         } = job;
         info!(
@@ -528,12 +541,15 @@ impl HierarchicalSummarizer {
             degraded: output.degraded,
             failure_reason: output.failure_reason,
         };
-        let published = match metadata_store.save_summary_if_current(
+        // Both the model output and the extractive fallback above publish
+        // only through this guarded transaction.
+        let published = match metadata_store.save_summary_if_snapshot_current(
             &l1_record,
-            expected_updated_at,
             &expected_title,
-            expected_message_count,
             attempt_id,
+            &messages_to_compact,
+            &source_ancestors,
+            &prior_summaries,
         ) {
             Ok(published) => published,
             Err(error) => {
@@ -570,14 +586,26 @@ impl HierarchicalSummarizer {
                         degraded: output.degraded,
                         failure_reason: output.failure_reason,
                     };
-                    if let Err(error) = metadata_store.save_summary_if_current(
+                    // all_l1 was read before consolidation above, so it is
+                    // the exact prior-summary dependency for this level.
+                    match metadata_store.save_summary_if_snapshot_current(
                         &l2_record,
-                        expected_updated_at,
                         &expected_title,
-                        expected_message_count,
                         attempt_id,
+                        &messages_to_compact,
+                        &source_ancestors,
+                        &all_l1,
                     ) {
-                        error!("Failed to save Level 2 summary: {}", error);
+                        Ok(true) => {}
+                        Ok(false) => {
+                            warn!(
+                                "Ignoring stale Level 2 summary completion for session '{}'",
+                                session_id
+                            );
+                        }
+                        Err(error) => {
+                            error!("Failed to save Level 2 summary: {}", error);
+                        }
                     }
                 }
             }
@@ -593,9 +621,9 @@ struct CompactionJob {
     metadata_store: MetadataStore,
     session_id: String,
     messages_to_compact: Vec<MessageRecord>,
-    expected_updated_at: u64,
+    source_ancestors: Vec<MessageRecord>,
+    prior_summaries: Vec<SummaryRecord>,
     expected_title: String,
-    expected_message_count: usize,
     claim: SummaryClaim,
 }
 
