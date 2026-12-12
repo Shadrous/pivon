@@ -78,7 +78,8 @@ impl Root {
     pub(crate) fn render_transcript(&mut self, docked: bool, cx: &mut Context<Self>) -> Div {
         let state = self.state.read(cx);
         let items = state.transcript.clone();
-        let live = state.streams.get(&state.active_session).cloned();
+        let live_session = state.active_session.clone();
+        let live = state.streams.get(&live_session).cloned();
         let terminal = state.terminal_status.get(&state.active_session).cloned();
         let streaming = live.is_some();
         let suggestions: Vec<_> = state
@@ -111,7 +112,7 @@ impl Root {
             }
         }
         if let Some(stream) = live {
-            column = column.child(self.render_live(&stream, cx));
+            column = column.child(self.render_live(&live_session, &stream, cx));
         }
         if let Some(status) = terminal {
             column = column.child(
@@ -608,7 +609,12 @@ impl Root {
             })
     }
 
-    fn approval_card(&self, stream: &SessionStream, cx: &mut Context<Self>) -> Option<Div> {
+    fn approval_card(
+        &self,
+        session_id: &str,
+        stream: &SessionStream,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let approval = stream.approval.as_ref()?;
         let theme = *cx.theme();
         let preview_text = approval_preview(&approval.tool_name, &approval.arguments);
@@ -616,6 +622,10 @@ impl Root {
         let allow_blocked = file_batch_preview_blocked(&approval.tool_name, &approval.arguments);
         let deny = self.state.clone();
         let approve = self.state.clone();
+        let deny_session = session_id.to_string();
+        let deny_request = approval.request_id.clone();
+        let approve_session = session_id.to_string();
+        let approve_request = approval.request_id.clone();
         Some(
             callout(Tone::Caution, cx)
                 .child(
@@ -674,7 +684,14 @@ impl Root {
                             Button::new("approval-deny", "Deny")
                                 .disabled(busy)
                                 .on_click(move |_, _, cx| {
-                                    deny.update(cx, |s, cx| s.resolve_approval(false, cx))
+                                    deny.update(cx, |s, cx| {
+                                        s.resolve_approval(
+                                            deny_session.clone(),
+                                            deny_request.clone(),
+                                            false,
+                                            cx,
+                                        )
+                                    })
                                 }),
                         )
                         .child(
@@ -682,14 +699,26 @@ impl Root {
                                 .accent()
                                 .disabled(busy || allow_blocked)
                                 .on_click(move |_, _, cx| {
-                                    approve.update(cx, |s, cx| s.resolve_approval(true, cx))
+                                    approve.update(cx, |s, cx| {
+                                        s.resolve_approval(
+                                            approve_session.clone(),
+                                            approve_request.clone(),
+                                            true,
+                                            cx,
+                                        )
+                                    })
                                 }),
                         ),
                 ),
         )
     }
 
-    fn render_live(&mut self, stream: &SessionStream, cx: &mut Context<Self>) -> Div {
+    fn render_live(
+        &mut self,
+        session_id: &str,
+        stream: &SessionStream,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = *cx.theme();
         let key = format!("stream-{}", stream.stream_id);
         let mut el = div()
@@ -703,7 +732,7 @@ impl Root {
         for (index, tool) in stream.tools.iter().enumerate() {
             el = el.child(self.tool_activity(stream.stream_id, index, tool, cx));
         }
-        if let Some(card) = self.approval_card(stream, cx) {
+        if let Some(card) = self.approval_card(session_id, stream, cx) {
             el = el.child(card);
         }
         if stream.response.trim().is_empty() {

@@ -4,7 +4,7 @@ use super::composer::id;
 use super::Root;
 use crate::assets::Icon;
 use crate::components::*;
-use crate::state::{Modal, Mode, Section};
+use crate::state::{AppState, Modal, Mode, Section};
 use crate::theme::*;
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Window,
@@ -776,6 +776,16 @@ impl Root {
         } else {
             None
         };
+        // A pending approval elsewhere never navigates Docked by itself:
+        // it gets this strip, and only the explicit Review click below
+        // opens that conversation's exact approval card. When the pending
+        // session is already the Chat being shown, its card is in the
+        // transcript and no strip is needed.
+        let pending_approval_session = AppState::pending_approval_target(&state.streams)
+            .map(|(session_id, _request_id)| session_id)
+            .filter(|session_id| {
+                !(section == Section::Chat && session_id == &state.active_session)
+            });
         let main = if section == Section::Chat {
             any(self.chat_pane(cx))
         } else {
@@ -822,6 +832,33 @@ impl Root {
                         }),
                 )
         });
+        let approval_banner = pending_approval_session.map(|session_id| {
+            let review_state = self.state.clone();
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(SPACE_2)
+                .px(SPACE_4)
+                .py(SPACE_2)
+                .border_b_1()
+                .border_color(theme.stroke)
+                .bg(theme.surface_raised)
+                .child(icon(Icon::Warning, theme.caution, px(16.)))
+                .child(div().flex_1().child(caption(
+                    "A tool is waiting for your approval.",
+                    cx,
+                )))
+                .child(
+                    Button::new("docked-approval-review", "Review approval")
+                        .small()
+                        .on_click(move |_, _, cx| {
+                            review_state.update(cx, |s, cx| {
+                                s.select_session(session_id.clone(), cx)
+                            });
+                        }),
+                )
+        });
         let body = div()
             .flex()
             .flex_1()
@@ -835,6 +872,7 @@ impl Root {
                     .min_w_0()
                     .min_h_0()
                     .when_some(banner, |el, banner| el.child(banner))
+                    .when_some(approval_banner, |el, banner| el.child(banner))
                     .child(main),
             );
         frame(any(body), self, cx)

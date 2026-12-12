@@ -1446,21 +1446,117 @@ impl AppState {
         }
     }
 
-    pub fn resolve_approval(&mut self, approved: bool, cx: &mut Context<Self>) {
-        let session_id = self.active_session.clone();
-        let Some(stream) = self.streams.get_mut(&session_id) else {
-            return;
-        };
-        let Some(request_id) = stream.approval.as_ref().map(|a| a.request_id.clone()) else {
-            return;
-        };
-        if stream.resolving_approval || stream.terminal || request_id.trim().is_empty() {
-            return;
+    /// The (session, request) pair every surface presents first when more
+    /// than one stream is waiting: oldest stream first, then session and
+    /// request IDs as a deterministic tie-break. HashMap iteration order
+    /// must never decide which approval a strip or the island opens.
+    pub(crate) fn pending_approval_target(
+        streams: &HashMap<String, SessionStream>,
+    ) -> Option<(String, String)> {
+        let mut candidates: Vec<(u64, String, String)> = streams
+            .iter()
+            .filter_map(|(session_id, stream)| {
+                let approval = stream.approval.as_ref()?;
+                if stream.terminal || approval.request_id.trim().is_empty() {
+                    return None;
+                }
+                Some((
+                    stream.stream_id,
+                    session_id.clone(),
+                    approval.request_id.clone(),
+                ))
+            })
+            .collect();
+        candidates.sort();
+        candidates
+            .into_iter()
+            .next()
+            .map(|(_, session_id, request_id)| (session_id, request_id))
+    }
+
+    /// Whether an approval arriving in this mode may navigate to its session.
+    /// Only the floating island surfaces open for an approval; Settings and
+    /// Docked keep the user's place and show the request in their own strip.
+    pub(crate) fn approval_arrival_selects_session(mode: Mode) -> bool {
+        matches!(mode, Mode::InputBar | Mode::Working)
+    }
+
+    /// Validate a displayed (session, request) pair at click time and mark
+    /// it resolving, returning the stream ID the async completion must
+    /// still match. Stale, terminal, already-decided and duplicate clicks
+    /// (including a request replaced by a newer one) are refused.
+    pub(crate) fn begin_approval_resolution(
+        streams: &mut HashMap<String, SessionStream>,
+        session_id: &str,
+        request_id: &str,
+    ) -> Option<u64> {
+        if request_id.trim().is_empty() {
+            return None;
+        }
+        let stream = streams.get_mut(session_id)?;
+        if stream.terminal
+            || stream.resolving_approval
+            || stream.approval_decision.is_some()
+            || stream
+                .approval
+                .as_ref()
+                .map(|a| a.request_id.as_str())
+                != Some(request_id)
+        {
+            return None;
         }
         stream.resolving_approval = true;
         stream.approval_error = None;
+        Some(stream.stream_id)
+    }
+
+    /// Apply the backend verdict only if the same (session, stream,
+    /// request) is still the live pending approval. A replaced or finished
+    /// request's late completion leaves the current request untouched.
+    pub(crate) fn complete_approval_resolution(
+        streams: &mut HashMap<String, SessionStream>,
+        session_id: &str,
+        stream_id: u64,
+        request_id: &str,
+        approved: bool,
+        error: Option<String>,
+    ) -> bool {
+        let Some(stream) = streams.get_mut(session_id) else {
+            return false;
+        };
+        if stream.stream_id != stream_id
+            || stream.approval.as_ref().map(|a| a.request_id.as_str()) != Some(request_id)
+        {
+            return false;
+        }
+        stream.resolving_approval = false;
+        match error {
+            None => {
+                stream.approval_decision = Some(approved);
+                stream.approval_error = None;
+            }
+            Some(error) => stream.approval_error = Some(error),
+        }
+        true
+    }
+
+    /// Resolve the approval the caller displayed, identified by the exact
+    /// (session, request) pair captured when that card/strip was rendered.
+    /// Never reads the active session: answering B must not require (or
+    /// cause) navigating away from A, and a stale pair decides nothing.
+    pub fn resolve_approval(
+        &mut self,
+        session_id: String,
+        request_id: String,
+        approved: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stream_id) =
+            Self::begin_approval_resolution(&mut self.streams, &session_id, &request_id)
+        else {
+            return;
+        };
         cx.notify();
-        let stream_id = stream.stream_id;
         cx.spawn(async move |this, cx| {
             let result = runtime::blocking({
                 let request_id = request_id.clone();
@@ -1468,23 +1564,17 @@ impl AppState {
             })
             .await;
             let _ = this.update(cx, |state, cx| {
-                let Some(stream) = state.streams.get_mut(&session_id) else {
-                    return;
-                };
-                if stream.stream_id != stream_id
-                    || stream.approval.as_ref().map(|a| &a.request_id) != Some(&request_id)
-                {
-                    return;
+                let applied = Self::complete_approval_resolution(
+                    &mut state.streams,
+                    &session_id,
+                    stream_id,
+                    &request_id,
+                    approved,
+                    result.err().map(|error| format!("{error:#}")),
+                );
+                if applied {
+                    cx.notify();
                 }
-                stream.resolving_approval = false;
-                match result {
-                    Ok(()) => {
-                        stream.approval_decision = Some(approved);
-                        stream.approval_error = None;
-                    }
-                    Err(error) => stream.approval_error = Some(format!("{error:#}")),
-                }
-                cx.notify();
             });
         })
         .detach();
@@ -2561,5 +2651,205 @@ mod draft_ownership_tests {
             AppState::inflight_restore_plan(&draft, &sent_refs, &sent, &sent_refs);
         assert!(refs2.is_empty());
         assert_eq!(redundant2, vec!["a".to_string()]);
+    }
+
+    #[test]
+    fn approval_pair_targeting_two_session_fixture() {
+        fn stream_with(stream_id: u64, request_id: Option<&str>) -> SessionStream {
+            let mut stream = SessionStream::new(stream_id, "prompt".to_string(), false);
+            if let Some(request_id) = request_id {
+                stream.approval = Some(crate::state::stream::PendingApproval {
+                    request_id: request_id.to_string(),
+                    tool_name: "write_file".to_string(),
+                    arguments: serde_json::Value::Null,
+                });
+            }
+            stream
+        }
+
+        fn replace_request(
+            streams: &mut HashMap<String, SessionStream>,
+            session: &str,
+            request_id: &str,
+        ) {
+            let stream = streams.get_mut(session).expect("fixture session");
+            stream.approval = Some(crate::state::stream::PendingApproval {
+                request_id: request_id.to_string(),
+                tool_name: "write_file".to_string(),
+                arguments: serde_json::Value::Null,
+            });
+            stream.resolving_approval = false;
+            stream.approval_decision = None;
+            stream.approval_error = None;
+        }
+
+        // A is displayed (its Settings draft sits behind Mode::Settings);
+        // B is the only pending approval. Arrival in Settings/Docked must
+        // not navigate, so A and its draft are never swapped away.
+        let active_session = "session-a".to_string();
+        let settings_draft = "unsaved edit".to_string();
+        let mut streams: HashMap<String, SessionStream> = HashMap::new();
+        streams.insert("session-a".to_string(), stream_with(1, None));
+        streams.insert(
+            "session-b".to_string(),
+            stream_with(2, Some("req-b1")),
+        );
+        assert_eq!(
+            AppState::pending_approval_target(&streams),
+            Some(("session-b".to_string(), "req-b1".to_string()))
+        );
+        assert!(!AppState::approval_arrival_selects_session(Mode::Settings));
+        assert!(!AppState::approval_arrival_selects_session(Mode::Docked));
+        assert!(AppState::approval_arrival_selects_session(Mode::InputBar));
+        assert!(AppState::approval_arrival_selects_session(Mode::Working));
+
+        // Allow B through its displayed pair: B exactly once, A untouched,
+        // and no navigation away from A.
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-b", "req-b1"),
+            Some(2)
+        );
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-b", "req-b1"),
+            None,
+            "duplicate click refused"
+        );
+        assert!(AppState::complete_approval_resolution(
+            &mut streams,
+            "session-b",
+            2,
+            "req-b1",
+            true,
+            None,
+        ));
+        assert_eq!(streams["session-b"].approval_decision, Some(true));
+        assert!(!streams["session-b"].resolving_approval);
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-b", "req-b1"),
+            None,
+            "resolved pair refused"
+        );
+        assert!(streams["session-a"].approval.is_none());
+        assert_eq!(streams["session-a"].approval_decision, None);
+        assert_eq!(active_session, "session-a");
+        assert_eq!(settings_draft, "unsaved edit");
+
+        // Both pending now. The presented target is deterministic (A's
+        // older stream first), but an explicit B pair still decides B.
+        replace_request(&mut streams, "session-b", "req-b2");
+        replace_request(&mut streams, "session-a", "req-a1");
+        assert_eq!(
+            AppState::pending_approval_target(&streams),
+            Some(("session-a".to_string(), "req-a1".to_string()))
+        );
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-b", "req-b2"),
+            Some(2)
+        );
+        assert!(AppState::complete_approval_resolution(
+            &mut streams,
+            "session-b",
+            2,
+            "req-b2",
+            false,
+            None,
+        ));
+        assert_eq!(streams["session-b"].approval_decision, Some(false));
+        assert_eq!(
+            streams["session-a"]
+                .approval
+                .as_ref()
+                .map(|a| a.request_id.as_str()),
+            Some("req-a1")
+        );
+        assert_eq!(streams["session-a"].approval_decision, None);
+        assert!(!streams["session-a"].resolving_approval);
+
+        // Stale click after B's request is replaced affects neither.
+        replace_request(&mut streams, "session-b", "req-b3");
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-b", "req-b2"),
+            None
+        );
+        assert_eq!(streams["session-b"].approval_decision, None);
+        assert!(!streams["session-b"].resolving_approval);
+
+        // Late completion for a replaced in-flight request is dropped and
+        // leaves the replacement (and A) untouched; a new click is needed.
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-b", "req-b3"),
+            Some(2)
+        );
+        replace_request(&mut streams, "session-b", "req-b4");
+        assert!(!AppState::complete_approval_resolution(
+            &mut streams,
+            "session-b",
+            2,
+            "req-b3",
+            true,
+            None,
+        ));
+        assert_eq!(
+            streams["session-b"]
+                .approval
+                .as_ref()
+                .map(|a| a.request_id.as_str()),
+            Some("req-b4")
+        );
+        assert_eq!(streams["session-b"].approval_decision, None);
+        assert_eq!(streams["session-a"].approval_decision, None);
+
+        // Error completion leaves the pair decidable only by a fresh
+        // click, and a terminal stream refuses its live-looking pair.
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-b", "req-b4"),
+            Some(2)
+        );
+        assert!(AppState::complete_approval_resolution(
+            &mut streams,
+            "session-b",
+            2,
+            "req-b4",
+            true,
+            Some("boom".to_string()),
+        ));
+        assert_eq!(streams["session-b"].approval_decision, None);
+        assert_eq!(streams["session-b"].approval_error.as_deref(), Some("boom"));
+        streams
+            .get_mut("session-a")
+            .expect("fixture session")
+            .terminal = true;
+        assert_eq!(
+            AppState::begin_approval_resolution(&mut streams, "session-a", "req-a1"),
+            None
+        );
+        assert_eq!(active_session, "session-a");
+        assert_eq!(settings_draft, "unsaved edit");
+    }
+
+    #[test]
+    fn pending_approval_target_is_deterministic_with_id_tiebreak() {
+        let mut streams: HashMap<String, SessionStream> = HashMap::new();
+        for (session, request) in [("session-d", "req-d"), ("session-c", "req-c")] {
+            let mut stream = SessionStream::new(7, "prompt".to_string(), false);
+            stream.approval = Some(crate::state::stream::PendingApproval {
+                request_id: request.to_string(),
+                tool_name: "write_file".to_string(),
+                arguments: serde_json::Value::Null,
+            });
+            streams.insert(session.to_string(), stream);
+        }
+        assert_eq!(
+            AppState::pending_approval_target(&streams),
+            Some(("session-c".to_string(), "req-c".to_string()))
+        );
+        assert_eq!(
+            AppState::pending_approval_target(&HashMap::new()),
+            None
+        );
+        for stream in streams.values_mut() {
+            stream.terminal = true;
+        }
+        assert_eq!(AppState::pending_approval_target(&streams), None);
     }
 }

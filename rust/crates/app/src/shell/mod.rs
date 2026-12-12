@@ -38,7 +38,7 @@ pub struct Shell {
     /// What the island shows now.
     shape: Shape,
     /// The pending approval the island last opened itself for.
-    opened_for: Option<String>,
+    opened_for: Option<(String, String)>,
     /// A drag of the island is being tracked.
     dragging: bool,
     /// The edge and position the island was last placed at, to follow a
@@ -429,29 +429,30 @@ impl Shell {
             return;
         }
         // A pill naming a pending approval grows onto that approval's card,
-        // even when it belongs to a background conversation.
+        // even when it belongs to a background conversation. This is a
+        // floating-surface path only: in Settings or Docked, waking never
+        // navigates; those surfaces show the request in their own strip.
         let approval = {
             let state = self.state.read(cx);
-            state
-                .streams
-                .iter()
-                .find(|(_, s)| s.approval.is_some())
-                .map(|(session_id, _)| {
-                    (
-                        session_id.clone(),
-                        session_id == &state.active_session,
-                        state.mode,
-                    )
-                })
+            AppState::pending_approval_target(&state.streams).map(|(session_id, request_id)| {
+                (
+                    session_id.clone(),
+                    request_id,
+                    session_id == state.active_session,
+                    state.mode,
+                )
+            })
         };
-        if let Some((session_id, is_active, mode)) = approval {
-            if !is_active {
-                self.state
-                    .update(cx, |s, cx| s.select_session(session_id, cx));
-            }
-            if mode == Mode::InputBar {
-                self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
-                return;
+        if let Some((session_id, _request_id, is_active, mode)) = approval {
+            if AppState::approval_arrival_selects_session(mode) {
+                if !is_active {
+                    self.state
+                        .update(cx, |s, cx| s.select_session(session_id, cx));
+                }
+                if mode == Mode::InputBar {
+                    self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
+                    return;
+                }
             }
         }
         let mode = self.state.read(cx).mode;
@@ -470,51 +471,34 @@ impl Shell {
         }
         // An approval in ANY session, not just the displayed one: the pill
         // already says "Needs you" for it, so opening must land on its card.
+        // Navigation is decided by mode first: only the floating surfaces
+        // may select the pending session. Settings and Docked stay put
+        // (focus, session and unsaved edits are the user's); their own
+        // persistent strip shows the request, so there is no toast either.
         let approval = {
             let state = self.state.read(cx);
-            state
-                .streams
-                .iter()
-                .find(|(_, s)| s.approval.is_some())
-                .map(|(session_id, s)| {
-                    (
-                        session_id.clone(),
-                        s.approval
-                            .as_ref()
-                            .map(|a| a.request_id.clone())
-                            .unwrap_or_default(),
-                        session_id == &state.active_session,
-                        state.mode,
-                    )
-                })
+            AppState::pending_approval_target(&state.streams).map(|(session_id, request_id)| {
+                (
+                    session_id.clone(),
+                    request_id,
+                    session_id == state.active_session,
+                    state.mode,
+                )
+            })
         };
-        if let Some((session_id, id, is_active, mode)) = approval {
-            if self.opened_for.as_ref() != Some(&id) {
-                self.opened_for = Some(id);
-                if !is_active {
-                    self.state
-                        .update(cx, |s, cx| s.select_session(session_id, cx));
-                }
-                match mode {
-                    // Never tear Settings or Docked down for an approval:
-                    // Docked now shows the switched-to conversation with its
-                    // card, and Settings keeps its unsaved edits behind a toast.
-                    Mode::Docked => {}
-                    Mode::Settings => {
-                        self.state.update(cx, |s, cx| {
-                            s.toast(
-                                "A tool is waiting for your approval in another conversation.",
-                                crate::components::Tone::Caution,
-                                cx,
-                            )
-                        });
+        if let Some((session_id, request_id, is_active, mode)) = approval {
+            let pair = (session_id.clone(), request_id);
+            if self.opened_for.as_ref() != Some(&pair) {
+                self.opened_for = Some(pair);
+                if AppState::approval_arrival_selects_session(mode) {
+                    if !is_active {
+                        self.state
+                            .update(cx, |s, cx| s.select_session(session_id, cx));
                     }
-                    _ => {
-                        if mode != Mode::Working {
-                            self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
-                        } else if self.shape.is_rest() {
-                            self.wake(cx);
-                        }
+                    if mode != Mode::Working {
+                        self.state.update(cx, |s, cx| s.set_mode(Mode::Working, cx));
+                    } else if self.shape.is_rest() {
+                        self.wake(cx);
                     }
                 }
                 return;

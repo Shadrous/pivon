@@ -674,13 +674,13 @@ impl Render for SettingsView {
         // this view and its unsaved draft edits).
         let pending_approval = {
             let app = self.app.read(cx);
-            app.streams
-                .iter()
-                .find(|(_, s)| s.approval.is_some())
-                .map(|(session_id, s)| {
-                    let approval = s.approval.as_ref().expect("approval checked above");
-                    (
-                        session_id.clone(),
+            AppState::pending_approval_target(&app.streams).and_then(
+                |(session_id, request_id)| {
+                    let s = app.streams.get(&session_id)?;
+                    let approval = s.approval.as_ref()?;
+                    Some((
+                        session_id,
+                        request_id,
                         crate::state::stream::friendly_tool_name(&approval.tool_name),
                         super::conversation::approval_preview(
                             &approval.tool_name,
@@ -692,8 +692,9 @@ impl Render for SettingsView {
                             &approval.arguments,
                         ),
                         s.approval_error.clone(),
-                    )
-                })
+                    ))
+                },
+            )
         };
         let approval_deny_app = self.app.clone();
         let approval_allow_app = self.app.clone();
@@ -736,11 +737,13 @@ impl Render for SettingsView {
             )
             .when_some(
                 pending_approval,
-                |el, (session_id, tool_label, preview, busy, allow_blocked, error)| {
+                |el, (session_id, request_id, tool_label, preview, busy, allow_blocked, error)| {
                     let deny_app = approval_deny_app.clone();
                     let allow_app = approval_allow_app.clone();
                     let deny_session = session_id.clone();
+                    let deny_request = request_id.clone();
                     let allow_session = session_id.clone();
+                    let allow_request = request_id.clone();
                     el.child(
                         div()
                             .flex()
@@ -783,10 +786,12 @@ impl Render for SettingsView {
                                     .disabled(busy)
                                     .on_click(move |_, _, cx| {
                                         deny_app.update(cx, |s, cx| {
-                                            if s.active_session != deny_session {
-                                                s.select_session(deny_session.clone(), cx);
-                                            }
-                                            s.resolve_approval(false, cx);
+                                            s.resolve_approval(
+                                                deny_session.clone(),
+                                                deny_request.clone(),
+                                                false,
+                                                cx,
+                                            )
                                         })
                                     }),
                             )
@@ -796,10 +801,12 @@ impl Render for SettingsView {
                                     .disabled(busy || allow_blocked)
                                     .on_click(move |_, _, cx| {
                                         allow_app.update(cx, |s, cx| {
-                                            if s.active_session != allow_session {
-                                                s.select_session(allow_session.clone(), cx);
-                                            }
-                                            s.resolve_approval(true, cx);
+                                            s.resolve_approval(
+                                                allow_session.clone(),
+                                                allow_request.clone(),
+                                                true,
+                                                cx,
+                                            )
                                         })
                                     }),
                             ),
