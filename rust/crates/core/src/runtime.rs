@@ -97,7 +97,7 @@ fn build_embedder(config: &PivonConfig) -> Result<BuiltEmbedder> {
     if let EmbeddingBackendSelection::OnnxMiniLm { dir } = resolve_embedding_backend(config) {
         if let Ok(onnx) = crate::minilm::shared_embedder_at(&dir) {
             let embedding_model_id = onnx.embedding_model_id();
-            let provider: Arc<dyn EmbeddingProvider> = Arc::clone(&onnx);
+            let provider: Arc<dyn EmbeddingProvider> = onnx.clone();
             return Ok(BuiltEmbedder {
                 provider,
                 onnx: Some(onnx),
