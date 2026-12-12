@@ -618,7 +618,11 @@ impl LlamaServerProcess {
         // from the file header, machine facts and the binary's own flag list.
         let plan = if engine.is_llama_server() {
             Some(
-                crate::tuning::plan_for_config(config, None).map_err(|error| {
+                crate::tuning::plan_for_config(
+                    config,
+                    ProcessRegistry::global().live_server_pid(),
+                )
+                .map_err(|error| {
                     anyhow::anyhow!("Could not plan {}: {error}", model_full_path.display())
                 })?,
             )

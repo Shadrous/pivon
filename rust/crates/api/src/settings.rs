@@ -150,17 +150,34 @@ pub fn get_default_config_path() -> PathBuf {
 pub struct HardwareProfile {
     pub gpu_name: String,
     pub telemetry_available: bool,
+    /// 0 when no reading was obtained; check gpu_telemetry_available.
     pub vram_total_mb: usize,
     /// The graphics chip shares system memory (Apple Silicon).
     pub unified_memory: bool,
     /// The model memory budget worked out from this machine's hardware, used
     /// while `model_memory_budget_mb` is unset. `None` without graphics memory.
     pub automatic_budget_mb: Option<u64>,
+    /// Graphics-memory reading obtained; false is unknown, not zero.
+    pub gpu_telemetry_available: bool,
+    /// Explicit override when set, otherwise the automatic budget.
+    /// Distinct from automatic_budget_mb.
+    pub effective_budget_mb: Option<u64>,
     pub model_weight_mb: usize,
     pub safe_context_steps: Vec<usize>,
     pub safe_limit: usize,
     pub default_context: usize,
     pub can_override: bool,
+}
+
+/// Effective budget: explicit override when set, otherwise automatic.
+/// Kept distinct from the automatic value so Settings can show both.
+fn effective_budget_mb(
+    config: &PivonConfig,
+    machine: &pivon_core::hardware::MachineFacts,
+) -> Option<u64> {
+    config
+        .model_memory_budget_mb
+        .or_else(|| pivon_core::tuning::automatic_budget_mb(machine))
 }
 
 /// Retrieve the active hardware profile with memory-aware context bounds.
@@ -169,7 +186,7 @@ pub struct HardwareProfile {
 pub fn get_hardware_profile() -> HardwareProfile {
     let config = get_config();
     let machine = pivon_core::hardware::machine_facts_recent();
-    let telemetry_available = machine.gpu.is_some();
+    let telemetry_available = machine.gpu_telemetry_available;
     let vram_total_mb = machine.gpu.as_ref().map_or(0, |gpu| gpu.total_mb as usize);
     let model = config
         .engine
@@ -178,7 +195,13 @@ pub fn get_hardware_profile() -> HardwareProfile {
         .then(|| pivon_core::model_info::inspect_model_cached(&config.resolve_model_path()).ok())
         .flatten();
     let model_weight_mb = model.as_ref().map_or(0, |model| {
-        model.weights.device_total().div_ceil(1024 * 1024) as usize
+        // MLX has no weight split; its total weight size is still known.
+        let bytes = if model.format == pivon_core::engines::ModelFormat::Mlx {
+            model.file_bytes
+        } else {
+            model.weights.device_total()
+        };
+        bytes.div_ceil(1024 * 1024) as usize
     });
     let safe_limit = calculate_safe_context_limit(&config, &machine, model.is_some());
 
@@ -193,10 +216,20 @@ pub fn get_hardware_profile() -> HardwareProfile {
         Vec::new()
     };
 
-    // Default is 1 step conservative from safe_limit (e.g. 16384 for 32768 limit)
-    let default_context = safe_limit
-        .saturating_div(2)
-        .max(if safe_limit > 0 { 4096 } else { 0 });
+    // Default context is the planner recommendation under launch prefs
+    // (distinct from safe_limit and from the user-selected context).
+    let default_context = match &model {
+        Some(model) if telemetry_available => {
+            let caps = pivon_core::engine_caps::probe(&config.resolve_active_llama_server_path());
+            let prefs = pivon_core::tuning::prefs_for(
+                &config,
+                &machine,
+                config.context_length as u64,
+            );
+            pivon_core::tuning::recommended_context(model, &machine, caps.as_ref(), &prefs) as usize
+        }
+        _ => 0,
+    };
 
     let gpu_name = machine
         .gpu
@@ -210,6 +243,8 @@ pub fn get_hardware_profile() -> HardwareProfile {
         vram_total_mb,
         unified_memory: machine.unified_memory,
         automatic_budget_mb: pivon_core::tuning::automatic_budget_mb(&machine),
+        gpu_telemetry_available: machine.gpu_telemetry_available,
+        effective_budget_mb: effective_budget_mb(&config, &machine),
         model_weight_mb,
         safe_context_steps,
         safe_limit,
@@ -318,6 +353,7 @@ mod tests {
             ..PivonConfig::default()
         };
         let with_gpu = pivon_core::hardware::MachineFacts {
+            gpu_telemetry_available: true,
             gpu: Some(pivon_core::hardware::GpuFacts {
                 name: None,
                 total_mb: 6144,
@@ -335,6 +371,25 @@ mod tests {
         );
         let no_gpu = pivon_core::hardware::MachineFacts::default();
         assert_eq!(calculate_safe_context_limit(&config, &no_gpu, true), 0);
+    }
+
+    #[test]
+    fn effective_budget_keeps_override_distinct_from_automatic() {
+        let unified = pivon_core::hardware::MachineFacts {
+            gpu_telemetry_available: true,
+            unified_memory: true,
+            ram_total_mb: Some(16_384),
+            gpu: Some(pivon_core::hardware::GpuFacts { name: None, total_mb: 11_468, free_mb: 11_468 }),
+            ..Default::default()
+        };
+        let mut config = PivonConfig::default();
+        assert_eq!(effective_budget_mb(&config, &unified), Some(8192));
+        config.model_memory_budget_mb = Some(6144);
+        assert_eq!(effective_budget_mb(&config, &unified), Some(6144));
+        assert_eq!(pivon_core::tuning::automatic_budget_mb(&unified), Some(8192));
+        let unknown = pivon_core::hardware::MachineFacts::default();
+        config.model_memory_budget_mb = None;
+        assert_eq!(effective_budget_mb(&config, &unknown), None);
     }
 
     #[test]

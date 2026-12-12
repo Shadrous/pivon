@@ -368,18 +368,16 @@ pub async fn probe_preset_fit(preset_id: &str) -> Result<pivon_core::model_info:
     let preset = preset_by_id(preset_id)
         .ok_or_else(|| anyhow::anyhow!("unknown model preset '{preset_id}'"))?;
     let config = crate::settings::get_config();
-    let machine = pivon_core::hardware::machine_facts(None);
+    let machine = pivon_core::hardware::machine_facts(
+        pivon_core::process::ProcessRegistry::global().live_server_pid(),
+    );
     let model_dir = configured_model_storage_dir(&config);
     let local_path = model_dir.join(preset.filename);
 
     if local_path.exists() {
         let info = pivon_core::model_info::inspect_model(&local_path)
             .with_context(|| format!("failed to inspect local model {}", local_path.display()))?;
-        return Ok(pivon_core::model_info::assess_model_fit(
-            &info,
-            &machine,
-            config.engine.kv_cache,
-        ));
+        return Ok(pivon_core::model_info::assess_model_fit(&info, &machine, &config));
     }
 
     if !preset.folder.is_empty() {
@@ -396,7 +394,7 @@ pub async fn probe_preset_fit(preset_id: &str) -> Result<pivon_core::model_info:
         preset.expected_bytes,
         preset.filename,
         &machine,
-        config.engine.kv_cache,
+        &config,
     )
     .await
 }

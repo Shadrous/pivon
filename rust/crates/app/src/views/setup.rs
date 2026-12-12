@@ -174,7 +174,10 @@ pub struct SetupView {
     _subs: Vec<Subscription>,
 }
 
-fn fit_tone(fit: FitClass) -> Tone {
+fn fit_tone(fit: FitClass, fit_known: bool) -> Tone {
+    if !fit_known {
+        return Tone::Neutral;
+    }
     match fit {
         FitClass::Fits => Tone::Success,
         FitClass::FitsWithTricks => Tone::Caution,
@@ -287,7 +290,13 @@ impl SetupView {
                 gb(gpu.total_mb),
                 gb(gpu.free_mb)
             )),
-            (None, _) => facts.push("No supported graphics hardware found".into()),
+            (None, _) => facts.push(
+                if machine.gpu_telemetry_available {
+                    "No graphics memory reported".into()
+                } else {
+                    "Graphics memory readings are unavailable".into()
+                },
+            ),
         }
         if let Some(total) = machine.ram_total_mb {
             facts.push(match machine.ram_available_mb {
@@ -314,7 +323,7 @@ impl SetupView {
         el = el.child(divider(cx));
         match &tuning.plan {
             Some(Ok(plan)) => {
-                let tone = fit_tone(plan.fit);
+                let tone = fit_tone(plan.fit, plan.fit_known);
                 let label = match plan.fit {
                     FitClass::Fits => "Fits",
                     FitClass::FitsWithTricks => "Fits with tricks",
@@ -643,7 +652,7 @@ impl SetupView {
                     .child(strong(preset.label.clone()))
                     .child(badge(tone, tier, cx))
                     .when_some(self.preset_fits.get(&preset.id), |el, fit| {
-                        el.child(badge(fit_tone(fit.fit), fit.badge.clone(), cx))
+                        el.child(badge(fit_tone(fit.fit, fit.fit_known), fit.badge.clone(), cx))
                     })
                     .child(div().flex_1())
                     .child(caption(size, cx))

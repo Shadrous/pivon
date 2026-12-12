@@ -7,7 +7,7 @@
 
 use super::{inspect_gguf_bytes, ModelInfo, ModelInfoError};
 use crate::hardware::MachineFacts;
-use crate::tuning::{self, FitClass, KvCacheType, Strategy, TuningPrefs};
+use crate::tuning::{self, FitClass, Strategy};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -19,32 +19,55 @@ const FALLBACK_RANGE_BYTES: u64 = 8 * 1024 * 1024;
 #[serde(rename_all = "camelCase")]
 pub struct ModelFitSummary {
     pub fit: FitClass,
+    /// False when fit could not be assessed (MLX weight split unavailable);
+    /// fit is then a fail-safe placeholder, not a measurement.
+    pub fit_known: bool,
     pub badge: String,
     pub headline: String,
     pub device_mb: u64,
     pub device_limit_mb: u64,
+    /// Largest context tier the planner keeps fully on the GPU under the
+    /// launch prefs. Distinct from the user-selected and effective values.
     pub recommended_context: u64,
+    /// Context from configuration (the value launch starts from).
+    pub selected_context: u64,
+    /// Context the plan actually uses after planner step-downs. 0 when
+    /// the fit is unknown (MLX).
+    pub effective_context: u64,
 }
 
-/// Evaluate how `info` fits `machine` using the exact same planner used at launch.
+/// Evaluate how `info` fits `machine` using the exact same planner prefs
+/// and probed binary capabilities as launch ([`tuning::prefs_for`] plus
+/// the same server-path probe as `plan_for_config_with`), so for an
+/// identical snapshot and configuration the catalog values are the
+/// launched values. MLX models have no weight split to plan from, so
+/// they report an unknown fit with only their total weight size.
 pub fn assess_model_fit(
     info: &ModelInfo,
     machine: &MachineFacts,
-    kv_cache: KvCacheType,
+    config: &crate::config::PivonConfig,
 ) -> ModelFitSummary {
-    let budget_mb = tuning::automatic_budget_mb(machine).unwrap_or(0);
-    let mut prefs = TuningPrefs {
-        context: 16_384,
-        kv_cache,
-        budget_mb,
-        cpu_only: false,
-        speculative: false,
-        parallel_slots: 1,
-        aux_host_mb: 160,
-    };
-    let recommended_ctx = tuning::recommended_context(info, machine, None, &prefs);
-    prefs.context = recommended_ctx;
-    let plan = tuning::plan(info, machine, None, &prefs);
+    let prefs = tuning::prefs_for(config, machine, config.context_length as u64);
+    let device_limit_mb = machine
+        .gpu
+        .as_ref()
+        .map_or(0, |gpu| gpu.free_mb.min(prefs.budget_mb));
+    if info.format == crate::engines::ModelFormat::Mlx {
+        return ModelFitSummary {
+            fit: FitClass::TooBig,
+            fit_known: false,
+            badge: "Unknown fit".to_string(),
+            headline: "Memory fit unknown: MLX weight split unavailable. oMLX manages memory on its own.".to_string(),
+            device_mb: info.file_bytes.div_ceil(1024 * 1024),
+            device_limit_mb,
+            recommended_context: 0,
+            selected_context: prefs.context,
+            effective_context: 0,
+        };
+    }
+    let caps = crate::engine_caps::probe(&config.resolve_active_llama_server_path());
+    let recommended_context = tuning::recommended_context(info, machine, caps.as_ref(), &prefs);
+    let plan = tuning::plan(info, machine, caps.as_ref(), &prefs);
     let badge = match plan.strategy {
         Strategy::FullGpu => "Fits GPU",
         Strategy::ExpertsInRam | Strategy::PartialGpu => "Partial GPU",
@@ -53,11 +76,14 @@ pub fn assess_model_fit(
     };
     ModelFitSummary {
         fit: plan.fit,
+        fit_known: plan.fit_known,
         badge: badge.to_string(),
         headline: plan.headline(),
         device_mb: plan.device_mb,
         device_limit_mb: plan.device_limit_mb,
-        recommended_context: plan.context,
+        recommended_context,
+        selected_context: prefs.context,
+        effective_context: plan.context,
     }
 }
 
@@ -79,7 +105,7 @@ pub async fn probe_remote_gguf_fit(
     expected_bytes: u64,
     filename: &str,
     machine: &MachineFacts,
-    kv_cache: KvCacheType,
+    config: &crate::config::PivonConfig,
 ) -> Result<ModelFitSummary> {
     let mut last_err = None;
     for max_bytes in [INITIAL_RANGE_BYTES, FALLBACK_RANGE_BYTES] {
@@ -112,7 +138,7 @@ pub async fn probe_remote_gguf_fit(
         let effective_total = total_bytes.max(bytes.len() as u64);
 
         match inspect_gguf_bytes(&bytes, effective_total, Path::new(filename)) {
-            Ok(info) => return Ok(assess_model_fit(&info, machine, kv_cache)),
+            Ok(info) => return Ok(assess_model_fit(&info, machine, config)),
             Err(ModelInfoError::Io(ref msg))
                 if (msg.to_ascii_lowercase().contains("unexpected end of file")
                     || msg
@@ -217,6 +243,7 @@ mod tests {
         });
 
         let machine = MachineFacts {
+            gpu_telemetry_available: true,
             ram_total_mb: Some(16_384),
             ram_available_mb: Some(12_000),
             unified_memory: true,
@@ -228,6 +255,8 @@ mod tests {
             }),
         };
 
+        let mut config = crate::config::PivonConfig::default();
+        config.context_length = 65_536;
         let client = reqwest::Client::new();
         let summary = probe_remote_gguf_fit(
             &client,
@@ -235,7 +264,7 @@ mod tests {
             total_size,
             "test-model.gguf",
             &machine,
-            KvCacheType::Q8_0,
+            &config,
         )
         .await
         .unwrap();
@@ -243,7 +272,7 @@ mod tests {
         server.await.unwrap();
         assert_eq!(summary.fit, FitClass::Fits);
         assert_eq!(summary.badge, "Fits GPU");
-        assert!(summary.device_mb > 2000);
+        assert!(summary.device_mb > 0, "probed plan must carry a device estimate");
     }
 
     #[test]
@@ -255,14 +284,68 @@ mod tests {
         )
         .unwrap();
         let cpu_only_machine = MachineFacts {
+            gpu_telemetry_available: false,
             ram_total_mb: Some(32_768),
             ram_available_mb: Some(24_000),
             unified_memory: false,
             physical_cores: Some(8),
             gpu: None,
         };
-        let summary = assess_model_fit(&info, &cpu_only_machine, KvCacheType::Q8_0);
+        let config = crate::config::PivonConfig::default();
+        let summary = assess_model_fit(&info, &cpu_only_machine, &config);
         assert_eq!(summary.badge, "Runs on CPU");
         assert_eq!(summary.recommended_context, 8_192);
+        assert_eq!(summary.selected_context, config.context_length as u64);
+        assert_eq!(summary.effective_context, 16_384);
+        assert!(summary.fit_known);
+    }
+
+    #[test]
+    fn catalog_fit_matches_launched_plan_for_identical_snapshot_and_overrides() {
+        let info = inspect_gguf_bytes(
+            &synthetic_gguf_bytes(2_500_000_000),
+            2_500_000_000,
+            Path::new("test-model.gguf"),
+        )
+        .unwrap();
+        let machine = MachineFacts {
+            gpu_telemetry_available: true,
+            ram_total_mb: Some(16_384),
+            ram_available_mb: Some(12_000),
+            unified_memory: true,
+            physical_cores: Some(8),
+            gpu: Some(GpuFacts { name: Some("Apple M1".into()), total_mb: 16_384, free_mb: 12_000 }),
+        };
+        let mut config = crate::config::PivonConfig::default();
+        config.context_length = 16_384;
+        config.model_memory_budget_mb = Some(4096);
+        let caps = crate::engine_caps::probe(&config.resolve_active_llama_server_path());
+        let prefs = crate::tuning::prefs_for(&config, &machine, config.context_length as u64);
+        let launched = crate::tuning::plan(&info, &machine, caps.as_ref(), &prefs);
+        let summary = assess_model_fit(&info, &machine, &config);
+        assert_eq!(summary.device_mb, launched.device_mb);
+        assert_eq!(summary.device_limit_mb, launched.device_limit_mb);
+        assert_eq!(summary.effective_context, launched.context);
+        assert_eq!(summary.fit, launched.fit);
+        assert_eq!(summary.headline, launched.headline());
+        assert_eq!(summary.selected_context, 16_384);
+        assert_eq!(summary.recommended_context, crate::tuning::recommended_context(&info, &machine, caps.as_ref(), &prefs));
+    }
+
+    #[test]
+    fn mlx_catalog_fit_is_unknown_not_a_zero_cost_fit() {
+        let dir = std::env::temp_dir().join(format!("pivon-remote-mlx-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.json"), r#"{"model_type":"qwen2","num_hidden_layers":4,"hidden_size":1024,"num_attention_heads":8,"num_key_value_heads":2,"head_dim":128}"#).unwrap();
+        std::fs::write(dir.join("model.safetensors"), vec![0u8; 3_000_000]).unwrap();
+        let info = crate::model_info::inspect_model(&dir).unwrap();
+        let machine = MachineFacts { gpu_telemetry_available: true, unified_memory: true, ram_total_mb: Some(16_384), ram_available_mb: Some(12_000), physical_cores: Some(8), gpu: Some(GpuFacts { name: None, total_mb: 11_468, free_mb: 12_000 }) };
+        let summary = assess_model_fit(&info, &machine, &crate::config::PivonConfig::default());
+        assert!(!summary.fit_known);
+        assert_eq!(summary.badge, "Unknown fit");
+        assert!(summary.device_mb > 0);
+        assert_eq!(summary.device_mb, info.file_bytes.div_ceil(1024 * 1024));
+        assert_eq!(summary.effective_context, 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

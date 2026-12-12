@@ -119,7 +119,11 @@ impl SettingsView {
                             } else {
                                 "graphics memory"
                             };
-                            format!("About {mb} MB of {} MB {pool}.", hw.vram_total_mb)
+                            if hw.gpu_telemetry_available && hw.vram_total_mb > 0 {
+                                format!("About {mb} MB of {} MB {pool}.", hw.vram_total_mb)
+                            } else {
+                                format!("About {mb} MB of {pool}.")
+                            }
                         })
                         .unwrap_or_else(|| {
                             "Memory use for this model could not be estimated.".into()

@@ -160,10 +160,15 @@ fn reads_gemma_layout_with_sliding_window_and_shared_kv_layers() {
         .collect();
     assert_eq!(global.len(), 3);
     assert_eq!(global[0].elements_per_token, 1024);
-    // Global: 3 × 1024 elements × 2 bytes × 16384 tokens = 96 MiB; sliding:
-    // 12 × 512 × 2 × (512 × 4 + 512) tokens = 30 MiB.
+    // Global: 3 x 1024 elements x 2 bytes x 16384 tokens = 96 MiB; sliding
+    // with 1 slot: 12 x 512 x 2 x (512 x 1 + 512) tokens.
     assert_eq!(
-        info.kv_bytes(16384, 2.0),
+        info.kv_bytes(16384, 2.0, 1),
+        3 * 1024 * 2 * 16384 + 12 * 512 * 2 * 1024
+    );
+    // With 4 actual slots the sliding window is window x slots + batch.
+    assert_eq!(
+        info.kv_bytes(16384, 2.0, 4),
         3 * 1024 * 2 * 16384 + 12 * 512 * 2 * 2560
     );
     // Input embeddings stay in system memory; the tied output head is a
@@ -313,6 +318,10 @@ fn reads_mlx_folder_config_with_nested_text_config() {
     assert_eq!(info.kv_layers[0].window, Some(512));
     assert_eq!(info.kv_layers[1].window, None);
     assert!(info.file_bytes >= 1000);
+    // No fabricated split: MLX metadata carries no per-layer weights.
+    assert!(info.weights.layer_dense.is_empty());
+    assert_eq!(info.weights.output, 0);
+    assert_eq!(info.weights.device_total(), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -337,7 +346,7 @@ fn real_header_parses_when_provided() {
         info.summary(),
         info.layers,
         info.kv_layers.len(),
-        info.kv_bytes(16384, 2.0) >> 20,
+        info.kv_bytes(16384, 2.0, 1) >> 20,
         info.weights.device_total() >> 20,
         info.weights.host_input >> 20
     );
@@ -373,7 +382,7 @@ fn hybrid_recurrent_layers_keep_fixed_state_instead_of_kv() {
     let kv: Vec<u32> = info.kv_layers.iter().map(|layer| layer.layer).collect();
     assert_eq!(kv, [3, 7]);
     // 4 KV heads × (256 + 256) elements per token on each attention layer.
-    assert_eq!(info.kv_bytes(1000, 2.0), 2 * 4 * 512 * 1000 * 2);
+    assert_eq!(info.kv_bytes(1000, 2.0, 1), 2 * 4 * 512 * 1000 * 2);
     // Per server slot: six recurrent layers × 4 bytes × (128 × 4096 + 3 × 8192).
     assert_eq!(info.recurrent_state_bytes, 6 * 4 * (128 * 4096 + 3 * 8192));
 }

@@ -42,10 +42,19 @@ impl SettingsView {
         } else {
             "graphics memory"
         };
-        let Some(current) = d.model_memory_budget_mb.or(automatic) else {
+        let Some(current) = hw.effective_budget_mb else {
             return detail_row(
                 "Model memory budget",
-                Some("No graphics memory was found, so the model runs on the processor.".into()),
+                Some(
+                    (
+                        if hw.gpu_telemetry_available {
+                            "No graphics memory was reported, so the model runs on the processor."
+                        } else {
+                            "Graphics memory readings are unavailable, so the model runs on the processor."
+                        }
+                    )
+                    .into(),
+                ),
                 div(),
                 cx,
             );

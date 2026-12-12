@@ -1102,7 +1102,9 @@ pub struct TuningOverview {
 /// and may run `llama-server --help` once, so call it off the UI thread.
 pub fn tuning_overview() -> TuningOverview {
     let config = crate::settings::get_config();
-    let machine = pivon_core::hardware::machine_facts(None);
+    let machine = pivon_core::hardware::machine_facts(
+        pivon_core::process::ProcessRegistry::global().live_server_pid(),
+    );
     TuningOverview {
         plan: launch_plan(&config, &machine),
         model_summary: model_summary(&config),

@@ -130,10 +130,18 @@ pub enum FitClass {
     TooBig,
 }
 
+fn default_fit_known() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaunchPlan {
     pub strategy: Strategy,
     pub fit: FitClass,
+    /// False when fit could not be assessed (MLX weight split unavailable);
+    /// strategy/fit are then fail-safe placeholders, not a measurement.
+    #[serde(default = "default_fit_known")]
+    pub fit_known: bool,
     pub total_layers: u32,
     /// Layers on the graphics card (an estimate when `llama_fits` is set).
     pub gpu_layers: u32,
@@ -190,6 +198,9 @@ impl Words {
 
 impl LaunchPlan {
     pub fn headline(&self) -> String {
+        if !self.fit_known {
+            return "Memory fit unknown for this model format.".into();
+        }
         let words = Words::for_machine(self.unified_memory);
         match self.strategy {
             Strategy::FullGpu => format!("Runs entirely on your {}.", words.gpu),
@@ -277,8 +288,9 @@ impl Estimator<'_> {
         }
         let bpe = self.kv.bytes_per_element();
         // Sliding-window layers keep a window per slot, so this rounds up.
-        let kv_total = model.kv_bytes(self.context * self.slots, bpe);
-        let kv_device = model.kv_bytes_from_layer(self.context * self.slots, bpe, first_gpu);
+        let kv_total = model.kv_bytes(self.context * self.slots, bpe, self.slots);
+        let kv_device =
+            model.kv_bytes_from_layer(self.context * self.slots, bpe, first_gpu, self.slots);
         let compute = self.compute_bytes();
         // Recurrent state is small and fixed; count it where the layers run.
         // llama-server puts the projector on the graphics hardware whenever
@@ -288,7 +300,9 @@ impl Estimator<'_> {
         } else {
             host += model.recurrent_state_bytes * self.slots + self.projector_bytes;
         }
-        if gpu_layers >= layers && gpu_layers > 0 {
+        // The output head follows the last layer, so any offload (which
+        // always includes the final layers) places it on the device.
+        if gpu_layers > 0 {
             device += weights.output + self.draft_bytes;
         } else {
             host += weights.output + self.draft_bytes;
@@ -325,6 +339,37 @@ pub fn plan(
             ));
             context = trained;
         }
+    }
+
+    // MLX folders carry no per-layer weight split, so a llama.cpp placement
+    // estimate would be fiction. Report unknown fit (fail-safe TooBig) with
+    // only the reliably known total weight size; oMLX manages its own memory.
+    if model.format == crate::engines::ModelFormat::Mlx {
+        reasons.push(
+            "This is an MLX model: its per-layer weight split is not available, so its memory fit is unknown. oMLX manages memory on its own.".into(),
+        );
+        return LaunchPlan {
+            strategy: Strategy::TooBig,
+            fit: FitClass::TooBig,
+            fit_known: false,
+            total_layers: layers,
+            gpu_layers: 0,
+            cpu_moe_layers: 0,
+            context,
+            kv_cache: prefs.kv_cache,
+            llama_fits: false,
+            speculative_model: None,
+            device_mb: model.file_bytes.div_ceil(MIB),
+            host_mb: 0,
+            device_limit_mb: machine
+                .gpu
+                .as_ref()
+                .map_or(0, |gpu| gpu.free_mb.min(prefs.budget_mb)),
+            unified_memory: machine.unified_memory,
+            busy: false,
+            reasons,
+            args: vec!["-ngl".into(), "0".into(), "-c".into(), context.to_string()],
+        };
     }
 
     // KV quantization needs the binary to list it; quantized V caches also
@@ -440,7 +485,7 @@ pub fn plan(
         reasons.push("You chose to run on the processor only.".into());
     } else if device_limit.is_none() {
         reasons.push(
-            "No supported graphics hardware was found, so the model runs on the processor.".into(),
+            "No graphics memory reading is available, so the model runs on the processor.".into(),
         );
     }
 
@@ -717,6 +762,7 @@ pub fn plan(
     LaunchPlan {
         strategy,
         fit,
+        fit_known: true,
         total_layers: layers,
         gpu_layers,
         cpu_moe_layers: cpu_moe,
@@ -735,8 +781,9 @@ pub fn plan(
 }
 
 /// Graphics memory the model may use on this machine, in MiB: the user's
-/// `model_memory_budget_mb`, otherwise [`automatic_budget_mb`]. Zero when the
-/// machine reports no graphics memory at all, which plans on the processor.
+/// `model_memory_budget_mb`, otherwise [`automatic_budget_mb`]. Zero when
+/// no automatic budget can be worked out (reading unavailable), which
+/// plans on the processor. An explicit override stays distinct and wins.
 pub fn budget_mb(config: &crate::config::PivonConfig, machine: &MachineFacts) -> u64 {
     config
         .model_memory_budget_mb
@@ -789,10 +836,9 @@ pub fn recommended_context(
 /// measures at launch.
 pub fn automatic_budget_mb(machine: &MachineFacts) -> Option<u64> {
     if machine.unified_memory {
-        return machine
-            .ram_total_mb
-            .map(automatic_unified_budget_mb)
-            .or_else(|| machine.gpu.as_ref().map(|gpu| round_down(gpu.total_mb)));
+        // Half of observed RAM only. The GPU share figure (70% of RAM) is a
+        // hardware cap, not the budget: falling back to it would yield 70%.
+        return machine.ram_total_mb.map(automatic_unified_budget_mb);
     }
     machine
         .gpu
@@ -800,9 +846,10 @@ pub fn automatic_budget_mb(machine: &MachineFacts) -> Option<u64> {
         .map(|gpu| automatic_card_budget_mb(gpu.total_mb))
 }
 
-/// Half of system memory, rounded down to 256 MiB, at least 2 GiB.
+/// Half of system memory, rounded down to 256 MiB. No floor: small RAM
+/// yields a small budget, and unknown RAM yields no budget at all.
 pub fn automatic_unified_budget_mb(ram_total_mb: u64) -> u64 {
-    round_down(ram_total_mb / 2).max(2048)
+    round_down(ram_total_mb / 2)
 }
 
 /// Card memory minus max(1 GiB, 15%), rounded down to 256 MiB.

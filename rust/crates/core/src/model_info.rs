@@ -116,25 +116,30 @@ impl ModelInfo {
 
     /// KV-cache bytes for `context` tokens at `bytes_per_element` (2.0 for
     /// f16, ~1.06 for q8_0, ~0.56 for q4_0). Sliding-window layers keep at
-    /// most `window × parallel + batch` tokens, as llama.cpp sizes them.
-    pub fn kv_bytes(&self, context: u64, bytes_per_element: f64) -> u64 {
-        self.kv_bytes_from_layer(context, bytes_per_element, 0)
+    /// most window x actual-parallel-slots + batch tokens, as llama.cpp sizes them.
+    pub fn kv_bytes(&self, context: u64, bytes_per_element: f64, parallel_slots: u64) -> u64 {
+        self.kv_bytes_from_layer(context, bytes_per_element, 0, parallel_slots)
     }
 
     /// KV-cache bytes held by layers `first_layer..`; llama.cpp keeps each
-    /// layer's memory on the device that runs the layer.
+    /// layer's memory on the device that runs the layer. `context` is the
+    /// total across all parallel slots (per-slot context x slots), and
+    /// `parallel_slots` is the actual planner slot count: sliding layers
+    /// keep a window per slot plus one batch.
     pub fn kv_bytes_from_layer(
         &self,
         context: u64,
         bytes_per_element: f64,
         first_layer: u32,
+        parallel_slots: u64,
     ) -> u64 {
+        let slots = parallel_slots.max(1);
         self.kv_layers
             .iter()
             .filter(|layer| layer.layer >= first_layer)
             .map(|layer| {
                 let tokens = match layer.window {
-                    Some(window) => context.min(window as u64 * SWA_PARALLEL + SWA_BATCH),
+                    Some(window) => context.min(window as u64 * slots + SWA_BATCH),
                     None => context,
                 };
                 (layer.elements_per_token as f64 * tokens as f64 * bytes_per_element) as u64
@@ -163,9 +168,7 @@ impl ModelInfo {
     }
 }
 
-/// llama-server keeps a few parallel slots in one unified cache; sliding
-/// layers hold `window` tokens per slot plus one batch.
-const SWA_PARALLEL: u64 = 4;
+/// Sliding layers hold a window per actual parallel slot plus one batch.
 const SWA_BATCH: u64 = 512;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -996,10 +999,10 @@ fn inspect_mlx(path: &Path) -> Result<ModelInfo, ModelInfoError> {
         experts_used: number("num_experts_per_tok").map(|v| v as u32),
         kv_layers,
         recurrent_state_bytes: 0,
-        weights: WeightSplit {
-            output: file_bytes,
-            ..WeightSplit::default()
-        },
+        // No per-layer weight split is available from MLX metadata, so the
+        // split stays empty rather than fabricating one; file_bytes is the
+        // only weight total known and planners treat MLX fit as unknown.
+        weights: WeightSplit::default(),
         mtp_companion: None,
         recommended_sampling: crate::sampling::SamplingSettings::from_generation_config(path),
         input: crate::attachments::input::mlx_input(path, &config),

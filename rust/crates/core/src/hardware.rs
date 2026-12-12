@@ -76,6 +76,12 @@ pub struct MachineFacts {
     /// The graphics memory llama.cpp can use: a discrete NVIDIA card (NVML),
     /// or the GPU share of unified memory on Apple Silicon.
     pub gpu: Option<GpuFacts>,
+    /// A graphics-memory reading was obtained (a discrete card via NVML, or
+    /// the Apple unified share). False means the reading is unavailable -
+    /// e.g. NVML cannot probe AMD/Intel hardware - never proof that no
+    /// device exists; gpu is None in that case.
+    #[serde(default)]
+    pub gpu_telemetry_available: bool,
     /// The GPU shares system memory (Apple Silicon); weights placed "on the
     /// GPU" and "in RAM" come from the same pool.
     pub unified_memory: bool,
@@ -201,11 +207,7 @@ pub fn unified_memory_snapshot(server_pid: Option<u32>) -> Option<VramSnapshot> 
     let total_mb = total_bytes / mib;
     let free_mb = macos_reclaimable_mb(total_bytes)?.min(total_mb);
     let used_mb = total_mb.saturating_sub(free_mb);
-    let llama_server_used_mb = server_pid.and_then(|pid| {
-        let pid = sysinfo::Pid::from_u32(pid);
-        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
-        system.process(pid).map(|process| process.memory() / mib)
-    });
+    let llama_server_used_mb = server_pid.and_then(process_rss_mb);
     Some(VramSnapshot {
         total_mb,
         used_mb,
@@ -218,6 +220,34 @@ pub fn unified_memory_snapshot(server_pid: Option<u32>) -> Option<VramSnapshot> 
             .map(|d| d.as_millis() as u64)
             .unwrap_or_default(),
     })
+}
+
+fn process_rss_mb(pid: u32) -> Option<u64> {
+    let mib = 1024 * 1024;
+    let mut system = sysinfo::System::new();
+    let pid = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
+    system.process(pid).map(|process| process.memory() / mib)
+}
+
+/// Free graphics memory plus memory our own running engine observably
+/// holds, credited once (only when observed), capped at the total.
+fn credit_owned_mb(free_mb: u64, cap_mb: u64, owned_observed_mb: Option<u64>) -> u64 {
+    free_mb.saturating_add(owned_observed_mb.unwrap_or(0)).min(cap_mb)
+}
+
+fn unified_gpu_facts(
+    ram_total_mb: u64,
+    ram_available_mb: Option<u64>,
+    owned_observed_mb: Option<u64>,
+) -> GpuFacts {
+    let total_mb = ram_total_mb * UNIFIED_GPU_SHARE_PERCENT / 100;
+    let free_mb = ram_available_mb.unwrap_or(total_mb).min(total_mb);
+    GpuFacts {
+        name: Some("Apple GPU (shared memory)".to_string()),
+        total_mb,
+        free_mb: credit_owned_mb(free_mb, total_mb, owned_observed_mb),
+    }
 }
 
 /// Sample the machine. `server_pid` lets VRAM held by our own running
@@ -233,28 +263,38 @@ pub fn machine_facts(server_pid: Option<u32>) -> MachineFacts {
         .filter(|mb| *mb > 0);
     let physical_cores = system.physical_core_count().map(|cores| cores as u32);
     let unified_memory = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-    let gpu = if unified_memory {
-        ram_total_mb.map(|total| {
-            let total_mb = total * UNIFIED_GPU_SHARE_PERCENT / 100;
-            GpuFacts {
-                name: Some("Apple GPU (shared memory)".to_string()),
-                total_mb,
-                free_mb: ram_available_mb.unwrap_or(total_mb).min(total_mb),
-            }
-        })
+    let (gpu, gpu_telemetry_available) = if unified_memory {
+        // Our own engine RSS is already excluded from reclaimable RAM, so
+        // crediting it here (once, when observed) restores the memory a
+        // restart of that engine may reuse.
+        let owned_observed_mb = server_pid.and_then(process_rss_mb);
+        match ram_total_mb.map(|total| unified_gpu_facts(total, ram_available_mb, owned_observed_mb)) {
+            Some(facts) => (Some(facts), true),
+            None => (None, false),
+        }
     } else {
-        poll_gpu_vram_snapshot(server_pid)
-            .ok()
-            .map(|snapshot| GpuFacts {
-                name: detect_gpu_name(),
-                total_mb: snapshot.total_mb,
-                free_mb: snapshot
-                    .free_mb
-                    .saturating_add(snapshot.llama_server_used_mb.unwrap_or(0)),
-            })
+        // An NVML failure means the reading is unavailable (no NVIDIA
+        // device/driver probed), not that the machine has no graphics
+        // hardware: AMD/Intel devices are never established or excluded.
+        match poll_gpu_vram_snapshot(server_pid) {
+            Ok(snapshot) => (
+                Some(GpuFacts {
+                    name: detect_gpu_name(),
+                    total_mb: snapshot.total_mb,
+                    free_mb: credit_owned_mb(
+                        snapshot.free_mb,
+                        snapshot.total_mb,
+                        snapshot.llama_server_used_mb,
+                    ),
+                }),
+                true,
+            ),
+            Err(_) => (None, false),
+        }
     };
     MachineFacts {
         gpu,
+        gpu_telemetry_available,
         unified_memory,
         ram_total_mb,
         ram_available_mb,
@@ -263,7 +303,9 @@ pub fn machine_facts(server_pid: Option<u32>) -> MachineFacts {
 }
 
 /// [`machine_facts`] sampled at most every few seconds, for UI estimates
-/// that run while rendering. Launch admission samples fresh instead.
+/// that run while rendering. Launch admission samples fresh instead. The
+/// running engine PID (when live) is passed so its observed memory is
+/// credited once, exactly as a fresh launch sample credits it.
 pub fn machine_facts_recent() -> MachineFacts {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -276,7 +318,7 @@ pub fn machine_facts_recent() -> MachineFacts {
             }
         }
     }
-    let facts = machine_facts(None);
+    let facts = machine_facts(crate::process::ProcessRegistry::global().live_server_pid());
     if let Ok(mut guard) = slot.lock() {
         *guard = Some((Instant::now(), facts.clone()));
     }
@@ -285,7 +327,30 @@ pub fn machine_facts_recent() -> MachineFacts {
 
 #[cfg(test)]
 mod tests {
-    use super::macos_reclaimable_mb_from_counts;
+    use super::{credit_owned_mb, macos_reclaimable_mb_from_counts, unified_gpu_facts, MachineFacts};
+
+    #[test]
+    fn owned_memory_is_credited_once_only_when_observed() {
+        assert_eq!(credit_owned_mb(4000, 11_468, Some(2000)), 6000);
+        assert_eq!(credit_owned_mb(4000, 11_468, None), 4000);
+        assert_eq!(credit_owned_mb(11_000, 11_468, Some(2000)), 11_468);
+    }
+
+    #[test]
+    fn unified_gpu_facts_credit_observed_engine_memory() {
+        let facts = unified_gpu_facts(16_384, Some(4000), Some(2000));
+        assert_eq!(facts.total_mb, 11_468);
+        assert_eq!(facts.free_mb, 6000);
+        assert_eq!(unified_gpu_facts(16_384, Some(4000), None).free_mb, 4000);
+        assert_eq!(unified_gpu_facts(16_384, Some(12_000), Some(2000)).free_mb, 11_468);
+    }
+
+    #[test]
+    fn unavailable_telemetry_is_unknown_not_a_zero_gpu() {
+        let facts = MachineFacts::default();
+        assert!(facts.gpu.is_none());
+        assert!(!facts.gpu_telemetry_available);
+    }
 
     #[test]
     fn macos_reclaimable_uses_non_overlapping_used_pages() {

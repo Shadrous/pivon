@@ -79,6 +79,7 @@ fn moe() -> ModelInfo {
 
 fn rtx3060() -> MachineFacts {
     MachineFacts {
+        gpu_telemetry_available: true,
         gpu: Some(GpuFacts {
             name: Some("RTX 3060 Laptop".into()),
             total_mb: 6144,
@@ -168,6 +169,7 @@ fn recommended_context_scales_with_budget_and_trained_limit() {
 
     let mut no_gpu = rtx3060();
     no_gpu.gpu = None;
+    no_gpu.gpu_telemetry_available = false;
     assert_eq!(
         recommended_context(&model, &no_gpu, Some(&caps(false)), &prefs()),
         8_192
@@ -232,7 +234,10 @@ fn dense_model_larger_than_the_card_splits_layers() {
 fn no_graphics_card_or_cpu_choice_runs_on_the_processor() {
     let mut machine = rtx3060();
     machine.gpu = None;
+    machine.gpu_telemetry_available = false;
     let plan_no_gpu = plan(&dense(26, 45, 1300), &machine, Some(&caps(true)), &prefs());
+    assert!(plan_no_gpu.reasons.iter().any(|reason| reason.contains("No graphics memory reading is available")));
+    assert!(!plan_no_gpu.reasons.iter().any(|reason| reason.contains("No supported graphics")));
     assert_eq!(plan_no_gpu.strategy, Strategy::Cpu);
     assert_eq!(plan_no_gpu.fit, FitClass::FitsWithTricks);
     assert_eq!(arg_after(&plan_no_gpu, "-ngl"), Some("0"));
@@ -266,6 +271,7 @@ fn a_busy_machine_is_not_called_too_small() {
     // A Mac with 16 GB whose other programs leave 2 GB free: a 2.5 GB model
     // fits the machine, just not right now.
     let busy_mac = MachineFacts {
+        gpu_telemetry_available: true,
         gpu: Some(GpuFacts {
             name: None,
             total_mb: 11_468,
@@ -401,6 +407,7 @@ fn prediction_head_is_used_only_when_enabled_and_supported() {
 #[test]
 fn unified_memory_counts_card_and_system_use_against_the_same_ram() {
     let mac = MachineFacts {
+        gpu_telemetry_available: true,
         gpu: Some(GpuFacts {
             name: None,
             total_mb: 11_468,
@@ -461,6 +468,7 @@ fn real_gemma_header_plan_when_provided() {
 fn budget_is_worked_out_from_the_hardware_unless_set() {
     let mut config = crate::config::PivonConfig::default();
     let mac = MachineFacts {
+        gpu_telemetry_available: true,
         gpu: Some(GpuFacts {
             name: None,
             total_mb: 11_468,
@@ -481,15 +489,20 @@ fn budget_is_worked_out_from_the_hardware_unless_set() {
     assert_eq!(automatic_card_budget_mb(4096), 3072);
     assert_eq!(automatic_card_budget_mb(512), 0);
     assert_eq!(automatic_unified_budget_mb(8192), 4096);
-    assert_eq!(automatic_unified_budget_mb(3000), 2048);
-    // Without a RAM reading a Mac falls back to the graphics share.
+    assert_eq!(automatic_unified_budget_mb(4096), 2048);
+    assert_eq!(automatic_unified_budget_mb(3000), 1280, "no 2048 floor");
+    assert_eq!(automatic_card_budget_mb(12_288), 10_240);
+    // Without a RAM reading there is no automatic budget: the 70% GPU
+    // share figure is a hardware cap, not half of RAM.
     let unknown_ram = MachineFacts {
         ram_total_mb: None,
         ..mac.clone()
     };
-    assert_eq!(budget_mb(&config, &unknown_ram), 11_264);
+    assert_eq!(automatic_budget_mb(&unknown_ram), None);
+    assert_eq!(budget_mb(&config, &unknown_ram), 0);
     // No graphics memory at all: nothing to put on a GPU.
     let no_gpu = MachineFacts {
+        gpu_telemetry_available: false,
         gpu: None,
         unified_memory: false,
         ..rtx3060()
@@ -556,6 +569,7 @@ fn bonsai_27b_ptq1_clamps_context_and_enables_flash_attn_on_16gb_mac() {
         input: Default::default(),
     };
     let mac16 = MachineFacts {
+        gpu_telemetry_available: true,
         gpu: Some(GpuFacts {
             name: Some("Apple M1 Pro".into()),
             total_mb: 10_922,
@@ -617,6 +631,7 @@ fn real_bonsai_27b_ptq1_header_and_plan_if_present_on_disk() {
     );
 
     let mac16 = MachineFacts {
+        gpu_telemetry_available: true,
         gpu: Some(GpuFacts {
             name: Some("Apple M1 Pro".into()),
             total_mb: 10_922,
@@ -651,4 +666,93 @@ fn real_bonsai_27b_ptq1_header_and_plan_if_present_on_disk() {
         Some(result.context.to_string().as_str())
     );
     assert_eq!(arg_after(&result, "-fa"), Some("on"));
+}
+
+#[test]
+fn synthetic_budget_table_unified_discrete_unknown_and_override() {
+    assert_eq!(automatic_unified_budget_mb(16_384), 8192);
+    assert_eq!(automatic_unified_budget_mb(4096), 2048);
+    assert_eq!(automatic_unified_budget_mb(3000), 1280);
+    assert_eq!(automatic_card_budget_mb(4096), 3072);
+    assert_eq!(automatic_card_budget_mb(12_288), 10_240);
+    assert_eq!(automatic_card_budget_mb(512), 0);
+    let unknown_ram = MachineFacts {
+        gpu_telemetry_available: true,
+        unified_memory: true,
+        ram_total_mb: None,
+        gpu: Some(GpuFacts { name: None, total_mb: 11_468, free_mb: 11_468 }),
+        ..Default::default()
+    };
+    assert_eq!(automatic_budget_mb(&unknown_ram), None);
+    let unavailable = MachineFacts::default();
+    assert_eq!(automatic_budget_mb(&unavailable), None);
+    let mut config = crate::config::PivonConfig::default();
+    assert_eq!(budget_mb(&config, &unavailable), 0);
+    config.model_memory_budget_mb = Some(6144);
+    assert_eq!(budget_mb(&config, &unavailable), 6144);
+    assert_eq!(budget_mb(&config, &unknown_ram), 6144);
+}
+
+#[test]
+fn unavailable_telemetry_plans_cpu_without_claiming_no_hardware() {
+    let machine = MachineFacts::default();
+    let plan = plan(&dense(26, 45, 1300), &machine, Some(&caps(true)), &prefs());
+    assert_eq!(plan.strategy, Strategy::Cpu);
+    assert!(plan
+        .reasons
+        .iter()
+        .any(|reason| reason.contains("No graphics memory reading is available")));
+    assert!(!plan.reasons.iter().any(|reason| reason.contains("No supported")));
+}
+
+#[test]
+fn partial_offload_counts_output_head_on_the_device() {
+    let mut model = dense(10, 10, 100);
+    model.weights.output = 500 * MB;
+    let estimator = Estimator {
+        model: &model,
+        context: 4096,
+        kv: KvCacheType::Q8_0,
+        draft_bytes: 0,
+        projector_bytes: 0,
+        slots: 1,
+    };
+    let partial = estimator.footprint(1, 0);
+    assert!(partial.device >= 510 * MB, "device {}", partial.device);
+    let cpu = estimator.footprint(0, 0);
+    assert!(cpu.host >= 600 * MB, "host {}", cpu.host);
+}
+
+#[test]
+fn sliding_window_kv_scales_with_actual_parallel_slots() {
+    let mut model = dense(8, 10, 100);
+    for layer in &mut model.kv_layers {
+        layer.window = Some(512);
+        layer.elements_per_token = 16_384;
+    }
+    let with_slots = |slots| {
+        let mut p = prefs();
+        p.budget_mb = 5800;
+        p.parallel_slots = slots;
+        plan(&model, &rtx3060(), Some(&caps(false)), &p)
+    };
+    let one = with_slots(1);
+    let four = with_slots(4);
+    let eight = with_slots(8);
+    assert_eq!(arg_after(&four, "-np"), Some("4"));
+    assert_eq!(arg_after(&eight, "-np"), Some("8"));
+    assert!(four.device_mb > one.device_mb + 100, "{} vs {}", four.device_mb, one.device_mb);
+    assert!(eight.device_mb > four.device_mb + 100, "{} vs {}", eight.device_mb, four.device_mb);
+}
+
+#[test]
+fn mlx_plan_is_unknown_fit_not_a_zero_cost_fit() {
+    let mut model = dense(10, 10, 100);
+    model.format = crate::engines::ModelFormat::Mlx;
+    let plan = plan(&model, &rtx3060(), Some(&caps(true)), &prefs());
+    assert!(!plan.fit_known);
+    assert_eq!(plan.strategy, Strategy::TooBig);
+    assert_eq!(plan.headline(), "Memory fit unknown for this model format.");
+    assert_eq!(plan.device_mb, model.file_bytes.div_ceil(MB));
+    assert!(plan.device_mb > 0);
 }

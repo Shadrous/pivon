@@ -140,6 +140,7 @@ mod tests {
     #[test]
     fn shared_memory_uses_the_automatic_model_budget() {
         let mac = |ram| MachineFacts {
+            gpu_telemetry_available: true,
             gpu: Some(GpuFacts {
                 name: None,
                 total_mb: ram * 70 / 100,
