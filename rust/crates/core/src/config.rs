@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Small, transient description of the host for one inference request.
 /// Personal profile paths are deliberately excluded.
@@ -271,9 +271,11 @@ pub struct ModelLoopHeadConfig {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct PivonConfig {
     /// Path to the model directory.
+    #[serde(default = "default_model_path")]
     pub model_path: PathBuf,
 
     /// The GGUF filename within the model directory.
+    #[serde(default = "default_model_file")]
     pub model_file: String,
 
     /// Path to the llama-server executable.
@@ -303,6 +305,7 @@ pub struct PivonConfig {
     pub disable_thinking: bool,
 
     /// Maximum context length in tokens.
+    #[serde(default = "default_context_length")]
     pub context_length: usize,
 
     /// Graphics memory the chat model may use, in MiB. `None` is automatic,
@@ -328,12 +331,15 @@ pub struct PivonConfig {
     pub loop_heads: std::collections::BTreeMap<String, ModelLoopHeadConfig>,
 
     /// System prompt prepended to every conversation.
+    #[serde(default = "default_system_prompt")]
     pub system_prompt: String,
 
     /// Directory for user data (SQLite DB, vector index, logs).
+    #[serde(default = "default_data_dir")]
     pub data_dir: PathBuf,
 
     /// Maximum number of tokens to generate per response.
+    #[serde(default = "default_max_tokens")]
     pub max_tokens: usize,
 
     /// Maximum context tokens reserved for confirmed explicit memories.
@@ -623,24 +629,87 @@ fn default_overlap_tokens() -> usize {
     20
 }
 
+fn default_model_path() -> PathBuf {
+    PathBuf::from("data/models")
+}
+
+fn default_model_file() -> String {
+    "Qwen3.5-4B-UD-Q4_K_XL.gguf".to_string()
+}
+
+fn default_context_length() -> usize {
+    16384
+}
+
+fn default_system_prompt() -> String {
+    DEFAULT_ASSISTANT_PROMPT.to_string()
+}
+
+fn default_data_dir() -> PathBuf {
+    PathBuf::from("data")
+}
+
+fn default_max_tokens() -> usize {
+    4096
+}
+
+/// Write contents to a path atomically: a sibling temporary file is
+/// written, synced, and renamed over the target, so a crash mid-write
+/// never leaves a truncated file behind. A failed write leaves any
+/// existing target bytes untouched.
+pub(crate) fn atomic_write_to_path(path: &Path, contents: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).with_context(|| {
+            format!(
+                "could not create configuration directory {}",
+                parent.display()
+            )
+        })?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("config.toml");
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp-{}", std::process::id()));
+    let write_outcome: Result<()> = (|| {
+        let mut file = fs::File::create(&tmp_path).with_context(|| {
+            format!("Failed to write configuration to {}", path.display())
+        })?;
+        file.write_all(contents)
+            .with_context(|| format!("Failed to write configuration to {}", path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("Failed to sync configuration to {}", path.display()))?;
+        drop(file);
+        fs::rename(&tmp_path, path).with_context(|| {
+            format!("Failed to replace configuration at {}", path.display())
+        })?;
+        Ok(())
+    })();
+    if let Err(error) = write_outcome {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(error);
+    }
+    Ok(())
+}
+
 impl Default for PivonConfig {
     fn default() -> Self {
         Self {
-            model_path: PathBuf::from("data/models"),
-            model_file: "Qwen3.5-4B-UD-Q4_K_XL.gguf".to_string(),
+            model_path: default_model_path(),
+            model_file: default_model_file(),
             server_path: default_server_path(),
             engine: crate::engines::EngineSettings::default(),
             server_host: default_server_host(),
             server_port: default_server_port(),
             gpu_layers: default_gpu_layers(),
             disable_thinking: false,
-            context_length: 16384,
+            context_length: default_context_length(),
             model_memory_budget_mb: None,
             sampling: std::collections::BTreeMap::new(),
             loop_heads: std::collections::BTreeMap::new(),
-            system_prompt: DEFAULT_ASSISTANT_PROMPT.into(),
-            data_dir: PathBuf::from("data"),
-            max_tokens: 4096,
+            system_prompt: default_system_prompt(),
+            data_dir: default_data_dir(),
+            max_tokens: default_max_tokens(),
             explicit_memory_token_cap: default_explicit_memory_token_cap(),
             conversation_memory_learning_enabled: true,
             max_tool_turns: default_max_tool_turns(),
@@ -721,6 +790,26 @@ impl PivonConfig {
                 self.gpu_layers
             );
         }
+        Ok(())
+    }
+
+    /// Validate values that would brick launch or a turn before they are
+    /// persisted: a zero server port cannot be listened on, and a zero
+    /// tool-turn budget leaves chat unable to run any tool iteration.
+    /// Combines the already-prohibited GPU-layer and memory-cap rules.
+    pub fn validate_launch_settings(&self) -> anyhow::Result<()> {
+        if self.server_port == 0 {
+            anyhow::bail!(
+                "invalid server_port 0; use a port between 1 and 65535 (for example 8080)"
+            );
+        }
+        if self.max_tool_turns == 0 {
+            anyhow::bail!(
+                "invalid max_tool_turns 0; use at least 1 tool turn so a turn can make progress"
+            );
+        }
+        self.validate_gpu_layers()?;
+        self.validate_explicit_memory_token_cap()?;
         Ok(())
     }
 
@@ -995,28 +1084,61 @@ impl PivonConfig {
         }
     }
 
-    /// Load configuration from a TOML file.
+    /// Load configuration from a TOML file. A missing, unreadable,
+    /// malformed, or invalid profile is an error naming the path (and
+    /// the offending field where TOML reports one); existing bytes are
+    /// never modified by loading.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let content = std::fs::read_to_string(path)?;
-        let config: PivonConfig = toml::from_str(&content)?;
+        let content = fs::read_to_string(path).with_context(|| {
+            format!("could not read configuration at {}", path.display())
+        })?;
+        let config = Self::parse_loaded_config(path, &content)?;
         info!("Loaded config from {}", path.display());
         Ok(config)
     }
 
-    /// Load from file, falling back to defaults if the file is missing
-    /// or contains errors.
-    pub fn load_or_default(path: &Path) -> Self {
-        match Self::load(path) {
-            Ok(config) => config,
-            Err(e) => {
-                warn!(
-                    "Could not load config from {}: {}. Using defaults.",
-                    path.display(),
-                    e
-                );
-                Self::default()
-            }
+    /// Load from file, initializing defaults only when the file is
+    /// missing. Malformed, inaccessible, or invalid profiles propagate
+    /// an error instead of silently returning defaults that a later
+    /// save could write over the user's existing settings.
+    pub fn load_or_default(path: &Path) -> anyhow::Result<Self> {
+        match fs::read_to_string(path) {
+            Ok(content) => Self::parse_loaded_config(path, &content),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error).with_context(|| {
+                format!("could not read configuration at {}", path.display())
+            }),
         }
+    }
+
+    fn parse_loaded_config(path: &Path, content: &str) -> anyhow::Result<Self> {
+        if content.trim().is_empty() {
+            anyhow::bail!(
+                "configuration at {} is empty; restore it or remove it to start from defaults",
+                path.display()
+            );
+        }
+        let config: PivonConfig = toml::from_str(content).with_context(|| {
+            format!("invalid configuration in {}", path.display())
+        })?;
+        config
+            .validate_launch_settings()
+            .with_context(|| format!("invalid configuration in {}", path.display()))?;
+        Ok(config)
+    }
+
+    /// Validate launch-critical fields, then write the profile to
+    /// `path` atomically (same-directory temporary file, sync, rename).
+    /// Invalid values are rejected before anything is written. The
+    /// policy-dependent offline-endpoint rule stays with callers that
+    /// own the live policy (see `validate_offline_endpoints`).
+    pub fn save_atomically(&self, path: &Path) -> anyhow::Result<()> {
+        self.validate_launch_settings().with_context(|| {
+            format!("invalid configuration for {}", path.display())
+        })?;
+        let serialized = toml::to_string_pretty(self)
+            .context("Failed to serialize configuration to TOML")?;
+        atomic_write_to_path(path, serialized.as_bytes())
     }
 
     /// Resolve a relative package path without depending on process CWD.
@@ -1675,8 +1797,122 @@ mod tests {
     #[test]
     fn test_load_or_default_nonexistent() {
         let path = Path::new("non_existent_config_file_12345.toml");
-        let config = PivonConfig::load_or_default(path);
+        let config = PivonConfig::load_or_default(path)
+            .expect("a missing profile initializes defaults");
         assert_eq!(config.context_length, 16384);
+    }
+
+    #[test]
+    fn malformed_profile_is_an_error_and_leaves_bytes_untouched() {
+        let root = private_test_root("malformed-profile");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.toml");
+        let malformed = "server_port = \"not-a-port\"\nthis is not = valid toml [[\n";
+        fs::write(&path, malformed).unwrap();
+
+        let error = PivonConfig::load_or_default(&path)
+            .expect_err("a malformed profile must not silently fall back to defaults");
+        let message = format!("{error:#}");
+        assert!(message.contains(&path.display().to_string()), "{message}");
+        assert!(PivonConfig::load(&path).is_err());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            malformed,
+            "loading a malformed profile must leave its bytes untouched"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn partial_profile_missing_legacy_fields_loads_defaults_and_preserves_other_keys() {
+        let root = private_test_root("partial-profile");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.toml");
+        let mut custom = PivonConfig::default();
+        custom.server_port = 18080;
+        custom.thinking_level = 1;
+        let omitted = [
+            "model_path =",
+            "model_file =",
+            "context_length =",
+            "system_prompt =",
+            "data_dir =",
+            "max_tokens =",
+        ];
+        let partial = toml::to_string(&custom)
+            .unwrap()
+            .lines()
+            .filter(|line| !omitted.iter().any(|prefix| line.starts_with(prefix)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&path, partial).unwrap();
+
+        let loaded = PivonConfig::load_or_default(&path)
+            .expect("a previously valid partial profile must still load");
+        assert_eq!(loaded.server_port, 18080, "unrelated keys are preserved");
+        assert_eq!(loaded.thinking_level, 1, "unrelated keys are preserved");
+        assert_eq!(loaded.model_path, default_model_path());
+        assert_eq!(loaded.model_file, default_model_file());
+        assert_eq!(loaded.context_length, default_context_length());
+        assert_eq!(loaded.system_prompt, default_system_prompt());
+        assert_eq!(loaded.data_dir, default_data_dir());
+        assert_eq!(loaded.max_tokens, default_max_tokens());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn profile_with_zero_port_or_zero_tool_budget_fails_to_load() {
+        let root = private_test_root("invalid-profile-values");
+        fs::create_dir_all(&root).unwrap();
+
+        let mut invalid_port = PivonConfig::default();
+        invalid_port.server_port = 0;
+        let path = root.join("config.toml");
+        fs::write(&path, toml::to_string(&invalid_port).unwrap()).unwrap();
+        let error = PivonConfig::load(&path).expect_err("server_port 0 must fail before launch");
+        assert!(format!("{error:#}").contains("server_port"), "{error:#}");
+
+        let mut zero_budget = PivonConfig::default();
+        zero_budget.max_tool_turns = 0;
+        fs::write(&path, toml::to_string(&zero_budget).unwrap()).unwrap();
+        let error =
+            PivonConfig::load_or_default(&path).expect_err("max_tool_turns 0 must fail to load");
+        assert!(format!("{error:#}").contains("max_tool_turns"), "{error:#}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn atomic_save_reopens_and_write_failure_leaves_previous_profile_intact() {
+        let root = private_test_root("atomic-save");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.toml");
+        let original = b"previous profile bytes\n";
+        fs::write(&path, original).unwrap();
+
+        let mut custom = PivonConfig::default();
+        custom.model_file = "atomic-model.gguf".to_string();
+        let tmp_path =
+            path.with_file_name(format!("config.toml.tmp-{}", std::process::id()));
+        fs::create_dir_all(&tmp_path).unwrap();
+        let error = custom
+            .save_atomically(&path)
+            .expect_err("a blocked temporary path must fail the write");
+        assert!(
+            format!("{error:#}").contains(&path.display().to_string()),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            original,
+            "a failed write must leave the previous profile intact"
+        );
+        fs::remove_dir_all(&tmp_path).unwrap();
+
+        custom.save_atomically(&path).unwrap();
+        let reopened = PivonConfig::load(&path).expect("the saved profile must reopen");
+        assert_eq!(reopened.model_file, "atomic-model.gguf");
+        assert!(!tmp_path.exists(), "no temporary file may be left behind");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

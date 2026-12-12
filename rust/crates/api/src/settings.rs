@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use pivon_core::config::PivonConfig;
 use pivon_tools::ToolExecutionPolicy;
 use serde::{Deserialize, Serialize};
@@ -26,15 +26,56 @@ fn test_data_dir() -> PathBuf {
 
 /// Seed or replace the process-global API configuration before initializing
 /// runtime services (used by `pivon-cli --config` and headless callers).
-pub fn seed_config(config: PivonConfig) {
+/// A poisoned cache lock is reported instead of silently dropping the
+/// caller's configuration.
+pub fn seed_config(config: PivonConfig) -> Result<()> {
     ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
     if let Some(lock) = crate::state::api_state().config.get() {
-        if let Ok(mut guard) = lock.lock() {
-            *guard = config;
-        }
-    } else {
-        let _ = crate::state::api_state().config.set(Mutex::new(config));
+        let mut guard = lock
+            .lock()
+            .map_err(|_| anyhow::anyhow!("configuration cache lock poisoned"))?;
+        *guard = config;
+        return Ok(());
     }
+    match crate::state::api_state().config.set(Mutex::new(config)) {
+        Ok(()) => Ok(()),
+        Err(config) => {
+            // Another thread published first; replace through its lock so
+            // this seed is not lost to the initialization race.
+            let lock = crate::state::api_state()
+                .config
+                .get()
+                .ok_or_else(|| anyhow::anyhow!("configuration cache was not initialized"))?;
+            let mut guard = lock
+                .lock()
+                .map_err(|_| anyhow::anyhow!("configuration cache lock poisoned"))?;
+            *guard = config;
+            Ok(())
+        }
+    }
+}
+
+/// Apply daemon-owned preferences to the already-running daemon, if any.
+/// Never constructs or starts one: a daemon created later reads the
+/// cached (already persisted) configuration, and read/patch paths must
+/// not start background services as a side effect. Called while the
+/// transition lock is held, so it must only touch the published daemon
+/// handle and never resolve the runtime coordinator.
+fn apply_daemon_config_to_existing(config: &PivonConfig) {
+    let Some(daemon) = crate::state::api_state().daemon.get() else {
+        return;
+    };
+    let controller = daemon.sleep_wake_controller();
+    controller.set_auto_sleep_enabled(config.auto_sleep_enabled);
+    controller.set_heavy_load_sleep_enabled(config.heavy_load_sleep_enabled);
+    daemon
+        .resource_monitor()
+        .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
+    daemon.task_scheduler().set_config(config);
+    daemon.update_dreamer_config(config.clone());
+    controller.set_inactivity_timeout(std::time::Duration::from_secs(
+        config.sleep_inactivity_minutes.saturating_mul(60),
+    ));
 }
 
 /// Global configuration access.
@@ -47,7 +88,12 @@ pub fn get_cached_config() -> &'static Mutex<PivonConfig> {
             } else {
                 PathBuf::from("config/default.toml")
             };
-            PivonConfig::load_or_default(&source_path)
+            PivonConfig::load_or_default(&source_path).unwrap_or_else(|error| {
+                panic!(
+                    "invalid configuration in {}: {error:#}. Fix or remove that file; it was left untouched.",
+                    source_path.display()
+                )
+            })
         };
         #[cfg(test)]
         {
@@ -64,7 +110,17 @@ pub fn get_cached_config() -> &'static Mutex<PivonConfig> {
         #[cfg(not(test))]
         let config = {
             let config_path = get_default_config_path();
-            PivonConfig::load_or_default(&config_path)
+            // Only a missing profile initializes defaults. A malformed or
+            // invalid existing profile fails loudly here (its bytes are
+            // untouched) instead of seeding defaults a later save would
+            // write over the user's settings. `get_config` is infallible
+            // across the app, so this startup boundary reports by panic.
+            PivonConfig::load_or_default(&config_path).unwrap_or_else(|error| {
+                panic!(
+                    "invalid configuration in {}: {error:#}. Fix or remove that file; it was left untouched.",
+                    config_path.display()
+                )
+            })
         };
         ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
         Mutex::new(config)
@@ -215,44 +271,12 @@ pub(crate) fn update_config(
 }
 
 fn save_config_under_transition(config: PivonConfig) -> Result<()> {
-    config.validate_gpu_layers()?;
-    config.validate_explicit_memory_token_cap()?;
+    // One save path for full saves and patches: the policy-dependent
+    // offline rule first, then the shared launch validation, atomic
+    // replacement, and only then cache/runtime publication.
     config.validate_offline_endpoints()?;
     let config_path = get_default_config_path();
-    let toml_str =
-        toml::to_string_pretty(&config).context("Failed to serialize configuration to TOML")?;
-
-    if let Some(parent) = config_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    // Atomic save: write a sibling temp file, sync it, then rename over the
-    // target so a crash mid-write never leaves a truncated config behind.
-    let tmp_path = config_path.with_file_name(format!(
-        "config.toml.tmp-{}",
-        std::process::id()
-    ));
-    let write_outcome: Result<()> = (|| {
-        use std::io::Write as _;
-        let mut file = std::fs::File::create(&tmp_path).context(format!(
-            "Failed to write configuration to {}",
-            config_path.display()
-        ))?;
-        file.write_all(toml_str.as_bytes())
-            .context(format!("Failed to write configuration to {}", config_path.display()))?;
-        file.sync_all()
-            .context(format!("Failed to sync configuration to {}", config_path.display()))?;
-        drop(file);
-        std::fs::rename(&tmp_path, &config_path).context(format!(
-            "Failed to replace configuration at {}",
-            config_path.display()
-        ))?;
-        Ok(())
-    })();
-    if let Err(error) = write_outcome {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(error);
-    }
+    config.save_atomically(&config_path)?;
 
     let internet_enabled = config.internet_enabled;
     let mut cached = get_cached_config().lock().unwrap();
@@ -260,6 +284,7 @@ fn save_config_under_transition(config: PivonConfig) -> Result<()> {
     drop(cached);
     ToolExecutionPolicy::set_current_internet_enabled(internet_enabled);
     crate::chat::update_runtime_config(&config)?;
+    apply_daemon_config_to_existing(&config);
     info!("Updated configuration saved to {}", config_path.display());
     Ok(())
 }
@@ -317,7 +342,7 @@ mod tests {
         let mut config = get_config();
         config.gpu_layers = -1;
         let error = save_config(config).expect_err("negative -ngl must be rejected");
-        assert!(error.to_string().contains("invalid GPU layer count"));
+        assert!(format!("{error:#}").contains("invalid GPU layer count"));
     }
 
     #[test]
@@ -333,7 +358,7 @@ mod tests {
         let error = save_config(decoded)
             .expect_err("invalid explicit-memory cap must fail before persistence");
 
-        assert!(error.to_string().contains("explicit memory token cap"));
+        assert!(format!("{error:#}").contains("explicit memory token cap"));
         assert_eq!(
             get_config().explicit_memory_token_cap,
             original.explicit_memory_token_cap,
@@ -343,6 +368,144 @@ mod tests {
             std::fs::read(config_path).ok(),
             persisted_before,
             "invalid configuration must not create or overwrite the saved file"
+        );
+    }
+
+    #[test]
+    fn save_config_rejects_zero_server_port_before_persistence() {
+        let original = get_config();
+        let config_path = get_default_config_path();
+        let persisted_before = std::fs::read(&config_path).ok();
+        let mut invalid = original.clone();
+        invalid.server_port = 0;
+
+        let error = save_config(invalid).expect_err("server_port 0 must be rejected pre-write");
+        assert!(format!("{error:#}").contains("server_port"), "{error:#}");
+        assert_eq!(get_config().server_port, original.server_port);
+        assert_eq!(std::fs::read(&config_path).ok(), persisted_before);
+
+        let patch_error = update_config(|config| {
+            config.server_port = 0;
+            Ok(())
+        })
+        .expect_err("a patch setting server_port 0 must be rejected pre-write");
+        assert!(
+            format!("{patch_error:#}").contains("server_port"),
+            "{patch_error:#}"
+        );
+        assert_eq!(get_config().server_port, original.server_port);
+        assert_eq!(std::fs::read(&config_path).ok(), persisted_before);
+    }
+
+    #[test]
+    fn zero_tool_budget_is_rejected_by_full_save_and_patch_before_persistence() {
+        let original = get_config();
+        let config_path = get_default_config_path();
+        let persisted_before = std::fs::read(&config_path).ok();
+        let mut invalid = original.clone();
+        invalid.max_tool_turns = 0;
+
+        let error = save_config(invalid).expect_err("max_tool_turns 0 must be rejected pre-write");
+        assert!(format!("{error:#}").contains("max_tool_turns"), "{error:#}");
+
+        let patch_error = update_config(|config| {
+            config.max_tool_turns = 0;
+            Ok(())
+        })
+        .expect_err("a patch setting max_tool_turns 0 must be rejected pre-write");
+        assert!(
+            format!("{patch_error:#}").contains("max_tool_turns"),
+            "{patch_error:#}"
+        );
+        assert_eq!(get_config().max_tool_turns, original.max_tool_turns);
+        assert_eq!(std::fs::read(&config_path).ok(), persisted_before);
+    }
+
+    #[test]
+    fn failed_atomic_write_leaves_previous_profile_and_cache_intact() {
+        let test_name =
+            "settings::tests::failed_atomic_write_leaves_previous_profile_and_cache_intact";
+        if !crate::test_support::in_isolated_process(test_name) {
+            return;
+        }
+        let config_path = get_default_config_path();
+        let mut saved = get_config();
+        saved.system_prompt = "profile before the failed write".to_string();
+        save_config(saved.clone()).expect("baseline profile should save");
+        let persisted_before = std::fs::read(&config_path).expect("baseline profile on disk");
+
+        let tmp_path = config_path
+            .with_file_name(format!("config.toml.tmp-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp_path).expect("block the atomic temporary path");
+        let mut attempted = saved.clone();
+        attempted.system_prompt = "profile that must not be published".to_string();
+        let error = save_config(attempted).expect_err("a blocked write must fail");
+        assert!(
+            error.to_string().contains(&config_path.display().to_string()),
+            "{error:#}"
+        );
+        assert_eq!(
+            std::fs::read(&config_path).ok(),
+            Some(persisted_before.clone()),
+            "a failed write must leave the previous profile intact"
+        );
+        assert_eq!(
+            get_config().system_prompt,
+            saved.system_prompt,
+            "a failed write must not publish to the cache"
+        );
+        std::fs::remove_dir_all(&tmp_path).unwrap();
+
+        let mut reopened_after_failure = saved;
+        reopened_after_failure.system_prompt = "profile after the failed write".to_string();
+        save_config(reopened_after_failure.clone()).expect("unblocked write should save");
+        let reopened = PivonConfig::load(&config_path)
+            .expect("a saved profile must reopen through the API loader path");
+        assert_eq!(reopened.system_prompt, reopened_after_failure.system_prompt);
+    }
+
+    #[test]
+    fn patch_applies_to_existing_daemon_without_starting_one() {
+        let test_name = "settings::tests::patch_applies_to_existing_daemon_without_starting_one";
+        if !crate::test_support::in_isolated_process(test_name) {
+            return;
+        }
+        assert!(
+            crate::state::api_state().daemon.get().is_none(),
+            "the isolated fixture starts without a daemon"
+        );
+        update_config(|config| {
+            config.dream_idle_secs = 123;
+            Ok(())
+        })
+        .expect("patching while no daemon runs should save");
+        assert!(
+            crate::state::api_state().daemon.get().is_none(),
+            "a patch must apply without starting a daemon for reads"
+        );
+        let persisted =
+            PivonConfig::load(&get_default_config_path()).expect("patched profile must reopen");
+        assert_eq!(persisted.dream_idle_secs, 123);
+
+        let daemon = crate::system::get_global_daemon()
+            .expect("explicit daemon access constructs it");
+        assert!(daemon.sleep_wake_controller().is_auto_sleep_enabled());
+        update_config(|config| {
+            config.auto_sleep_enabled = false;
+            config.dream_enabled = false;
+            Ok(())
+        })
+        .expect("patching a live daemon should save and apply");
+        assert!(
+            !daemon.sleep_wake_controller().is_auto_sleep_enabled(),
+            "the live daemon must observe the patched setting without a restart"
+        );
+        assert!(
+            !daemon.dreamer().can_dream(
+                &daemon.sleep_wake_controller(),
+                &daemon.resource_monitor()
+            ),
+            "the live Dreamer must observe dream_enabled = false without a restart"
         );
     }
 

@@ -422,12 +422,12 @@ async fn run_cli() -> Result<()> {
     let mut config = if explicit_config {
         PivonConfig::load(&config_path)?
     } else {
-        PivonConfig::load_or_default(&config_path)
+        PivonConfig::load_or_default(&config_path)?
     };
     info!("Configuration loaded from {}", config_path.display());
 
     if let Some(command) = mcp_command {
-        pivon_api::settings::seed_config(config);
+        pivon_api::settings::seed_config(config)?;
         return mcp::execute_cli_mcp_command(command).await;
     }
 
@@ -439,7 +439,7 @@ async fn run_cli() -> Result<()> {
     if let Some(num_loops) = loops_arg {
         pivon_api::loop_heads::resolve_cli_loop_depth(&mut config, num_loops)?;
     }
-    pivon_api::settings::seed_config(config.clone());
+    pivon_api::settings::seed_config(config.clone())?;
 
     spawn_cli_signal_handler();
 
@@ -843,23 +843,62 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
                     let _ = pivon_core::process::ProcessRegistry::global()
                         .unload_server()
                         .await;
-                    pivon_api::chat::update_runtime_config(&requested)?;
-                    pivon_api::settings::seed_config(requested.clone());
-                    match pivon_api::desktop::load_model().await {
+                    // Apply to the live runtime and cache next. A failure
+                    // here must take the same rollback path as a load
+                    // failure instead of propagating after the disk save
+                    // and server unload have already happened.
+                    let apply_result: Result<()> = (|| {
+                        pivon_api::chat::update_runtime_config(&requested)?;
+                        pivon_api::settings::seed_config(requested.clone())
+                    })();
+                    let load_result = match apply_result {
+                        Ok(()) => pivon_api::desktop::load_model().await,
+                        Err(error) => Err(error),
+                    };
+                    match load_result {
                         Ok(()) => {
                             state.config = requested;
                             println!("✅ Selected and loaded '{}'.\n", state.config.model_file);
                         }
                         Err(e) => {
-                            save_cli_config(&state.config_path, &prev)?;
-                            pivon_api::chat::update_runtime_config(&prev)?;
-                            pivon_api::settings::seed_config(prev.clone());
+                            // Best-effort rollback: every step runs even
+                            // if an earlier one fails, so disk, runtime,
+                            // and cache are each given their chance to
+                            // return to the previous config.
+                            let mut rollback_errors = Vec::new();
+                            if let Err(error) = save_cli_config(&state.config_path, &prev) {
+                                rollback_errors.push(format!(
+                                    "could not restore the saved config: {error:#}"
+                                ));
+                            }
+                            if let Err(error) =
+                                pivon_api::chat::update_runtime_config(&prev)
+                            {
+                                rollback_errors.push(format!(
+                                    "could not restore the runtime config: {error:#}"
+                                ));
+                            }
+                            if let Err(error) =
+                                pivon_api::settings::seed_config(prev.clone())
+                            {
+                                rollback_errors.push(format!(
+                                    "could not restore the cached config: {error:#}"
+                                ));
+                            }
                             let _ = pivon_api::desktop::load_model().await;
                             state.config = prev;
-                            println!(
-                                "⚠️  Model load failed, rolled back to '{}': {}\n",
-                                state.config.model_file, e
-                            );
+                            if rollback_errors.is_empty() {
+                                println!(
+                                    "⚠️  Model load failed, rolled back to '{}': {}\n",
+                                    state.config.model_file, e
+                                );
+                            } else {
+                                println!(
+                                    "⚠️  Model switch failed and rollback was incomplete ({}): {:#}\n",
+                                    rollback_errors.join("; "),
+                                    e
+                                );
+                            }
                         }
                     }
                 } else {

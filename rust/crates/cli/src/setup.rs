@@ -72,12 +72,11 @@ pub(crate) fn confirm_destructive_action(action: &str) -> bool {
 }
 
 pub(crate) fn save_cli_config(path: &std::path::Path, config: &PivonConfig) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let serialized = toml::to_string_pretty(config)?;
-    std::fs::write(path, serialized)?;
-    Ok(())
+    // Same rules and same-directory atomic writer as the API save path,
+    // applied to the caller's explicit path with no running engine
+    // involved. Invalid values are rejected before anything is written.
+    config.validate_offline_endpoints()?;
+    config.save_atomically(path)
 }
 
 pub(crate) fn validate_cli_setup_paths(config: &PivonConfig) -> Result<()> {
@@ -220,4 +219,75 @@ pub(crate) fn cli_autostart_minimized() -> bool {
 
 pub(crate) fn set_cli_autostart(enabled: bool, minimized: bool) -> Result<()> {
     pivon_api::system::set_autostart(enabled, minimized)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_root(label: &str) -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "pivon-cli-save-{label}-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn cli_save_rejects_invalid_port_and_zero_tool_budget_without_touching_file() {
+        let root = fixture_root("invalid");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.toml");
+        std::fs::write(&path, b"previous cli profile\n").unwrap();
+
+        let mut invalid_port = PivonConfig::default();
+        invalid_port.server_port = 0;
+        let error = save_cli_config(&path, &invalid_port).expect_err("port 0 must fail pre-write");
+        assert!(format!("{error:#}").contains("server_port"), "{error:#}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous cli profile\n");
+
+        let mut zero_budget = PivonConfig::default();
+        zero_budget.max_tool_turns = 0;
+        let error =
+            save_cli_config(&path, &zero_budget).expect_err("zero tool budget must fail pre-write");
+        assert!(format!("{error:#}").contains("max_tool_turns"), "{error:#}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous cli profile\n");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cli_save_atomically_replaces_reopens_and_failure_keeps_old_profile() {
+        let root = fixture_root("atomic");
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.toml");
+        let original = b"previous cli profile bytes\n";
+        std::fs::write(&path, original).unwrap();
+
+        let mut custom = PivonConfig::default();
+        custom.model_file = "cli-atomic-model.gguf".to_string();
+        let tmp_path = path.with_file_name(format!(
+            "settings.toml.tmp-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp_path).unwrap();
+        assert!(save_cli_config(&path, &custom).is_err());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            original,
+            "a failed CLI write must leave the old profile intact"
+        );
+        std::fs::remove_dir_all(&tmp_path).unwrap();
+
+        save_cli_config(&path, &custom).expect("CLI save should replace atomically");
+        assert!(!tmp_path.exists(), "no temporary file may be left behind");
+        let reopened = PivonConfig::load(&path).expect("CLI loader must reopen the profile");
+        assert_eq!(reopened.model_file, "cli-atomic-model.gguf");
+        let reopened_default = PivonConfig::load_or_default(&path)
+            .expect("CLI default loader must reopen the saved profile");
+        assert_eq!(reopened_default.model_file, "cli-atomic-model.gguf");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -1301,4 +1301,36 @@ mod tests {
         assert!(!merged.loop_heads.contains_key("model-b"));
         assert!(merged.internet_enabled);
     }
+
+    #[tokio::test]
+    async fn failed_model_switch_rolls_back_to_the_previous_model() {
+        let test_name = "desktop::tests::failed_model_switch_rolls_back_to_the_previous_model";
+        if !crate::test_support::in_isolated_process(test_name) {
+            return;
+        }
+        let mut baseline = crate::settings::get_config();
+        baseline.model_file = "baseline-missing.gguf".to_string();
+        crate::settings::save_config(baseline.clone()).expect("baseline profile should save");
+        let mut requested = baseline.clone();
+        requested.model_file = "requested-missing.gguf".to_string();
+
+        let error = switch_model(&baseline, &requested)
+            .await
+            .expect_err("a missing requested model must fail to load");
+        assert!(
+            format!("{error:#}").contains("baseline-missing"),
+            "the error must name the model that was kept: {error:#}"
+        );
+        assert_eq!(
+            crate::settings::get_config().model_file,
+            "baseline-missing.gguf",
+            "the cache must be coherent with the rollback"
+        );
+        let persisted = PivonConfig::load(&crate::settings::get_default_config_path())
+            .expect("the rolled-back profile must reopen");
+        assert_eq!(
+            persisted.model_file, "baseline-missing.gguf",
+            "disk must be coherent with the rollback"
+        );
+    }
 }

@@ -355,11 +355,19 @@ pub(crate) fn sync_omlx_model_settings(
     use crate::engines::OmlxSpeculativeMode;
 
     let path = base_path.join("model_settings.json");
+    // Damaged input is refused (and left byte-for-byte untouched) rather
+    // than discarded: silently starting from an empty map would drop
+    // every other model's settings on the next write.
     let mut root: serde_json::Map<String, serde_json::Value> = if path.is_file() {
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
+        let raw = std::fs::read_to_string(&path).with_context(|| {
+            format!("could not read oMLX model settings at {}", path.display())
+        })?;
+        serde_json::from_str(&raw).with_context(|| {
+            format!(
+                "refusing to overwrite damaged oMLX model settings at {}",
+                path.display()
+            )
+        })?
     } else {
         serde_json::Map::new()
     };
@@ -368,7 +376,10 @@ pub(crate) fn sync_omlx_model_settings(
         .entry(model_id.to_string())
         .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
     if !entry.is_object() {
-        *entry = serde_json::Value::Object(serde_json::Map::new());
+        anyhow::bail!(
+            "refusing to overwrite oMLX model settings for '{model_id}' at {}: entry is not an object",
+            path.display()
+        );
     }
     if let Some(obj) = entry.as_object_mut() {
         match mode {
@@ -388,8 +399,9 @@ pub(crate) fn sync_omlx_model_settings(
     }
 
     let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(root))?;
-    std::fs::write(&path, serialized)
-        .with_context(|| format!("failed to write oMLX model settings at {}", path.display()))?;
+    crate::config::atomic_write_to_path(&path, serialized.as_bytes()).with_context(|| {
+        format!("failed to write oMLX model settings at {}", path.display())
+    })?;
     Ok(())
 }
 
@@ -2342,6 +2354,40 @@ mod tests {
         assert_eq!(parsed["qwen3.5-4b"]["mtp_enabled"], true);
         assert_eq!(parsed["qwen3.5-4b"]["dflash_enabled"], false);
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn omlx_model_settings_refuses_damaged_input_without_discarding_other_models() {
+        let dir = std::env::temp_dir().join(format!(
+            "pivon-omlx-settings-damaged-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("model_settings.json");
+
+        for damaged in [
+            "{\"other-model\":{\"temperature\":0.5},",
+            "[{\"other-model\":{}}]",
+            "{\"qwen3.5-4b\":42}",
+        ] {
+            std::fs::write(&path, damaged).unwrap();
+            let error = sync_omlx_model_settings(
+                &dir,
+                "qwen3.5-4b",
+                crate::engines::OmlxSpeculativeMode::Mtp,
+            )
+            .expect_err("damaged oMLX settings must be refused, not discarded");
+            assert!(
+                format!("{error:#}").contains(&path.display().to_string()),
+                "{error:#}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                damaged,
+                "refusing damaged settings must leave their bytes untouched"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

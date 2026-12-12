@@ -260,7 +260,7 @@ fn unified_api_vector_wipe_clears_index() {
         server_path: root.join("llama-server"),
         ..PivonConfig::default()
     };
-    pivon_api::settings::seed_config(config);
+    pivon_api::settings::seed_config(config).expect("seed test config");
 
     // Verify wipe_vector_cache clears index.tvec.
     let index_path = data_root.join("vectors").join("index.tvec");
