@@ -6,7 +6,7 @@
 //! `SourceEvidence`.
 
 use crate::read_result::ResultScopeHandle;
-use crate::{Tool, ToolCapability, ToolExecutionResult};
+use crate::{Tool, ToolCapability, ToolCompletion, ToolExecutionResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pivon_memory::{MetadataStore, SourceEvidence};
@@ -131,9 +131,10 @@ impl Tool for RecallHistoryTool {
         )?;
 
         if hits.is_empty() {
-            return Ok(ToolExecutionResult::text(
+            return Ok(ToolExecutionResult::with_completion(
                 "No matching earlier turns found in this conversation branch. Do not guess; tell the user that this detail is not present in the conversation history."
                     .to_string(),
+                ToolCompletion::CompletedEmpty,
             ));
         }
 
@@ -191,6 +192,7 @@ impl Tool for RecallHistoryTool {
 
         let mut result = ToolExecutionResult::text(lines.join("\n"));
         result.sources = sources;
+        result.completion = Some(ToolCompletion::ConcreteSuccess);
         Ok(result)
     }
 }
@@ -264,6 +266,7 @@ mod tests {
             .await
             .unwrap();
         assert!(res_a.output.contains("BETA_200"));
+        assert_eq!(res_a.completion, Some(ToolCompletion::ConcreteSuccess));
         assert!(!res_a.output.contains("GAMMA_300"));
         assert!(res_a
             .sources
@@ -278,6 +281,7 @@ mod tests {
             .unwrap();
         assert!(!after.output.contains("BETA_200"));
         assert!(after.sources.is_empty());
+        assert_eq!(after.completion, Some(ToolCompletion::CompletedEmpty));
     }
 
     #[tokio::test]

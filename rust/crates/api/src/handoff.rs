@@ -135,6 +135,25 @@ fn build_handoff_brief_from_messages(
         }
     }
 
+    // Evidence identities from live VERIFIED tool records only, keyed by
+    // URL. Assistant citations resolve against these records; a citation
+    // whose record is deleted (scrubbed), unverified, or from an unrelated
+    // invocation never matches here.
+    let mut verified_sources_by_url: HashMap<String, Vec<SourceEvidence>> = HashMap::new();
+    for (outcome, _output, sources) in outcomes_by_call_id.values() {
+        if *outcome == ToolOutcomeStatus::VerifiedSuccess {
+            for source in sources {
+                let url = source.url.trim().to_string();
+                if !url.is_empty() {
+                    verified_sources_by_url
+                        .entry(url)
+                        .or_default()
+                        .push(source.clone());
+                }
+            }
+        }
+    }
+
     let user_turns: Vec<(usize, &MessageRecord)> = live_messages
         .iter()
         .copied()
@@ -207,14 +226,34 @@ fn build_handoff_brief_from_messages(
                 }
             }
         }
-        // Also collect any direct assistant source citations.
+        // Direct assistant source citations are never promoted on the
+        // assistant's say-so. A citation joins verified facts only when it
+        // matches a live VERIFIED tool record on URL and title, and on
+        // source_id whenever the assistant citation carries one. Anything
+        // else stays visible as an explicitly unverified reference.
         if let Some(raw_sources) = rec.sources_json.as_deref() {
             if let Ok(sources) = serde_json::from_str::<Vec<SourceEvidence>>(raw_sources) {
                 for src in sources {
                     let title = src.title.trim();
                     let url = src.url.trim();
-                    if !title.is_empty() && !url.is_empty() {
+                    if title.is_empty() || url.is_empty() {
+                        continue;
+                    }
+                    let source_id = src.source_id.trim();
+                    let matches_verified = verified_sources_by_url
+                        .get(url)
+                        .is_some_and(|candidates| {
+                            candidates.iter().any(|candidate| {
+                                candidate.title.trim() == title
+                                    && (source_id.is_empty()
+                                        || candidate.source_id.trim() == source_id)
+                            })
+                        });
+                    if matches_verified {
                         verified_facts_set.insert(format!("Source: [{title}]({url})"));
+                    } else {
+                        unresolved_questions
+                            .push(format!("Unverified source reference: [{title}]({url})"));
                     }
                 }
             }
@@ -1015,5 +1054,244 @@ mod tests {
             draft.verified_facts
         );
         assert!(md.contains("sibling request"), "sibling control retained");
+    }
+
+    #[test]
+    fn p3_handoff_promotes_only_citations_matching_verified_tool_records() {
+        fn src(id: &str, url: &str, title: &str) -> SourceEvidence {
+            SourceEvidence {
+                source_id: id.to_string(),
+                url: url.to_string(),
+                title: title.to_string(),
+                snippet: "snippet".to_string(),
+                domain: "example.test".to_string(),
+                provider: "fixture".to_string(),
+                relevance_score: 1.0,
+                rank_score: 1.0,
+                domain_prior_score: 1.0,
+                legacy_rating_count: 0,
+                domain_preference: None,
+                preference_available: false,
+            }
+        }
+        let hit = src("src-hit", "https://example.test/hit", "Hit Title");
+        let partial = src("src-partial", "https://example.test/partial", "Partial Title");
+        let deleted = src("src-deleted", "https://example.test/deleted", "Deleted Title");
+        let ghost = src("src-ghost", "https://example.test/ghost", "Ghost Title");
+        let wrong_id = src("src-wrong", "https://example.test/hit", "Hit Title");
+        fn with_sources(mut record: MessageRecord, sources: &[SourceEvidence]) -> MessageRecord {
+            record.sources_json = Some(serde_json::to_string(sources).unwrap());
+            record
+        }
+        let mut deleted_tool = with_sources(
+            msg(
+                "t-deleted",
+                "tool",
+                Some("wrote deleted.txt"),
+                Some("c-p3-deleted"),
+                None,
+                Some(ToolOutcomeStatus::VerifiedSuccess),
+            ),
+            std::slice::from_ref(&deleted),
+        );
+        deleted_tool.scrubbed = true;
+        let mut final_assistant = msg(
+            "a-p3-final",
+            "assistant",
+            Some("Done."),
+            None,
+            None,
+            None,
+        );
+        final_assistant.sources_json = Some(
+            serde_json::to_string(&vec![
+                hit.clone(),
+                ghost.clone(),
+                wrong_id,
+                deleted.clone(),
+                partial.clone(),
+            ])
+            .unwrap(),
+        );
+        let messages = vec![
+            msg("u-p3", "user", Some("Research it and write notes."), None, None, None),
+            msg(
+                "a-p3-calls",
+                "assistant",
+                None,
+                None,
+                Some(vec![
+                    call("c-p3-hit", "search", "{\"query\":\"hit\"}"),
+                    call("c-p3-empty", "search", "{\"query\":\"empty\"}"),
+                    call("c-p3-partial", "search", "{\"query\":\"partial\"}"),
+                    call("c-p3-unavail", "hardware_diagnostics", "{}"),
+                    call("c-p3-denied", "write_file", "{\"path\":\"denied.txt\"}"),
+                    call("c-p3-failed", "shell_exec", "{\"command\":\"false\"}"),
+                    call("c-p3-write", "write_file", "{\"path\":\"notes.md\"}"),
+                    call("c-p3-legacy", "read_file", "{\"path\":\"legacy.txt\"}"),
+                    call("c-p3-deleted", "write_file", "{\"path\":\"deleted.txt\"}"),
+                ]),
+                None,
+            ),
+            with_sources(
+                msg(
+                    "t-hit",
+                    "tool",
+                    Some("found hit"),
+                    Some("c-p3-hit"),
+                    None,
+                    Some(ToolOutcomeStatus::VerifiedSuccess),
+                ),
+                std::slice::from_ref(&hit),
+            ),
+            // Completed-empty lookup persists unverified: never a fact.
+            msg(
+                "t-empty",
+                "tool",
+                Some("no findings"),
+                Some("c-p3-empty"),
+                None,
+                Some(ToolOutcomeStatus::Unverified),
+            ),
+            // Partial lookup persists unverified: evidence is not promoted.
+            with_sources(
+                msg(
+                    "t-partial",
+                    "tool",
+                    Some("some findings, provider errors"),
+                    Some("c-p3-partial"),
+                    None,
+                    Some(ToolOutcomeStatus::Unverified),
+                ),
+                std::slice::from_ref(&partial),
+            ),
+            msg(
+                "t-unavail",
+                "tool",
+                Some("unavailable"),
+                Some("c-p3-unavail"),
+                None,
+                Some(ToolOutcomeStatus::Failed),
+            ),
+            msg(
+                "t-denied",
+                "tool",
+                Some("denied"),
+                Some("c-p3-denied"),
+                None,
+                Some(ToolOutcomeStatus::Denied),
+            ),
+            msg(
+                "t-failed",
+                "tool",
+                Some("exit 1"),
+                Some("c-p3-failed"),
+                None,
+                Some(ToolOutcomeStatus::Failed),
+            ),
+            // Verified write: a local action needs no web citation.
+            msg(
+                "t-write",
+                "tool",
+                Some("wrote notes.md"),
+                Some("c-p3-write"),
+                None,
+                Some(ToolOutcomeStatus::VerifiedSuccess),
+            ),
+            // Stale legacy record without a structured outcome.
+            msg("t-legacy", "tool", Some("legacy"), Some("c-p3-legacy"), None, None),
+            deleted_tool,
+            final_assistant,
+        ];
+
+        let draft = build_handoff_brief_from_messages("s1", "P3 Fixture", &messages);
+        // Verified facts: the real hit source and the verified write only.
+        assert!(
+            draft
+                .verified_facts
+                .iter()
+                .any(|fact| fact == "Source: [Hit Title](https://example.test/hit)"),
+            "matching verified citation retained: {:?}",
+            draft.verified_facts
+        );
+        assert!(
+            draft.verified_facts.iter().any(|fact| fact.contains("notes.md")),
+            "verified local write retained: {:?}",
+            draft.verified_facts
+        );
+        for rejected_url in [
+            "https://example.test/ghost",
+            "https://example.test/deleted",
+            "https://example.test/partial",
+        ] {
+            assert!(
+                !draft.verified_facts.iter().any(|fact| fact.contains(rejected_url)),
+                "assistant-only/unverified/deleted citation promoted: {rejected_url}"
+            );
+            assert!(
+                draft
+                    .unresolved_questions
+                    .iter()
+                    .any(|q| q.contains("Unverified source reference") && q.contains(rejected_url)),
+                "rejected citation not marked unverified: {rejected_url}"
+            );
+        }
+        // Wrong-ID citation (right URL/title, wrong source_id) is rejected
+        // and marked unverified even though a lookalike verified source exists.
+        assert!(
+            draft.unresolved_questions.iter().any(|q| {
+                q.contains("Unverified source reference")
+                    && q.contains("https://example.test/hit")
+            }),
+            "wrong-ID citation not marked unverified: {:?}",
+            draft.unresolved_questions
+        );
+        // Steps stay truthful for every non-verified row.
+        assert!(draft
+            .non_completed_steps
+            .iter()
+            .any(|s| s.contains("Denied") && s.contains("denied.txt")));
+        assert!(draft
+            .non_completed_steps
+            .iter()
+            .any(|s| s.contains("Failed") && s.contains("false")));
+        assert!(draft
+            .non_completed_steps
+            .iter()
+            .any(|s| s.contains("Unverified") && s.contains("legacy.txt")));
+        assert!(draft
+            .non_completed_steps
+            .iter()
+            .any(|s| s.contains("Unverified") && s.contains("deleted.txt")));
+        assert!(draft
+            .completed_steps
+            .iter()
+            .any(|s| s.contains("notes.md")));
+        assert!(!draft
+            .completed_steps
+            .iter()
+            .any(|s| s.contains("deleted.txt")));
+        // Exported markdown keeps rejected citations out of Verified Facts.
+        let md = render_handoff_markdown(&draft);
+        let verified_section = md
+            .split("## Verified Facts")
+            .nth(1)
+            .and_then(|rest| rest.split("## Selected Excerpts").next())
+            .unwrap_or("");
+        assert!(verified_section.contains("https://example.test/hit"));
+        assert!(verified_section.contains("notes.md"));
+        for rejected_url in [
+            "https://example.test/ghost",
+            "https://example.test/deleted",
+            "https://example.test/partial",
+        ] {
+            assert!(
+                !verified_section.contains(rejected_url),
+                "export verified section leaked {rejected_url}"
+            );
+        }
+        let unresolved_section = md.split("## Unresolved Questions").nth(1).unwrap_or("");
+        assert!(unresolved_section.contains("https://example.test/ghost"));
+        assert!(unresolved_section.contains("Unverified source reference"));
     }
 }

@@ -367,12 +367,38 @@ pub trait Tool: Send + Sync {
     }
 }
 
+/// Producer-declared completion kind for one invocation.
+///
+/// This is typed outcome metadata supplied by the tool that ran, not text
+/// inspected by the caller. A producer sets it only from facts it observed
+/// while executing (returned evidence, provider coverage, an execution
+/// receipt); None on ToolExecutionResult means the producer supplied no
+/// such distinction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCompletion {
+    /// The operation produced its concrete intended result: returned
+    /// evidence for a lookup, or a positive execution receipt for an action.
+    ConcreteSuccess,
+    /// The operation completed validly with zero findings. This is not a
+    /// failure and yields no verified fact.
+    CompletedEmpty,
+    /// Some evidence or effect was produced, but coverage was incomplete
+    /// (for example some providers reported errors).
+    Partial,
+    /// The operation could not run to completion (unconfigured, or every
+    /// configured provider/engine failed).
+    Unavailable,
+    /// The producer observed that the operation failed.
+    Failed,
+}
+
 /// A tool's user-facing output plus optional structured process outcome.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolExecutionResult {
     pub output: String,
     pub exit_code: Option<i32>,
     pub sources: Vec<pivon_memory::SourceEvidence>,
+    pub completion: Option<ToolCompletion>,
 }
 
 impl ToolExecutionResult {
@@ -381,6 +407,47 @@ impl ToolExecutionResult {
             output,
             exit_code: None,
             sources: Vec::new(),
+            completion: None,
+        }
+    }
+
+    pub fn with_completion(output: String, completion: ToolCompletion) -> Self {
+        Self {
+            output,
+            exit_code: None,
+            sources: Vec::new(),
+            completion: Some(completion),
+        }
+    }
+
+    /// Resolve the durable outcome and loop-success flag for this result.
+    ///
+    /// Verified success requires positive typed evidence tied to this
+    /// invocation: an explicit ConcreteSuccess completion, an observed
+    /// zero exit status, or returned sources. A completed empty or partial
+    /// lookup is loop-successful (it consumes no failure retry) but is
+    /// never promoted to a verified fact. Missing completion metadata
+    /// defaults to unverified rather than verified.
+    pub fn resolve_outcome(&self) -> (pivon_memory::ToolOutcomeStatus, bool) {
+        use pivon_memory::ToolOutcomeStatus as Status;
+        if self.exit_code.is_some_and(|code| code != 0) {
+            return (Status::Failed, false);
+        }
+        match self.completion {
+            Some(ToolCompletion::ConcreteSuccess) => (Status::VerifiedSuccess, true),
+            Some(ToolCompletion::CompletedEmpty | ToolCompletion::Partial) => {
+                (Status::Unverified, true)
+            }
+            Some(ToolCompletion::Unavailable | ToolCompletion::Failed) => {
+                (Status::Failed, false)
+            }
+            None => {
+                if self.exit_code == Some(0) || !self.sources.is_empty() {
+                    (Status::VerifiedSuccess, true)
+                } else {
+                    (Status::Unverified, true)
+                }
+            }
         }
     }
 }
@@ -791,5 +858,76 @@ mod tests {
             ToolCapability::LocalOnly
         );
         assert!(installer.supports_offline());
+    }
+
+    #[test]
+    fn tool_completion_resolution_table_never_promotes_empty_or_missing_metadata() {
+        use pivon_memory::ToolOutcomeStatus as Status;
+        fn source() -> pivon_memory::SourceEvidence {
+            pivon_memory::SourceEvidence {
+                source_id: "src-1".to_string(),
+                url: "https://example.test/one".to_string(),
+                title: "One".to_string(),
+                snippet: "snippet".to_string(),
+                domain: "example.test".to_string(),
+                provider: "fixture".to_string(),
+                relevance_score: 1.0,
+                rank_score: 1.0,
+                domain_prior_score: 1.0,
+                legacy_rating_count: 0,
+                domain_preference: None,
+                preference_available: false,
+            }
+        }
+        // Real hit: producer-asserted concrete success with evidence.
+        let mut hit = ToolExecutionResult::with_completion(
+            "hit".to_string(),
+            ToolCompletion::ConcreteSuccess,
+        );
+        hit.sources = vec![source()];
+        assert_eq!(hit.resolve_outcome(), (Status::VerifiedSuccess, true));
+        // Completed-empty lookup: loop-successful, never a verified fact.
+        let empty = ToolExecutionResult::with_completion(
+            "no findings".to_string(),
+            ToolCompletion::CompletedEmpty,
+        );
+        assert_eq!(empty.resolve_outcome(), (Status::Unverified, true));
+        // Partial coverage: evidence retained by caller, never promoted.
+        let mut partial = ToolExecutionResult::with_completion(
+            "some findings".to_string(),
+            ToolCompletion::Partial,
+        );
+        partial.sources = vec![source()];
+        assert_eq!(partial.resolve_outcome(), (Status::Unverified, true));
+        // Unavailable and producer-observed failure are failures, not successes.
+        for completion in [ToolCompletion::Unavailable, ToolCompletion::Failed] {
+            let failed =
+                ToolExecutionResult::with_completion("failed".to_string(), completion);
+            assert_eq!(failed.resolve_outcome(), (Status::Failed, false));
+        }
+        // Missing metadata defaults to unverified (completed, not verified).
+        let legacy = ToolExecutionResult::text("ok".to_string());
+        assert_eq!(legacy.resolve_outcome(), (Status::Unverified, true));
+        // Missing completion but typed evidence present: zero exit receipt
+        // for an action, returned sources for a lookup.
+        let mut exit_receipt = ToolExecutionResult::text("ran".to_string());
+        exit_receipt.exit_code = Some(0);
+        assert_eq!(
+            exit_receipt.resolve_outcome(),
+            (Status::VerifiedSuccess, true)
+        );
+        let mut evidence = ToolExecutionResult::text("found".to_string());
+        evidence.sources = vec![source()];
+        assert_eq!(evidence.resolve_outcome(), (Status::VerifiedSuccess, true));
+        // A non-zero exit receipt overrides any claimed success.
+        let mut claimed = ToolExecutionResult::with_completion(
+            "claimed".to_string(),
+            ToolCompletion::ConcreteSuccess,
+        );
+        claimed.exit_code = Some(1);
+        assert_eq!(claimed.resolve_outcome(), (Status::Failed, false));
+        let mut exit_failed = ToolExecutionResult::text("boom".to_string());
+        exit_failed.exit_code = Some(2);
+        assert_eq!(exit_failed.resolve_outcome(), (Status::Failed, false));
     }
 }

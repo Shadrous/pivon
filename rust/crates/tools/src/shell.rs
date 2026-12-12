@@ -697,6 +697,7 @@ impl Tool for ShellExecTool {
             output: result.trim_end().to_string(),
             exit_code: Some(exit_code),
             sources: Vec::new(),
+            completion: None,
         })
     }
 }

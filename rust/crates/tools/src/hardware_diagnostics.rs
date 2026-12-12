@@ -1,4 +1,4 @@
-use crate::Tool;
+use crate::{Tool, ToolCompletion, ToolExecutionResult};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::Serialize;
@@ -70,6 +70,10 @@ impl Tool for HardwareDiagnosticsTool {
     }
 
     async fn execute(&self, args: Value) -> Result<String> {
+        Ok(self.execute_result(args).await?.output)
+    }
+
+    async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
         if args.as_object().is_none_or(|object| !object.is_empty()) {
             anyhow::bail!("hardware_diagnostics accepts no arguments");
         }
@@ -78,7 +82,15 @@ impl Tool for HardwareDiagnosticsTool {
             .as_ref()
             .map(|reader| reader())
             .unwrap_or_else(HardwareDiagnostics::unavailable);
-        Ok(serde_json::to_string(&diagnostics)?)
+        let completion = if diagnostics.status == "available" {
+            ToolCompletion::ConcreteSuccess
+        } else {
+            ToolCompletion::Unavailable
+        };
+        Ok(ToolExecutionResult::with_completion(
+            serde_json::to_string(&diagnostics)?,
+            completion,
+        ))
     }
 }
 
@@ -105,6 +117,8 @@ mod tests {
             assert!(output[field].is_null(), "{field} must remain unavailable");
         }
         assert!(!tool.is_mutating());
+        let typed = tool.execute_result(json!({})).await.unwrap();
+        assert_eq!(typed.completion, Some(ToolCompletion::Unavailable));
     }
 
     #[tokio::test]
@@ -128,12 +142,16 @@ mod tests {
         assert_eq!(reads.load(Ordering::SeqCst), 0);
         let output: Value = serde_json::from_str(&tool.execute(json!({})).await.unwrap()).unwrap();
         assert_eq!(output["status"], "available");
+        let typed = tool.execute_result(json!({})).await.unwrap();
+        assert_eq!(typed.completion, Some(ToolCompletion::ConcreteSuccess));
         assert_eq!(output["gpu_name"], "Fixture GPU");
         assert_eq!(output["total_vram_mb"], 6144);
         assert!(output["inference_process_vram_mb"].is_null());
-        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
         assert!(!tool.is_mutating());
         assert!(tool.execute(json!({"start_daemon": true})).await.is_err());
-        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        // One execute() read plus the typed execute_result() read above;
+        // the rejected start_daemon request must not read again.
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 }

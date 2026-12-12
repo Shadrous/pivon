@@ -1,4 +1,4 @@
-use crate::{Tool, ToolCapability};
+use crate::{Tool, ToolCapability, ToolCompletion, ToolExecutionResult};
 use anyhow::Context;
 use async_trait::async_trait;
 use pivon_memory::is_loopback_url;
@@ -351,6 +351,13 @@ impl Tool for SkillFinderTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        Ok(self.execute_result(args).await?.output)
+    }
+
+    async fn execute_result(
+        &self,
+        args: serde_json::Value,
+    ) -> anyhow::Result<ToolExecutionResult> {
         let query = args["query"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'query' parameter"))?
@@ -369,6 +376,10 @@ impl Tool for SkillFinderTool {
                 combined.contains(&query)
             })
             .collect();
+
+        let local_found = !local_matches.is_empty();
+        let mut online_found = false;
+        let mut online_failed = false;
 
         if !local_matches.is_empty() {
             output.push_str("### 💻 Locally Installed Skills:\n");
@@ -429,6 +440,7 @@ impl Tool for SkillFinderTool {
                                             .any(|r| r.eq_ignore_ascii_case(&item.full_name))
                                         {
                                             seen_repos.push(item.full_name.clone());
+                                            online_found = true;
                                             let description = item.description.unwrap_or_else(|| {
                                                 "No description provided.".to_string()
                                             });
@@ -455,6 +467,7 @@ impl Tool for SkillFinderTool {
                 }
             }
 
+            online_failed = online_error.is_some();
             if online_markdown.is_empty() {
                 if let Some(err) = online_error {
                     output.push_str(&format!(
@@ -471,7 +484,33 @@ impl Tool for SkillFinderTool {
             }
         }
 
-        Ok(output)
+        Ok(ToolExecutionResult::with_completion(
+            output,
+            finder_completion(local_found, online_found, online_failed),
+        ))
+    }
+}
+
+/// Classify one find_skills invocation from its observed local/online
+/// coverage. Any returned skill with full coverage is a concrete success;
+/// skills returned while the online search failed are partial; no skills
+/// with an online failure is unavailable; no skills with full coverage is
+/// a completed-empty lookup.
+fn finder_completion(
+    local_found: bool,
+    online_found: bool,
+    online_failed: bool,
+) -> ToolCompletion {
+    if local_found || online_found {
+        if online_failed {
+            ToolCompletion::Partial
+        } else {
+            ToolCompletion::ConcreteSuccess
+        }
+    } else if online_failed {
+        ToolCompletion::Unavailable
+    } else {
+        ToolCompletion::CompletedEmpty
     }
 }
 
@@ -504,6 +543,13 @@ impl Tool for SkillsReaderTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        Ok(self.execute_result(args).await?.output)
+    }
+
+    async fn execute_result(
+        &self,
+        args: serde_json::Value,
+    ) -> anyhow::Result<ToolExecutionResult> {
         let skill_name_opt = args["skill_name"].as_str();
 
         // Custom-path readers use a private snapshot. This prevents isolated
@@ -558,7 +604,10 @@ impl Tool for SkillsReaderTool {
             {
                 let canonical = validate_skill_file(direct_path)?;
                 let content = fs::read_to_string(&canonical)?;
-                return Ok(content);
+                return Ok(ToolExecutionResult::with_completion(
+                    content,
+                    ToolCompletion::ConcreteSuccess,
+                ));
             }
 
             // 2. Lookup in the harness-owned registry (exact, directory,
@@ -566,11 +615,14 @@ impl Tool for SkillsReaderTool {
             if let Some(skill) = find_stored_skill(&skills, skill_name) {
                 let canonical = validate_skill_file(&skill.location)?;
                 let content = fs::read_to_string(&canonical)?;
-                Ok(format!(
-                    "# Skill: {}\nSource: {}\n\n{}",
-                    skill.name,
-                    skill.location.display(),
-                    content
+                Ok(ToolExecutionResult::with_completion(
+                    format!(
+                        "# Skill: {}\nSource: {}\n\n{}",
+                        skill.name,
+                        skill.location.display(),
+                        content
+                    ),
+                    ToolCompletion::ConcreteSuccess,
                 ))
             } else {
                 anyhow::bail!(
@@ -582,9 +634,10 @@ impl Tool for SkillsReaderTool {
             // List the current harness-owned metadata registry. This is the
             // only catalog operation; full bodies are never loaded here.
             if skills.is_empty() {
-                return Ok(
+                return Ok(ToolExecutionResult::with_completion(
                     "No skills currently installed in ~/.agents/skills/ or workspace.".to_string(),
-                );
+                    ToolCompletion::CompletedEmpty,
+                ));
             }
 
             let mut output = format!("Installed Skills ({}):\n\n", skills.len());
@@ -596,7 +649,10 @@ impl Tool for SkillsReaderTool {
                     skill.location.display()
                 ));
             }
-            Ok(output)
+            Ok(ToolExecutionResult::with_completion(
+                output,
+                ToolCompletion::ConcreteSuccess,
+            ))
         }
     }
 }
@@ -1199,6 +1255,13 @@ impl Tool for SkillInstallTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        Ok(self.execute_result(args).await?.output)
+    }
+
+    async fn execute_result(
+        &self,
+        args: serde_json::Value,
+    ) -> anyhow::Result<ToolExecutionResult> {
         if let Some(source) = args.get("source") {
             let request = SkillInstallRequest {
                 source: serde_json::from_value(source.clone())?,
@@ -1208,7 +1271,10 @@ impl Tool for SkillInstallTool {
                     .ok_or_else(|| anyhow::anyhow!("Missing 'display_name' parameter"))?
                     .to_string(),
             };
-            return self.install_request(request).await;
+            return Ok(ToolExecutionResult::with_completion(
+                self.install_request(request).await?,
+                ToolCompletion::ConcreteSuccess,
+            ));
         }
         let repo_or_url = args
             .get("repo_or_url")
@@ -1247,13 +1313,49 @@ impl Tool for SkillInstallTool {
                     .map(|value| value.trim_end_matches(".md").to_string()),
             })
             .unwrap_or_else(|| "installed-skill".to_string());
-        self.install_request(SkillInstallRequest {
-            source,
-            display_name: inferred_name,
-        })
-        .await
+        Ok(ToolExecutionResult::with_completion(
+            self.install_request(SkillInstallRequest {
+                source,
+                display_name: inferred_name,
+            })
+            .await?,
+            ToolCompletion::ConcreteSuccess,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    #[test]
+    fn finder_completion_distinguishes_hit_partial_unavailable_and_empty() {
+        assert_eq!(
+            finder_completion(true, false, false),
+            ToolCompletion::ConcreteSuccess
+        );
+        assert_eq!(
+            finder_completion(false, true, false),
+            ToolCompletion::ConcreteSuccess
+        );
+        assert_eq!(
+            finder_completion(true, true, false),
+            ToolCompletion::ConcreteSuccess
+        );
+        assert_eq!(
+            finder_completion(true, false, true),
+            ToolCompletion::Partial
+        );
+        assert_eq!(
+            finder_completion(false, false, true),
+            ToolCompletion::Unavailable
+        );
+        assert_eq!(
+            finder_completion(false, false, false),
+            ToolCompletion::CompletedEmpty
+        );
+    }
+}

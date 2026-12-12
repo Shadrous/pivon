@@ -1736,15 +1736,10 @@ async fn run_single_tool(
         .await
     {
         Ok(outcome) => {
-            let exit_ok = outcome.exit_code.is_none_or(|code| code == 0);
-            let partial_batch_failure =
-                tool_name == "file_batch" && outcome.output.contains("(partially_applied)");
-            let success = exit_ok && !partial_batch_failure;
-            let tool_outcome = if !success {
-                pivon_memory::ToolOutcomeStatus::Failed
-            } else {
-                pivon_memory::ToolOutcomeStatus::VerifiedSuccess
-            };
+            // Verified means the producer supplied typed evidence for this
+            // invocation (explicit completion, exit receipt, or returned
+            // sources); a plain Ok no longer promotes to verified success.
+            let (tool_outcome, success) = outcome.resolve_outcome();
             let clean_out = if outcome.output.trim().is_empty() {
                 format!(
                     "No results returned by tool '{}'. Consider adjusting your query or parameters.",
@@ -1949,4 +1944,146 @@ fn has_prior_untrusted_content(messages: &[ChatMessage]) -> bool {
                 .as_deref()
                 .is_some_and(crate::secret_taint::is_untrusted_source_tool)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use pivon_memory::SourceEvidence;
+    use pivon_tools::{Tool, ToolCompletion, ToolExecutionResult};
+    use std::sync::Arc;
+
+    struct StubTool {
+        result: std::result::Result<ToolExecutionResult, String>,
+    }
+
+    #[async_trait]
+    impl Tool for StubTool {
+        fn name(&self) -> &str {
+            "stub"
+        }
+        fn description(&self) -> &str {
+            "stub"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        async fn execute(&self, _args: Value) -> Result<String> {
+            match &self.result {
+                Ok(result) => Ok(result.output.clone()),
+                Err(error) => Err(anyhow::anyhow!(error.clone())),
+            }
+        }
+        async fn execute_result(&self, _args: Value) -> Result<ToolExecutionResult> {
+            match &self.result {
+                Ok(result) => Ok(result.clone()),
+                Err(error) => Err(anyhow::anyhow!(error.clone())),
+            }
+        }
+    }
+
+    fn stub_source() -> SourceEvidence {
+        SourceEvidence {
+            source_id: "src-1".to_string(),
+            url: "https://example.test/one".to_string(),
+            title: "One".to_string(),
+            snippet: "snippet".to_string(),
+            domain: "example.test".to_string(),
+            provider: "fixture".to_string(),
+            relevance_score: 1.0,
+            rank_score: 1.0,
+            domain_prior_score: 1.0,
+            legacy_rating_count: 0,
+            domain_preference: None,
+            preference_available: false,
+        }
+    }
+
+    async fn run_stub(
+        result: std::result::Result<ToolExecutionResult, String>,
+        safe_mode: bool,
+        rejected: bool,
+    ) -> ToolExecutionRecord {
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(StubTool { result }));
+        run_single_tool(
+            0,
+            "call-1".to_string(),
+            "stub".to_string(),
+            json!({}),
+            safe_mode,
+            rejected,
+            dispatcher,
+            None,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn run_single_tool_outcome_table() {
+        use pivon_memory::ToolOutcomeStatus as Status;
+        // Real hit: concrete success with returned evidence.
+        let mut hit =
+            ToolExecutionResult::with_completion("found".to_string(), ToolCompletion::ConcreteSuccess);
+        hit.sources = vec![stub_source()];
+        let record = run_stub(Ok(hit), false, false).await;
+        assert_eq!(record.outcome, Status::VerifiedSuccess);
+        assert!(record.success);
+        assert_eq!(record.sources.len(), 1);
+        // Verified write via a zero exit receipt (no completion metadata).
+        let mut write = ToolExecutionResult::text("wrote file".to_string());
+        write.exit_code = Some(0);
+        let record = run_stub(Ok(write), false, false).await;
+        assert_eq!(record.outcome, Status::VerifiedSuccess);
+        assert!(record.success);
+        // Completed-empty lookup: no failure retry, no verified fact.
+        let empty = ToolExecutionResult::with_completion(
+            "no findings".to_string(),
+            ToolCompletion::CompletedEmpty,
+        );
+        let record = run_stub(Ok(empty), false, false).await;
+        assert_eq!(record.outcome, Status::Unverified);
+        assert!(record.success);
+        // Partial lookup: evidence retained, never promoted to verified.
+        let mut partial =
+            ToolExecutionResult::with_completion("some".to_string(), ToolCompletion::Partial);
+        partial.sources = vec![stub_source()];
+        let record = run_stub(Ok(partial), false, false).await;
+        assert_eq!(record.outcome, Status::Unverified);
+        assert!(record.success);
+        assert_eq!(record.sources.len(), 1);
+        // Unavailable producer and producer-observed failure are failures.
+        for completion in [ToolCompletion::Unavailable, ToolCompletion::Failed] {
+            let failed =
+                ToolExecutionResult::with_completion("failed".to_string(), completion);
+            let record = run_stub(Ok(failed), false, false).await;
+            assert_eq!(record.outcome, Status::Failed);
+            assert!(!record.success);
+        }
+        // Missing metadata on a plain Ok defaults to unverified, still
+        // loop-successful so generic tools do not consume failure retries.
+        let legacy = ToolExecutionResult::text("ok".to_string());
+        let record = run_stub(Ok(legacy), false, false).await;
+        assert_eq!(record.outcome, Status::Unverified);
+        assert!(record.success);
+        // Denied paths never reach dispatch and stay denied.
+        let ok_stub = ToolExecutionResult::text("ok".to_string());
+        let record = run_stub(Ok(ok_stub.clone()), false, true).await;
+        assert_eq!(record.outcome, Status::Denied);
+        assert!(!record.success);
+        let record = run_stub(Ok(ok_stub), true, false).await;
+        assert_eq!(record.outcome, Status::Denied);
+        assert!(!record.success);
+        // A dispatch error is a failure.
+        let record = run_stub(Err("boom".to_string()), false, false).await;
+        assert_eq!(record.outcome, Status::Failed);
+        assert!(!record.success);
+        // A non-zero exit receipt is a failure even on the Ok path.
+        let mut exit_failed = ToolExecutionResult::text("exit 1".to_string());
+        exit_failed.exit_code = Some(1);
+        let record = run_stub(Ok(exit_failed), false, false).await;
+        assert_eq!(record.outcome, Status::Failed);
+        assert!(!record.success);
+    }
 }

@@ -1,4 +1,4 @@
-use crate::Tool;
+use crate::{Tool, ToolCompletion, ToolExecutionResult};
 use async_trait::async_trait;
 use pivon_memory::RagPipeline;
 use serde_json::json;
@@ -58,6 +58,13 @@ impl Tool for KnowledgeSearchTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        Ok(self.execute_result(args).await?.output)
+    }
+
+    async fn execute_result(
+        &self,
+        args: serde_json::Value,
+    ) -> anyhow::Result<ToolExecutionResult> {
         let query = args["query"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'query' parameter"))?;
@@ -76,8 +83,11 @@ impl Tool for KnowledgeSearchTool {
         let results = pipeline.search(query, top_k, min_score).await?;
 
         if results.is_empty() {
-            return Ok(format!(
-                "No relevant indexed documents found for query: '{query}'. The local index may be empty; ask the user to index the intended folder in the app."
+            return Ok(ToolExecutionResult::with_completion(
+                format!(
+                    "No relevant indexed documents found for query: '{query}'. The local index may be empty; ask the user to index the intended folder in the app."
+                ),
+                ToolCompletion::CompletedEmpty,
             ));
         }
 
@@ -99,7 +109,10 @@ impl Tool for KnowledgeSearchTool {
             ));
         }
 
-        Ok(output.trim_end().to_string())
+        Ok(ToolExecutionResult::with_completion(
+            output.trim_end().to_string(),
+            ToolCompletion::ConcreteSuccess,
+        ))
     }
 }
 
@@ -135,6 +148,32 @@ mod tests {
             .await
             .unwrap();
         assert!(search_res.contains("InferenceEngine"));
+        let hit = search_tool
+            .execute_result(json!({ "query": "InferenceEngine struct run", "top_k": 3 }))
+            .await
+            .unwrap();
+        assert_eq!(hit.completion, Some(ToolCompletion::ConcreteSuccess));
+        let unindexed = KnowledgeSearchTool::new(Arc::new(
+            RagPipeline::new(
+                None,
+                None,
+                pivon_memory::DeterministicTestEmbedder::new(768),
+                ChunkerConfig::default(),
+            )
+            .unwrap(),
+        ));
+        let empty = unindexed
+            .execute_result(json!({ "query": "zzzqqq-no-such-symbol-anywhere" }))
+            .await
+            .unwrap();
+        assert_eq!(empty.completion, Some(ToolCompletion::CompletedEmpty));
+        assert!(
+            KnowledgeSearchTool::unconfigured()
+                .execute(json!({ "query": "anything" }))
+                .await
+                .is_err(),
+            "unconfigured RAG must stay an error, not a completed-empty lookup"
+        );
 
         // Verify top_k and min_score clamping do not panic or error on out-of-range inputs.
         let clamped_res = search_tool

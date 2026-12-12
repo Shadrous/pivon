@@ -423,6 +423,7 @@ impl Tool for EvidenceFixtureTool {
                 domain_preference: None,
                 preference_available: true,
             }],
+            completion: None,
         })
     }
 }

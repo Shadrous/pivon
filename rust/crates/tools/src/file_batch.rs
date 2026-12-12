@@ -957,6 +957,7 @@ impl Tool for FileBatchTool {
                 Some(0)
             },
             sources: Vec::new(),
+            completion: None,
         })
     }
 }

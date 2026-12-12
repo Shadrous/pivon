@@ -1,4 +1,4 @@
-use crate::{Tool, ToolCapability, ToolExecutionResult};
+use crate::{Tool, ToolCapability, ToolCompletion, ToolExecutionResult};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use pivon_memory::sources::{
@@ -393,26 +393,56 @@ impl SearchTool {
                 output,
                 exit_code: None,
                 sources,
+                completion: Some(search_completion(
+                    ranked.len(),
+                    responsive,
+                    unavailable.is_empty(),
+                )),
             });
         }
         if responsive == 0 {
-            return Ok(ToolExecutionResult::text(format!(
-                "Search unavailable for '{}': all configured providers failed ({}).",
-                query,
-                unavailable.join(", ")
-            )));
+            return Ok(ToolExecutionResult::with_completion(
+                format!(
+                    "Search unavailable for '{}': all configured providers failed ({}).",
+                    query,
+                    unavailable.join(", ")
+                ),
+                search_completion(0, responsive, unavailable.is_empty()),
+            ));
         }
         if !unavailable.is_empty() {
-            return Ok(ToolExecutionResult::text(format!(
-                "Search coverage incomplete for '{}': no eligible source findings were found. Some configured providers or engines reported errors: {}; provider errors limited this search, so these results do not establish that information is absent.",
-                query,
-                unavailable.join(", ")
-            )));
+            return Ok(ToolExecutionResult::with_completion(
+                format!(
+                    "Search coverage incomplete for '{}': no eligible source findings were found. Some configured providers or engines reported errors: {}; provider errors limited this search, so these results do not establish that information is absent.",
+                    query,
+                    unavailable.join(", ")
+                ),
+                search_completion(0, responsive, unavailable.is_empty()),
+            ));
         }
-        Ok(ToolExecutionResult::text(format!(
-            "No source findings matched '{}' in this search.",
-            query
-        )))
+        Ok(ToolExecutionResult::with_completion(
+            format!("No source findings matched '{}' in this search.", query),
+            search_completion(0, responsive, unavailable.is_empty()),
+        ))
+    }
+}
+
+/// Classify one web-search invocation from its observed provider coverage.
+/// Findings with full coverage are a concrete success; findings with some
+/// provider errors are partial; zero findings after provider errors are
+/// unavailable (not a valid empty lookup); zero findings with full coverage
+/// are a completed-empty lookup.
+fn search_completion(found: usize, responsive: usize, unavailable_empty: bool) -> ToolCompletion {
+    if found > 0 {
+        if unavailable_empty {
+            ToolCompletion::ConcreteSuccess
+        } else {
+            ToolCompletion::Partial
+        }
+    } else if responsive == 0 || !unavailable_empty {
+        ToolCompletion::Unavailable
+    } else {
+        ToolCompletion::CompletedEmpty
     }
 }
 
@@ -507,3 +537,24 @@ fn candidate_relevance(query: &str, title: &str, snippet: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+
+    #[test]
+    fn search_completion_distinguishes_hit_partial_unavailable_and_empty() {
+        assert_eq!(
+            search_completion(3, 1, true),
+            ToolCompletion::ConcreteSuccess
+        );
+        assert_eq!(search_completion(3, 1, false), ToolCompletion::Partial);
+        assert_eq!(search_completion(0, 0, false), ToolCompletion::Unavailable);
+        assert_eq!(search_completion(0, 1, false), ToolCompletion::Unavailable);
+        assert_eq!(
+            search_completion(0, 1, true),
+            ToolCompletion::CompletedEmpty
+        );
+        assert_eq!(search_completion(0, 0, true), ToolCompletion::Unavailable);
+    }
+}
