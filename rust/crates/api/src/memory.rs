@@ -65,13 +65,15 @@ pub fn forget_message(message_id: String) -> Result<bool> {
 pub fn rebuild_episodic_index(session_id: Option<String>) -> Result<usize> {
     let config = crate::settings::get_config();
     let embedder = pivon_core::minilm::ensure_active_embedder(&config);
+    let embedding_model_id = embedder.as_ref().map(|e| e.embedding_model_id());
     with_configured_memory_store(|store| {
         store.rebuild_episodic_index(session_id.as_deref(), |text| {
-            embedder.as_ref().and_then(|e| {
-                e.embed_text_sync(text)
-                    .ok()
-                    .map(|v| (v, pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()))
-            })
+            let embedder = embedder.as_ref()?;
+            let model_id = embedding_model_id.as_ref()?;
+            embedder
+                .embed_text_sync(text)
+                .ok()
+                .map(|v| (v, model_id.clone()))
         })
     })
 }

@@ -228,7 +228,7 @@ async fn packet_b_missing_or_corrupt_index_reports_rebuild_required() {
 }
 
 #[tokio::test]
-async fn partial_rescan_cannot_certify_another_folders_interrupted_update() {
+async fn p4_partial_scan_rebuilds_all_roots_after_interrupted_update() {
     for reopen in [false, true] {
         let root = test_root("partial-dirty-recovery");
         let a = root.join("a");
@@ -265,20 +265,20 @@ async fn partial_rescan_cannot_certify_another_folders_interrupted_update() {
         let observer = open();
         assert!(observer.search("old content", 1, 0.0).await.is_err());
         let durable_before = fs::read(&vectors).unwrap();
+        // P4: a scan of b alone triggers the complete rebuild, which
+        // enumerates a from the index, re-embeds the interrupted update
+        // there, and publishes one generation for both folders.
         let partial = reader.index_directory(&b).await.unwrap();
-        assert!(partial.files_failed > 0);
-        assert_eq!(fs::read(&vectors).unwrap(), durable_before);
+        assert_eq!(partial.files_failed, 0);
+        assert_eq!(partial.files_indexed, 2);
+        assert_ne!(fs::read(&vectors).unwrap(), durable_before);
         assert!(
-            reader
+            !reader
                 .metadata_store
                 .get_vector_publication_state()
                 .unwrap()
                 .dirty
         );
-        assert!(reader
-            .search("OLD apple orchard red fruit", 10, 0.0)
-            .await
-            .is_err());
         assert_eq!(reader.index_directory(&root).await.unwrap().files_failed, 0);
         let hits = reader
             .search("NEW spacecraft lunar rocket", 10, 0.9)
@@ -633,53 +633,81 @@ async fn r07_identity_rebuild_requires_complete_coverage_and_preserves_old_index
         ChunkerConfig::default(),
     )
     .unwrap();
+    // P4: scanning only folder_a enumerates folder_b from the index and
+    // publishes ONE complete replacement generation for both roots.
     let partial_stats = partial.index_directory(&folder_a).await.unwrap();
-    assert!(partial_stats.files_failed > 0);
-    assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
-    assert!(partial.search("alpha rebuild", 3, 0.0).await.is_err());
+    assert_eq!(partial_stats.files_failed, 0);
+    assert_eq!(partial_stats.files_indexed, 2);
+    assert_ne!(fs::read(&vectors).unwrap(), old_artifact);
+    assert!(!partial
+        .search("alpha rebuild", 3, 0.0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!partial
+        .search("beta rebuild", 3, 0.0)
+        .await
+        .unwrap()
+        .is_empty());
+    let two_artifact = fs::read(&vectors).unwrap();
+    drop(partial);
 
-    let unrelated_stats = partial.index_directory(&unrelated).await.unwrap();
-    assert!(unrelated_stats.files_failed > 0);
-    assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
-
+    // A missing second root still preserves the last-good generation.
+    let missing_owner = RagPipeline::new(
+        Some(&vectors),
+        Some(&db),
+        IdentityTestEmbedder::new("space-three"),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
     fs::remove_file(&source_b).unwrap();
-    let missing_stats = partial.index_directory(&root).await.unwrap();
+    let missing_stats = missing_owner.index_directory(&folder_a).await.unwrap();
     assert!(missing_stats.files_failed > 0);
-    assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+    assert_eq!(fs::read(&vectors).unwrap(), two_artifact);
+    assert!(missing_owner.search("alpha rebuild", 3, 0.0).await.is_err());
     fs::write(&source_b, "beta rebuild source").unwrap();
+
+    // Even an unrelated trigger scan rebuilds every enumerated root once
+    // the previously missing source is present again.
+    let unrelated_stats = missing_owner.index_directory(&unrelated).await.unwrap();
+    assert_eq!(unrelated_stats.files_failed, 0);
+    assert_eq!(unrelated_stats.files_indexed, 2);
+    let three_artifact = fs::read(&vectors).unwrap();
+    assert_ne!(three_artifact, two_artifact);
+    drop(missing_owner);
 
     let failing = RagPipeline::new(
         Some(&vectors),
         Some(&db),
-        IdentityTestEmbedder::new("space-two").failing_on("beta rebuild"),
+        IdentityTestEmbedder::new("space-four").failing_on("beta rebuild"),
         ChunkerConfig::default(),
     )
     .unwrap();
-    let failed_embedding = failing.index_directory(&root).await.unwrap();
+    let failed_embedding = failing.index_directory(&folder_a).await.unwrap();
     assert!(failed_embedding.files_failed > 0);
-    assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+    assert_eq!(fs::read(&vectors).unwrap(), three_artifact);
 
     let rebuilt = RagPipeline::new(
         Some(&vectors),
         Some(&db),
-        IdentityTestEmbedder::new("space-two"),
+        IdentityTestEmbedder::new("space-four"),
         ChunkerConfig::default(),
     )
     .unwrap();
-    let stats = rebuilt.index_directory(&root).await.unwrap();
+    let stats = rebuilt.index_directory(&folder_a).await.unwrap();
     assert_eq!(stats.files_failed, 0);
     assert_eq!(stats.files_indexed, 2);
-    assert_ne!(fs::read(&vectors).unwrap(), old_artifact);
+    assert_ne!(fs::read(&vectors).unwrap(), three_artifact);
     let loaded = TurboVecIndex::load_from_disk(&vectors).unwrap();
     assert!(loaded
         .embedding_identity()
-        .is_some_and(|identity| identity.contains("space-two")));
+        .is_some_and(|identity| identity.contains("space-four")));
     drop(rebuilt);
 
     let reopened = RagPipeline::new(
         Some(&vectors),
         Some(&db),
-        IdentityTestEmbedder::new("space-two"),
+        IdentityTestEmbedder::new("space-four"),
         ChunkerConfig::default(),
     )
     .unwrap();
@@ -690,6 +718,148 @@ async fn r07_identity_rebuild_requires_complete_coverage_and_preserves_old_index
         .is_empty());
     assert!(!reopened
         .search("beta rebuild", 3, 0.0)
+        .await
+        .unwrap()
+        .is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn p4_multi_root_rebuild_from_single_root_and_deleted_doc_stays_absent() {
+    let root = test_root("p4-multi-root");
+    let folder_a = root.join("a");
+    let folder_b = root.join("b");
+    let folder_c = root.join("c");
+    let source_a = folder_a.join("a.txt");
+    let source_b = folder_b.join("b.txt");
+    let source_c = folder_c.join("deleted.txt");
+    let vectors = root.join("state").join("index.tvec");
+    let db = root.join("state").join("metadata.db");
+    fs::create_dir_all(&folder_a).unwrap();
+    fs::create_dir_all(&folder_b).unwrap();
+    fs::create_dir_all(&folder_c).unwrap();
+    fs::write(&source_a, "alpha p4 multi root source").unwrap();
+    fs::write(&source_b, "beta p4 multi root source").unwrap();
+    fs::write(&source_c, "P1_DELETED_MARKER_7F3A9C in deleted document").unwrap();
+
+    let initial = RagPipeline::new(
+        Some(&vectors),
+        Some(&db),
+        IdentityTestEmbedder::new("space-one"),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+    initial.index_directory(&folder_a).await.unwrap();
+    initial.index_directory(&folder_b).await.unwrap();
+    initial.index_directory(&folder_c).await.unwrap();
+    assert_eq!(initial.metadata_store.count_documents().unwrap(), 3);
+
+    // The P1-style deletion: file removed and a rescan of its folder drops
+    // the document. A later embedding-space rebuild must not resurrect it.
+    fs::remove_file(&source_c).unwrap();
+    let rescan = initial.index_directory(&folder_c).await.unwrap();
+    assert_eq!(rescan.files_removed, 1);
+    assert_eq!(initial.metadata_store.count_documents().unwrap(), 2);
+    let old_artifact = fs::read(&vectors).unwrap();
+    drop(initial);
+
+    let rebuilt = RagPipeline::new(
+        Some(&vectors),
+        Some(&db),
+        IdentityTestEmbedder::new("space-two"),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+    let stats = rebuilt.index_directory(&folder_a).await.unwrap();
+    assert_eq!(stats.files_failed, 0);
+    assert_eq!(stats.files_indexed, 2);
+    assert_ne!(fs::read(&vectors).unwrap(), old_artifact);
+    assert!(!rebuilt
+        .search("alpha p4 multi root", 3, 0.0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!rebuilt
+        .search("beta p4 multi root", 3, 0.0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(rebuilt
+        .search("P1_DELETED_MARKER_7F3A9C", 5, -1.0)
+        .await
+        .unwrap()
+        .is_empty());
+    let documents = rebuilt.metadata_store.list_documents().unwrap();
+    assert_eq!(documents.len(), 2);
+    assert!(documents.iter().all(|doc| !doc.path.ends_with("deleted.txt")));
+
+    let reopened = RagPipeline::new(
+        Some(&vectors),
+        Some(&db),
+        IdentityTestEmbedder::new("space-two"),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+    assert!(reopened
+        .search("P1_DELETED_MARKER_7F3A9C", 5, -1.0)
+        .await
+        .unwrap()
+        .is_empty());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn p4_multi_root_rebuild_second_root_failure_preserves_last_good() {
+    let root = test_root("p4-second-root-failure");
+    let folder_a = root.join("a");
+    let folder_b = root.join("b");
+    let source_a = folder_a.join("a.txt");
+    let source_b = folder_b.join("b.txt");
+    let vectors = root.join("state").join("index.tvec");
+    let db = root.join("state").join("metadata.db");
+    fs::create_dir_all(&folder_a).unwrap();
+    fs::create_dir_all(&folder_b).unwrap();
+    fs::write(&source_a, "alpha second root source").unwrap();
+    fs::write(&source_b, "beta second root source").unwrap();
+
+    let initial = RagPipeline::new(
+        Some(&vectors),
+        Some(&db),
+        IdentityTestEmbedder::new("space-one"),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+    initial.index_directory(&folder_a).await.unwrap();
+    initial.index_directory(&folder_b).await.unwrap();
+    let last_good = fs::read(&vectors).unwrap();
+    drop(initial);
+
+    let failing = RagPipeline::new(
+        Some(&vectors),
+        Some(&db),
+        IdentityTestEmbedder::new("space-two").failing_on("beta second root"),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+    let stats = failing.index_directory(&folder_a).await.unwrap();
+    assert!(stats.files_failed > 0);
+    assert_eq!(fs::read(&vectors).unwrap(), last_good);
+    assert!(failing.search("alpha second root", 3, 0.0).await.is_err());
+    drop(failing);
+
+    let rebuilt = RagPipeline::new(
+        Some(&vectors),
+        Some(&db),
+        IdentityTestEmbedder::new("space-two"),
+        ChunkerConfig::default(),
+    )
+    .unwrap();
+    let stats = rebuilt.index_directory(&folder_a).await.unwrap();
+    assert_eq!(stats.files_failed, 0);
+    assert_eq!(stats.files_indexed, 2);
+    assert_ne!(fs::read(&vectors).unwrap(), last_good);
+    assert!(!rebuilt
+        .search("beta second root", 3, 0.0)
         .await
         .unwrap()
         .is_empty());

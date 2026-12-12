@@ -889,6 +889,13 @@ fn insert_episodic_turn_tx(
 impl MetadataStore {
     /// Index a single non-scrubbed user/assistant message into `episodic_turns`
     /// and `episodic_turns_fts`.
+    ///
+    /// The embedding model string is stored verbatim and must be the full
+    /// embedding identity key (model + weights/tokenizer fingerprint +
+    /// dimension, e.g. OnnxMiniLmEmbedder::embedding_model_id), not a bare
+    /// model name: readers validate stored vectors against the full key of
+    /// the embedder that produced the query vector, so same-dimension
+    /// vectors from changed weights are skipped, never silently compared.
     pub fn index_episodic_turn(
         &self,
         msg: &MessageRecord,
@@ -2763,6 +2770,82 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message_id, "m_match");
         assert!(hits[0].matched_semantic);
+    }
+
+    #[test]
+    fn p4_episodic_semantic_search_requires_full_embedding_identity() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store
+            .create_session("s1", None, "P4 Embedding Identity", None)
+            .unwrap();
+        const CURRENT_KEY: &str = "paraphrase-multilingual-MiniLM-L12-v2@sha256-dir:aaa#384";
+        const STALE_KEY: &str = "paraphrase-multilingual-MiniLM-L12-v2@sha256-dir:bbb#384";
+
+        let m_bare = add_turn(
+            &store,
+            "s1",
+            "m_bare",
+            None,
+            "user",
+            "Delta note stored under bare legacy model name.",
+        );
+        let m_stale = add_turn(
+            &store,
+            "s1",
+            "m_stale_weights",
+            Some(&m_bare.id),
+            "user",
+            "Epsilon note stored under stale weights fingerprint.",
+        );
+        let m_current = add_turn(
+            &store,
+            "s1",
+            "m_current",
+            Some(&m_stale.id),
+            "user",
+            "Zeta note stored under current full identity.",
+        );
+        store
+            .index_episodic_turn(
+                &m_bare,
+                Some((&[1.0, 0.0, 0.0], "paraphrase-multilingual-MiniLM-L12-v2"))
+            )
+            .unwrap();
+        store
+            .index_episodic_turn(&m_stale, Some((&[1.0, 0.0, 0.0], STALE_KEY)))
+            .unwrap();
+        store
+            .index_episodic_turn(&m_current, Some((&[1.0, 0.0, 0.0], CURRENT_KEY)))
+            .unwrap();
+
+        let hits = store
+            .search_episodic_history_excluding_with_model(
+                "s1",
+                Some(&m_current.id),
+                "unrelated paraphrase query",
+                Some(&[1.0, 0.0, 0.0]),
+                5,
+                None,
+                Some(CURRENT_KEY),
+            )
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].message_id, "m_current");
+        assert!(hits[0].matched_semantic);
+
+        // Lexical recall is unaffected: identity gates only the semantic leg.
+        let lexical = store
+            .search_episodic_history_excluding_with_model(
+                "s1",
+                Some(&m_current.id),
+                "Delta note stored under bare legacy",
+                None,
+                5,
+                None,
+                Some(CURRENT_KEY),
+            )
+            .unwrap();
+        assert!(lexical.iter().any(|hit| hit.message_id == "m_bare"));
     }
 
     #[test]

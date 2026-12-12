@@ -1,7 +1,8 @@
 use crate::config::PivonConfig;
 use anyhow::{bail, Context, Result};
 use pivon_memory::{
-    ChunkerConfig, EmbeddingProvider, MetadataStore, RagPipeline, TrustStore, UnavailableEmbedder,
+    ChunkerConfig, EmbeddingProvider, MetadataStore, OnnxMiniLmEmbedder, RagPipeline, TrustStore,
+    UnavailableEmbedder,
 };
 use pivon_tools::{
     native_tools_with_context, HardwareDiagnostics, HardwareDiagnosticsReader, NativeToolContext,
@@ -77,16 +78,42 @@ pub fn resolve_embedding_backend(config: &PivonConfig) -> EmbeddingBackendSelect
 ///
 /// Missing ONNX MiniLM weights never block chat: RAG reports the missing
 /// dependency until the user downloads MiniLM.
-fn build_embedder(config: &PivonConfig) -> Result<Arc<dyn EmbeddingProvider>> {
+///
+/// This is side-effect free with respect to the process-wide active
+/// embedder: speculative replacements must not flip the active instance.
+/// Publication happens only when a runtime selection commits
+/// (RuntimeServices::publish_embedder).
+struct BuiltEmbedder {
+    provider: Arc<dyn EmbeddingProvider>,
+    onnx: Option<Arc<OnnxMiniLmEmbedder>>,
+    embedding_model_id: String,
+}
+
+fn identity_key(identity: &pivon_memory::EmbeddingIdentity) -> String {
+    serde_json::to_string(identity).expect("EmbeddingIdentity is serializable")
+}
+
+fn build_embedder(config: &PivonConfig) -> Result<BuiltEmbedder> {
     if let EmbeddingBackendSelection::OnnxMiniLm { dir } = resolve_embedding_backend(config) {
         if let Ok(onnx) = crate::minilm::shared_embedder_at(&dir) {
-            crate::minilm::set_active_embedder(Some(Arc::clone(&onnx)));
-            return Ok(onnx as Arc<dyn EmbeddingProvider>);
+            let embedding_model_id = onnx.embedding_model_id();
+            let provider: Arc<dyn EmbeddingProvider> = Arc::clone(&onnx);
+            return Ok(BuiltEmbedder {
+                provider,
+                onnx: Some(onnx),
+                embedding_model_id,
+            });
         }
     }
-    Ok(Arc::new(UnavailableEmbedder::new(
+    let provider: Arc<dyn EmbeddingProvider> = Arc::new(UnavailableEmbedder::new(
         "Local RAG requires the MiniLM embedding model (download it in Setup or Settings).",
-    )))
+    ));
+    let embedding_model_id = identity_key(&provider.identity());
+    Ok(BuiltEmbedder {
+        provider,
+        onnx: None,
+        embedding_model_id,
+    })
 }
 
 /// One configured owner for SQLite metadata and the active RAG index.
@@ -95,6 +122,8 @@ pub struct RuntimeServices {
     metadata_store: MetadataStore,
     trust_store: TrustStore,
     rag_pipeline: Arc<RagPipeline>,
+    onnx_embedder: Option<Arc<OnnxMiniLmEmbedder>>,
+    embedding_model_id: String,
     policy: Arc<RuntimePolicyState>,
     path_policy: Option<Arc<pivon_tools::PathPolicy>>,
     weekday_rules: Option<Arc<crate::extras::WeekdayRules>>,
@@ -107,43 +136,75 @@ impl RuntimeServices {
         metadata_store: MetadataStore,
         policy: RuntimePolicy,
     ) -> Result<Self> {
+        Self::new_inner(config, metadata_store, policy, true)
+    }
+
+    fn new_inner(
+        config: &PivonConfig,
+        metadata_store: MetadataStore,
+        policy: RuntimePolicy,
+        publish: bool,
+    ) -> Result<Self> {
         validate_runtime_config(config)?;
         let trust_store = TrustStore::from_metadata_store(&metadata_store)
             .context("failed to initialize source-trust storage for runtime")?;
         let data_dir = config.resolve_data_dir();
         let vector_path = data_dir.join("vectors").join("index.tvec");
-        let embedder = build_embedder(config)?;
+        let built = build_embedder(config)?;
         let rag_pipeline = Arc::new(RagPipeline::with_metadata_store_provider(
             Some(&vector_path),
             metadata_store.clone(),
-            embedder,
+            built.provider,
             ChunkerConfig {
                 max_chunk_tokens: config.chunk_size_tokens,
                 overlap_tokens: config.chunk_overlap_tokens,
             },
         )?);
-        Ok(Self {
+        let services = Self {
             metadata_store,
             trust_store,
             rag_pipeline,
+            onnx_embedder: built.onnx,
+            embedding_model_id: built.embedding_model_id,
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
             path_policy: config.effective_path_policy(),
             weekday_rules: config
                 .extra_rules(crate::extras::Module::TurkishDates)
                 .map(Arc::new),
-        })
+        };
+        if publish {
+            services.publish_embedder();
+        }
+        Ok(services)
+    }
+
+    /// Publish this snapshot's embedder as the process-wide active one.
+    /// Called only when a runtime selection commits, so a failed or
+    /// superseded speculative replacement leaves the old active embedder
+    /// intact. Publishing an unavailable selection clears the stale active.
+    fn publish_embedder(&self) {
+        crate::minilm::set_active_embedder(self.onnx_embedder.clone());
+    }
+
+    /// Full identity key of this snapshot's committed embedder, for episodic
+    /// reader/writer reuse checks (never a bare model name).
+    pub fn embedding_model_id(&self) -> String {
+        self.embedding_model_id.clone()
     }
 
     /// Rebuild only the storage/embedding owner while preserving the shared
     /// metadata connection. The caller swaps the returned owner atomically,
     /// so existing `Arc` snapshots continue using their original identity.
+    /// This is speculative: it does NOT publish the new embedder as active.
+    /// The coordinator publishes only if the replacement actually commits.
     pub fn reconfigure(&self, config: &PivonConfig) -> Result<Self> {
-        Self::new(
+        Self::new_inner(
             config,
             self.metadata_store.clone(),
             RuntimePolicy {
                 trust_weight: self.trust_weight(),
             },
+            false,
         )
     }
 
@@ -154,6 +215,8 @@ impl RuntimeServices {
             metadata_store: self.metadata_store.clone(),
             trust_store: self.trust_store.clone(),
             rag_pipeline: self.rag_pipeline.clone(),
+            onnx_embedder: self.onnx_embedder.clone(),
+            embedding_model_id: self.embedding_model_id.clone(),
             policy: Arc::new(RuntimePolicyState::new(policy.trust_weight)),
             path_policy: self.path_policy.clone(),
             weekday_rules: self.weekday_rules.clone(),
@@ -165,6 +228,8 @@ impl RuntimeServices {
             metadata_store: self.metadata_store.clone(),
             trust_store: self.trust_store.clone(),
             rag_pipeline: self.rag_pipeline.clone(),
+            onnx_embedder: self.onnx_embedder.clone(),
+            embedding_model_id: self.embedding_model_id.clone(),
             policy: self.policy.clone(),
             path_policy,
             weekday_rules: self.weekday_rules.clone(),
@@ -216,9 +281,17 @@ impl RuntimeServices {
                 Err(_) => HardwareDiagnostics::unavailable(),
             }
         });
+        let embedding_model_id = if self.onnx_embedder.is_some() {
+            Some(self.embedding_model_id.clone())
+        } else {
+            None
+        };
+        let onnx_embedder = self.onnx_embedder.clone();
         let query_embedder: pivon_tools::recall_history::QueryEmbedderFn =
-            Arc::new(|query: &str| {
-                crate::minilm::active_embedder().and_then(|e| e.embed_text_sync(query).ok())
+            Arc::new(move |query: &str| {
+                onnx_embedder
+                    .as_ref()
+                    .and_then(|e| e.embed_text_sync(query).ok())
             });
         let effective_policy = match path_policy_override {
             Some(override_policy) => override_policy,
@@ -234,7 +307,8 @@ impl RuntimeServices {
         .with_path_policy(effective_policy)
         .with_result_scope(result_scope)
         .with_approved_batch_plans(approved_batch_plans)
-        .with_query_embedder(Some(query_embedder));
+        .with_query_embedder(Some(query_embedder))
+        .with_embedding_model_id(embedding_model_id);
         context.weekday_rules = self.weekday_rules.clone();
         native_tools_with_context(&context)
     }
@@ -294,6 +368,7 @@ pub struct RuntimeCoordinator {
 
 impl RuntimeCoordinator {
     pub fn new(config: PivonConfig, services: RuntimeServices) -> Self {
+        services.publish_embedder();
         Self {
             state: Mutex::new(RuntimeState {
                 services: Arc::new(services),
@@ -347,6 +422,7 @@ impl RuntimeCoordinator {
                 match outcome {
                     Ok(replacement) => {
                         state.services.shutdown_now();
+                        replacement.publish_embedder();
                         state.services = Arc::new(replacement);
                         state.active_config = saved;
                         state.active_revision = state.saved_revision;
@@ -471,6 +547,7 @@ impl RuntimeCoordinator {
         match replacement {
             Ok(replacement) => {
                 state.services.shutdown_now();
+                replacement.publish_embedder();
                 state.services = Arc::new(replacement);
                 state.active_config = config;
                 state.active_revision = state.saved_revision;
@@ -777,6 +854,71 @@ mod tests {
             config.chunk_size_tokens
         );
         assert!(!coordinator.status().replacement_pending);
+    }
+
+    #[test]
+    fn p4_discarded_speculative_replacement_leaves_old_active_embedder() {
+        fn fake_model_dir(label: &str, weights: &[u8]) -> PathBuf {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let dir = std::env::temp_dir().join(format!(
+                "pivon-runtime-publish-{label}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("tokenizer.json"), "{}").unwrap();
+            std::fs::write(dir.join("model_int8.onnx"), weights).unwrap();
+            dir
+        }
+
+        let dir_a = fake_model_dir("a", b"weights-runtime-a");
+        let dir_b = fake_model_dir("b", b"weights-runtime-b");
+        let mut config_a = test_config();
+        config_a.embedding_model_file = dir_a.to_string_lossy().into_owned();
+        let store = MetadataStore::open_in_memory().unwrap();
+        let services_a = RuntimeServices::new(
+            &config_a,
+            store,
+            RuntimePolicy {
+                trust_weight: config_a.trust_weight,
+            },
+        )
+        .unwrap();
+        let active_a = crate::minilm::active_embedder().expect("initial build publishes A");
+        assert!(Arc::ptr_eq(
+            &active_a,
+            services_a.onnx_embedder.as_ref().unwrap()
+        ));
+        let id_a = services_a.embedding_model_id();
+        assert!(id_a.contains("sha256-dir:"));
+
+        let mut config_b = config_a.clone();
+        config_b.embedding_model_file = dir_b.to_string_lossy().into_owned();
+        let speculative = services_a.reconfigure(&config_b).unwrap();
+        let active_after_speculative = crate::minilm::active_embedder().unwrap();
+        assert!(Arc::ptr_eq(&active_after_speculative, &active_a));
+        assert_ne!(speculative.embedding_model_id(), id_a);
+
+        let coordinator = RuntimeCoordinator::new(config_a.clone(), services_a);
+        let lease = coordinator.services();
+        coordinator.apply_config(config_b.clone()).unwrap();
+        assert!(coordinator.status().replacement_pending);
+        let active_while_busy = crate::minilm::active_embedder().unwrap();
+        assert!(Arc::ptr_eq(&active_while_busy, &active_a));
+        drop(lease);
+
+        let current = coordinator.services();
+        let active_b = crate::minilm::active_embedder().unwrap();
+        assert!(Arc::ptr_eq(
+            &active_b,
+            current.onnx_embedder.as_ref().unwrap()
+        ));
+        assert!(!Arc::ptr_eq(&active_b, &active_a));
+        assert_ne!(current.embedding_model_id(), id_a);
+        drop(current);
+        crate::minilm::set_active_embedder(None);
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 
     #[test]

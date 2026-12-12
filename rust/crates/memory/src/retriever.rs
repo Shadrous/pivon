@@ -1215,6 +1215,61 @@ impl RagPipeline {
         let mut staged_documents = Vec::with_capacity(registered_documents.len());
         let mut registered_paths = std::collections::HashSet::new();
 
+        // Multi-root recovery (P4): the scan that triggered this rebuild may
+        // cover only one previously authorized folder while the index holds
+        // documents from several. Enumerate every other root present in
+        // this index (derived from the parent directory of each registered
+        // document outside the triggering scan) and fold those scans into
+        // the same complete scan, so ONE consistent replacement generation
+        // is staged and published once. A missing root or traversal failure
+        // on any enumerated root is reported and aborts publication below,
+        // leaving the last-good generation intact.
+        let enumerated_roots: std::collections::BTreeSet<PathBuf> = registered_documents
+            .iter()
+            .filter(|document| !scanned_paths.contains_key(&document.path))
+            .filter_map(|document| Path::new(&document.path).parent().map(Path::to_path_buf))
+            .collect();
+        for enumerated_root in &enumerated_roots {
+            if !enumerated_root.is_dir() {
+                continue;
+            }
+            for entry_result in WalkDir::new(enumerated_root) {
+                let entry = match entry_result {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        stats.files_failed += 1;
+                        let path = error.path().map_or_else(
+                            || "<unknown path>".to_string(),
+                            |path| path.display().to_string(),
+                        );
+                        stats
+                            .failures
+                            .push(format!("Failed to walk {path} under {}: {error}", enumerated_root.display()));
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                if !entry.file_type().is_file()
+                    || Self::is_ignored_dir(enumerated_root, path)
+                    || !Self::is_indexable_file(path)
+                {
+                    continue;
+                }
+                match normalize_document_path(path) {
+                    Ok(normalized) => {
+                        scanned_paths.entry(normalized).or_insert_with(|| path.to_path_buf());
+                    }
+                    Err(error) => {
+                        stats.files_failed += 1;
+                        stats.failures.push(format!(
+                            "Failed to establish document identity for {}: {error}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
+
         // Every registered source must be present in this complete scan. A
         // missing or unrelated directory is a recovery failure, not evidence
         // that the document should be silently removed.
@@ -1473,6 +1528,13 @@ impl RagPipeline {
         }
 
         Ok(results)
+    }
+
+    /// Full identity key of the embedder that owns this pipeline (model,
+    /// weights+tokenizer fingerprint, dimension, prefixes, pooling,
+    /// normalization). Episodic readers key reuse by this value.
+    pub fn embedding_identity_key(&self) -> String {
+        self.embedder.identity().key()
     }
 
     /// Number of vectors indexed.

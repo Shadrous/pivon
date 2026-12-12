@@ -88,8 +88,18 @@ pub struct OnnxMiniLmEmbedder {
     model_path: PathBuf,
     tokenizer_path: PathBuf,
     identity: EmbeddingIdentity,
+    model_disk_snapshot: DiskSnapshot,
+    tokenizer_disk_snapshot: DiskSnapshot,
     tokenizer: Arc<OnceLock<Arc<UnigramTokenizer>>>,
     state: Arc<Mutex<Option<LoadedOnnxModel>>>,
+}
+
+type DiskSnapshot = (u64, Option<std::time::SystemTime>);
+
+fn disk_snapshot(path: &Path) -> DiskSnapshot {
+    std::fs::metadata(path)
+        .map(|metadata| (metadata.len(), metadata.modified().ok()))
+        .unwrap_or((0, None))
 }
 
 impl OnnxMiniLmEmbedder {
@@ -121,11 +131,15 @@ impl OnnxMiniLmEmbedder {
             pooling: "mean".to_string(),
             normalization: "l2".to_string(),
         };
+        let model_disk_snapshot = disk_snapshot(&model_path);
+        let tokenizer_disk_snapshot = disk_snapshot(&tokenizer_path);
         Ok(Self {
             model_dir,
             model_path,
             tokenizer_path,
             identity,
+            model_disk_snapshot,
+            tokenizer_disk_snapshot,
             tokenizer: Arc::new(OnceLock::new()),
             state: Arc::new(Mutex::new(None)),
         })
@@ -133,6 +147,25 @@ impl OnnxMiniLmEmbedder {
 
     pub fn model_dir(&self) -> &Path {
         &self.model_dir
+    }
+
+    /// Full embedding identity key for this exact loaded model: model name,
+    /// weights+tokenizer fingerprint, dimension, prefixes, pooling, and
+    /// normalization. This is the string episodic writers must store and
+    /// readers must expect; a bare model name is not an identity.
+    pub fn embedding_model_id(&self) -> String {
+        self.identity.key()
+    }
+
+    /// True when the weights or tokenizer files on disk no longer match the
+    /// metadata snapshot captured at construction (replaced, resized, or
+    /// missing). Cheap metadata check for cache eviction; the authoritative
+    /// content fingerprint is recomputed once per new load in new().
+    pub fn is_stale_on_disk(&self) -> bool {
+        !self.model_path.is_file()
+            || !self.tokenizer_path.is_file()
+            || disk_snapshot(&self.model_path) != self.model_disk_snapshot
+            || disk_snapshot(&self.tokenizer_path) != self.tokenizer_disk_snapshot
     }
 
     fn get_or_load_tokenizer(&self) -> Result<&Arc<UnigramTokenizer>> {
@@ -404,6 +437,26 @@ fn run_batch(loaded: &mut LoadedOnnxModel, texts: &[&str]) -> Result<Vec<Vec<f32
     Ok(pooled)
 }
 
+fn hash_file_into(hasher: &mut Sha256, path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return true,
+            Ok(read) => hasher.update(&buffer[..read]),
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Fingerprint a model directory once per embedder construction (never per
+/// query): file names+sizes plus streamed contents of every .json and
+/// .onnx entry, including a weights file resolved under the onnx/ subdir.
+/// Hashing the weights means a same-size swapped model produces a different
+/// identity instead of silently reusing vectors from the previous model.
 fn fingerprint_model_dir(path: &Path) -> String {
     let Ok(entries) = std::fs::read_dir(path) else {
         return "unavailable".to_string();
@@ -425,10 +478,27 @@ fn fingerprint_model_dir(path: &Path) -> String {
     for (name, size) in &files {
         hasher.update(name.as_bytes());
         hasher.update(size.to_le_bytes());
-        if name.ends_with(".json") {
-            match std::fs::read(path.join(name)) {
-                Ok(bytes) => hasher.update(&bytes),
-                Err(_) => return "unavailable".to_string(),
+        if name.ends_with(".json") || name.ends_with(".onnx") {
+            if !hash_file_into(&mut hasher, &path.join(name)) {
+                return "unavailable".to_string();
+            }
+        }
+    }
+    if let Some(model_path) = find_onnx_model_file(path) {
+        if model_path.parent() != Some(path) {
+            if let Ok(metadata) = std::fs::metadata(&model_path) {
+                if metadata.is_file() {
+                    let relative = model_path
+                        .strip_prefix(path)
+                        .unwrap_or(&model_path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    hasher.update(relative.as_bytes());
+                    hasher.update(metadata.len().to_le_bytes());
+                    if !hash_file_into(&mut hasher, &model_path) {
+                        return "unavailable".to_string();
+                    }
+                }
             }
         }
     }
@@ -502,5 +572,59 @@ impl EmbeddingProvider for OnnxMiniLmEmbedder {
         let mut vecs = self.embed_documents(&[text]).await?;
         vecs.pop()
             .ok_or_else(|| anyhow::anyhow!("ONNX embed_query returned empty output"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn fake_model_dir(weights: &[u8]) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "pivon-onnx-fingerprint-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(dir.join("model_int8.onnx"), weights).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fingerprint_rejects_same_size_changed_weights() {
+        let weights_a = b"weights-aaaaaaaa";
+        let weights_b = b"weights-bbbbbbbb";
+        assert_eq!(weights_a.len(), weights_b.len());
+        let dir = fake_model_dir(weights_a);
+        let first = OnnxMiniLmEmbedder::new(&dir).unwrap();
+        let first_id = first.embedding_model_id();
+        std::fs::write(dir.join("model_int8.onnx"), weights_b).unwrap();
+        let second = OnnxMiniLmEmbedder::new(&dir).unwrap();
+        assert_eq!(first.dimension(), second.dimension());
+        assert_eq!(first.identity().model_name, second.identity().model_name);
+        assert_ne!(
+            first.identity().model_fingerprint,
+            second.identity().model_fingerprint
+        );
+        assert_ne!(first_id, second.embedding_model_id());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fingerprint_is_stable_when_unchanged_and_stale_detects_replacement() {
+        let dir = fake_model_dir(b"weights-stable");
+        let first = OnnxMiniLmEmbedder::new(&dir).unwrap();
+        let again = OnnxMiniLmEmbedder::new(&dir).unwrap();
+        assert_eq!(
+            first.identity().model_fingerprint,
+            again.identity().model_fingerprint
+        );
+        assert!(!first.is_stale_on_disk());
+        std::fs::write(dir.join("model_int8.onnx"), b"weights-replaced-longer").unwrap();
+        assert!(first.is_stale_on_disk());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

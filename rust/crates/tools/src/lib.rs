@@ -622,7 +622,12 @@ pub fn native_tools_with_context(context: &NativeToolContext) -> Vec<Arc<dyn Too
             context.result_scope.clone(),
             context.query_embedder.clone(),
         )
-        .with_embedding_model_id(context.embedding_model_id.clone()),
+        .with_embedding_model_id(
+            context
+                .embedding_model_id
+                .clone()
+                .or_else(|| Some(context.rag_pipeline.embedding_identity_key())),
+        ),
     ));
     tools.push(Arc::new(
         file_batch::FileBatchTool::new(

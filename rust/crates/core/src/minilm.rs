@@ -111,7 +111,10 @@ pub fn shared_embedder_at(dir: &Path) -> anyhow::Result<Arc<OnnxMiniLmEmbedder>>
         .map_err(|_| anyhow::anyhow!("ONNX embedder cache mutex poisoned"))?;
     if let Some(weak) = guard.get(&canonical) {
         if let Some(embedder) = weak.upgrade() {
-            return Ok(embedder);
+            if !embedder.is_stale_on_disk() {
+                return Ok(embedder);
+            }
+            guard.remove(&canonical);
         }
     }
     guard.retain(|_, weak| weak.strong_count() > 0);
@@ -126,11 +129,15 @@ pub fn active_embedder() -> Option<Arc<OnnxMiniLmEmbedder>> {
 }
 
 /// Return the active ONNX MiniLM embedder, lazily installing it from `config` if present on disk.
+/// Re-resolves like the router twin: a stale active instance (config now
+/// points elsewhere, or the weights/tokenizer on disk were replaced) is
+/// replaced by the freshly shared embedder, and a resolution failure clears
+/// the active slot instead of returning the stale instance unconditionally.
 pub fn ensure_active_embedder(config: &PivonConfig) -> Option<Arc<OnnxMiniLmEmbedder>> {
-    if let Some(active) = active_embedder() {
-        return Some(active);
-    }
-    let embedder = shared_embedder(config)?;
+    let Some(embedder) = shared_embedder(config) else {
+        set_active_embedder(None);
+        return None;
+    };
     set_active_embedder(Some(Arc::clone(&embedder)));
     Some(embedder)
 }
@@ -207,4 +214,73 @@ pub fn unload_active_embedder() -> bool {
         embedder.unload();
     }
     !unique.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn fake_model_dir(weights: &[u8]) -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "pivon-minilm-fake-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tokenizer.json"), "{}").unwrap();
+        std::fs::write(dir.join("model_int8.onnx"), weights).unwrap();
+        dir
+    }
+
+    fn config_for(dir: &Path) -> PivonConfig {
+        let mut config = PivonConfig::default();
+        config.embedding_model_file = dir.to_string_lossy().into_owned();
+        config.model_path = std::env::temp_dir().join("pivon-minilm-no-models");
+        config
+    }
+
+    #[test]
+    fn shared_embedder_at_evicts_stale_cached_instance() {
+        let dir = fake_model_dir(b"weights-stale-a");
+        let first = shared_embedder_at(&dir).unwrap();
+        assert!(Arc::ptr_eq(&first, &shared_embedder_at(&dir).unwrap()));
+        std::fs::write(dir.join("model_int8.onnx"), b"weights-stale-replaced-longer").unwrap();
+        let second = shared_embedder_at(&dir).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(!second.is_stale_on_disk());
+        set_active_embedder(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ensure_active_embedder_reresolves_and_replaces_stale_active() {
+        let dir_a = fake_model_dir(b"weights-active-a");
+        let dir_b = fake_model_dir(b"weights-active-b");
+        let stale = shared_embedder_at(&dir_a).unwrap();
+        set_active_embedder(Some(Arc::clone(&stale)));
+        let ensured = ensure_active_embedder(&config_for(&dir_b)).expect("dir_b resolves");
+        assert!(!Arc::ptr_eq(&stale, &ensured));
+        let active = active_embedder().expect("active published");
+        assert!(Arc::ptr_eq(&active, &ensured));
+        assert_eq!(
+            ensured.model_dir(),
+            dir_b.canonicalize().unwrap().as_path()
+        );
+        set_active_embedder(None);
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn ensure_active_embedder_clears_active_when_resolution_fails() {
+        let dir_a = fake_model_dir(b"weights-active-a");
+        let stale = shared_embedder_at(&dir_a).unwrap();
+        set_active_embedder(Some(stale));
+        let missing = std::env::temp_dir().join("pivon-minilm-missing-model-dir");
+        assert!(ensure_active_embedder(&config_for(&missing)).is_none());
+        assert!(active_embedder().is_none());
+        let _ = std::fs::remove_dir_all(&dir_a);
+    }
 }

@@ -135,11 +135,14 @@ impl Dreamer {
         let cfg = self.config_snapshot();
         let embedder = pivon_core::minilm::ensure_active_embedder(&cfg);
         let embed_fn: DreamEmbedFn = match embedder {
-            Some(emb) => Arc::new(move |text: &str| {
-                emb.embed_text_sync(text)
-                    .ok()
-                    .map(|vec| (vec, pivon_memory::ONNX_MINILM_MODEL_NAME.to_string()))
-            }),
+            Some(emb) => {
+                let embedding_model_id = emb.embedding_model_id();
+                Arc::new(move |text: &str| {
+                    emb.embed_text_sync(text)
+                        .ok()
+                        .map(|vec| (vec, embedding_model_id.clone()))
+                })
+            }
             None => Arc::new(|_| None),
         };
         let allow_warm_llm = ProcessRegistry::global().lifecycle_state() == LifecycleState::Ready;

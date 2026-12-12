@@ -906,11 +906,16 @@ fn index_record_episodic(store: &MetadataStore, record: &MessageRecord) {
     else {
         return;
     };
-    let emb = crate::minilm::active_embedder().and_then(|e| e.embed_text_sync(content).ok());
+    let embedder = crate::minilm::active_embedder();
+    let emb = embedder
+        .as_ref()
+        .and_then(|e| e.embed_text_sync(content).ok());
+    let embedding_model_id = embedder.as_ref().map(|e| e.embedding_model_id());
     let _ = store.index_episodic_turn(
         record,
         emb.as_deref()
-            .map(|v| (v, pivon_memory::ONNX_MINILM_MODEL_NAME)),
+            .zip(embedding_model_id.as_deref())
+            .map(|(v, m)| (v, m)),
     );
 }
 
