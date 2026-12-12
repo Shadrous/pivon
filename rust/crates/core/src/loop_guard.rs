@@ -8,11 +8,11 @@
 //! result that tells the model to use what it already has. After repeated
 //! skips the engine asks for an answer without tools (`tool_choice: none`).
 //!
-//! A call repeats an earlier one when it names the same tool and either the
-//! arguments are equal, or every non-text argument is equal and the free-text
-//! arguments (values with a space, such as a query or a fact) share most of
-//! their words. Paths, ids and single words must match exactly, so reading
-//! two different files or cancelling two tasks is never treated as a repeat.
+//! A call repeats an earlier one only when it names the same tool and its
+//! arguments are structurally identical: object key order does not matter,
+//! but string whitespace, numbers, paths, array order and every other value
+//! do. A changed argument (a different path, a one-character edit, a
+//! different shell command) is a new request and runs.
 //! A successful change (a mutating call) forgets earlier reads, so listing
 //! tasks again after cancelling one still runs; repeating the same change
 //! is still a repeat.
@@ -38,8 +38,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-/// Word overlap (Jaccard) at which two free-text arguments mean the same.
-const SIMILAR_TEXT: f64 = 0.6;
 /// Skipped repeats after which the next turn must answer without tools.
 const SKIPS_BEFORE_ANSWER: usize = 2;
 /// Unproductive searches (failed, empty, or nothing new) after which further
@@ -86,7 +84,7 @@ impl LoopGuard {
         let repeat_in_turn = self
             .this_turn
             .iter()
-            .any(|(name, args)| name == tool && args == arguments);
+            .any(|(name, args)| name == tool && same_request(args, arguments));
         self.this_turn.push((tool.to_string(), arguments.clone()));
         let repeat_earlier = self
             .succeeded
@@ -273,53 +271,21 @@ fn normalize_url(url: &str) -> String {
     url.trim_end_matches('/').to_lowercase()
 }
 
+/// Exact structural JSON equality: same tool arguments, down to string
+/// whitespace, number representation, paths and array order. Object key
+/// order is irrelevant. No fuzzy text similarity is applied.
 fn same_request(earlier: &Value, now: &Value) -> bool {
-    if earlier == now {
-        return true;
-    }
-    let (Value::Object(a), Value::Object(b)) = (earlier, now) else {
-        return false;
-    };
-    let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
-    let mut compared_text = false;
-    for key in keys {
-        match (a.get(key), b.get(key)) {
-            (Some(Value::String(x)), Some(Value::String(y))) if is_text(x) && is_text(y) => {
-                if word_overlap(x, y) < SIMILAR_TEXT {
-                    return false;
-                }
-                compared_text = true;
-            }
-            (x, y) => {
-                if x != y {
-                    return false;
-                }
-            }
+    match (earlier, now) {
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, value)| b.get(key).is_some_and(|now| same_request(value, now)))
         }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_request(x, y))
+        }
+        _ => earlier == now,
     }
-    compared_text
-}
-
-/// Free text such as a query or a fact, not a path, id or single word.
-fn is_text(value: &str) -> bool {
-    value.trim().contains(char::is_whitespace)
-}
-
-fn words(text: &str) -> BTreeSet<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-fn word_overlap(a: &str, b: &str) -> f64 {
-    let (a, b) = (words(a), words(b));
-    let union = a.union(&b).count();
-    if union == 0 {
-        return 0.0;
-    }
-    a.intersection(&b).count() as f64 / union as f64
 }
 
 #[cfg(test)]
@@ -376,7 +342,35 @@ mod failure_tests {
                 0
             );
             assert_eq!(guard.record_failure("search", "Not run: this repeats…"), 0);
+            assert_eq!(
+                guard.record_failure("shell_exec", "Tool execution cancelled by the user."),
+                0
+            );
+            assert_eq!(
+                guard.record_failure(
+                    "write_file",
+                    "[Safe Mode Active] Mutating tool execution was skipped."
+                ),
+                0
+            );
         }
+    }
+
+    #[test]
+    fn identical_failures_warn_at_three_and_stop_at_five() {
+        let mut guard = LoopGuard::new();
+        let output = "Invalid when: could not parse the date.";
+        for expected in 1..FAILURES_BEFORE_ANSWER {
+            assert_eq!(guard.record_failure("schedule_task", output), expected);
+        }
+        assert_eq!(
+            guard.record_failure("schedule_task", output),
+            FAILURES_BEFORE_ANSWER
+        );
+        assert!(repeated_failure_note("schedule_task", output)
+            .contains("has now failed three times"));
+        assert!(repeated_failure_stop_note("schedule_task", output)
+            .contains("Answer the user now"));
     }
 }
 
@@ -392,18 +386,24 @@ mod tests {
     }
 
     #[test]
-    fn reworded_memory_and_identical_calls_are_skipped() {
+    fn reworded_memory_runs_and_identical_calls_are_skipped() {
         let mut guard = LoopGuard::new();
         ran(
             &mut guard,
             "memory",
             json!({"action": "remember", "text": "My birthday is on May 3."}),
         );
+        // A reworded fact is a different request under exact equality.
+        ran(
+            &mut guard,
+            "memory",
+            json!({"action": "remember", "text": "User's birthday is on May 3."}),
+        );
         guard.begin_turn();
         assert!(guard
             .check(
                 "memory",
-                &json!({"action": "remember", "text": "User's birthday is on May 3."})
+                &json!({"action": "remember", "text": "My birthday is on May 3."})
             )
             .is_some());
         assert!(!guard.should_answer_now());
@@ -418,18 +418,62 @@ mod tests {
     }
 
     #[test]
-    fn searches_for_neighbouring_dates_are_repeats() {
+    fn exact_structural_equality_decides_repeats() {
+        let mut guard = LoopGuard::new();
+        // Object key order is irrelevant: a reordered duplicate is skipped.
+        ran(&mut guard, "write_file", json!({"path": "/n.txt", "content": "hi"}));
+        guard.begin_turn();
+        assert!(guard
+            .check("write_file", &json!({"content": "hi", "path": "/n.txt"}))
+            .is_some());
+        // A changed shell argument executes.
+        ran(&mut guard, "shell_exec", json!({"command": "ls -la /tmp"}));
+        ran(&mut guard, "shell_exec", json!({"command": "ls -la /var"}));
+        // A one-character write edit executes.
+        ran(
+            &mut guard,
+            "write_file",
+            json!({"path": "/n.txt", "content": "Renew passport"}),
+        );
+        ran(
+            &mut guard,
+            "write_file",
+            json!({"path": "/n.txt", "content": "Renew passporu"}),
+        );
+        // String whitespace, numbers and array order all matter.
+        ran(&mut guard, "memory", json!({"text": "a b"}));
+        ran(&mut guard, "memory", json!({"text": "a  b"}));
+        ran(&mut guard, "compute", json!({"value": 1}));
+        ran(&mut guard, "compute", json!({"value": 2}));
+        ran(&mut guard, "batch", json!({"items": [1, 2]}));
+        ran(&mut guard, "batch", json!({"items": [2, 1]}));
+        // A true duplicate (including nested arrays) is skipped.
+        guard.begin_turn();
+        assert!(guard
+            .check("batch", &json!({"items": [1, 2]}))
+            .is_some());
+    }
+
+    #[test]
+    fn neighbouring_date_search_with_a_different_query_runs() {
         let mut guard = LoopGuard::new();
         ran(
             &mut guard,
             "search",
             json!({"query": "İstanbul hava durumu bugün 15 Kasım 2026", "language": "tr"}),
         );
+        // Exact equality: a different date is a different request. URL-level
+        // dedup stays separate, in record_search.
+        ran(
+            &mut guard,
+            "search",
+            json!({"query": "İstanbul hava durumu 14 Kasım 2026", "language": "tr"}),
+        );
         guard.begin_turn();
         assert!(guard
             .check(
                 "search",
-                &json!({"query": "İstanbul hava durumu 14 Kasım 2026", "language": "tr"})
+                &json!({"query": "İstanbul hava durumu bugün 15 Kasım 2026", "language": "tr"})
             )
             .is_some());
     }

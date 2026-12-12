@@ -181,6 +181,15 @@ impl SettingsView {
                     cx,
                 ))
                 .child(divider(cx))
+                .child(self.switch_row(
+                    "selective-verification",
+                    "Selective verification (experimental)",
+                    "Retry one failed read-only call once after re-checking its arguments. One extra read-only attempt can add latency. Profiles without this setting now load it as off; an explicit saved on or off is kept.",
+                    d.selective_verification,
+                    |c, v| c.selective_verification = v,
+                    cx,
+                ))
+                .child(divider(cx))
                 .child(self.switch_row("safe-mode", "Safe mode", "", d.safe_mode, |c, v| c.safe_mode = v, cx))
                 .child(divider(cx))
                 .child(self.switch_row(

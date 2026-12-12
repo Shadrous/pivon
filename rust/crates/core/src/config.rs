@@ -375,8 +375,12 @@ pub struct PivonConfig {
     pub enabled_extras: std::collections::BTreeSet<String>,
     /// Tool-Gated Selective N=2 Verification: rewind a single failed
     /// deterministic argument/schema tool turn out of context and retry once
-    /// with a brief failure constraint on the same single KV slot.
-    #[serde(default = "default_true")]
+    /// with a brief failure constraint on the same single KV slot. One extra
+    /// read-only attempt can add latency, so this is off by default,
+    /// including for profiles that omit the key (they load as false; an
+    /// explicitly saved true or false is preserved as written). This is
+    /// distinct from the hardware allow_experimental_override below.
+    #[serde(default = "default_false")]
     pub selective_verification: bool,
 
     /// Whether to run in safe mode (dry-run without mutating disk or system).
@@ -718,7 +722,7 @@ impl Default for PivonConfig {
             defer_tools: false,
             structured_answers: None,
             enabled_extras: std::collections::BTreeSet::new(),
-            selective_verification: true,
+            selective_verification: false,
             safe_mode: false,
             embedding_model_file: default_embedding_model(),
             separate_router_model: false,
@@ -1534,6 +1538,7 @@ mod tests {
         assert_eq!(config.max_tokens, 4096);
         assert_eq!(config.explicit_memory_token_cap, 512);
         assert!(config.sampling.is_empty());
+        assert!(!config.selective_verification);
         assert_eq!(config.model_file, "Qwen3.5-4B-UD-Q4_K_XL.gguf");
     }
 
@@ -1773,6 +1778,33 @@ mod tests {
             .join("\n");
         let legacy: PivonConfig = toml::from_str(&legacy).unwrap();
         assert!(legacy.conversation_memory_learning_enabled);
+    }
+
+    #[test]
+    fn selective_verification_is_off_when_omitted_and_explicit_values_survive() {
+        let serialized = toml::to_string(&PivonConfig::default()).unwrap();
+        let without = serialized
+            .lines()
+            .filter(|line| !line.starts_with("selective_verification ="))
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Absent key loads as the new default, off (strict-load: the file is
+        // read as written, nothing is rewritten on load).
+        let omitted: PivonConfig = toml::from_str(&without).unwrap();
+        assert!(!omitted.selective_verification);
+        assert!(!omitted.allow_experimental_override);
+        // Explicit values are preserved exactly (replaced in place so the
+        // key stays in the root table, wherever serialization puts it).
+        let explicit_true = serialized.replace(
+            "selective_verification = false",
+            "selective_verification = true",
+        );
+        assert_ne!(explicit_true, serialized);
+        let explicit: PivonConfig = toml::from_str(&explicit_true).unwrap();
+        assert!(explicit.selective_verification);
+        let explicit: PivonConfig = toml::from_str(&serialized).unwrap();
+        assert!(!explicit.selective_verification);
+        assert!(!PivonConfig::default().selective_verification);
     }
 
     #[test]

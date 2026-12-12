@@ -30,7 +30,7 @@ use anyhow::{Context, Result};
 use eventsource_stream::Eventsource;
 use pivon_memory::SourceEvidence;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -928,25 +928,28 @@ impl InferenceEngine {
             media: Default::default(),
         });
 
+        let selective_args: Vec<(String, Value)> = tool_calls
+            .iter()
+            .map(|call| {
+                let args_val: Value = serde_json::from_str(&call.function.arguments)
+                    .unwrap_or(json!({ "raw": call.function.arguments }));
+                (call.function.name.clone(), args_val)
+            })
+            .collect();
+        // Fail closed: only a positive non-mutating classification for every
+        // call makes this turn a selective candidate. Unknown tools and
+        // classification errors are never candidates.
         let mut selective_candidate = self.config.selective_verification
             && !state.selective_retry_used
             && turn + 1 < self.config.max_tool_turns
-            && tool_calls.iter().all(|call| {
-                let args_val: Value = serde_json::from_str(&call.function.arguments)
-                    .unwrap_or(json!({ "raw": call.function.arguments }));
-                !dispatcher
-                    .mutation_for_args(&call.function.name, &args_val)
-                    .unwrap_or(false)
-            });
+            && all_positively_non_mutating(dispatcher, &selective_args);
         // Outbound search after local/untrusted read asks for approval; keep
         // non-selective ordering if any call triggers it so CallingTool precedes approval.
         if selective_candidate
             && state.local_content_read
-            && tool_calls.iter().any(|call| {
-                let args_val: Value = serde_json::from_str(&call.function.arguments)
-                    .unwrap_or(json!({ "raw": call.function.arguments }));
-                is_outbound_search_tool(&call.function.name, &args_val)
-            })
+            && selective_args
+                .iter()
+                .any(|(name, args)| is_outbound_search_tool(name, args))
         {
             selective_candidate = false;
         }
@@ -1182,6 +1185,19 @@ impl InferenceEngine {
         }
 
         let skipped_calls = !admitted.skipped_calls.is_empty();
+        // Skipped and cancelled-before-start records never executed: they
+        // must not feed search or failure accounting when merged below.
+        let mut not_executed: HashSet<String> = admitted
+            .skipped_calls
+            .iter()
+            .map(|record| record.call_id.clone())
+            .collect();
+        not_executed.extend(
+            admitted
+                .cancelled_calls
+                .iter()
+                .map(|(_, call_id, _)| call_id.clone()),
+        );
         results.extend(admitted.skipped_calls);
         results.extend(
             admitted
@@ -1255,12 +1271,13 @@ impl InferenceEngine {
                         | pivon_memory::ToolOutcomeStatus::Cancelled
                 )
             });
-        let do_selective_n2 = admitted.may_selective_n2
-            && !policy_or_repeat_block
-            && !results.is_empty()
-            && results
-                .iter()
-                .all(|r| !r.success && is_deterministic_retryable_tool_error(&r.output));
+        let do_selective_n2 = selective_rewind_eligible(
+            admitted.may_selective_n2,
+            policy_or_repeat_block,
+            &results,
+            dispatcher,
+            &admitted.call_arguments,
+        );
 
         if !do_selective_n2 {
             if let Some(ref envelope) = admitted.deferred_envelope {
@@ -1276,6 +1293,7 @@ impl InferenceEngine {
                     && r.outcome == pivon_memory::ToolOutcomeStatus::VerifiedSuccess
             });
         let mut first_retry_summary: Option<(String, String)> = None;
+        let mut rolled_back_call_ids: Vec<String> = Vec::new();
         for result in results {
             let ToolExecutionRecord {
                 call_id,
@@ -1286,6 +1304,10 @@ impl InferenceEngine {
                 sources,
                 ..
             } = result;
+            let executed = !not_executed.contains(&call_id);
+            if do_selective_n2 {
+                rolled_back_call_ids.push(call_id.clone());
+            }
             if !do_selective_n2 {
                 if admitted.may_selective_n2 {
                     if let Some(args) = admitted.call_arguments.get(&call_id) {
@@ -1326,7 +1348,7 @@ impl InferenceEngine {
             let mutating = dispatcher
                 .mutation_for_args(&tool_name, &arguments)
                 .unwrap_or(true);
-            if state.action_rules.is_some() {
+            if state.action_rules.is_some() && !do_selective_n2 {
                 state.extra_outcomes.push(ToolOutcome {
                     name: tool_name.clone(),
                     arguments: arguments.clone(),
@@ -1335,18 +1357,24 @@ impl InferenceEngine {
                         && !crate::routing::is_known_native_tool(&tool_name),
                 });
             }
-            state
-                .loop_guard
-                .record(&tool_name, &arguments, success, mutating);
-            if tool_name == "search" {
+            // Rolled-back (selective) and never-executed records feed no
+            // guard accounting: the internal retry is counted once, when it
+            // actually runs. Usage telemetry for the attempts that ran is
+            // emitted with the model requests themselves, not here.
+            if executed && !do_selective_n2 {
                 state
                     .loop_guard
-                    .record_search(success, sources.iter().map(|s| s.url.as_str()));
+                    .record(&tool_name, &arguments, success, mutating);
+                if tool_name == "search" {
+                    state
+                        .loop_guard
+                        .record_search(success, sources.iter().map(|s| s.url.as_str()));
+                }
+                if tool_name == "search" || tool_name == "knowledge_search" {
+                    state.searched_this_request = true;
+                }
             }
-            if tool_name == "search" || tool_name == "knowledge_search" {
-                state.searched_this_request = true;
-            }
-            if !success {
+            if counts_as_model_failure(outcome, success, executed, do_selective_n2) {
                 let count = state.loop_guard.record_failure(&tool_name, &output);
                 if count >= 2 {
                     on_event(ToolEngineEvent::RepeatedToolFailure {
@@ -1382,6 +1410,7 @@ impl InferenceEngine {
 
         if do_selective_n2 {
             messages.truncate(admitted.msg_len_before_turn);
+            drop_tool_turn_reasoning(&mut state.tool_turn_reasoning, &rolled_back_call_ids);
             state.selective_retry_used = true;
             on_event(ToolEngineEvent::Decision {
                 code: "selective_n2_retry",
@@ -1694,6 +1723,74 @@ pub(super) fn accumulate_partial_tool_calls(
     }
 }
 
+/// Positive non-mutating classification only: unknown tools, classification
+/// errors and mutating calls all fail closed (false).
+fn is_positively_non_mutating(dispatcher: &ToolDispatcher, name: &str, args: &Value) -> bool {
+    matches!(dispatcher.mutation_for_args(name, args), Ok(false))
+}
+
+fn all_positively_non_mutating(dispatcher: &ToolDispatcher, calls: &[(String, Value)]) -> bool {
+    !calls.is_empty()
+        && calls
+            .iter()
+            .all(|(name, args)| is_positively_non_mutating(dispatcher, name, args))
+}
+
+/// Whether an executed result counts as a model failure. Classification is
+/// by typed outcome, not output text: denied approvals, secret/policy
+/// blocks and safe-mode skips (Denied), cancellations (Cancelled), empty
+/// or partial completions (Unverified success) and uncertain cleanup
+/// (Unverified failure) never count. Never-executed records (loop skips,
+/// cancelled before start) and the rolled-back first attempt of an
+/// internal selective retry never count either, so one real failure is
+/// counted at most once; CompletedEmpty/Unavailable compose through
+/// resolve_outcome (Unavailable arrives here as Failed and counts).
+fn counts_as_model_failure(
+    outcome: pivon_memory::ToolOutcomeStatus,
+    success: bool,
+    executed: bool,
+    rolled_back: bool,
+) -> bool {
+    executed
+        && !rolled_back
+        && !success
+        && outcome == pivon_memory::ToolOutcomeStatus::Failed
+}
+
+/// Rewind is allowed only when every result is a typed deterministic
+/// argument failure from a positively non-mutating call, with no policy or
+/// repeat block, no cancellation and no completed side effect.
+fn selective_rewind_eligible(
+    may_selective_n2: bool,
+    policy_or_repeat_block: bool,
+    results: &[ToolExecutionRecord],
+    dispatcher: &ToolDispatcher,
+    call_arguments: &HashMap<String, Value>,
+) -> bool {
+    may_selective_n2
+        && !policy_or_repeat_block
+        && !results.is_empty()
+        && results.iter().all(|r| {
+            r.outcome == pivon_memory::ToolOutcomeStatus::Failed
+                && !r.success
+                && is_deterministic_retryable_tool_error(&r.output)
+                && call_arguments.get(&r.call_id).is_some_and(|args| {
+                    is_positively_non_mutating(dispatcher, &r.tool_name, args)
+                })
+        })
+}
+
+/// Remove request-local reasoning recorded for rolled-back calls so no
+/// stale reasoning rides on the retry turn.
+fn drop_tool_turn_reasoning(
+    tool_turn_reasoning: &mut HashMap<String, String>,
+    call_ids: &[String],
+) {
+    for call_id in call_ids {
+        tool_turn_reasoning.remove(call_id);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_single_tool(
     idx: usize,
@@ -1983,6 +2080,32 @@ mod tests {
         }
     }
 
+    struct ClassifiedTool {
+        mutation: std::result::Result<bool, String>,
+    }
+
+    #[async_trait]
+    impl Tool for ClassifiedTool {
+        fn name(&self) -> &str {
+            "classified"
+        }
+        fn description(&self) -> &str {
+            "classified stub"
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn mutation_for_args(&self, _args: &Value) -> anyhow::Result<bool> {
+            match &self.mutation {
+                Ok(mutating) => Ok(*mutating),
+                Err(error) => Err(anyhow::anyhow!(error.clone())),
+            }
+        }
+        async fn execute(&self, _args: Value) -> Result<String> {
+            Ok("ok".to_string())
+        }
+    }
+
     fn stub_source() -> SourceEvidence {
         SourceEvidence {
             source_id: "src-1".to_string(),
@@ -2085,5 +2208,212 @@ mod tests {
         let record = run_stub(Ok(exit_failed), false, false).await;
         assert_eq!(record.outcome, Status::Failed);
         assert!(!record.success);
+    }
+
+    fn classified_dispatcher(mutation: std::result::Result<bool, String>) -> ToolDispatcher {
+        let mut dispatcher = ToolDispatcher::new();
+        dispatcher.register(Arc::new(ClassifiedTool { mutation }));
+        dispatcher
+    }
+
+    fn record(
+        call_id: &str,
+        outcome: pivon_memory::ToolOutcomeStatus,
+        success: bool,
+        output: &str,
+    ) -> ToolExecutionRecord {
+        ToolExecutionRecord {
+            index: 0,
+            call_id: call_id.to_string(),
+            tool_name: "classified".to_string(),
+            output: output.to_string(),
+            success,
+            outcome,
+            sources: Vec::new(),
+            cleanup: None,
+        }
+    }
+
+    #[test]
+    fn selective_candidate_requires_positive_non_mutating_classification() {
+        let args = json!({});
+        // Eligible: positive non-mutating classification.
+        let dispatcher = classified_dispatcher(Ok(false));
+        assert!(all_positively_non_mutating(
+            &dispatcher,
+            &[("classified".to_string(), args.clone())]
+        ));
+        // No calls is never positively classified.
+        assert!(!all_positively_non_mutating(&dispatcher, &[]));
+        // Mutating candidate: no rewind.
+        let dispatcher = classified_dispatcher(Ok(true));
+        assert!(!all_positively_non_mutating(
+            &dispatcher,
+            &[("classified".to_string(), args.clone())]
+        ));
+        // Classification error: no rewind.
+        let dispatcher = classified_dispatcher(Err("bad shape".to_string()));
+        assert!(!all_positively_non_mutating(
+            &dispatcher,
+            &[("classified".to_string(), args.clone())]
+        ));
+        // Unknown tool: no rewind.
+        assert!(!all_positively_non_mutating(
+            &dispatcher,
+            &[("missing".to_string(), args.clone())]
+        ));
+        // One mutating call in a batch forbids the whole batch.
+        let mut dispatcher = classified_dispatcher(Ok(true));
+        dispatcher.register(Arc::new(StubTool {
+            result: Ok(ToolExecutionResult::text("ok".to_string())),
+        }));
+        assert!(!all_positively_non_mutating(
+            &dispatcher,
+            &[
+                ("stub".to_string(), args.clone()),
+                ("classified".to_string(), args),
+            ]
+        ));
+    }
+
+    #[test]
+    fn selective_rewind_only_for_eligible_deterministic_failures() {
+        use pivon_memory::ToolOutcomeStatus as Status;
+        let failure = "Error executing tool: invalid argument, missing required field";
+        let arguments: std::collections::HashMap<String, Value> =
+            [("c1".to_string(), json!({}))].into_iter().collect();
+        let eligible = vec![record("c1", Status::Failed, false, failure)];
+        // Enabled and eligible: one rewind.
+        let dispatcher = classified_dispatcher(Ok(false));
+        assert!(selective_rewind_eligible(
+            true,
+            false,
+            &eligible,
+            &dispatcher,
+            &arguments
+        ));
+        // Selective off (not a candidate) or policy-blocked: no rewind.
+        assert!(!selective_rewind_eligible(
+            false,
+            false,
+            &eligible,
+            &dispatcher,
+            &arguments
+        ));
+        assert!(!selective_rewind_eligible(
+            true,
+            true,
+            &eligible,
+            &dispatcher,
+            &arguments
+        ));
+        assert!(!selective_rewind_eligible(
+            true,
+            false,
+            &[],
+            &dispatcher,
+            &arguments
+        ));
+        // Classification error or mutating at rewind time: no rewind.
+        for mutation in [Err("bad shape".to_string()), Ok(true)] {
+            let dispatcher = classified_dispatcher(mutation);
+            assert!(!selective_rewind_eligible(
+                true,
+                false,
+                &eligible,
+                &dispatcher,
+                &arguments
+            ));
+        }
+        // A completed side effect in the batch forbids rewind.
+        let mixed = vec![
+            record("c1", Status::Failed, false, failure),
+            record("c2", Status::VerifiedSuccess, true, "ok"),
+        ];
+        let mut mixed_args = arguments.clone();
+        mixed_args.insert("c2".to_string(), json!({}));
+        assert!(!selective_rewind_eligible(
+            true,
+            false,
+            &mixed,
+            &dispatcher,
+            &mixed_args
+        ));
+        // Denied, cancelled, unverified and non-deterministic failures: no rewind.
+        let dispatcher = classified_dispatcher(Ok(false));
+        for outcome in [Status::Denied, Status::Cancelled, Status::Unverified] {
+            let denied = vec![record("c1", outcome, false, failure)];
+            assert!(!selective_rewind_eligible(
+                true,
+                false,
+                &denied,
+                &dispatcher,
+                &arguments
+            ));
+        }
+        let vague = vec![record("c1", Status::Failed, false, "boom")];
+        assert!(!selective_rewind_eligible(
+            true,
+            false,
+            &vague,
+            &dispatcher,
+            &arguments
+        ));
+    }
+
+    #[test]
+    fn model_failure_counting_excludes_denied_cancelled_empty_skipped_and_rolled_back() {
+        use pivon_memory::ToolOutcomeStatus as Status;
+        assert!(counts_as_model_failure(Status::Failed, false, true, false));
+        // Internal selective retry: rolled-back first attempt not counted.
+        assert!(!counts_as_model_failure(Status::Failed, false, true, true));
+        // Loop-skipped repeat: never executed, not counted.
+        assert!(!counts_as_model_failure(Status::Failed, false, false, false));
+        // Denied approval and secret/policy block both arrive as Denied.
+        assert!(!counts_as_model_failure(Status::Denied, false, true, false));
+        // Cancellation never counts.
+        assert!(!counts_as_model_failure(Status::Cancelled, false, true, false));
+        // CompletedEmpty resolves to Unverified success: not a failure.
+        let empty = ToolExecutionResult::with_completion(
+            "no findings".to_string(),
+            ToolCompletion::CompletedEmpty,
+        );
+        let (outcome, success) = empty.resolve_outcome();
+        assert_eq!(outcome, Status::Unverified);
+        assert!(!counts_as_model_failure(outcome, success, true, false));
+        // Uncertain cleanup is Unverified failure: not counted.
+        assert!(!counts_as_model_failure(Status::Unverified, false, true, false));
+        assert!(!counts_as_model_failure(
+            Status::VerifiedSuccess,
+            true,
+            true,
+            false
+        ));
+        // Unavailable composes through resolve_outcome as a real failure.
+        let unavailable = ToolExecutionResult::with_completion(
+            "unavailable".to_string(),
+            ToolCompletion::Unavailable,
+        );
+        let (outcome, success) = unavailable.resolve_outcome();
+        assert_eq!(outcome, Status::Failed);
+        assert!(counts_as_model_failure(outcome, success, true, false));
+    }
+
+    #[test]
+    fn no_stale_reasoning_after_rewind() {
+        let mut reasoning: std::collections::HashMap<String, String> = [
+            ("c1".to_string(), "first".to_string()),
+            ("c2".to_string(), "second".to_string()),
+            ("other".to_string(), "kept".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        drop_tool_turn_reasoning(
+            &mut reasoning,
+            &["c1".to_string(), "c2".to_string()],
+        );
+        assert!(!reasoning.contains_key("c1"));
+        assert!(!reasoning.contains_key("c2"));
+        assert_eq!(reasoning.get("other").map(String::as_str), Some("kept"));
     }
 }
