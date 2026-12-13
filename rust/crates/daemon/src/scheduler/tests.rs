@@ -451,8 +451,10 @@ async fn test_task_scheduler_system_command_and_recurrence() {
     // Durability/recurrence must not depend on a host sandbox backend
     // (confined shell bails where none is available); confinement itself
     // is covered by the macOS sandbox test and the tools tests.
-    let mut config = PivonConfig::default();
-    config.confine_tools = false;
+    let config = PivonConfig {
+        confine_tools: false,
+        ..Default::default()
+    };
     let scheduler = Arc::new(
         TaskScheduler::new_with_config(Some(store.clone()), None, None, Some(journal), &config)
             .expect("construct isolated scheduler"),
