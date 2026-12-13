@@ -1695,7 +1695,7 @@ impl AppState {
                             record
                                 .source_message_id
                                 .as_deref()
-                                .map_or(true, |source| !scrubbed_ids.contains(source))
+                                .is_none_or(|source| !scrubbed_ids.contains(source))
                         })
                         .collect();
                     if !fresh.is_empty() {
@@ -2686,7 +2686,7 @@ impl AppState {
             record
                 .source_message_id
                 .as_deref()
-                .map_or(true, |source| !affected_ids.contains(source))
+                .is_none_or(|source| !affected_ids.contains(source))
         });
     }
 
@@ -3452,15 +3452,30 @@ mod draft_ownership_tests {
             assert_eq!(scrubbed.sources_json, None);
             assert_eq!(scrubbed.tool_call_id, None);
         }
+        let sibling_tool_live = live
+            .iter()
+            .find(|record| record.id == "p1-sibling-tool")
+            .expect("sibling tool retained");
+        assert_eq!(
+            sibling_tool_live.content.as_deref(),
+            Some("Sibling wrote independently")
+        );
         assert_eq!(
             live.last().unwrap().content.as_deref(),
-            Some("Sibling wrote independently")
+            Some("sibling calling")
         );
 
         let thoughts = vec![
             (
                 format!("Calling writer for {MARKER}"),
                 "deleted thought".to_string(),
+            ),
+            // Identical-text case: a thought keyed by the scrubbed answer's
+            // exact text is dropped even when labelled as a sibling's
+            // (privacy-safe; the text-keyed cache cannot tell them apart).
+            (
+                format!("Calling writer for {MARKER}"),
+                "identical-text sibling thought".to_string(),
             ),
             ("sibling calling".to_string(), "sibling thought".to_string()),
             ("done".to_string(), "followup thought".to_string()),
