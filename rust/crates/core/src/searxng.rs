@@ -603,10 +603,21 @@ impl SearxngManager {
                     ));
                 }
             }
-        } else if inner.state == SearxngState::Stopped {
-            if let PortAvailability::Occupied = check_port_available(self.port) {
-                inner.state = SearxngState::Conflict;
-                inner.detail = Some("127.0.0.1:8888 is already in use by a process this application does not own; it was left untouched.".into());
+        } else if matches!(inner.state, SearxngState::Stopped | SearxngState::Conflict) {
+            // An explicit status refresh rechecks the port: a Conflict left
+            // by a foreign listener that has since released the port must
+            // recover to Stopped instead of sticking forever.
+            match check_port_available(self.port) {
+                PortAvailability::Occupied => {
+                    inner.state = SearxngState::Conflict;
+                    inner.detail = Some(format!("127.0.0.1:{} is already in use by a process this application does not own; it was left untouched.", self.port));
+                }
+                PortAvailability::Available if inner.state == SearxngState::Conflict => {
+                    inner.state = SearxngState::Stopped;
+                    inner.detail = None;
+                    inner.retry_at = None;
+                }
+                _ => {}
             }
         }
         self.snapshot(&inner)
@@ -1411,6 +1422,35 @@ mod tests {
         assert_eq!(launcher.spawn_count.load(Ordering::SeqCst), 0);
         manager.shutdown().await.unwrap();
         drop(foreign);
+    }
+
+    #[tokio::test]
+    async fn conflict_recovers_to_stopped_then_ready_when_port_is_released() {
+        let root = test_root();
+        let foreign = TokioTcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = foreign.local_addr().unwrap().port();
+        let manager = test_manager(&root.0, port, FixtureMode::Serve);
+
+        let conflicted = manager.status().await;
+        assert_eq!(conflicted.state, SearxngState::Conflict);
+        assert_eq!(conflicted.running, Some(false));
+
+        drop(foreign);
+        let recovered = manager.status().await;
+        assert_eq!(
+            recovered.state,
+            SearxngState::Stopped,
+            "an explicit status refresh rechecks a released port: {recovered:?}"
+        );
+        assert_eq!(recovered.running, Some(false));
+        assert_eq!(recovered.detail, None);
+
+        let ready = manager.start().await;
+        assert_eq!(ready.state, SearxngState::Ready);
+        manager.shutdown().await.unwrap();
+        assert_port_closed(port).await;
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@ use crate::config::PivonConfig;
 use crate::engines::{EngineCompatibilityError, EngineKind, ModelRole};
 #[cfg(windows)]
 use crate::loopback_child::parse_listening_pid;
-use crate::loopback_child::LoopbackChild;
+use crate::loopback_child::{verify_listener_owner, LoopbackChild};
 use crate::native_diagnostics::{
     drain_output, runtime_diagnostic, DiagnosticPhase, NativeDiagnostic,
 };
@@ -1407,14 +1407,31 @@ async fn wait_for_owned_health(
 ) -> Result<bool> {
     let deadline = tokio::time::Instant::now() + timeout;
     loop {
-        if is_healthy(client, config).await {
-            return Ok(true);
-        }
         if !process.refresh_alive().await {
             let engine = config.engine.kind;
             anyhow::bail!(
                 "{engine} exited during startup; the model may be unsupported by this {engine} build or the port may be in use"
             );
+        }
+        if is_healthy(client, config).await {
+            if config.engine.kind.is_managed() {
+                // A healthy response alone is not readiness: a foreign
+                // listener that grabbed the port after the availability
+                // check would answer /health while our child is still
+                // loading (and about to fail bind()). Require the listener
+                // on the port to be our spawned child, reusing the same
+                // owner verification as the managed SearXNG path. The
+                // health probe above already sends the managed API key
+                // only to a managed loopback endpoint.
+                verify_listener_owner(
+                    config.server_port,
+                    process.pid(),
+                    "managed inference server",
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+            }
+            return Ok(true);
         }
         if tokio::time::Instant::now() >= deadline {
             return Ok(false);
@@ -2878,6 +2895,209 @@ mod tests {
         assert!(!registry.has_live_process().await);
 
         server.abort();
+    }
+
+    fn process_with_owned_child(child: tokio::process::Child) -> LlamaServerProcess {
+        let pid = child.id();
+        LlamaServerProcess {
+            child: Some(LoopbackChild::new(
+                child,
+                None,
+                Arc::new(Mutex::new(String::new())),
+                Vec::new(),
+            )),
+            pid,
+            pidfile_path: None,
+            is_alive: Arc::new(AtomicBool::new(true)),
+            adopted: false,
+            identity: None,
+            diagnostic: None,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_started: None,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_release: None,
+            #[cfg(any(test, feature = "test-helpers"))]
+            kill_error: None,
+        }
+    }
+
+    #[cfg(windows)]
+    fn spawn_sleeping_child() -> tokio::process::Child {
+        Command::new("ping")
+            .args(["-n", "31", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn disposable sleeping child")
+    }
+
+    #[cfg(not(windows))]
+    fn spawn_sleeping_child() -> tokio::process::Child {
+        Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn disposable sleeping child")
+    }
+
+    #[cfg(windows)]
+    fn spawn_exiting_child() -> tokio::process::Child {
+        Command::new("cmd")
+            .args(["/C", "exit", "1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn disposable exiting child")
+    }
+
+    #[cfg(not(windows))]
+    fn spawn_exiting_child() -> tokio::process::Child {
+        Command::new("sh")
+            .args(["-c", "exit 1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn disposable exiting child")
+    }
+
+    async fn spawn_foreign_health_listener() -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("ephemeral port should bind");
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            }
+        });
+        (port, server)
+    }
+
+    fn readiness_config(port: u16) -> PivonConfig {
+        PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            ..PivonConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_for_owned_health_rejects_foreign_listener_while_child_alive() {
+        let (port, foreign) = spawn_foreign_health_listener().await;
+        let mut process = process_with_owned_child(spawn_sleeping_child());
+        let config = readiness_config(port);
+        let client = reqwest::Client::new();
+        let error = wait_for_owned_health(
+            &mut process,
+            &client,
+            &config,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("a foreign healthy listener must not count as owned readiness");
+        assert!(
+            error.to_string().contains("not owned"),
+            "mismatch must be reported as an owner mismatch: {error:#}"
+        );
+        let _ = process.kill().await;
+        foreign.abort();
+    }
+
+    #[tokio::test]
+    async fn wait_for_owned_health_fails_when_owned_child_exits_before_readiness() {
+        let (port, foreign) = spawn_foreign_health_listener().await;
+        let mut process = process_with_owned_child(spawn_exiting_child());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let config = readiness_config(port);
+        let client = reqwest::Client::new();
+        let error = wait_for_owned_health(
+            &mut process,
+            &client,
+            &config,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect_err("a child that died on bind must fail even if a foreign listener is healthy");
+        assert!(
+            error.to_string().contains("exited during startup"),
+            "{error:#}"
+        );
+        foreign.abort();
+    }
+
+    #[tokio::test]
+    async fn wait_for_owned_health_accepts_owned_listener_on_released_port() {
+        let port = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let mut command = Command::new(std::env::current_exe().expect("test executable"));
+        let child = command
+            .args([
+                "--exact",
+                "process::tests::managed_readiness_fixture_server",
+                "--nocapture",
+            ])
+            .env("PIVON_MANAGED_READINESS_FIXTURE_PORT", port.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn fixture listener child");
+        let mut process = process_with_owned_child(child);
+        let config = readiness_config(port);
+        let client = reqwest::Client::new();
+        let ready = wait_for_owned_health(
+            &mut process,
+            &client,
+            &config,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("owned listener on a released port becomes ready");
+        assert!(ready);
+        let _ = process.kill().await;
+    }
+
+    #[tokio::test]
+    async fn managed_readiness_fixture_server() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let Ok(raw_port) = std::env::var("PIVON_MANAGED_READINESS_FIXTURE_PORT") else {
+            return;
+        };
+        let port: u16 = raw_port.parse().expect("fixture port is numeric");
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+            .await
+            .expect("fixture binds its port");
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 512];
+            let _ = stream.read(&mut buf).await;
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                )
+                .await;
+        }
     }
 
     #[cfg(windows)]
