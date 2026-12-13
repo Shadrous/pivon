@@ -117,6 +117,9 @@ fn print_catalog_item(item: &McpCatalogItem) {
         offline
     );
     println!("    {}", item.description);
+    if !item.installed && !item.installable {
+        println!("    Not installable on this platform yet");
+    }
     if let Some(path) = &item.binary_path {
         let dev_note = if item.dev_binary { " (dev)" } else { "" };
         println!("    binary: {}{}", path.display(), dev_note);
