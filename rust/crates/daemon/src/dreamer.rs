@@ -1020,11 +1020,32 @@ mod tests {
                 source_message_id: Some("u1".to_string()),
             })
             .unwrap();
+        // The candidate needs its own source message: creation is a no-op
+        // for any source message already linked to a memory (the confirmed
+        // memory above uses u1), so reusing u1 here would silently create
+        // no candidate at all.
+        let u2 = MessageRecord {
+            id: "u2".to_string(),
+            session_id: "s_review".to_string(),
+            parent_message_id: None,
+            role: "user".to_string(),
+            content: Some("Our staging server uses port 6432.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            token_count: 10,
+            created_at: 101,
+            scrubbed: false,
+        };
+        store.add_session_message(&u2).unwrap();
         let epoch = store.memory_revision_epoch().unwrap();
-        store
+        let created = store
             .create_conversation_memory_candidates(
                 "s_review",
-                "u1",
+                "u2",
                 &epoch,
                 vec![NewMemoryCandidate {
                     key: "staging_port_rephrased".to_string(),
@@ -1033,6 +1054,7 @@ mod tests {
                 }],
             )
             .unwrap();
+        assert!(matches!(created, MemoryCandidateCreation::Created(ref v) if v.len() == 1));
 
         let journal = Arc::new(AppJournal::new(
             16,
