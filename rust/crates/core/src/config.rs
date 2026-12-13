@@ -1831,9 +1831,11 @@ mod tests {
         let root = private_test_root("partial-profile");
         fs::create_dir_all(&root).unwrap();
         let path = root.join("config.toml");
-        let mut custom = PivonConfig::default();
-        custom.server_port = 18080;
-        custom.thinking_level = 1;
+        let custom = PivonConfig {
+            server_port: 18080,
+            thinking_level: 1,
+            ..PivonConfig::default()
+        };
         let omitted = [
             "model_path =",
             "model_file =",
@@ -1868,15 +1870,19 @@ mod tests {
         let root = private_test_root("invalid-profile-values");
         fs::create_dir_all(&root).unwrap();
 
-        let mut invalid_port = PivonConfig::default();
-        invalid_port.server_port = 0;
+        let invalid_port = PivonConfig {
+            server_port: 0,
+            ..PivonConfig::default()
+        };
         let path = root.join("config.toml");
         fs::write(&path, toml::to_string(&invalid_port).unwrap()).unwrap();
         let error = PivonConfig::load(&path).expect_err("server_port 0 must fail before launch");
         assert!(format!("{error:#}").contains("server_port"), "{error:#}");
 
-        let mut zero_budget = PivonConfig::default();
-        zero_budget.max_tool_turns = 0;
+        let zero_budget = PivonConfig {
+            max_tool_turns: 0,
+            ..PivonConfig::default()
+        };
         fs::write(&path, toml::to_string(&zero_budget).unwrap()).unwrap();
         let error =
             PivonConfig::load_or_default(&path).expect_err("max_tool_turns 0 must fail to load");
@@ -1892,8 +1898,10 @@ mod tests {
         let original = b"previous profile bytes\n";
         fs::write(&path, original).unwrap();
 
-        let mut custom = PivonConfig::default();
-        custom.model_file = "atomic-model.gguf".to_string();
+        let custom = PivonConfig {
+            model_file: "atomic-model.gguf".to_string(),
+            ..PivonConfig::default()
+        };
         let tmp_path =
             path.with_file_name(format!("config.toml.tmp-{}", std::process::id()));
         fs::create_dir_all(&tmp_path).unwrap();

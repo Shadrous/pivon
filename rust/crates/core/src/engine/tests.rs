@@ -3958,8 +3958,13 @@ fn accumulate_partial_tool_calls_caps_index_and_handles_none() {
 
 #[tokio::test]
 async fn chat_background_refuses_to_wake_sleeping_managed_server() {
-    let mut config = PivonConfig::default();
-    config.engine.kind = crate::engines::EngineKind::LlamaCpp;
+    let config = PivonConfig {
+        engine: crate::engines::EngineSettings {
+            kind: crate::engines::EngineKind::LlamaCpp,
+            ..Default::default()
+        },
+        ..PivonConfig::default()
+    };
     let engine = InferenceEngine {
         client: reqwest::Client::new(),
         config,
@@ -4744,12 +4749,13 @@ impl Tool for DeniedFixtureTool {
 }
 
 fn snapshot_config() -> PivonConfig {
-    let mut config = PivonConfig::default();
-    config.context_length = 16384;
-    config.max_tokens = 256;
-    config.max_tool_turns = 4;
-    config.thinking_budgets = Some([512, 1024, 2048]);
-    config
+    PivonConfig {
+        context_length: 16384,
+        max_tokens: 256,
+        max_tool_turns: 4,
+        thinking_budgets: Some([512, 1024, 2048]),
+        ..PivonConfig::default()
+    }
 }
 
 fn offered_tool_names(payload: &Value) -> Vec<String> {
