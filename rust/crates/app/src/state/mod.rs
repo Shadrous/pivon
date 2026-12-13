@@ -1893,7 +1893,10 @@ impl AppState {
             let _ = this.update(cx, |state, cx| {
                 let status_line = match result {
                     Ok(report) => {
-                        let mut parts = vec![format!("Reverted {} file(s)", report.reverted)];
+                        let mut parts = vec![format!(
+                            "Reverted {} file(s) ({} prior applied, {} unexecuted)",
+                            report.reverted, report.prior_applied, report.prior_unexecuted
+                        )];
                         if !report.preserved_external_edits.is_empty() {
                             parts.push(format!(
                                 "preserved {} external edit(s)",

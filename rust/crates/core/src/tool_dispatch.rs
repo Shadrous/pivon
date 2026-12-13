@@ -65,6 +65,7 @@ pub fn cleanup_is_uncertain(error: &anyhow::Error) -> bool {
 }
 
 static NEXT_SHELL_CANCELLATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_FILE_BATCH_CANCELLATION: AtomicU64 = AtomicU64::new(1);
 
 /// Multi-tool registry and dispatcher for native and MCP tools.
 #[derive(Clone)]
@@ -270,6 +271,25 @@ impl ToolDispatcher {
         } else {
             None
         };
+        // Mirror of the shell_exec branch above for file_batch: register a
+        // watch receiver and name it in args so the tool loop can stop
+        // before its next operation when the turn token fires. The key is
+        // stripped by file_batch approval_plan_key, so the staged preview
+        // binding computed before dispatch is unchanged.
+        let file_batch_cancellation = if name == "file_batch" && cancel_token.is_some() {
+            let id = NEXT_FILE_BATCH_CANCELLATION.fetch_add(1, Ordering::Relaxed);
+            let (sender, receiver) = watch::channel(false);
+            pivon_tools::file_batch::register_cancellation(id, receiver);
+            if let Value::Object(object) = &mut args {
+                object.insert(
+                    pivon_tools::file_batch::INTERNAL_CANCELLATION_ID.to_string(),
+                    json!(id),
+                );
+            }
+            Some((id, sender))
+        } else {
+            None
+        };
 
         let dispatch_name = name.to_string();
         let mut task = tokio::spawn({
@@ -323,16 +343,25 @@ impl ToolDispatcher {
                     if let Some((id, _)) = shell_cancellation.as_ref() {
                         pivon_tools::shell::unregister_cancellation(*id);
                     }
+                    if let Some((id, _)) = file_batch_cancellation.as_ref() {
+                        pivon_tools::file_batch::unregister_cancellation(*id);
+                    }
                     finish(result, token.is_cancelled())
                 }
                 _ = token.cancelled() => {
                     if let Some((_, sender)) = shell_cancellation.as_ref() {
                         let _ = sender.send(true);
                     }
+                    if let Some((_, sender)) = file_batch_cancellation.as_ref() {
+                        let _ = sender.send(true);
+                    }
                     match tokio::time::timeout(TOOL_CLEANUP_TIMEOUT, &mut task).await {
                         Ok(result) => {
                             if let Some((id, _)) = shell_cancellation.as_ref() {
                                 pivon_tools::shell::unregister_cancellation(*id);
+                            }
+                            if let Some((id, _)) = file_batch_cancellation.as_ref() {
+                                pivon_tools::file_batch::unregister_cancellation(*id);
                             }
                             finish(result, true)
                         }
@@ -342,6 +371,12 @@ impl ToolDispatcher {
                                     let _sender = sender;
                                     let _ = task.await;
                                     pivon_tools::shell::unregister_cancellation(id);
+                                });
+                            } else if let Some((id, sender)) = file_batch_cancellation {
+                                let _owner = tokio::spawn(async move {
+                                    let _sender = sender;
+                                    let _ = task.await;
+                                    pivon_tools::file_batch::unregister_cancellation(id);
                                 });
                             } else {
                                 let _owner = tokio::spawn(async move {
@@ -361,6 +396,9 @@ impl ToolDispatcher {
             let result = task.await;
             if let Some((id, _)) = shell_cancellation.as_ref() {
                 pivon_tools::shell::unregister_cancellation(*id);
+            }
+            if let Some((id, _)) = file_batch_cancellation.as_ref() {
+                pivon_tools::file_batch::unregister_cancellation(*id);
             }
             finish(result, false)
         }

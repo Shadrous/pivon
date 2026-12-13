@@ -398,7 +398,16 @@ impl SettingsView {
                 view.batch_busy = false;
                 match result {
                     Ok((report, detail, list)) => {
-                        state::notify(cx, format!("Reverted {} file step(s).", report.reverted));
+                        state::notify(
+                            cx,
+                            format!(
+                                "Reverted {} file step(s); preserved {} external edit(s); left {} with uncertain ownership; skipped {} conflict(s).",
+                                report.reverted,
+                                report.preserved_external_edits.len(),
+                                report.uncertain_ownership.len(),
+                                report.skipped_conflicts.len()
+                            ),
+                        );
                         view.batch_undo_report = Some(report);
                         view.selected_batch = detail;
                         view.file_batches = list;
@@ -510,6 +519,9 @@ impl SettingsView {
 
         if let Some((run, steps)) = &self.selected_batch {
             let applied = steps.iter().filter(|s| s.status == "applied").count();
+            let undoable = steps.iter().any(|s| {
+                matches!(s.status.as_str(), "applied" | "in_progress" | "failed")
+            });
             let remaining = steps.len().saturating_sub(applied);
             let batch_id = run.batch_id.clone();
             let mut detail = callout(Tone::Neutral, cx).child(
@@ -530,21 +542,27 @@ impl SettingsView {
                         Button::new("undo-selected-batch", "Safe Undo")
                             .small()
                             .critical()
-                            .disabled(self.batch_busy || applied == 0)
+                            .disabled(self.batch_busy || !undoable)
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.undo_selected_batch(batch_id.clone(), cx);
                             })),
                     ),
             );
             for step in steps.iter().take(12) {
+                let dst_state = if std::path::Path::new(&step.dst_path).exists() {
+                    "dst exists"
+                } else {
+                    "dst missing"
+                };
                 detail = detail.child(caption(
                     format!(
-                        "#{} [{}] {} → {} ({})",
+                        "#{} [{}] {} → {} ({}, {})",
                         step.step_index + 1,
                         step.status,
                         step.src_path,
                         step.dst_path,
-                        step.op_kind
+                        step.op_kind,
+                        dst_state
                     ),
                     cx,
                 ));
@@ -560,8 +578,13 @@ impl SettingsView {
 
         if let Some(report) = &self.batch_undo_report {
             let mut summary = callout(Tone::Success, cx).child(strong(format!(
-                "Undo report: {} reverted ({} prior applied, {} unexecuted)",
-                report.reverted, report.prior_applied, report.prior_unexecuted
+                "Undo report: {} reverted ({} prior applied, {} unexecuted; preserved_external_edits={}, skipped_conflicts={}, uncertain_ownership={})",
+                report.reverted,
+                report.prior_applied,
+                report.prior_unexecuted,
+                report.preserved_external_edits.len(),
+                report.skipped_conflicts.len(),
+                report.uncertain_ownership.len()
             )));
             if !report.preserved_external_edits.is_empty() {
                 summary = summary.child(caption(

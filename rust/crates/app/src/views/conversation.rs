@@ -1064,6 +1064,12 @@ fn format_file_batch_preview(arguments: &serde_json::Value) -> Option<String> {
     }
     let steps = preview.get("steps")?.as_array()?;
     let mut lines = vec![format!("Resolved file plan ({} step(s)):", steps.len())];
+    if let (Some(count), Some(max)) = (
+        preview.get("operation_count").and_then(|v| v.as_u64()),
+        preview.get("max_operations").and_then(|v| v.as_u64()),
+    ) {
+        lines.push(format!("Limit: {count} of max {max} operations"));
+    }
     for step in steps {
         let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("op");
         let src = step.get("src").and_then(|v| v.as_str()).unwrap_or("?");
@@ -1167,6 +1173,8 @@ mod batch_ui_tests {
         let args = json!({
             "resolved_preview": {
                 "ok": true,
+                "operation_count": 1,
+                "max_operations": 100,
                 "steps": [{
                     "op": "copy",
                     "src": "/ws/inbox/budget_2026.txt",
@@ -1177,6 +1185,7 @@ mod batch_ui_tests {
             }
         });
         let text = format_file_batch_preview(&args).unwrap();
+        assert!(text.contains("Limit: 1 of max 100 operations"));
         assert!(text.contains("budget_2026_1.txt [renamed to avoid collision]"));
         assert_eq!(
             extract_batch_id("Batch batch_abc123 (completed): 1 applied, 0 skipped, 0 failed."),

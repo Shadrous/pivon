@@ -513,10 +513,36 @@ pub fn get_file_batch(
 }
 
 /// Safely undo untouched applied steps of a file batch while preserving any
-/// files externally edited after the batch ran.
+/// files externally edited after the batch ran. Undo revalidates journaled
+/// paths under the batch session's runtime path policy (the same derivation
+/// chat uses for turn policies) and fails closed, without mutating anything,
+/// when that policy cannot be resolved for the batch's session.
 pub fn undo_file_batch(batch_id: &str) -> Result<pivon_tools::file_batch::BatchUndoReport> {
-    let store = get_metadata_store()?;
-    pivon_tools::file_batch::undo_batch(&store, batch_id)
+    let runtime = crate::chat::get_runtime_services()?;
+    let store = runtime.metadata_store();
+    let config = runtime.config();
+    let Some((run, _steps)) = store.get_file_batch(batch_id)? else {
+        anyhow::bail!("No file batch found with id '{batch_id}'");
+    };
+    let Some(session_id) = run.session_id.as_deref() else {
+        anyhow::bail!(
+            "Refusing to undo file batch '{batch_id}': batch has no session, so no runtime path policy can be resolved for it"
+        );
+    };
+    if store.get_session(session_id)?.is_none() {
+        anyhow::bail!(
+            "Refusing to undo file batch '{batch_id}': session '{session_id}' no longer exists, so its runtime path policy cannot be resolved"
+        );
+    }
+    let (_project_id, workspace_root, granted_files) =
+        crate::projects::resolve_session_workspace(&store, config, session_id);
+    // Same gating as chat turn policies: confinement off means no policy,
+    // in which case hash-proven undo remains the only guard.
+    let path_policy = config.confine_tools.then(|| {
+        pivon_tools::PathPolicy::new(workspace_root.clone())
+            .with_extra_read_files(granted_files.clone())
+    });
+    pivon_tools::file_batch::undo_batch_with_policy(&store, batch_id, path_policy.as_ref())
 }
 
 #[cfg(test)]
@@ -585,6 +611,10 @@ mod tests {
         let runtime = crate::chat::get_runtime_coordinator().unwrap();
         let private_root = PathBuf::from(&runtime.status().active_data_dir);
         let work_dir = private_root.join("batch-work");
+        fs::create_dir_all(&work_dir).unwrap();
+        // Journal canonical paths, mirroring policy-resolved production
+        // plans, so per-session policy revalidation in undo accepts them.
+        let work_dir = fs::canonicalize(&work_dir).unwrap();
         let src_dir = work_dir.join("src");
         let dst_dir = work_dir.join("dst");
         fs::create_dir_all(&src_dir).unwrap();
@@ -635,11 +665,24 @@ mod tests {
         }
 
         let store = get_metadata_store().unwrap();
+        // Bind the batch to a session in the work-dir project so undo
+        // resolves that project's runtime path policy for this batch.
+        let project = store
+            .add_or_touch_project("batch-work", &work_dir.display().to_string())
+            .unwrap();
+        store
+            .create_session(
+                "batch_interrupted_five_session",
+                None,
+                "batch test",
+                Some(&project.id),
+            )
+            .unwrap();
         store
             .create_file_batch(
                 &pivon_memory::FileBatchRunRecord {
                     batch_id: batch_id.to_string(),
-                    session_id: None,
+                    session_id: Some("batch_interrupted_five_session".to_string()),
                     status: "in_progress".to_string(),
                     created_at: now,
                     updated_at: now,

@@ -422,3 +422,68 @@ fn openai_tools_definitions_in_order_preserves_caller_sequence() {
         .collect();
     assert_eq!(names, vec!["search", "memory", "file_batch"]);
 }
+
+/// Echoes raw args so tests can observe dispatcher-inserted internal keys.
+struct ArgsEchoTool;
+
+#[async_trait]
+impl Tool for ArgsEchoTool {
+    fn name(&self) -> &str {
+        "file_batch"
+    }
+
+    fn description(&self) -> &str {
+        "Echoes args for cancellation wiring tests"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    fn is_mutating(&self) -> bool {
+        true
+    }
+
+    async fn execute(&self, args: Value) -> anyhow::Result<String> {
+        Ok(args.to_string())
+    }
+}
+
+#[tokio::test]
+async fn file_batch_dispatch_inserts_cancellation_id_only_with_token() {
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(ArgsEchoTool));
+
+    // With a cancel token, dispatch names a registered receiver in args
+    // under the file_batch internal key (the tool loop consumes it; the
+    // approval-plan key strips it, so preview binding is unchanged).
+    let token = CancellationToken::new();
+    let with_token = dispatcher
+        .dispatch_with_cancellation_result(
+            "file_batch",
+            json!({"operations": []}),
+            Some(&token),
+        )
+        .await
+        .unwrap();
+    assert!(
+        with_token
+            .output
+            .contains(pivon_tools::file_batch::INTERNAL_CANCELLATION_ID),
+        "expected internal cancellation key in args: {}",
+        with_token.output
+    );
+
+    // Without a token, no key is inserted.
+    let without_token = dispatcher
+        .dispatch_with_cancellation_result("file_batch", json!({"operations": []}), None)
+        .await
+        .unwrap();
+    assert!(
+        !without_token
+            .output
+            .contains(pivon_tools::file_batch::INTERNAL_CANCELLATION_ID),
+        "unexpected internal cancellation key in args: {}",
+        without_token.output
+    );
+}

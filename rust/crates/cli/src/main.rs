@@ -91,15 +91,29 @@ fn format_batches_undo_report(
     report: &pivon_tools::file_batch::BatchUndoReport,
 ) -> String {
     let mut out = format!(
-        "✅ Batch '{}' undo complete: reverted={}, preserved_external_edits={}, skipped_conflicts={}, uncertain_ownership={}\n",
+        "✅ Batch '{}' undo complete: prior_applied={}, prior_unexecuted={}, reverted={}, preserved_external_edits={}, skipped_conflicts={}, uncertain_ownership={}\n",
         batch_id,
+        report.prior_applied,
+        report.prior_unexecuted,
         report.reverted,
         report.preserved_external_edits.len(),
         report.skipped_conflicts.len(),
         report.uncertain_ownership.len()
     );
-    if !report.skipped_conflicts.is_empty() || !report.uncertain_ownership.is_empty() {
+    if !report.preserved_external_edits.is_empty()
+        || !report.skipped_conflicts.is_empty()
+        || !report.uncertain_ownership.is_empty()
+    {
         out.push_str("⚠️  Warning: batch undo was incomplete — some steps were not reverted.\n");
+        if !report.preserved_external_edits.is_empty() {
+            out.push_str(&format!(
+                "  Preserved external edits ({}):\n",
+                report.preserved_external_edits.len()
+            ));
+            for item in &report.preserved_external_edits {
+                out.push_str(&format!("    - {}\n", item));
+            }
+        }
         if !report.skipped_conflicts.is_empty() {
             out.push_str(&format!(
                 "  Skipped conflicts ({}):\n",
@@ -1235,13 +1249,26 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
                         run.batch_id, run.status, applied, remaining
                     );
                     for step in steps {
+                        let dst_state =
+                            if std::path::Path::new(&step.dst_path).exists() {
+                                "dst exists"
+                            } else {
+                                "dst missing"
+                            };
+                        let detail = step
+                            .error
+                            .as_deref()
+                            .map(|e| format!(" ({e})"))
+                            .unwrap_or_default();
                         println!(
-                            "  #{} [{}] {}: {} -> {}",
+                            "  #{} [{}] {}: {} -> {} [{}]{}",
                             step.step_index,
                             step.status,
                             step.op_kind,
                             step.src_path,
-                            step.dst_path
+                            step.dst_path,
+                            dst_state,
+                            detail
                         );
                     }
                     println!();
