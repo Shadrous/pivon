@@ -16,7 +16,7 @@ pub use pivon_tools::{shell_sandbox_status, ShellSandboxStatus};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 // ---------------------------------------------------------------------------
 // Runtime status
@@ -617,29 +617,146 @@ pub async fn shutdown_for_quit() -> Result<()> {
     Ok(())
 }
 
+enum SignalShutdownPhase {
+    NotStarted,
+    InProgress,
+    Finished(Option<String>),
+}
+
+/// Shared outcome of the one signal-driven teardown. Concurrent callers
+/// either lead the teardown, wait for the leader, or replay its stored
+/// result; the phase lock is only ever held for the transition itself,
+/// never across the teardown await.
+struct SignalShutdownState {
+    phase: Mutex<SignalShutdownPhase>,
+    finished: tokio::sync::Notify,
+}
+
+struct SignalShutdownLeaderGuard<'a> {
+    state: &'a SignalShutdownState,
+    committed: bool,
+}
+
+impl Drop for SignalShutdownLeaderGuard<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        // The leader future was cancelled (for example by a caller-side
+        // timeout) before publishing an outcome: reopen the claim so a
+        // later caller can retry instead of waiting forever.
+        let mut phase = self.state.lock_phase();
+        if matches!(*phase, SignalShutdownPhase::InProgress) {
+            *phase = SignalShutdownPhase::NotStarted;
+        }
+        drop(phase);
+        self.state.finished.notify_waiters();
+    }
+}
+
+impl SignalShutdownState {
+    fn new() -> Self {
+        Self {
+            phase: Mutex::new(SignalShutdownPhase::NotStarted),
+            finished: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn lock_phase(&self) -> std::sync::MutexGuard<'_, SignalShutdownPhase> {
+        self.phase.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    async fn run_once<F, Fut>(&self, teardown: F) -> Result<()>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<()>>,
+    {
+        let mut teardown = Some(teardown);
+        loop {
+            let notified = self.finished.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            let leader = {
+                let mut phase = self.lock_phase();
+                match &*phase {
+                    SignalShutdownPhase::Finished(error) => {
+                        return match error.clone() {
+                            None => Ok(()),
+                            Some(message) => bail!("{message}"),
+                        };
+                    }
+                    SignalShutdownPhase::InProgress => None,
+                    SignalShutdownPhase::NotStarted => {
+                        *phase = SignalShutdownPhase::InProgress;
+                        Some(SignalShutdownLeaderGuard {
+                            state: self,
+                            committed: false,
+                        })
+                    }
+                }
+            };
+            match leader {
+                None => {
+                    notified.await;
+                }
+                Some(mut leader) => {
+                    let teardown = teardown.take().expect("teardown runs at most once");
+                    let result = teardown().await;
+                    let message = result
+                        .as_ref()
+                        .err()
+                        .map(|error| format!("{error:#}"));
+                    *self.lock_phase() = SignalShutdownPhase::Finished(message);
+                    self.finished.notify_waiters();
+                    leader.committed = true;
+                    return result;
+                }
+            }
+        }
+    }
+}
+
+fn signal_shutdown_state() -> &'static SignalShutdownState {
+    static STATE: OnceLock<SignalShutdownState> = OnceLock::new();
+    STATE.get_or_init(SignalShutdownState::new)
+}
+
 /// Stop everything when the process is told to end from outside (Ctrl-C, a
 /// terminate signal, or OS quit). Nobody can be asked, so running requests are
 /// cancelled first, and the model server is stopped even if a request will not
 /// let go. No-ops if a graceful `shutdown_for_quit` already completed.
+/// Concurrent callers share the single teardown: they wait for it and
+/// observe the same outcome instead of returning success immediately.
 pub async fn shutdown_for_signal() -> Result<()> {
-    if SHUTDOWN_COMPLETED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if SHUTDOWN_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) {
         return Ok(());
     }
-    let services = shutdown_runtime().await;
-    let registry = pivon_core::process::ProcessRegistry::global();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while registry.active_lease_count() > 0 && std::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let result = signal_shutdown_state()
+        .run_once(|| async {
+            if SHUTDOWN_COMPLETED.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(());
+            }
+            let services = shutdown_runtime().await;
+            let registry = pivon_core::process::ProcessRegistry::global();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while registry.active_lease_count() > 0 && std::time::Instant::now() < deadline {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            if registry.active_lease_count() == 0 && registry.unload_server().await.is_ok() {
+                return services;
+            }
+            let server = registry.get_server_process();
+            let mut server = server.lock().await;
+            if let Some(process) = server.as_mut() {
+                process.kill().await?;
+            }
+            services
+        })
+        .await;
+    if result.is_ok() {
+        SHUTDOWN_COMPLETED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    if registry.active_lease_count() == 0 && registry.unload_server().await.is_ok() {
-        return services;
-    }
-    let server = registry.get_server_process();
-    let mut server = server.lock().await;
-    if let Some(process) = server.as_mut() {
-        process.kill().await?;
-    }
-    services
+    result
 }
 
 // ---------------------------------------------------------------------------
@@ -1334,5 +1451,167 @@ mod tests {
             persisted.model_file, "baseline-missing.gguf",
             "disk must be coherent with the rollback"
         );
+    }
+
+    #[tokio::test]
+    async fn concurrent_signal_shutdown_callers_share_one_teardown() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let state = Arc::new(SignalShutdownState::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Barrier::new(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+
+        let first = {
+            let state = Arc::clone(&state);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            let runs = Arc::clone(&runs);
+            tokio::spawn(async move {
+                state
+                    .run_once(|| async move {
+                        started.notify_one();
+                        release.wait().await;
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        started.notified().await;
+
+        let second = {
+            let state = Arc::clone(&state);
+            let runs = Arc::clone(&runs);
+            tokio::spawn(async move {
+                state
+                    .run_once(|| async move {
+                        runs.fetch_add(100, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            !second.is_finished(),
+            "a concurrent caller must wait for the in-flight teardown"
+        );
+
+        release.wait().await;
+        first.await.expect("leader task").expect("leader succeeds");
+        second
+            .await
+            .expect("follower task")
+            .expect("follower observes the same success");
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "teardown ran exactly once");
+
+        let after_runs = Arc::new(AtomicUsize::new(0));
+        let after_counter = Arc::clone(&after_runs);
+        state
+            .run_once(|| async move {
+                after_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+            .expect("a later caller replays the completed outcome");
+        assert_eq!(after_runs.load(Ordering::SeqCst), 0, "teardown is not re-run");
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn concurrent_signal_shutdown_callers_share_teardown_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let state = Arc::new(SignalShutdownState::new());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Barrier::new(2));
+        let runs = Arc::new(AtomicUsize::new(0));
+
+        let first = {
+            let state = Arc::clone(&state);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            let runs = Arc::clone(&runs);
+            tokio::spawn(async move {
+                state
+                    .run_once(|| async move {
+                        started.notify_one();
+                        release.wait().await;
+                        runs.fetch_add(1, Ordering::SeqCst);
+                        bail!("fake signal teardown failed")
+                    })
+                    .await
+            })
+        };
+        started.notified().await;
+
+        let second = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { state.run_once(|| async { Ok(()) }).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!second.is_finished());
+
+        release.wait().await;
+        let leader_error = first
+            .await
+            .expect("leader task")
+            .expect_err("leader observes the teardown error");
+        let follower_error = second
+            .await
+            .expect("follower task")
+            .expect_err("follower observes the same teardown error");
+        assert!(
+            leader_error.to_string().contains("fake signal teardown failed"),
+            "{leader_error:#}"
+        );
+        assert!(
+            follower_error.to_string().contains("fake signal teardown failed"),
+            "{follower_error:#}"
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), 1, "teardown ran exactly once");
+
+        let replay_error = state
+            .run_once(|| async { Ok(()) })
+            .await
+            .expect_err("a later caller replays the same error");
+        assert!(
+            replay_error.to_string().contains("fake signal teardown failed"),
+            "{replay_error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn signal_shutdown_leader_cancellation_allows_retry() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let state = Arc::new(SignalShutdownState::new());
+        let pending_runs = Arc::new(AtomicUsize::new(0));
+        let leader = {
+            let state = Arc::clone(&state);
+            let pending_runs = Arc::clone(&pending_runs);
+            tokio::spawn(async move {
+                state
+                    .run_once(|| async move {
+                        pending_runs.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<Result<()>>().await
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        leader.abort();
+        let join_error = leader.await.expect_err("leader task is cancelled");
+        assert!(join_error.is_cancelled());
+
+        let runs = Arc::new(AtomicUsize::new(0));
+        let retry_counter = Arc::clone(&runs);
+        state
+            .run_once(|| async move {
+                retry_counter.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            })
+            .await
+            .expect("a caller after cancellation can lead a fresh teardown");
+        assert_eq!(pending_runs.load(Ordering::SeqCst), 1);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
     }
 }
