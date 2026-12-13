@@ -257,9 +257,31 @@ fn collect_workspace_secret_masks(canonical_root: &Path) -> (Vec<PathBuf>, Vec<P
             if e.depth() == 0 {
                 return true;
             }
+            // .git is pruned except for its credential-bearing config file
+            // directly beneath it, which must still be masked; every other
+            // entry under a .git directory is pruned.
+            let rel_segments: Vec<String> = e
+                .path()
+                .strip_prefix(canonical_root)
+                .unwrap_or(e.path())
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
+                    _ => None,
+                })
+                .collect();
+            if rel_segments.iter().any(|s| s == ".git") {
+                let is_git_config = rel_segments.len() >= 2
+                    && rel_segments[rel_segments.len() - 2] == ".git"
+                    && rel_segments[rel_segments.len() - 1] == "config"
+                    && !e.file_type().is_dir();
+                let is_git_dir = rel_segments.last().map(|s| s.as_str()) == Some(".git")
+                    && e.file_type().is_dir();
+                return is_git_config || is_git_dir;
+            }
             let name = e.file_name().to_string_lossy();
             !(e.file_type().is_dir()
-                && matches!(name.as_ref(), ".git" | "target" | "node_modules"))
+                && matches!(name.as_ref(), "target" | "node_modules"))
         })
         .filter_map(|e| e.ok())
     {
@@ -343,7 +365,7 @@ fn build_macos_seatbelt_profile(spec: &SandboxCommandSpec<'_>, canonical_tmp: &P
     // 4. Always deny reading common secret files even inside the project folder
     //    (case-insensitive character classes for case-insensitive APFS).
     profile.push_str(
-        "(deny file-read-data\n  (regex #\"/\\.[eE][nN][vV](/|$|\\.)\")\n  (regex #\"/\\.[eE][nN][vV][rR][cC](/|$)\")\n  (regex #\"/\\.[nN][eE][tT][rR][cC](/|$)\")\n  (regex #\"/\\.[gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS](/|$)\")\n  (regex #\"/\\.[nN][pP][mM][rR][cC](/|$)\")\n  (regex #\"/\\.[pP][yY][pP][iI][rR][cC](/|$)\")\n  (regex #\"/[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]\\.[jJ][sS][oO][nN](/|$)\")\n  (regex #\"/\\.[sS][sS][hH](/|$)\")\n  (regex #\"/\\.[aA][wW][sS](/|$)\")\n  (regex #\"/\\.[gG][nN][uU][pP][gG](/|$)\")\n  (regex #\"/[kK][eE][yY][cC][hH][aA][iI][nN][sS](/|$)\")\n  (regex #\"\\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[pP][pP][kK]|[jJ][kK][sS]|[kK][eE][yY][sS][tT][oO][rR][eE]|[oO][vV][pP][nN]|[kK][eE][yY][cC][hH][aA][iI][nN](-[dD][bB])?)(/|$)\")\n  (regex #\"/[iI][dD]_([rR][sS][aA]|[eE][dD]25519|[eE][cC][dD][sS][aA]|[dD][sS][aA])\")\n)\n",
+        "(deny file-read-data\n  (regex #\"/\\.[eE][nN][vV](/|$|\\.)\")\n  (regex #\"/\\.[eE][nN][vV][rR][cC](/|$)\")\n  (regex #\"/\\.[nN][eE][tT][rR][cC](/|$)\")\n  (regex #\"/\\.[gG][iI][tT]-[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS](/|$)\")\n  (regex #\"/\\.[nN][pP][mM][rR][cC](/|$)\")\n  (regex #\"/\\.[pP][yY][pP][iI][rR][cC](/|$)\")\n  (regex #\"/[cC][rR][eE][dD][eE][nN][tT][iI][aA][lL][sS]\\.[jJ][sS][oO][nN](/|$)\")\n  (regex #\"/\\.[gG][iI][tT]/[cC][oO][nN][fF][iI][gG](/|$)\")\n  (regex #\"/\\.[kK][uU][bB][eE]/[cC][oO][nN][fF][iI][gG](/|$)\")\n  (regex #\"/\\.[sS][sS][hH](/|$)\")\n  (regex #\"/\\.[aA][wW][sS](/|$)\")\n  (regex #\"/\\.[gG][nN][uU][pP][gG](/|$)\")\n  (regex #\"/[kK][eE][yY][cC][hH][aA][iI][nN][sS](/|$)\")\n  (regex #\"\\.([pP][eE][mM]|[kK][eE][yY]|[pP]12|[pP][fF][xX]|[pP][pP][kK]|[jJ][kK][sS]|[kK][eE][yY][sS][tT][oO][rR][eE]|[oO][vV][pP][nN]|[kK][eE][yY][cC][hH][aA][iI][nN](-[dD][bB])?|[kK][dD][bB][xX])(/|$)\")\n  (regex #\"/[iI][dD]_([rR][sS][aA]|[eE][dD]25519|[eE][cC][dD][sS][aA]|[dD][sS][aA])\")\n)\n",
     );
 
     profile
@@ -557,12 +579,24 @@ mod mask_walk_tests {
         fs::write(deep.join("secret.ovpn"), "ovpn").unwrap();
         fs::write(env_dir.join("prod.txt"), "x=1").unwrap();
         fs::write(noise_dir.join(".env"), "ignored").unwrap();
+        let git_config = root.join(".git/config");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(&git_config, "url = https://example.invalid/repo.git").unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main").unwrap();
+        let kube_config = root.join(".kube/config");
+        fs::create_dir_all(root.join(".kube")).unwrap();
+        fs::write(&kube_config, "clusters: []").unwrap();
+        fs::write(root.join("vault.kdbx"), "fixture").unwrap();
 
         let (dirs, files) = collect_workspace_secret_masks(&root);
         assert!(dirs.contains(&env_dir));
         assert!(files.contains(&deep.join("secret.ovpn")));
         assert!(!files.contains(&env_dir.join("prod.txt")));
         assert!(!files.contains(&noise_dir.join(".env")));
+        assert!(files.contains(&git_config), ".git/config must be masked: {files:?}");
+        assert!(files.contains(&kube_config), ".kube/config must be masked: {files:?}");
+        assert!(files.contains(&root.join("vault.kdbx")), "*.kdbx must be masked: {files:?}");
+        assert!(!files.contains(&root.join(".git/HEAD")));
 
         let _ = fs::remove_dir_all(&root);
     }

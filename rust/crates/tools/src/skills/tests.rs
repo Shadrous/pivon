@@ -661,6 +661,141 @@ fn discover_skills_skips_dot_directories_and_non_removable_custom_roots() {
     assert!(!stored[0].can_remove);
 }
 
+
+#[tokio::test]
+async fn local_skill_tree_with_secret_files_is_rejected_before_activation() {
+    for secret in [".git/config", ".kube/config", "vault.kdbx", ".env"] {
+        let label = secret.replace('/', "-").replace('.', "-");
+        let root = unique_test_root(&format!("secret-copy-{label}"));
+        let source_dir = root.path.join("source-skill");
+        let secret_path = source_dir.join(secret);
+        fs::create_dir_all(secret_path.parent().unwrap()).expect("create secret fixture dir");
+        fs::create_dir_all(&source_dir).expect("create skill source");
+        fs::write(
+            source_dir.join("SKILL.md"),
+            "---\nname: guarded\ndescription: guarded fixture\n---\n\n# Guarded\n",
+        )
+        .unwrap();
+        fs::write(&secret_path, "fixture-secret").unwrap();
+        let target_root = root.path.join("installed");
+        let installer = SkillInstallTool {
+            target_dir: Some(target_root.clone()),
+            client: None,
+        };
+        let error = installer
+            .execute(json!({
+                "source": { "kind": "local", "path": source_dir.to_string_lossy() },
+                "display_name": "guarded",
+            }))
+            .await
+            .expect_err("secret-bearing local skill trees must be rejected while staging");
+        assert!(error.to_string().contains("protected secret"), "{secret}: {error}");
+        assert!(
+            !target_root.join("guarded").exists(),
+            "{secret}: rejection must leave no partial activation"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&target_root)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.file_name())
+                    .filter(|name| name.to_string_lossy().starts_with(".pivon-"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(leftovers.is_empty(), "{secret}: staging leaked: {leftovers:?}");
+    }
+}
+
+#[tokio::test]
+async fn oversized_local_skill_file_is_rejected_before_activation() {
+    let root = unique_test_root("oversized-local");
+    let source = root.path.join("big.md");
+    let mut body = b"---\nname: big\ndescription: oversized fixture\n---\n\n".to_vec();
+    body.resize(MAX_SKILL_FILE_BYTES + 1, b'x');
+    fs::write(&source, body).unwrap();
+    let target_root = root.path.join("installed");
+    let installer = SkillInstallTool {
+        target_dir: Some(target_root.clone()),
+        client: None,
+    };
+    let error = installer
+        .execute(json!({
+            "source": { "kind": "local", "path": source.to_string_lossy() },
+            "display_name": "big",
+        }))
+        .await
+        .expect_err("oversized local skill file must be rejected");
+    assert!(error.to_string().contains("bounded"), "{error}");
+    assert!(!target_root.join("big").exists());
+}
+
+#[tokio::test]
+async fn configured_workspace_skill_root_is_found_regardless_of_cwd() {
+    let root = unique_test_root("cwd-independent-skills");
+    let workspace = root.path.join("workspace");
+    let skill_dir = workspace.join(".agents/skills/cwd-fixture");
+    fs::create_dir_all(&skill_dir).expect("create workspace skill fixture");
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: cwd-fixture\ndescription: cwd independence fixture\n---\n\n# Fixture\n",
+    )
+    .unwrap();
+    // Tools built from the configured workspace policy, while the process
+    // cwd is the test harness directory (not the workspace).
+    let policy = std::sync::Arc::new(crate::path_policy::PathPolicy::new(workspace));
+    let tools = crate::default_native_tools_with_policy(0.35, Some(policy));
+    let finder = tools
+        .iter()
+        .find(|tool| tool.name() == "find_skills")
+        .expect("finder tool must be registered");
+    let result = finder
+        .execute(json!({ "query": "cwd-fixture", "search_online": false }))
+        .await
+        .expect("local finder lookup must succeed");
+    assert!(result.contains("cwd-fixture"), "{result}");
+}
+
+#[test]
+fn finder_install_args_preserve_repository_path_and_revision() {
+    let args = repository_install_args("owner/repo#nested/path", Some("v1.2.3"));
+    assert_eq!(args["source"]["kind"], "repository");
+    assert_eq!(args["source"]["repository"], "owner/repo#nested/path");
+    assert_eq!(args["source"]["reference"], "v1.2.3");
+    // The nested raw URL keeps path and revision intact end to end.
+    assert_eq!(
+        repository_raw_url("owner/repo#nested/path", "v1.2.3", "SKILL.md").unwrap(),
+        "https://raw.githubusercontent.com/owner/repo/v1.2.3/nested/path/SKILL.md"
+    );
+    // Without a reported revision, none is invented.
+    let unknown = repository_install_args("owner/repo", None);
+    assert!(unknown["source"].get("reference").is_none());
+    let item = GitHubRepoItem {
+        full_name: "owner/repo".to_string(),
+        description: Some("fixture".to_string()),
+        html_url: "https://example.invalid/owner/repo".to_string(),
+        stargazers_count: 0,
+        default_branch: None,
+    };
+    let rendered = format_online_skill_result(&item, "fixture", "");
+    assert!(rendered.contains("\"repository\":\"owner/repo\""), "{rendered}");
+    assert!(rendered.contains("Revision not reported"), "{rendered}");
+    assert!(!rendered.contains("npx"), "{rendered}");
+}
+
+#[test]
+fn install_skill_source_schema_describes_typed_kinds() {
+    let schema = SkillInstallTool::default().parameters_schema();
+    let source = &schema["properties"]["source"]["properties"];
+    assert_eq!(
+        source["kind"]["enum"],
+        json!(["repository", "url", "local"])
+    );
+    for field in ["repository", "reference", "url", "path"] {
+        assert_eq!(source[field]["type"], "string", "{field}");
+    }
+}
+
 #[test]
 fn install_skill_schema_allows_either_repo_or_url_or_source() {
     let installer = SkillInstallTool::default();

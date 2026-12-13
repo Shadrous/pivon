@@ -1057,6 +1057,19 @@ async fn handle_model_and_system_command(input: &str, state: &mut CliState) -> R
     Ok(true)
 }
 
+/// Home directory mirroring `dirs::home_dir()` as used by pivon-tools'
+/// configured_skill_search_dirs (tools/src/lib.rs), whose derivation the
+/// /skills listing replicates: `$HOME` on Unix, `%USERPROFILE%` on
+/// Windows. pivon-cli has no `dirs` dependency; adding
+/// `dirs.workspace = true` to cli/Cargo.toml would allow calling
+/// `dirs::home_dir()` directly.
+fn cli_home_dir() -> Option<PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<bool> {
     if input == "/tools" {
         let tools = state.runtime_coordinator.services().native_tools();
@@ -1078,7 +1091,19 @@ async fn handle_tools_and_rag_command(input: &str, state: &CliState) -> Result<b
         }
         println!();
     } else if input.starts_with("/skills") {
-        let skills = pivon_tools::skills::refresh_skill_storage(None);
+        // Configured roots derived exactly as pivon-tools'
+        // configured_skill_search_dirs (tools/src/lib.rs): home skills first,
+        // then the PathPolicy workspace locations; None (no confinement
+        // policy) keeps skills.rs's cwd-independent home-only fallback.
+        let skill_roots = state.config.effective_path_policy().map(|policy| {
+            let root = policy.root().to_path_buf();
+            let mut dirs = vec![root.join(".agents").join("skills"), root.join(".skills")];
+            if let Some(home) = cli_home_dir() {
+                dirs.insert(0, home.join(".agents").join("skills"));
+            }
+            dirs
+        });
+        let skills = pivon_tools::skills::refresh_skill_storage(skill_roots.as_deref());
         println!(
             "\n🧩 \x1b[1mInstalled Agent Skills ({}):\x1b[0m",
             skills.len()

@@ -135,7 +135,19 @@ impl ContextManager {
         }
         // The harness owns skill discovery and keeps only metadata in its
         // registry. Full skill documents are loaded by read_skills on demand.
-        pivon_tools::skills::refresh_skill_storage(None);
+        // Configured roots derived exactly as pivon-tools'
+        // configured_skill_search_dirs (tools/src/lib.rs): home skills first,
+        // then the PathPolicy workspace locations; None (no confinement
+        // policy) keeps skills.rs's cwd-independent home-only fallback.
+        let skill_roots = config.effective_path_policy().map(|policy| {
+            let root = policy.root().to_path_buf();
+            let mut dirs = vec![root.join(".agents").join("skills"), root.join(".skills")];
+            if let Some(home) = dirs::home_dir() {
+                dirs.insert(0, home.join(".agents").join("skills"));
+            }
+            dirs
+        });
+        pivon_tools::skills::refresh_skill_storage(skill_roots.as_deref());
         let budget = ContextBudget::from_config(config);
 
         let env_config = config.clone();

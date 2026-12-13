@@ -77,6 +77,8 @@ pub fn is_untrusted_source_tool(name: &str) -> bool {
             | "recall_history"
             | "read_skills"
             | "shell_exec"
+            | "find_skills"
+            | "install_skill"
     ) || !crate::routing::is_known_native_tool(name)
 }
 
@@ -296,6 +298,14 @@ mod tests {
             &json!({"action": "remember", "text": "User prefers dark mode"}),
             &secrets
         ));
+    }
+
+    #[test]
+    fn find_and_install_skill_are_untrusted_sources() {
+        // Remotely sourced skill content is untrusted before later outbound
+        // actions, like pages and other external tool outputs.
+        assert!(is_untrusted_source_tool("find_skills"));
+        assert!(is_untrusted_source_tool("install_skill"));
     }
 
     #[test]

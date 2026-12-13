@@ -1046,10 +1046,28 @@ pub(super) fn file_batch_preview_blocked(tool_name: &str, arguments: &serde_json
 }
 
 pub(super) fn approval_preview(tool: &str, arguments: &serde_json::Value) -> String {
+    // A tool approval_summary (carried in the approval arguments by the
+    // turn loop) is shown verbatim at the top of the card, before the
+    // user approves, and stripped from the raw-args dump below it.
+    let mut stripped = arguments.clone();
+    let summary = stripped
+        .get("_approval_summary")
+        .or_else(|| stripped.get("approval_summary"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
+    if let Some(obj) = stripped.as_object_mut() {
+        obj.remove("_approval_summary");
+        obj.remove("approval_summary");
+    }
     let preview = (tool == "file_batch")
-        .then(|| format_file_batch_preview(arguments))
+        .then(|| format_file_batch_preview(&stripped))
         .flatten()
-        .unwrap_or_else(|| serde_json::to_string_pretty(arguments).unwrap_or_default());
+        .unwrap_or_else(|| serde_json::to_string_pretty(&stripped).unwrap_or_default());
+    let preview = match summary {
+        Some(summary) => format!("{summary}\n\n{preview}"),
+        None => preview,
+    };
     clip(&preview, MAX_TOOL_OUTPUT)
 }
 
@@ -1167,6 +1185,23 @@ fn tool_result_label(name: &str, outcome: Option<pivon_memory::ToolOutcomeStatus
 mod batch_ui_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn approval_preview_shows_tool_summary_before_args() {
+        let args = json!({
+            "command": "dir",
+            "_approval_summary": "Warning: unconfined on Windows (no OS sandbox); the command blocklist is not a sandbox and does not confine this command."
+        });
+        let preview = approval_preview("shell_exec", &args);
+        assert!(preview.contains("unconfined on Windows"), "{preview}");
+        assert!(preview.contains("not a sandbox"), "{preview}");
+        assert!(preview.contains("dir"), "{preview}");
+        assert!(!preview.contains("_approval_summary"), "{preview}");
+        // The unprefixed key is honored too, and no summary means no banner.
+        let legacy = json!({"command": "dir", "approval_summary": "heads up"});
+        assert!(approval_preview("shell_exec", &legacy).contains("heads up"));
+        assert!(!approval_preview("shell_exec", &json!({"command": "dir"})).contains("unconfined"));
+    }
 
     #[test]
     fn formats_resolved_file_batch_preview_with_collision_rename() {

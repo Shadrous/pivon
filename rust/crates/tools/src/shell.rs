@@ -494,7 +494,10 @@ impl Tool for ShellExecTool {
 
     fn approval_summary(&self, _args: &serde_json::Value) -> Option<String> {
         if cfg!(target_os = "windows") && self.path_policy.is_some() {
-            Some("(unconfined on Windows: no OS sandbox)".to_string())
+            Some(
+                "Warning: unconfined on Windows (no OS sandbox); the command blocklist is not a sandbox and does not confine this command."
+                    .to_string(),
+            )
         } else {
             None
         }
@@ -945,6 +948,31 @@ fn last_windows_error(operation: &str) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_unconfined_warning_is_explicit_before_approval() {
+        let policy = std::sync::Arc::new(crate::path_policy::PathPolicy::new(
+            std::env::temp_dir().join("pivon-shell-summary-ws"),
+        ));
+        let tool = ShellExecTool::with_policy(Some(policy));
+        let summary = tool
+            .approval_summary(&json!({"command": "dir"}))
+            .expect("Windows shell without an OS sandbox must warn before approval");
+        assert!(summary.contains("unconfined on Windows"), "{summary}");
+        assert!(summary.contains("no OS sandbox"), "{summary}");
+        assert!(summary.contains("not a sandbox"), "{summary}");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn approval_summary_stays_none_off_windows() {
+        let policy = std::sync::Arc::new(crate::path_policy::PathPolicy::new(
+            std::env::temp_dir().join("pivon-shell-summary-ws"),
+        ));
+        let tool = ShellExecTool::with_policy(Some(policy));
+        assert!(tool.approval_summary(&json!({"command": "ls"})).is_none());
+    }
 
     #[cfg(windows)]
     #[tokio::test]

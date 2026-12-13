@@ -21,6 +21,7 @@ pub mod web_search;
 use async_trait::async_trait;
 use pivon_memory::{MetadataStore, RagPipeline, TrustStore};
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -562,15 +563,33 @@ pub(crate) fn tool_schema_json(
     })
 }
 
+/// Skill roots from the configured workspace (the policy root), never the
+/// process cwd: home skills first, then the workspace locations. `None`
+/// keeps the cwd-independent home-only fallback inside skills.rs.
+fn configured_skill_search_dirs(path_policy: &Option<Arc<PathPolicy>>) -> Option<Vec<PathBuf>> {
+    let root = path_policy.as_ref()?.root().to_path_buf();
+    let mut dirs = vec![root.join(".agents").join("skills"), root.join(".skills")];
+    if let Some(home) = dirs::home_dir() {
+        dirs.insert(0, home.join(".agents").join("skills"));
+    }
+    Some(dirs)
+}
+
 fn base_file_and_skill_tools(path_policy: Option<Arc<PathPolicy>>) -> Vec<Arc<dyn Tool>> {
+    let skill_search_dirs = configured_skill_search_dirs(&path_policy);
     vec![
         Arc::new(FileReadTool::with_policy(path_policy.clone())),
         Arc::new(FileWriteTool::with_policy(path_policy.clone())),
         Arc::new(ListDirTool::with_policy(path_policy.clone())),
         Arc::new(ShellExecTool::with_policy(path_policy.clone())),
         Arc::new(RipgrepTool::with_policy(path_policy)),
-        Arc::new(SkillsReaderTool::default()),
-        Arc::new(SkillFinderTool::default()),
+        Arc::new(SkillsReaderTool {
+            search_dirs: skill_search_dirs.clone(),
+        }),
+        Arc::new(SkillFinderTool {
+            search_dirs: skill_search_dirs,
+            client: None,
+        }),
         Arc::new(SkillInstallTool::default()),
     ]
 }

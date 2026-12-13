@@ -111,7 +111,7 @@ impl PathPolicy {
         if is_secret_path(&resolved) {
             bail!(
                 "Access denied: '{}' matches a protected secret file pattern \
-                 (.env*, .ssh, private keys, keychains), which is always blocked even \
+                 (.env*, .ssh, private keys, keychains, .git/config, .kube/config, *.kdbx), which is always blocked even \
                  inside the project folder.",
                 raw
             );
@@ -174,7 +174,7 @@ pub fn validate_file_grant_path(path: &Path) -> Result<PathBuf> {
     if is_secret_path(&canonical) {
         bail!(
             "Access denied: '{}' matches a protected secret file pattern \
-             (.env*, .ssh, private keys, keychains), which can never be granted.",
+             (.env*, .ssh, private keys, keychains, .git/config, .kube/config, *.kdbx), which can never be granted.",
             path.display()
         );
     }
@@ -183,9 +183,22 @@ pub fn validate_file_grant_path(path: &Path) -> Result<PathBuf> {
 
 /// Returns `true` if `path` matches any protected secret directory, filename, or extension.
 pub fn is_secret_path(path: &Path) -> bool {
-    for component in path.components() {
-        if let Component::Normal(segment) = component {
-            let lower = segment.to_string_lossy().to_ascii_lowercase();
+    let segments: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(segment) => Some(segment.to_string_lossy().to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    // Credential-bearing config files addressed by a directory pair, at any depth.
+    if segments.windows(2).any(|pair| {
+        matches!((pair[0].as_str(), pair[1].as_str()), (".git", "config") | (".kube", "config"))
+    }) {
+        return true;
+    }
+    for lower in &segments {
+        {
+            let lower: &str = lower.as_str();
             if matches!(
                 lower.as_str(),
                 ".ssh"
@@ -223,6 +236,7 @@ pub fn is_secret_path(path: &Path) -> bool {
                         | "ovpn"
                         | "keychain"
                         | "keychain-db"
+                        | "kdbx"
                 ) {
                     return true;
                 }
@@ -334,19 +348,13 @@ fn paths_equal(left: &Path, right: &Path) -> bool {
     if left_components.len() != right_components.len() {
         return false;
     }
-    let case_insensitive = cfg!(any(target_os = "macos", target_os = "windows"));
+    // Strict component equality: both paths are canonicalized, so legitimate
+    // matches carry the on-disk case. Case-folding would treat distinct
+    // paths as equal on case-sensitive volumes.
     left_components
         .iter()
         .zip(right_components.iter())
-        .all(|(l, r)| {
-            if case_insensitive {
-                l.as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&r.as_os_str().to_string_lossy())
-            } else {
-                l == r
-            }
-        })
+        .all(|(l, r)| l == r)
 }
 
 fn is_within_root(candidate: &Path, canonical_root: &Path) -> bool {
@@ -355,19 +363,13 @@ fn is_within_root(candidate: &Path, canonical_root: &Path) -> bool {
     if cand_components.len() < root_components.len() {
         return false;
     }
-    let case_insensitive = cfg!(any(target_os = "macos", target_os = "windows"));
+    // Strict component equality (see paths_equal): canonicalized paths
+    // carry the on-disk case, so folding case would widen root to
+    // case-variant directories that are distinct on case-sensitive volumes.
     root_components
         .iter()
         .zip(cand_components.iter())
-        .all(|(r, c)| {
-            if case_insensitive {
-                r.as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&c.as_os_str().to_string_lossy())
-            } else {
-                r == c
-            }
-        })
+        .all(|(r, c)| r == c)
 }
 
 #[cfg(test)]
@@ -449,6 +451,11 @@ mod tests {
             "login.keychain-db",
             "id_rsa",
             "id_ed25519",
+            ".git/config",
+            "repo/.git/config",
+            ".kube/config",
+            "home/.kube/config",
+            "keys/vault.kdbx",
         ] {
             let err = policy
                 .resolve(secret, Access::Read)
@@ -460,6 +467,28 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn path_equality_stays_strict_for_case_sensitive_roots() {
+        // Defensive invariant: canonicalized matches carry on-disk case, so
+        // equality/containment must not fold case into a different directory.
+        assert!(paths_equal(
+            Path::new("/tmp/root/file.txt"),
+            Path::new("/tmp/root/file.txt")
+        ));
+        assert!(!paths_equal(
+            Path::new("/tmp/Root/file.txt"),
+            Path::new("/tmp/root/file.txt")
+        ));
+        assert!(is_within_root(
+            Path::new("/tmp/root/sub/file.txt"),
+            Path::new("/tmp/root")
+        ));
+        assert!(!is_within_root(
+            Path::new("/tmp/ROOT/sub/file.txt"),
+            Path::new("/tmp/root")
+        ));
     }
 
     #[test]

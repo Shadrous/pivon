@@ -970,13 +970,18 @@ impl InferenceEngine {
                         code: "search_requires_approval_after_local_read",
                     })?;
                 }
+                let approval_summary = dispatcher
+                    .get(&tool_name)
+                    .and_then(|tool| tool.approval_summary(&args_val));
+                let approval_args =
+                    approval_args_with_summary(&args_val, approval_summary);
                 let approved = if let Some(token) = cancel_token {
                     tokio::select! {
-                        app = should_approve(call.id.clone(), tool_name.clone(), args_val.clone()) => app,
+                        app = should_approve(call.id.clone(), tool_name.clone(), approval_args.clone()) => app,
                         _ = token.cancelled() => false,
                     }
                 } else {
-                    should_approve(call.id.clone(), tool_name.clone(), args_val.clone()).await
+                    should_approve(call.id.clone(), tool_name.clone(), approval_args).await
                 };
                 if !approved && cancel_token.is_some_and(CancellationToken::is_cancelled) {
                     cancellation_observed = true;
@@ -1885,6 +1890,24 @@ fn has_earlier_citations(messages: &[ChatMessage]) -> bool {
     })
 }
 
+/// Approval-argument key carrying a tool's approval_summary to the
+/// interactive preview. Mirrors the resolved_preview precedent: only the
+/// approval clone is annotated; execution always receives the original
+/// arguments, so a staged-plan key computed from executed args is unchanged
+/// (today only shell_exec produces a summary, and it has no plan key).
+const APPROVAL_SUMMARY_ARG: &str = "_approval_summary";
+
+fn approval_args_with_summary(args: &Value, summary: Option<String>) -> Value {
+    let Some(summary) = summary.filter(|s| !s.trim().is_empty()) else {
+        return args.clone();
+    };
+    let mut approval_args = args.clone();
+    if let Some(obj) = approval_args.as_object_mut() {
+        obj.insert(APPROVAL_SUMMARY_ARG.to_string(), Value::String(summary));
+    }
+    approval_args
+}
+
 fn requires_outbound_search_approval_after_tool(name: &str, args: Option<&Value>) -> bool {
     if name == "compute" {
         return args
@@ -1903,6 +1926,8 @@ fn requires_outbound_search_approval_after_tool(name: &str, args: Option<&Value>
             | "memory"
             | "read_skills"
             | "shell_exec"
+            | "find_skills"
+            | "install_skill"
     ) {
         return true;
     }
@@ -2031,6 +2056,44 @@ mod tests {
             domain_preference: None,
             preference_available: false,
         }
+    }
+
+    #[test]
+    fn approval_args_carry_summary_without_touching_execution_args() {
+        let args = json!({"command": "dir"});
+        let annotated =
+            approval_args_with_summary(&args, Some("Warning: unconfined".to_string()));
+        assert_eq!(
+            annotated.get("_approval_summary").and_then(Value::as_str),
+            Some("Warning: unconfined")
+        );
+        // Execution args are never mutated: the original value has no key.
+        assert!(args.get("_approval_summary").is_none());
+        // No summary (the default for almost every tool) leaves args intact.
+        assert_eq!(approval_args_with_summary(&args, None), args);
+        assert_eq!(
+            approval_args_with_summary(&args, Some("  ".to_string())),
+            args
+        );
+        // Non-object args cannot carry the annotation and pass through.
+        assert_eq!(
+            approval_args_with_summary(&json!([1, 2]), Some("x".to_string())),
+            json!([1, 2])
+        );
+    }
+
+    #[test]
+    fn skill_tools_arm_outbound_gate_after_local_read() {
+        // Remotely sourced skill content counts like other local/untrusted
+        // reads before a later outbound search.
+        assert!(requires_outbound_search_approval_after_tool(
+            "find_skills",
+            Some(&json!({"search_online": false}))
+        ));
+        assert!(requires_outbound_search_approval_after_tool(
+            "install_skill",
+            Some(&json!({}))
+        ));
     }
 
     async fn run_stub(

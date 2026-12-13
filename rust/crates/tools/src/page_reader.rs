@@ -420,39 +420,77 @@ async fn pinned_client_for_url(url: &reqwest::Url) -> Result<reqwest::Client> {
     builder.build().map_err(Into::into)
 }
 
-/// Fetch one page's HTML: public URL only, DNS-pinned, HTML only, at most 2 MiB.
-pub async fn fetch_html(url: &str) -> Result<String> {
+/// Shared DNS-pinned fetch loop: the initial URL and every redirect hop
+/// must be a public readable URL before any request is sent, and domain
+/// hosts are pinned to already-validated public addresses. Callers check
+/// the final status and enforce their own size/content limits while
+/// streaming the body.
+pub(crate) async fn pinned_response(url: &str, tool_name: &str) -> Result<reqwest::Response> {
     const MAX_REDIRECTS: usize = 5;
     let mut current = reqwest::Url::parse(url).context("invalid page URL")?;
-
-    let mut response = {
-        let mut hops = 0usize;
-        loop {
-            if !is_readable_url(&current) {
-                bail!("not a public web page");
-            }
-            let client = pinned_client_for_url(&current).await?;
-            let resp = crate::send_public_request(client.get(current.clone()), TOOL_NAME).await?;
-            if resp.status().is_redirection() {
-                if hops >= MAX_REDIRECTS {
-                    bail!("too many redirects");
-                }
-                let Some(location) = resp
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|v| v.to_str().ok())
-                else {
-                    bail!("redirect response missing Location header");
-                };
-                current = current
-                    .join(location)
-                    .context("invalid redirect location URL")?;
-                hops += 1;
-                continue;
-            }
-            break resp;
+    let mut hops = 0usize;
+    loop {
+        if !is_readable_url(&current) {
+            bail!("not a public web page");
         }
-    };
+        let client = pinned_client_for_url(&current).await?;
+        let resp = crate::send_public_request(client.get(current.clone()), tool_name).await?;
+        if resp.status().is_redirection() {
+            if hops >= MAX_REDIRECTS {
+                bail!("too many redirects");
+            }
+            let Some(location) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            else {
+                bail!("redirect response missing Location header");
+            };
+            current = current
+                .join(location)
+                .context("invalid redirect location URL")?;
+            hops += 1;
+            continue;
+        }
+        break Ok(resp);
+    }
+}
+
+/// Fetch a public URL's bytes through the pinned path: public-network
+/// check before each hop, DNS pinning, redirect re-check, and a hard
+/// streamed byte cap (an over-cap body is an error, never truncated
+/// into use). No content-type restriction: callers validate their own
+/// payloads.
+pub async fn fetch_public_bytes(url: &str, max_bytes: usize, tool_name: &str) -> Result<Vec<u8>> {
+    let mut response = pinned_response(url, tool_name).await?;
+    if !response.status().is_success() {
+        bail!("request returned HTTP {}", response.status().as_u16());
+    }
+    if let Some(length) = response.content_length() {
+        if length > max_bytes as u64 {
+            bail!("response exceeds the bounded download limit");
+        }
+    }
+    let body = crate::run_with_public_policy(
+        async move {
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                if body.len().saturating_add(chunk.len()) > max_bytes {
+                    bail!("response exceeds the bounded download limit");
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(body)
+        },
+        tool_name,
+    )
+    .await?;
+    Ok(body)
+}
+
+/// Fetch one page's HTML: public URL only, DNS-pinned, HTML only, at most 2 MiB.
+pub async fn fetch_html(url: &str) -> Result<String> {
+    let mut response = pinned_response(url, TOOL_NAME).await?;
 
     if !response.status().is_success() {
         bail!("page returned HTTP {}", response.status().as_u16());

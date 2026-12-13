@@ -186,14 +186,12 @@ fn skill_search_dirs(custom_paths: Option<&[PathBuf]>) -> Vec<PathBuf> {
                 search_dirs.push(primary);
             }
         }
-        let ws_primary = PathBuf::from(".agents").join("skills");
-        if ws_primary.exists() {
-            search_dirs.push(ws_primary);
-        }
-        let ws_fallback = PathBuf::from(".skills");
-        if ws_fallback.exists() {
-            search_dirs.push(ws_fallback);
-        }
+        // Workspace roots are configured locations supplied explicitly via
+        // custom_paths (native tool construction derives them from the
+        // PathPolicy root). The process cwd is never a skill root: a GUI
+        // launched with cwd=/ must not depend on relative paths to find
+        // workspace skills, and a stray .skills under cwd must not be
+        // silently trusted.
     }
     search_dirs
 }
@@ -302,6 +300,8 @@ struct GitHubRepoItem {
     description: Option<String>,
     html_url: String,
     stargazers_count: u64,
+    #[serde(default)]
+    default_branch: Option<String>,
 }
 
 /// Tool to search both local installed skills and the vast online skills market (GitHub / Agent Skills).
@@ -446,14 +446,10 @@ impl Tool for SkillFinderTool {
                                             });
                                             let stars_str =
                                                 format!(" (⭐ {})", item.stargazers_count);
-                                            online_markdown.push_str(&format!(
-                                                "- **[{}]({})**{}\n  {}\n  *Install via:* `npx skills add {} --yes`\n  *Or call `install_skill` with `repo_or_url: \"{}\"`*\n\n",
-                                                item.full_name,
-                                                item.html_url,
-                                                stars_str,
+                                            online_markdown.push_str(&format_online_skill_result(
+                                                &item,
                                                 description.trim(),
-                                                item.full_name,
-                                                item.full_name
+                                                &stars_str,
                                             ));
                                         }
                                     }
@@ -489,6 +485,45 @@ impl Tool for SkillFinderTool {
             finder_completion(local_found, online_found, online_failed),
         ))
     }
+}
+
+/// Complete `install_skill` arguments for one repository result: the typed
+/// source (repository verbatim, plus the reported default-branch revision
+/// when the search API provided one) and a display name, so the result
+/// round-trips into the installer schema unchanged. A nested skill path
+/// rides in the repository string (`owner/repo#path/to/skill`); no branch
+/// or repo is ever invented here.
+fn repository_install_args(full_name: &str, default_branch: Option<&str>) -> serde_json::Value {
+    let mut source = json!({ "kind": "repository", "repository": full_name });
+    if let Some(reference) = default_branch.filter(|b| !b.trim().is_empty()) {
+        source["reference"] = json!(reference);
+    }
+    let display_name = full_name
+        .rsplit('/')
+        .next()
+        .map(|name| name.trim_end_matches(".git"))
+        .filter(|name| !name.is_empty())
+        .unwrap_or("installed-skill");
+    json!({ "source": source, "display_name": display_name })
+}
+
+fn format_online_skill_result(item: &GitHubRepoItem, description: &str, stars_str: &str) -> String {
+    let install_args = repository_install_args(&item.full_name, item.default_branch.as_deref());
+    let revision_note = if item.default_branch.as_deref().is_some_and(|b| !b.trim().is_empty()) {
+        String::new()
+    } else {
+        "\n  *Revision not reported by search: set `reference` explicitly before installing; no branch is assumed.*"
+            .to_string()
+    };
+    format!(
+        "- **[{}]({})**{}\n  {}\n  *Install:* call `install_skill` with `{}` (typed source; nested path via `repository: \"owner/repo#path/to/skill\"`, revision via `reference`){}\n\n",
+        item.full_name,
+        item.html_url,
+        stars_str,
+        description,
+        serde_json::to_string(&install_args).unwrap_or_default(),
+        revision_note,
+    )
 }
 
 /// Classify one find_skills invocation from its observed local/online
@@ -707,6 +742,13 @@ impl SkillInstallTool {
                     }
                     if source.is_dir() {
                         copy_skill_tree(&source, &stage)?;
+                    } else if crate::path_policy::is_secret_path(&source) {
+                        anyhow::bail!(
+                            "skill source '{}' matches a protected secret file pattern",
+                            source.display()
+                        );
+                    } else if fs::metadata(&source)?.len() > MAX_SKILL_FILE_BYTES as u64 {
+                        anyhow::bail!("skill package exceeds the bounded download limit");
                     } else {
                         fs::copy(&source, stage.join("SKILL.md"))?;
                     }
@@ -857,8 +899,9 @@ fn allowed_skill_roots() -> Vec<PathBuf> {
     if let Some(home) = dirs::home_dir() {
         roots.push(home.join(".agents").join("skills"));
     }
-    roots.push(PathBuf::from(".agents").join("skills"));
-    roots.push(PathBuf::from(".skills"));
+    // Cwd-relative roots are never trusted here; configured workspace
+    // roots reach removable-skill validation only where a caller passes
+    // them explicitly (see refresh/discovery custom_paths).
     roots
         .into_iter()
         .filter_map(|root| root.canonicalize().ok())
@@ -934,6 +977,11 @@ fn ensure_contained(root: &Path, candidate: &Path) -> anyhow::Result<()> {
 }
 
 fn copy_skill_tree(source: &Path, stage: &Path) -> anyhow::Result<()> {
+    // Same bounds as the download path, enforced while still staging so a
+    // rejection never reaches activation. Secret entries are judged on the
+    // package-relative path, not the source's ancestors.
+    let mut total_bytes = 0usize;
+    let mut file_count = 0usize;
     for entry in WalkDir::new(source).follow_links(false) {
         let entry = entry?;
         let relative = entry.path().strip_prefix(source)?;
@@ -946,10 +994,25 @@ fn copy_skill_tree(source: &Path, stage: &Path) -> anyhow::Result<()> {
                 entry.path().display()
             );
         }
+        if crate::path_policy::is_secret_path(relative) {
+            anyhow::bail!(
+                "skill source contains a protected secret file: {}",
+                entry.path().display()
+            );
+        }
         let destination = stage.join(relative);
         if entry.file_type().is_dir() {
             fs::create_dir_all(&destination)?;
         } else if entry.file_type().is_file() {
+            file_count = file_count.saturating_add(1);
+            if file_count > MAX_PACKAGE_RESOURCES {
+                anyhow::bail!("skill package contains too many files");
+            }
+            let len = entry.metadata()?.len() as usize;
+            total_bytes = total_bytes.saturating_add(len);
+            if len > MAX_SKILL_FILE_BYTES || total_bytes > MAX_PACKAGE_BYTES {
+                anyhow::bail!("skill package exceeds the bounded download limit");
+            }
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)?;
             }
@@ -1135,16 +1198,47 @@ async fn download_remote_file_inner(
     destination: &Path,
     budget: &mut DownloadBudget,
 ) -> anyhow::Result<()> {
-    let client = installer
-        .client
-        .clone()
-        .unwrap_or_else(|| default_http_client(DOWNLOAD_TIMEOUT));
+    // Production path (no injected client): the shared DNS-pinned fetcher
+    // checks the public-network destination BEFORE each request and
+    // re-checks every redirect hop, with pinning and a streamed byte cap.
+    // There is no request-then-check download path for real callers.
+    if installer.client.is_none() {
+        let bytes = crate::page_reader::fetch_public_bytes(
+            url,
+            MAX_SKILL_FILE_BYTES,
+            installer.name(),
+        )
+        .await?;
+        if bytes.is_empty() {
+            anyhow::bail!("skill package resource is empty");
+        }
+        if budget
+            .total_bytes
+            .saturating_add(bytes.len())
+            > MAX_PACKAGE_BYTES
+        {
+            anyhow::bail!("skill package exceeds the bounded download limit");
+        }
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(destination, &bytes)?;
+        budget.total_bytes = budget.total_bytes.saturating_add(bytes.len());
+        return Ok(());
+    }
+    // Explicitly injected client (test fixtures only; production callers
+    // pass None): validate the initial URL BEFORE the request, and the
+    // final URL before any body byte is consumed.
+    let client = installer.client.clone().unwrap();
+    let initial_url = reqwest::Url::parse(url)
+        .with_context(|| format!("skill package URL is invalid: '{url}'"))?;
+    if !is_loopback_url(&initial_url) && !crate::page_reader::is_readable_url(&initial_url) {
+        anyhow::bail!("skill package URL is not a public host");
+    }
     let response = crate::send_public_request(client.get(url), installer.name()).await?;
     if !response.status().is_success() {
         anyhow::bail!("failed to download skill package resource '{}'", url);
     }
-    let initial_url = reqwest::Url::parse(url)
-        .with_context(|| format!("skill package URL is invalid: '{url}'"))?;
     if is_loopback_url(&initial_url) && !is_loopback_url(response.url()) {
         anyhow::bail!("loopback skill package URL redirected to a public host");
     }
@@ -1212,7 +1306,29 @@ impl Tool for SkillInstallTool {
                 },
                 "source": {
                     "type": "object",
-                    "description": "Typed source identity: repository, URL, or local path."
+                    "description": "Typed source identity: repository, URL, or local path. A repository source round-trips from find_skills verbatim: repository may be 'owner/repo' or 'owner/repo#nested/path/to/skill', and reference carries the exact revision (branch/tag/commit) to install.",
+                    "properties": {
+                        "kind": {
+                            "type": "string",
+                            "enum": ["repository", "url", "local"]
+                        },
+                        "repository": {
+                            "type": "string",
+                            "description": "GitHub 'owner/repo', optionally 'owner/repo#nested/path/to/skill' for a nested package."
+                        },
+                        "reference": {
+                            "type": "string",
+                            "description": "Exact revision (branch, tag, or commit) preserved as given."
+                        },
+                        "url": {
+                            "type": "string",
+                            "description": "Direct raw SKILL.md URL for kind=url."
+                        },
+                        "path": {
+                            "type": "string",
+                            "description": "Local skill directory or SKILL.md file for kind=local."
+                        }
+                    }
                 },
                 "display_name": {
                     "type": "string",
