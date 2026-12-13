@@ -1494,7 +1494,7 @@ fn p1_snapshot_fixture() -> MetadataStore {
 
 fn p1_covered_and_prior(
     store: &MetadataStore,
-) -> (Vec<MessageRecord>, Vec<SummaryRecord>, Vec<SummaryRecord>) {
+) -> (Vec<MessageRecord>, Vec<MessageRecord>, Vec<SummaryRecord>) {
     let all = store.get_session_messages("p1-session").unwrap();
     let covered: Vec<MessageRecord> = all
         .iter()
