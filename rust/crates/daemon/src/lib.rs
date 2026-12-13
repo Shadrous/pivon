@@ -216,7 +216,7 @@ impl PivonDaemon {
             Err(error) => {
                 // Roll back the watchdog so a failed start leaves no loop
                 // running and the daemon can be started again.
-                if let Some(mut watchdog) = self.take_watchdog_handle() {
+                if let Some(watchdog) = self.take_watchdog_handle() {
                     watchdog.abort();
                 }
                 return Err(error);
