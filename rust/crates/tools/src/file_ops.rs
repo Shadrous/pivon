@@ -197,6 +197,16 @@ impl Tool for FileReadTool {
         let metadata = fs::metadata(&path)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to read file metadata '{}': {}", path_str, e))?;
+        // Reject non-regular targets (FIFO, device, socket, directory)
+        // BEFORE opening: opening a FIFO for reading can block forever.
+        // `fs::metadata` follows symlinks, so a symlink to a regular file
+        // still reads and a symlink to a FIFO is still rejected.
+        if !metadata.file_type().is_file() {
+            anyhow::bail!(
+                "Path '{}' is not a regular file; read_file only reads regular files",
+                path_str
+            );
+        }
 
         let offset = args["offset"].as_u64().map(|v| v as usize);
         let limit = args["limit"].as_u64().map(|v| v as usize);
@@ -612,6 +622,52 @@ mod tests {
             .expect("sliced read of large file must succeed");
         assert!(sliced.len() <= MAX_SLICED_OUTPUT_BYTES);
         assert!(sliced.contains("output truncated at 256 KiB"), "{sliced}");
+
+        let _ = fs::remove_dir_all(&root).await;
+    }
+
+    #[tokio::test]
+    async fn read_file_rejects_directory_as_not_a_regular_file() {
+        let root =
+            std::env::temp_dir().join(format!("pivon_read_dir_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).await.unwrap();
+        let tool = FileReadTool::default();
+        // Both the unbounded and sliced paths must reject before opening.
+        for args in [
+            json!({"path": root.to_string_lossy()}),
+            json!({"path": root.to_string_lossy(), "offset": 1, "limit": 1}),
+        ] {
+            let err = tool
+                .execute(args)
+                .await
+                .expect_err("directory target must be rejected");
+            assert!(
+                err.to_string().contains("not a regular file"),
+                "{err}"
+            );
+        }
+        let _ = fs::remove_dir_all(&root).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_file_rejects_fifo_before_opening() {
+        let root =
+            std::env::temp_dir().join(format!("pivon_read_fifo_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).await.unwrap();
+        let fifo = root.join("pipe");
+        let c_path = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
+        assert_eq!(rc, 0, "mkfifo failed");
+
+        // If this regressed to opening the FIFO, the read would block
+        // forever; the metadata check must fail fast with a tool error.
+        let tool = FileReadTool::default();
+        let err = tool
+            .execute(json!({"path": fifo.to_string_lossy()}))
+            .await
+            .expect_err("FIFO target must be rejected before opening");
+        assert!(err.to_string().contains("not a regular file"), "{err}");
 
         let _ = fs::remove_dir_all(&root).await;
     }

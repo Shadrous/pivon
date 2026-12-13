@@ -131,33 +131,73 @@ fn is_hidden(element: &ElementRef) -> bool {
     FURNITURE.iter().any(|word| marks.contains(word))
 }
 
-fn collect(element: ElementRef, blocks: &mut Vec<String>, current: &mut String) {
-    let tag = element.value().name();
-    if SKIPPED_TAGS.contains(&tag) || is_hidden(&element) {
-        return;
-    }
-    let block = BLOCK_TAGS.contains(&tag);
-    if block {
-        flush(blocks, current);
-    }
-    for child in element.children() {
-        match child.value() {
-            Node::Text(text) => {
-                current.push_str(text);
-            }
-            Node::Element(_) => {
-                if let Some(child) = ElementRef::wrap(child) {
-                    collect(child, blocks, current);
-                    if matches!(child.value().name(), "td" | "th") {
-                        current.push_str(" | ");
+/// One step of the iterative traversal in `collect`.
+///
+/// `Enter` mirrors entering an element in the former recursive walk:
+/// skipped/hidden elements expand no children, block elements flush on
+/// entry, and children are visited in document order. `Exit` mirrors
+/// returning from an element: block elements flush, and a `td`/`th`
+/// always appends the cell separator, even when the cell itself was
+/// skipped or hidden (the parent appended it after the recursive call
+/// returned). `Text` carries a direct text child, which contributes to
+/// the current block; other node kinds are ignored, as before.
+enum CollectStep<'a> {
+    Enter(ElementRef<'a>),
+    Exit { block: bool, cell: bool },
+    Text(&'a str),
+}
+
+/// Iterative equivalent of the former recursive `collect`: an explicit
+/// heap stack replaces the call stack, so arbitrarily deep nesting
+/// (bounded only by the fetched page bytes) cannot overflow the stack.
+/// Document order, skipped tags, hidden-element handling, block flushes
+/// and whitespace handling via `flush` are unchanged. Steps hold only
+/// `ElementRef` pointers and text slices borrowing the parsed tree; no
+/// subtree is cloned.
+fn collect(root: ElementRef<'_>, blocks: &mut Vec<String>, current: &mut String) {
+    let mut stack = vec![CollectStep::Enter(root)];
+    while let Some(step) = stack.pop() {
+        match step {
+            CollectStep::Enter(element) => {
+                let tag = element.value().name();
+                let cell = matches!(tag, "td" | "th");
+                if SKIPPED_TAGS.contains(&tag) || is_hidden(&element) {
+                    stack.push(CollectStep::Exit { block: false, cell });
+                    continue;
+                }
+                let block = BLOCK_TAGS.contains(&tag);
+                if block {
+                    flush(blocks, current);
+                }
+                stack.push(CollectStep::Exit { block, cell });
+                let mut steps = Vec::new();
+                for child in element.children() {
+                    match child.value() {
+                        Node::Text(text) => steps.push(CollectStep::Text(text)),
+                        Node::Element(_) => {
+                            if let Some(child) = ElementRef::wrap(child) {
+                                steps.push(CollectStep::Enter(child));
+                            }
+                        }
+                        _ => {}
                     }
                 }
+                for step in steps.into_iter().rev() {
+                    stack.push(step);
+                }
             }
-            _ => {}
+            CollectStep::Text(text) => {
+                current.push_str(text);
+            }
+            CollectStep::Exit { block, cell } => {
+                if block {
+                    flush(blocks, current);
+                }
+                if cell {
+                    current.push_str(" | ");
+                }
+            }
         }
-    }
-    if block {
-        flush(blocks, current);
     }
 }
 
@@ -489,6 +529,22 @@ mod tests {
                 "Sunday | 11:00–17:00",
             ]
         );
+    }
+
+    #[test]
+    fn deeply_nested_html_completes_without_recursion() {
+        // 10k nested divs (well within the 2 MiB page cap) overflowed the
+        // former recursive walk's call stack; the iterative walk must
+        // complete and keep document order, including text after the
+        // deep subtree.
+        let depth = 10_000;
+        let html = format!(
+            "<html><body>{}deep leaf{}tail</body></html>",
+            "<div>".repeat(depth),
+            "</div>".repeat(depth)
+        );
+        assert!(html.len() < 2 * 1024 * 1024);
+        assert_eq!(page_blocks(&html), vec!["deep leaf", "tail"]);
     }
 
     #[test]

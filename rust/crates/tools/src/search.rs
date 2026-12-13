@@ -5,9 +5,66 @@ use regex::RegexBuilder;
 use serde_json::json;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::watch;
 use walkdir::WalkDir;
+
+/// Default `max_results` when the caller does not supply one (schema default).
+const DEFAULT_MAX_RESULTS: u64 = 50;
+/// Upper clamp for `max_results`. The schema advertises no maximum (only
+/// the default above), so the fallback bound from the ticket applies;
+/// mirrors the sibling `rag.rs` clamp of `top_k` to its advertised range.
+const MAX_MAX_RESULTS: u64 = 500;
+/// Hard bound on directory entries visited per search call. Reaching it
+/// stops the walk and is flagged in the result text, never silent.
+const MAX_SEARCH_ENTRIES: usize = 10_000;
+
+/// Internal tool-arguments key carrying a cancellation-registry id,
+/// mirroring `shell` and `file_batch`. The dispatcher inserts it only
+/// when it owns a cancel token for this tool (`tool_dispatch.rs` has a
+/// `ripgrep_search` branch parallel to `shell_exec`/`file_batch`); the
+/// tool itself never treats it as a user parameter.
+pub const INTERNAL_CANCELLATION_ID: &str = "__pivon_ripgrep_cancellation_id";
+
+static CANCELLATIONS: OnceLock<Mutex<HashMap<u64, watch::Receiver<bool>>>> = OnceLock::new();
+
+/// Register a dispatcher-owned cancellation receiver (counterpart of
+/// `shell::register_cancellation`).
+pub fn register_cancellation(id: u64, receiver: watch::Receiver<bool>) {
+    if let Ok(mut cancellations) = CANCELLATIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        cancellations.insert(id, receiver);
+    }
+}
+
+/// Drop a cancellation receiver registered with `register_cancellation`.
+pub fn unregister_cancellation(id: u64) {
+    if let Ok(mut cancellations) = CANCELLATIONS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+    {
+        cancellations.remove(&id);
+    }
+}
+
+fn cancellation_check_from_args(
+    args: &serde_json::Value,
+) -> Option<Arc<dyn Fn() -> bool + Send + Sync>> {
+    let id = args
+        .get(INTERNAL_CANCELLATION_ID)
+        .and_then(serde_json::Value::as_u64)?;
+    let receiver = CANCELLATIONS
+        .get()?
+        .lock()
+        .ok()?
+        .get(&id)
+        .cloned()?;
+    Some(Arc::new(move || *receiver.borrow()))
+}
 
 /// Fast recursive pattern search across text files in a directory.
 #[derive(Default)]
@@ -77,7 +134,15 @@ impl Tool for RipgrepTool {
 
         let is_regex = args["is_regex"].as_bool().unwrap_or(false);
         let case_sensitive = args["case_sensitive"].as_bool().unwrap_or(false);
-        let max_results = args["max_results"].as_u64().unwrap_or(50) as usize;
+        // Clamp to 1..=500: 0 previously produced a misleading
+        // "no matches" result and huge values were unbounded. The schema
+        // advertises no maximum, hence the 500 fallback (see constant).
+        let max_results = args["max_results"]
+            .as_u64()
+            .unwrap_or(DEFAULT_MAX_RESULTS)
+            .clamp(1, MAX_MAX_RESULTS) as usize;
+        let cancelled = cancellation_check_from_args(&args);
+        let is_cancelled = || cancelled.as_ref().is_some_and(|check| check());
 
         let regex_pattern = if is_regex {
             pattern.to_string()
@@ -90,8 +155,14 @@ impl Tool for RipgrepTool {
             .build()
             .map_err(|e| anyhow::anyhow!("Invalid regular expression '{}': {}", pattern, e))?;
 
+        if is_cancelled() {
+            anyhow::bail!("ripgrep_search cancelled");
+        }
+
         let mut matches = Vec::new();
         let mut skipped_dirs = false;
+        let mut visited_entries = 0usize;
+        let mut traversal_truncated = false;
 
         // Perform walkdir search (never follow symlinks that could escape root,
         // and skip protected secret files).
@@ -115,6 +186,14 @@ impl Tool for RipgrepTool {
                 allowed
             });
         for entry in walk.filter_map(|e| e.ok()) {
+            visited_entries += 1;
+            if visited_entries > MAX_SEARCH_ENTRIES {
+                traversal_truncated = true;
+                break;
+            }
+            if is_cancelled() {
+                anyhow::bail!("ripgrep_search cancelled");
+            }
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -148,6 +227,9 @@ impl Tool for RipgrepTool {
                 .to_string_lossy();
 
             for (line_idx, line_res) in reader.lines().enumerate() {
+                if is_cancelled() {
+                    anyhow::bail!("ripgrep_search cancelled");
+                }
                 if matches.len() >= max_results {
                     break;
                 }
@@ -182,12 +264,24 @@ impl Tool for RipgrepTool {
                     " (note: skipped hidden, 'target', 'node_modules', 'bin', or protected directories)",
                 );
             }
+            if traversal_truncated {
+                msg.push_str(&format!(
+                    " (note: search truncated after {} entries; results may be incomplete)",
+                    MAX_SEARCH_ENTRIES
+                ));
+            }
             Ok(msg)
         } else {
             let total = matches.len();
             let mut output = crate::pre_extract::compact_ripgrep_matches(&matches, 8);
             if total >= max_results {
                 output.push_str(&format!("\n\n(Truncated to max {} results)", max_results));
+            }
+            if traversal_truncated {
+                output.push_str(&format!(
+                    "\n\n(Search truncated after {} entries; results may be incomplete)",
+                    MAX_SEARCH_ENTRIES
+                ));
             }
             Ok(output)
         }
@@ -293,5 +387,97 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[tokio::test]
+    async fn ripgrep_max_results_is_clamped_not_zero_or_unbounded() {
+        let root = std::env::temp_dir().join(format!("pivon_rg_clamp_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let body = (0..600)
+            .map(|i| format!("needle line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(root.join("many.txt"), body).unwrap();
+        let tool = RipgrepTool::default();
+
+        // 0 previously reported a misleading "No matches found".
+        let zero = tool
+            .execute(json!({
+                "pattern": "needle",
+                "path": root.to_string_lossy(),
+                "max_results": 0
+            }))
+            .await
+            .expect("clamped search succeeds");
+        assert!(zero.contains("needle line 0"), "{zero}");
+        assert!(zero.contains("(Truncated to max 1 results)"), "{zero}");
+        assert!(!zero.contains("No matches found"), "{zero}");
+
+        // Huge values clamp to the 500 fallback bound (schema has no max).
+        let huge = tool
+            .execute(json!({
+                "pattern": "needle",
+                "path": root.to_string_lossy(),
+                "max_results": 100_000
+            }))
+            .await
+            .expect("clamped search succeeds");
+        assert!(huge.contains("(Truncated to max 500 results)"), "{huge}");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ripgrep_traversal_bound_flags_truncation() {
+        let root =
+            std::env::temp_dir().join(format!("pivon_rg_bound_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        // More entries than the 10_000 traversal bound, none matching, so
+        // the walk (not the result cap) is what stops the search.
+        for i in 0..10_050 {
+            fs::write(root.join(format!("f{i:05}.txt")), "no hit here").unwrap();
+        }
+        let tool = RipgrepTool::default();
+        let res = tool
+            .execute(json!({
+                "pattern": "needle-absent-xyz",
+                "path": root.to_string_lossy()
+            }))
+            .await
+            .expect("bounded search succeeds");
+        assert!(res.contains("No matches found"), "{res}");
+        assert!(
+            res.contains(&format!("search truncated after {MAX_SEARCH_ENTRIES} entries")),
+            "traversal truncation must be flagged, not silent: {res}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ripgrep_observes_registered_cancellation() {
+        let root =
+            std::env::temp_dir().join(format!("pivon_rg_cancel_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.txt"), "needle").unwrap();
+
+        // Tool-side half of the shell/file_batch cancellation wiring: a
+        // dispatcher-registered receiver whose flag is set stops the loop.
+        let id = 910_001u64;
+        let (_sender, receiver) = tokio::sync::watch::channel(true);
+        register_cancellation(id, receiver);
+        let tool = RipgrepTool::default();
+        let err = tool
+            .execute(json!({
+                "pattern": "needle",
+                "path": root.to_string_lossy(),
+                INTERNAL_CANCELLATION_ID: id
+            }))
+            .await
+            .expect_err("cancelled search must fail");
+        unregister_cancellation(id);
+        assert!(err.to_string().contains("cancelled"), "{err}");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

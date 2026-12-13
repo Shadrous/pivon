@@ -225,19 +225,30 @@ impl SearchTool {
                 if !url_id.is_empty() && seen_urls.contains(url_id) {
                     return false;
                 }
+                // Snippet dedup only applies to an actually present
+                // snippet. Title-only results have an empty (or
+                // whitespace-only) snippet, whose key would be ""/blank
+                // for every such result, dropping distinct sources
+                // against each other. Distinct non-empty URLs are
+                // therefore deduplicated on URL alone in that case;
+                // the first-60-chars snippet key still removes true
+                // (non-empty snippet) duplicates across distinct URLs.
+                let snippet_is_empty = finding.snippet.trim().is_empty();
                 let snippet_key: String = finding
                     .snippet
                     .chars()
                     .take(60)
                     .collect::<String>()
                     .to_lowercase();
-                if seen_snippets.contains(&snippet_key) {
+                if !snippet_is_empty && seen_snippets.contains(&snippet_key) {
                     return false;
                 }
                 if !url_id.is_empty() {
                     seen_urls.insert(url_id.clone());
                 }
-                seen_snippets.insert(snippet_key);
+                if !snippet_is_empty {
+                    seen_snippets.insert(snippet_key);
+                }
                 true
             })
             .collect())
@@ -556,5 +567,87 @@ mod completion_tests {
             ToolCompletion::CompletedEmpty
         );
         assert_eq!(search_completion(0, 0, true), ToolCompletion::Unavailable);
+    }
+
+    fn raw_result(title: &str, snippet: &str, url: &str, relevance: f64) -> RawSearchResult {
+        RawSearchResult {
+            title: title.to_string(),
+            snippet: snippet.to_string(),
+            url: url.to_string(),
+            relevance,
+        }
+    }
+
+    #[test]
+    fn title_only_results_with_distinct_urls_are_not_deduped_on_empty_snippet() {
+        // Regression: every empty snippet keyed to "", so the second and
+        // later title-only sources were dropped as "duplicates".
+        let ranked = SearchTool::default()
+            .rank_and_deduplicate(vec![
+                raw_result("Alpha", "", "https://a.example/1", 0.9),
+                raw_result("Beta", "", "https://b.example/2", 0.8),
+                raw_result("Gamma", "   ", "https://c.example/3", 0.7),
+            ])
+            .expect("dedup succeeds");
+        assert_eq!(ranked.len(), 3);
+        let urls: std::collections::HashSet<&str> =
+            ranked.iter().map(|f| f.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://a.example/1",
+                "https://b.example/2",
+                "https://c.example/3"
+            ]
+            .into_iter()
+            .collect()
+        );
+    }
+
+    #[test]
+    fn true_duplicates_still_removed_by_url_and_nonempty_snippet() {
+        let ranked = SearchTool::default()
+            .rank_and_deduplicate(vec![
+                // Same URL twice: deduped on URL, stronger (sorted first) kept.
+                raw_result("Stronger same-url", "unique one", "https://same.example/x", 0.9),
+                raw_result("Weaker same-url", "unique two", "https://same.example/x", 0.8),
+                // Distinct URLs, identical non-empty snippet: still a
+                // true duplicate via the snippet key.
+                raw_result(
+                    "Syndicated A",
+                    "identical syndicated snippet text",
+                    "https://d.example/story",
+                    0.85,
+                ),
+                raw_result(
+                    "Syndicated B",
+                    "identical syndicated snippet text",
+                    "https://e.example/story",
+                    0.75,
+                ),
+            ])
+            .expect("dedup succeeds");
+        assert_eq!(ranked.len(), 2);
+        let same = ranked
+            .iter()
+            .find(|f| f.url == "https://same.example/x")
+            .expect("same-url finding kept");
+        assert_eq!(same.title, "Stronger same-url");
+        assert!(ranked.iter().any(|f| f.url == "https://d.example/story"));
+        assert!(!ranked.iter().any(|f| f.url == "https://e.example/story"));
+    }
+
+    #[test]
+    fn missing_url_results_stay_uncited() {
+        // Missing/invalid URLs are filtered in rank_and_deduplicate before
+        // any SourceEvidence is built, and execute builds `sources` only
+        // from ranked findings, so no citation can be fabricated for them.
+        let ranked = SearchTool::default()
+            .rank_and_deduplicate(vec![
+                raw_result("Bad", "", "", 1.0),
+                raw_result("Bad 2", "some snippet", "javascript:alert(1)", 1.0),
+            ])
+            .expect("dedup succeeds");
+        assert!(ranked.is_empty());
     }
 }

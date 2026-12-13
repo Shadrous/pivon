@@ -6,12 +6,18 @@ use crate::read_result::ResultScopeHandle;
 use anyhow::{bail, Context, Result};
 use pivon_memory::MetadataStore;
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const MAX_TABLE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
+
+/// Valid `filter_op` values, exactly the schema enum (compute/mod.rs).
+/// Validated before any row is scanned so an unknown operator is an
+/// argument error, not an empty result.
+const FILTER_OPS: [&str; 7] = ["eq", "ne", "contains", "gt", "gte", "lt", "lte"];
 
 pub async fn execute_table(
     args: &Value,
@@ -39,6 +45,12 @@ pub async fn execute_table(
         let filter_op = optional_str(args, "filter_op")
             .unwrap_or("eq")
             .to_ascii_lowercase();
+        if !FILTER_OPS.contains(&filter_op.as_str()) {
+            bail!(
+                "unknown filter_op '{filter_op}'; valid filter_op values: {}",
+                FILTER_OPS.join(", ")
+            );
+        }
         rows.retain(|row| {
             let cell = row.get(col_idx).map(String::as_str).unwrap_or("");
             matches_filter(cell, &filter_op, &filter_val)
@@ -108,13 +120,16 @@ pub async fn execute_table(
     if let Some(sort_col) = optional_str(args, "sort_by") {
         let sort_idx = find_column(&headers, sort_col)?;
         let desc = args.get("desc").and_then(Value::as_bool).unwrap_or(false);
+        // `sort_by` is stable, so ties (compare_sort_values == Equal, e.g.
+        // "1" vs "1.0") keep input order. Descending reverses the whole
+        // total order defined by compare_sort_values: non-numeric values
+        // come first in reverse lexical order, then numeric values in
+        // reverse numeric order. Ties remain Equal under reversal, so
+        // they still keep input order in descending sorts too.
         rows.sort_by(|a, b| {
             let av = a.get(sort_idx).map(String::as_str).unwrap_or("");
             let bv = b.get(sort_idx).map(String::as_str).unwrap_or("");
-            let ord = match (Decimal::parse(av), Decimal::parse(bv)) {
-                (Ok(da), Ok(db)) => da.cmp(&db),
-                _ => av.cmp(bv),
-            };
+            let ord = compare_sort_values(av, bv);
             if desc {
                 ord.reverse()
             } else {
@@ -320,6 +335,25 @@ fn find_column(headers: &[String], wanted: &str) -> Result<usize> {
         .with_context(|| format!("column '{wanted}' not found; available: {}", headers.join(", ")))
 }
 
+/// The ONE total order used for table sorting, replacing the former
+/// per-pair numeric-or-lexical choice (which was intransitive: numeric
+/// 9 < 10, lexical 10 < 9a, lexical 9a > 9 formed a cycle).
+///
+/// Values that `Decimal::parse` accepts (finite decimals) sort first, in
+/// numeric order. All remaining values sort after them, in lexical order
+/// of the raw cell string. Numerically equal values such as "1" and "1.0"
+/// compare Equal. Because the numeric/non-numeric partition is decided
+/// per value (not per pair), this order is transitive and total up to
+/// ties; stable sorting preserves input order for ties.
+fn compare_sort_values(a: &str, b: &str) -> Ordering {
+    match (Decimal::parse(a), Decimal::parse(b)) {
+        (Ok(da), Ok(db)) => da.cmp(&db),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
+    }
+}
+
 fn matches_filter(cell: &str, op: &str, target: &str) -> bool {
     let cell_trimmed = cell.trim();
     let target_trimmed = target.trim();
@@ -418,4 +452,111 @@ fn read_limit(args: &Value) -> usize {
         .and_then(Value::as_u64)
         .unwrap_or(DEFAULT_LIMIT as u64)
         .clamp(1, MAX_LIMIT as u64) as usize
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    async fn run_table(csv: &str, mut args: Value) -> Result<Value> {
+        let dir = std::env::temp_dir().join(format!("pivon-table-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("t.csv");
+        std::fs::write(&path, csv)?;
+        args.as_object_mut()
+            .expect("table args object")
+            .insert("path".to_string(), json!(path.to_string_lossy()));
+        let out = execute_table(&args, None, None, None).await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = out?;
+        Ok(serde_json::from_str(&out)?)
+    }
+
+    fn row_ids(result: &Value) -> Vec<String> {
+        result["rows"]
+            .as_array()
+            .expect("rows array")
+            .iter()
+            .map(|row| row["id"].as_str().expect("id cell").to_string())
+            .collect()
+    }
+
+    fn permutations(items: &[&str]) -> Vec<Vec<String>> {
+        if items.len() <= 1 {
+            return vec![items.iter().map(|s| s.to_string()).collect()];
+        }
+        let mut out = Vec::new();
+        for i in 0..items.len() {
+            let mut rest = items.to_vec();
+            let first = rest.remove(i);
+            for tail in permutations(&rest) {
+                let mut v = vec![first.to_string()];
+                v.extend(tail);
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn unknown_filter_op_is_argument_error_naming_valid_ops() {
+        let err = run_table(
+            "id,val\n1,x\n",
+            json!({
+                "filter_column": "val",
+                "filter_op": "bogus",
+                "filter_value": "x"
+            }),
+        )
+        .await
+        .expect_err("unknown filter_op must be an argument error, not an empty result");
+        let msg = err.to_string();
+        assert!(msg.contains("unknown filter_op 'bogus'"), "{msg}");
+        assert!(
+            msg.contains("eq, ne, contains, gt, gte, lt, lte"),
+            "valid ops must be named: {msg}"
+        );
+    }
+
+    #[test]
+    fn sort_total_order_covers_mixed_9_10_9a_cycle_all_permutations() {
+        // The former per-pair comparator cycled on this triple:
+        // 9 < 10 (numeric), 10 < 9a (lexical), 9a > 9 (lexical).
+        assert_eq!(compare_sort_values("9", "10"), Ordering::Less);
+        assert_eq!(compare_sort_values("10", "9a"), Ordering::Less);
+        assert_eq!(compare_sort_values("9a", "9"), Ordering::Greater);
+
+        // Finite numerics first numerically, then the rest lexically.
+        // Every permutation must sort to this one canonical order.
+        let canonical = vec![
+            "2".to_string(),
+            "9".to_string(),
+            "10".to_string(),
+            "9a".to_string(),
+            "b".to_string(),
+        ];
+        for mut perm in permutations(&["9", "10", "9a", "2", "b"]) {
+            perm.sort_by(|a, b| compare_sort_values(a, b));
+            assert_eq!(perm, canonical);
+        }
+    }
+
+    #[tokio::test]
+    async fn sort_descending_reverses_total_order_with_stable_ties() {
+        let csv = "id,val\na1,1.0\nb1,5\na2,1\nb2,5\nc1,x\nd1,9a\n";
+
+        // Ascending: numerics 1.0/1 (tie, input order), 5/5 (tie, input
+        // order), then lexical 9a < x.
+        let asc = run_table(csv, json!({"sort_by": "val"})).await.unwrap();
+        assert_eq!(row_ids(&asc), vec!["a1", "a2", "b1", "b2", "d1", "c1"]);
+
+        // Descending reverses the total order: lexical reversed first
+        // (x, 9a), then numerics reversed (5, then 1). Ties ("5"/"5" and
+        // "1.0"/"1") still keep input order under the stable sort.
+        let desc = run_table(csv, json!({"sort_by": "val", "desc": true}))
+            .await
+            .unwrap();
+        assert_eq!(row_ids(&desc), vec!["c1", "d1", "b1", "b2", "a1", "a2"]);
+    }
 }

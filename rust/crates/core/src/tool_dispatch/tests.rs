@@ -487,3 +487,67 @@ async fn file_batch_dispatch_inserts_cancellation_id_only_with_token() {
         without_token.output
     );
 }
+
+/// Echoes raw args under the `ripgrep_search` name so tests can observe
+/// the dispatcher-inserted internal cancellation key.
+struct RipgrepArgsEchoTool;
+
+#[async_trait]
+impl Tool for RipgrepArgsEchoTool {
+    fn name(&self) -> &str {
+        "ripgrep_search"
+    }
+
+    fn description(&self) -> &str {
+        "Echoes args for ripgrep cancellation wiring tests"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    async fn execute(&self, args: Value) -> anyhow::Result<String> {
+        Ok(args.to_string())
+    }
+}
+
+#[tokio::test]
+async fn ripgrep_dispatch_inserts_cancellation_id_only_with_token() {
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(RipgrepArgsEchoTool));
+
+    // With a cancel token, dispatch names a registered search receiver in
+    // args under the ripgrep internal key, inserted before the spawned
+    // tool executes and reads args. ripgrep_search has no staged
+    // approval-plan keying (approval_plan_key is file_batch-only), so the
+    // inserted key cannot disturb a preview binding.
+    let token = CancellationToken::new();
+    let with_token = dispatcher
+        .dispatch_with_cancellation_result(
+            "ripgrep_search",
+            json!({"pattern": "needle"}),
+            Some(&token),
+        )
+        .await
+        .unwrap();
+    assert!(
+        with_token
+            .output
+            .contains(pivon_tools::search::INTERNAL_CANCELLATION_ID),
+        "expected internal cancellation key in args: {}",
+        with_token.output
+    );
+
+    // Without a token, no key is inserted.
+    let without_token = dispatcher
+        .dispatch_with_cancellation_result("ripgrep_search", json!({"pattern": "needle"}), None)
+        .await
+        .unwrap();
+    assert!(
+        !without_token
+            .output
+            .contains(pivon_tools::search::INTERNAL_CANCELLATION_ID),
+        "unexpected internal cancellation key in args: {}",
+        without_token.output
+    );
+}

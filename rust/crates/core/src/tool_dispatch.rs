@@ -66,6 +66,7 @@ pub fn cleanup_is_uncertain(error: &anyhow::Error) -> bool {
 
 static NEXT_SHELL_CANCELLATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_FILE_BATCH_CANCELLATION: AtomicU64 = AtomicU64::new(1);
+static NEXT_RIPGREP_CANCELLATION: AtomicU64 = AtomicU64::new(1);
 
 /// Multi-tool registry and dispatcher for native and MCP tools.
 #[derive(Clone)]
@@ -290,6 +291,27 @@ impl ToolDispatcher {
         } else {
             None
         };
+        // Mirror of the file_batch branch above for ripgrep_search: register
+        // a watch receiver and name it in args so the search loop can stop
+        // at its next entry/line check when the turn token fires. Unlike
+        // file_batch there is no staged approval-plan keying for
+        // ripgrep_search (approval_plan_key is only invoked for file_batch),
+        // so the inserted key cannot disturb any preview binding; the tool
+        // reads it via cancellation_check_from_args before execution.
+        let ripgrep_cancellation = if name == "ripgrep_search" && cancel_token.is_some() {
+            let id = NEXT_RIPGREP_CANCELLATION.fetch_add(1, Ordering::Relaxed);
+            let (sender, receiver) = watch::channel(false);
+            pivon_tools::search::register_cancellation(id, receiver);
+            if let Value::Object(object) = &mut args {
+                object.insert(
+                    pivon_tools::search::INTERNAL_CANCELLATION_ID.to_string(),
+                    json!(id),
+                );
+            }
+            Some((id, sender))
+        } else {
+            None
+        };
 
         let dispatch_name = name.to_string();
         let mut task = tokio::spawn({
@@ -346,6 +368,9 @@ impl ToolDispatcher {
                     if let Some((id, _)) = file_batch_cancellation.as_ref() {
                         pivon_tools::file_batch::unregister_cancellation(*id);
                     }
+                    if let Some((id, _)) = ripgrep_cancellation.as_ref() {
+                        pivon_tools::search::unregister_cancellation(*id);
+                    }
                     finish(result, token.is_cancelled())
                 }
                 _ = token.cancelled() => {
@@ -355,6 +380,9 @@ impl ToolDispatcher {
                     if let Some((_, sender)) = file_batch_cancellation.as_ref() {
                         let _ = sender.send(true);
                     }
+                    if let Some((_, sender)) = ripgrep_cancellation.as_ref() {
+                        let _ = sender.send(true);
+                    }
                     match tokio::time::timeout(TOOL_CLEANUP_TIMEOUT, &mut task).await {
                         Ok(result) => {
                             if let Some((id, _)) = shell_cancellation.as_ref() {
@@ -362,6 +390,9 @@ impl ToolDispatcher {
                             }
                             if let Some((id, _)) = file_batch_cancellation.as_ref() {
                                 pivon_tools::file_batch::unregister_cancellation(*id);
+                            }
+                            if let Some((id, _)) = ripgrep_cancellation.as_ref() {
+                                pivon_tools::search::unregister_cancellation(*id);
                             }
                             finish(result, true)
                         }
@@ -377,6 +408,12 @@ impl ToolDispatcher {
                                     let _sender = sender;
                                     let _ = task.await;
                                     pivon_tools::file_batch::unregister_cancellation(id);
+                                });
+                            } else if let Some((id, sender)) = ripgrep_cancellation {
+                                let _owner = tokio::spawn(async move {
+                                    let _sender = sender;
+                                    let _ = task.await;
+                                    pivon_tools::search::unregister_cancellation(id);
                                 });
                             } else {
                                 let _owner = tokio::spawn(async move {
@@ -399,6 +436,9 @@ impl ToolDispatcher {
             }
             if let Some((id, _)) = file_batch_cancellation.as_ref() {
                 pivon_tools::file_batch::unregister_cancellation(*id);
+            }
+            if let Some((id, _)) = ripgrep_cancellation.as_ref() {
+                pivon_tools::search::unregister_cancellation(*id);
             }
             finish(result, false)
         }
