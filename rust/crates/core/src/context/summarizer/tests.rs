@@ -237,7 +237,7 @@ async fn background_claim_is_atomic_and_cancellation_releases_it() {
     accepted.await.unwrap();
     let second = summarizer
         .clone()
-        .spawn_background_compaction_for_test(store.clone(), session_id.clone(), messages)
+        .spawn_background_compaction_for_test(store.clone(), session_id.clone(), messages.clone())
         .await
         .unwrap();
     assert!(
@@ -266,11 +266,7 @@ async fn background_claim_is_atomic_and_cancellation_releases_it() {
         "fixture.gguf",
     ));
     let retry = retry_summarizer
-        .spawn_background_compaction_for_test(
-            store.clone(),
-            session_id.clone(),
-            vec![message("user", "retry")],
-        )
+        .spawn_background_compaction_for_test(store.clone(), session_id.clone(), messages)
         .await
         .unwrap()
         .unwrap();
