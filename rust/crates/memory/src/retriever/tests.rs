@@ -784,8 +784,21 @@ async fn p4_multi_root_rebuild_from_single_root_and_deleted_doc_stays_absent() {
         .await
         .unwrap()
         .is_empty());
-    assert!(rebuilt
+    // search returns the top-k nearest live chunks for any query at
+    // min_score -1.0, so emptiness is not the absent-check here: no hit
+    // may be the deleted document or carry its marker text.
+    let marker_hits = rebuilt
         .search("P1_DELETED_MARKER_7F3A9C", 5, -1.0)
+        .await
+        .unwrap();
+    assert!(marker_hits
+        .iter()
+        .all(|hit| !hit.content.contains("P1_DELETED_MARKER_7F3A9C")));
+    assert!(marker_hits
+        .iter()
+        .all(|hit| !hit.doc_path.ends_with("deleted.txt")));
+    assert!(rebuilt
+        .search("P1_DELETED_MARKER_7F3A9C", 5, 0.9)
         .await
         .unwrap()
         .is_empty());
@@ -800,8 +813,18 @@ async fn p4_multi_root_rebuild_from_single_root_and_deleted_doc_stays_absent() {
         ChunkerConfig::default(),
     )
     .unwrap();
-    assert!(reopened
+    let marker_hits = reopened
         .search("P1_DELETED_MARKER_7F3A9C", 5, -1.0)
+        .await
+        .unwrap();
+    assert!(marker_hits
+        .iter()
+        .all(|hit| !hit.content.contains("P1_DELETED_MARKER_7F3A9C")));
+    assert!(marker_hits
+        .iter()
+        .all(|hit| !hit.doc_path.ends_with("deleted.txt")));
+    assert!(reopened
+        .search("P1_DELETED_MARKER_7F3A9C", 5, 0.9)
         .await
         .unwrap()
         .is_empty());
