@@ -200,7 +200,7 @@ pub fn is_secret_path(path: &Path) -> bool {
         {
             let lower: &str = lower.as_str();
             if matches!(
-                lower.as_str(),
+                lower,
                 ".ssh"
                     | ".aws"
                     | ".gnupg"
