@@ -24,6 +24,9 @@ const OMLX_TAP: &str = "jundot/omlx";
 const OMLX_TAP_URL: &str = "https://github.com/jundot/omlx";
 const OMLX_FORMULA: &str = "jundot/omlx/omlx";
 const INSTALL_LOG_LINES: usize = 40;
+/// Bounded install history retained for UI status refreshes (mirrors the
+/// model-download registry cap in setup::download).
+const MAX_INSTALL_HISTORY: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EngineInstallInfoDto {
@@ -478,6 +481,54 @@ fn installs() -> &'static Mutex<HashMap<u64, InstallOperation>> {
     &crate::state::api_state().installs
 }
 
+/// Reserve operation_id in the install registry. The caller must hold the
+/// registry lock, so the running check and the insertion are one atomic
+/// step: concurrent starters cannot both pass the check and launch
+/// installers. Completed results stay addressable by ID across later
+/// starts; only the oldest terminal entries are pruned once the bounded
+/// history is full, and a running entry is never pruned.
+fn reserve_install_operation(
+    registry: &mut HashMap<u64, InstallOperation>,
+    operation_id: u64,
+    status: Arc<Mutex<EngineInstallStatusDto>>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    if registry.values().any(|operation| {
+        operation
+            .status
+            .lock()
+            .map(|status| status.phase == EngineInstallPhase::Running)
+            .unwrap_or(true)
+    }) {
+        anyhow::bail!("an engine installation is already running");
+    }
+    while registry.len() >= MAX_INSTALL_HISTORY {
+        let oldest_terminal = registry
+            .iter()
+            .filter_map(|(id, operation)| {
+                operation
+                    .status
+                    .lock()
+                    .ok()
+                    .filter(|status| status.phase != EngineInstallPhase::Running)
+                    .map(|_| *id)
+            })
+            .min();
+        match oldest_terminal {
+            Some(id) => {
+                registry.remove(&id);
+            }
+            None => {
+                anyhow::bail!(
+                    "engine install history is full; wait for the active installation"
+                );
+            }
+        }
+    }
+    registry.insert(operation_id, InstallOperation { status, cancel });
+    Ok(())
+}
+
 /// Start installing an engine. The UI calls this only after the user
 /// confirmed the exact commands from `EngineOptionDto::install`.
 pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> {
@@ -526,20 +577,6 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
         }
         _ => unreachable!(),
     };
-    {
-        let guard = installs()
-            .lock()
-            .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?;
-        if guard.values().any(|operation| {
-            operation
-                .status
-                .lock()
-                .is_ok_and(|status| status.phase == EngineInstallPhase::Running)
-        }) {
-            anyhow::bail!("an engine installation is already running");
-        }
-    }
-
     let operation_id = crate::state::api_state()
         .next_install_id
         .fetch_add(1, Ordering::SeqCst);
@@ -553,25 +590,14 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
         installed_path: None,
     }));
     let cancel = CancellationToken::new();
-    installs()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?
-        .retain(|_, op| {
-            op.status
-                .lock()
-                .map(|s| s.phase == EngineInstallPhase::Running)
-                .unwrap_or(false)
-        });
-    installs()
-        .lock()
-        .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?
-        .insert(
-            operation_id,
-            InstallOperation {
-                status: status.clone(),
-                cancel: cancel.clone(),
-            },
-        );
+    {
+        // Reserve under the same lock as the already-running check, then
+        // release it before launching any installer work below.
+        let mut guard = installs()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?;
+        reserve_install_operation(&mut guard, operation_id, status.clone(), cancel.clone())?;
+    }
 
     let task_status = status.clone();
     tokio::spawn(async move {
@@ -958,5 +984,86 @@ mod tests {
     fn non_installable_engines_are_refused() {
         let error = start_engine_install(EngineKind::LlamaCpp).unwrap_err();
         assert!(error.to_string().contains("cannot be installed"), "{error}");
+    }
+
+    fn install_operation(id: u64, phase: EngineInstallPhase) -> InstallOperation {
+        InstallOperation {
+            status: Arc::new(Mutex::new(EngineInstallStatusDto {
+                operation_id: id,
+                engine: EngineKind::Omlx,
+                phase,
+                current_command: None,
+                log_tail: Vec::new(),
+                error: None,
+                installed_path: None,
+            })),
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    fn install_phase(registry: &HashMap<u64, InstallOperation>, id: u64) -> EngineInstallPhase {
+        registry[&id].status.lock().unwrap().phase
+    }
+
+    fn reserve_fake(registry: &mut HashMap<u64, InstallOperation>, id: u64) -> Result<()> {
+        let operation = install_operation(id, EngineInstallPhase::Running);
+        reserve_install_operation(
+            registry,
+            id,
+            operation.status.clone(),
+            operation.cancel.clone(),
+        )
+    }
+
+    #[test]
+    fn install_reservation_allows_exactly_one_running_operation() {
+        let mut registry: HashMap<u64, InstallOperation> = HashMap::new();
+        reserve_fake(&mut registry, 1).expect("first reservation succeeds");
+        let error = reserve_fake(&mut registry, 2).unwrap_err();
+        assert!(error.to_string().contains("already running"), "{error}");
+        assert_eq!(registry.len(), 1);
+        assert!(registry.contains_key(&1));
+        assert!(!registry.contains_key(&2));
+    }
+
+    #[test]
+    fn completed_install_result_survives_next_reservation() {
+        let mut registry: HashMap<u64, InstallOperation> = HashMap::new();
+        reserve_fake(&mut registry, 1).expect("first reservation succeeds");
+        registry[&1].status.lock().unwrap().phase = EngineInstallPhase::Completed;
+        reserve_fake(&mut registry, 2).expect("next start succeeds after completion");
+        assert_eq!(
+            install_phase(&registry, 1),
+            EngineInstallPhase::Completed,
+            "the just-completed result stays addressable by ID for the UI poll"
+        );
+        assert_eq!(install_phase(&registry, 2), EngineInstallPhase::Running);
+    }
+
+    #[test]
+    fn install_reservation_prunes_oldest_terminal_only_and_never_running() {
+        let mut registry: HashMap<u64, InstallOperation> = HashMap::new();
+        for id in 1..=32 {
+            registry.insert(id, install_operation(id, EngineInstallPhase::Completed));
+        }
+        reserve_fake(&mut registry, 33).expect("reservation at the bound succeeds");
+        assert_eq!(registry.len(), 32);
+        assert!(!registry.contains_key(&1), "oldest terminal entry pruned");
+        assert!(registry.contains_key(&2), "recent terminal entry retained");
+        assert_eq!(install_phase(&registry, 33), EngineInstallPhase::Running);
+
+        let mut registry: HashMap<u64, InstallOperation> = HashMap::new();
+        registry.insert(1, install_operation(1, EngineInstallPhase::Running));
+        for id in 2..=33 {
+            registry.insert(id, install_operation(id, EngineInstallPhase::Completed));
+        }
+        let error = reserve_fake(&mut registry, 34).unwrap_err();
+        assert!(error.to_string().contains("already running"), "{error}");
+        assert_eq!(registry.len(), 33, "a rejected reservation prunes nothing");
+        assert_eq!(
+            install_phase(&registry, 1),
+            EngineInstallPhase::Running,
+            "the running entry is never pruned"
+        );
     }
 }
