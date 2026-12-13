@@ -9,10 +9,9 @@ use crate::resource::ResourceMonitor;
 use crate::sleep_wake::SleepWakeController;
 use anyhow::Result;
 use pivon_core::config::PivonConfig;
-use pivon_core::engine::{ChatMessage, InferenceEngine};
 use pivon_core::process::{LifecycleState, ProcessRegistry};
-use pivon_memory::{MemoryFilter, MemoryRecord, MemoryState, MetadataStore};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use pivon_memory::{MemoryFilter, MemoryState, MetadataStore};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio_util::sync::CancellationToken;
@@ -21,9 +20,7 @@ use tracing::{debug, info, warn};
 const MAX_BACKFILL_PER_CYCLE: usize = 25;
 const MAX_TOOL_OUTCOMES_PER_CYCLE: usize = 25;
 const MAX_CANDIDATES_PER_CYCLE: usize = 20;
-const MAX_RECONCILE_PAIRS_PER_CYCLE: usize = 3;
 const DUPLICATE_COSINE_THRESHOLD: f32 = 0.92;
-const RECONCILE_MIN_COSINE: f32 = 0.72;
 const LAST_DREAM_KEY: &str = "last_dream_unix_secs";
 
 /// Outcome counters for one bounded dream cycle.
@@ -32,14 +29,13 @@ pub struct DreamReport {
     pub embedded: usize,
     pub tool_outcomes_indexed: usize,
     pub deduped: usize,
-    pub reconciled: usize,
     pub preempted: bool,
     pub duration_ms: u64,
 }
 
 impl DreamReport {
     pub fn total_work(&self) -> usize {
-        self.embedded + self.tool_outcomes_indexed + self.deduped + self.reconciled
+        self.embedded + self.tool_outcomes_indexed + self.deduped
     }
 }
 
@@ -53,6 +49,7 @@ pub struct Dreamer {
     config: Arc<RwLock<PivonConfig>>,
     heavy_load_polls: AtomicU32,
     last_dream_unix: AtomicU64,
+    cooldown_persist_failure_reported: AtomicBool,
 }
 
 impl Dreamer {
@@ -63,6 +60,7 @@ impl Dreamer {
             config: Arc::new(RwLock::new(config)),
             heavy_load_polls: AtomicU32::new(0),
             last_dream_unix: AtomicU64::new(0),
+            cooldown_persist_failure_reported: AtomicBool::new(false),
         }
     }
 
@@ -126,27 +124,56 @@ impl Dreamer {
     }
 
     fn is_preempted(cancel: &CancellationToken) -> bool {
-        cancel.is_cancelled() || ProcessRegistry::global().is_generating()
+        // Sleep counts as preemption at every gate (before embedder
+        // acquisition and between batches): a sleeping lifecycle is the
+        // same signal SleepWakeController::is_sleeping reports.
+        cancel.is_cancelled()
+            || ProcessRegistry::global().is_generating()
+            || ProcessRegistry::global().lifecycle_state() == LifecycleState::Unloaded
     }
 
-    /// Run one bounded dream cycle using the configured ONNX MiniLM embedder
-    /// (and warm local LLM if already `LifecycleState::Ready`).
+    /// Run one bounded dream cycle using the configured ONNX MiniLM embedder.
+    ///
+    /// Sleep, foreground generation, and cancellation are checked before
+    /// the embedder is acquired: a preempted entry acquires it zero times
+    /// but still records the attempt through the shared completion path.
     pub async fn run_cycle(&self, cancel: &CancellationToken) -> Result<DreamReport> {
         let cfg = self.config_snapshot();
-        let embedder = pivon_core::minilm::ensure_active_embedder(&cfg);
-        let embed_fn: DreamEmbedFn = match embedder {
-            Some(emb) => {
-                let embedding_model_id = emb.embedding_model_id();
-                Arc::new(move |text: &str| {
-                    emb.embed_text_sync(text)
-                        .ok()
-                        .map(|vec| (vec, embedding_model_id.clone()))
-                })
+        self.run_cycle_with_loader(cancel, move || {
+            let embedder = pivon_core::minilm::ensure_active_embedder(&cfg);
+            match embedder {
+                Some(emb) => {
+                    let embedding_model_id = emb.embedding_model_id();
+                    Arc::new(move |text: &str| {
+                        emb.embed_text_sync(text)
+                            .ok()
+                            .map(|vec| (vec, embedding_model_id.clone()))
+                    })
+                }
+                None => Arc::new(|_| None),
             }
-            None => Arc::new(|_| None),
-        };
-        let allow_warm_llm = ProcessRegistry::global().lifecycle_state() == LifecycleState::Ready;
-        self.run_cycle_with(embed_fn, allow_warm_llm, cancel).await
+        })
+        .await
+    }
+
+    /// Entry gate shared by the production loader and tests: the embedder
+    /// loader runs only when the cycle is not already preempted.
+    async fn run_cycle_with_loader<F>(
+        &self,
+        cancel: &CancellationToken,
+        load_embed_fn: F,
+    ) -> Result<DreamReport>
+    where
+        F: FnOnce() -> DreamEmbedFn,
+    {
+        if Self::is_preempted(cancel) {
+            let mut report = DreamReport::default();
+            report.preempted = true;
+            self.finish_cycle(&mut report, Instant::now(), None);
+            return Ok(report);
+        }
+        let embed_fn = load_embed_fn();
+        self.run_cycle_with(embed_fn, cancel).await
     }
 
     async fn run_blocking_pass<T, F>(&self, embed_fn: &DreamEmbedFn, work: F) -> Result<T>
@@ -160,22 +187,41 @@ impl Dreamer {
     }
 
     /// Core dream cycle runner (also directly testable with deterministic embedders).
+    /// Every attempted cycle ends in finish_cycle, which persists the
+    /// configured cooldown even on early return or pass failure, so the
+    /// watchdog never retries a failed cycle on every poll.
     pub async fn run_cycle_with(
         &self,
         embed_fn: DreamEmbedFn,
-        allow_warm_llm: bool,
         cancel: &CancellationToken,
     ) -> Result<DreamReport> {
         let started = Instant::now();
         let mut report = DreamReport::default();
+        let result = self.execute_passes(&embed_fn, cancel, &mut report).await;
+        let failure = match &result {
+            Ok(()) => None,
+            Err(error) => Some(format!("{error:#}")),
+        };
+        self.finish_cycle(&mut report, started, failure.as_deref());
+        match result {
+            Ok(()) => Ok(report),
+            Err(error) => Err(error),
+        }
+    }
 
-        // Pass 1a: Backfill missing MiniLM vectors on `episodic_turns`.
+    async fn execute_passes(
+        &self,
+        embed_fn: &DreamEmbedFn,
+        cancel: &CancellationToken,
+        report: &mut DreamReport,
+    ) -> Result<()> {
+        // Pass 1a: Backfill missing MiniLM vectors on episodic_turns.
         if Self::is_preempted(cancel) {
             report.preempted = true;
-            return Ok(report);
+            return Ok(());
         }
         report.embedded = self
-            .run_blocking_pass(&embed_fn, |store, emb| {
+            .run_blocking_pass(embed_fn, |store, emb| {
                 store.backfill_episodic_embeddings(MAX_BACKFILL_PER_CYCLE, |t| emb(t))
             })
             .await?;
@@ -183,68 +229,79 @@ impl Dreamer {
         // Pass 1b: Index verified action-tool outcomes into episodic FTS + vectors.
         if Self::is_preempted(cancel) {
             report.preempted = true;
-            return Ok(report);
+            return Ok(());
         }
         report.tool_outcomes_indexed = self
-            .run_blocking_pass(&embed_fn, |store, emb| {
+            .run_blocking_pass(embed_fn, |store, emb| {
                 store.index_verified_tool_outcomes(MAX_TOOL_OUTCOMES_PER_CYCLE, |t| emb(t))
             })
             .await?;
 
-        // Pass 2: Dedup near-identical pending memory candidates and find
-        // high-overlap (candidate, confirmed) pairs for optional warm-LLM check.
+        // Pass 2: Deterministically dedup near-identical pending memory
+        // candidates. Candidates at or above the duplicate threshold are
+        // dismissed; anything below it stays untouched for user review.
+        // No model judges candidates here, and none is ever auto-approved.
         if Self::is_preempted(cancel) {
             report.preempted = true;
-            return Ok(report);
+            return Ok(());
         }
-        let (deduped, reconcile_pairs) = self
-            .run_blocking_pass(&embed_fn, |store, emb| {
-                dedup_and_cluster_candidates(&store, &emb)
-            })
+        report.deduped = self
+            .run_blocking_pass(embed_fn, |store, emb| dedup_candidates(&store, &emb))
             .await?;
-        report.deduped = deduped;
-
-        // Pass 3: Warm-LLM NOOP reconciliation (Thinking::Off, strictly never
-        // auto-approves; only dismisses confirmed-redundant pending candidates).
-        if allow_warm_llm && !reconcile_pairs.is_empty() && !Self::is_preempted(cancel) {
-            report.reconciled = self
-                .reconcile_candidates_with_warm_llm(&reconcile_pairs, cancel)
-                .await;
-        }
 
         report.preempted = Self::is_preempted(cancel);
+        Ok(())
+    }
+
+    /// The single completion path for every attempted cycle: stamps the
+    /// duration, persists the cooldown (retaining the in-memory value and
+    /// reporting only once if persistence fails), and records the outcome.
+    /// Beyond the one metadata write the success path already performed,
+    /// it never delays foreground work.
+    fn finish_cycle(&self, report: &mut DreamReport, started: Instant, failure: Option<&str>) {
         report.duration_ms = started.elapsed().as_millis() as u64;
         let now_ts = unix_now_secs();
-        self.last_dream_unix.store(now_ts, Ordering::Relaxed);
-        if let Err(error) = self.store.set_dream_state(LAST_DREAM_KEY, &now_ts.to_string()) {
-            warn!("Failed to persist last dream time: {error:#}");
-        }
+        self.persist_cooldown(now_ts, |store, key, value| {
+            store.set_dream_state(key, value)
+        });
 
-        if report.total_work() > 0 {
-            self.journal.record_event(
-                JournalEventType::DreamCycleCompleted {
-                    embedded: report.embedded,
-                    tool_outcomes_indexed: report.tool_outcomes_indexed,
-                    deduped: report.deduped,
-                    reconciled: report.reconciled,
-                    duration_ms: report.duration_ms,
-                },
-                format!(
-                    "Idle dream cycle optimized memory in {} ms (embedded={}, tools={}, deduped={}, reconciled={}).",
-                    report.duration_ms,
-                    report.embedded,
-                    report.tool_outcomes_indexed,
-                    report.deduped,
-                    report.reconciled,
-                ),
-            );
-            info!(
-                "Dream cycle completed in {} ms: embedded={}, tools={}, deduped={}, reconciled={}",
+        if let Some(error) = failure {
+            warn!(
+                "Dream cycle failed in {} ms (embedded={}, tools={}, deduped={}): {}",
                 report.duration_ms,
                 report.embedded,
                 report.tool_outcomes_indexed,
                 report.deduped,
-                report.reconciled
+                error
+            );
+            self.journal.record_event(
+                JournalEventType::Error {
+                    message: format!("dream cycle failed: {error}"),
+                },
+                format!(
+                    "Dream cycle failed in {} ms (embedded={}, tools={}, deduped={}); cooldown persisted.",
+                    report.duration_ms, report.embedded, report.tool_outcomes_indexed, report.deduped
+                ),
+            );
+            return;
+        }
+
+        if report.preempted {
+            warn!(
+                "Dream cycle preempted in {} ms (embedded={}, tools={}, deduped={}); cooldown persisted.",
+                report.duration_ms, report.embedded, report.tool_outcomes_indexed, report.deduped
+            );
+            if report.total_work() > 0 {
+                self.record_completed(report, "preempted");
+            }
+            return;
+        }
+
+        if report.total_work() > 0 {
+            self.record_completed(report, "completed");
+            info!(
+                "Dream cycle completed in {} ms: embedded={}, tools={}, deduped={}",
+                report.duration_ms, report.embedded, report.tool_outcomes_indexed, report.deduped
             );
         } else {
             debug!(
@@ -252,22 +309,62 @@ impl Dreamer {
                 report.duration_ms
             );
         }
+    }
 
-        Ok(report)
+    fn record_completed(&self, report: &DreamReport, status: &str) {
+        self.journal.record_event(
+            JournalEventType::DreamCycleCompleted {
+                embedded: report.embedded,
+                tool_outcomes_indexed: report.tool_outcomes_indexed,
+                deduped: report.deduped,
+                duration_ms: report.duration_ms,
+            },
+            format!(
+                "Idle dream cycle {} in {} ms (embedded={}, tools={}, deduped={}).",
+                status,
+                report.duration_ms,
+                report.embedded,
+                report.tool_outcomes_indexed,
+                report.deduped
+            ),
+        );
+    }
+
+    /// Persist the cooldown timestamp. The in-memory value is always kept,
+    /// so a failed write still throttles retries in this process; the
+    /// failure is reported once until a later write succeeds.
+    fn persist_cooldown<F>(&self, now_ts: u64, persist: F)
+    where
+        F: FnOnce(&MetadataStore, &str, &str) -> Result<()>,
+    {
+        self.last_dream_unix.store(now_ts, Ordering::Relaxed);
+        match persist(&self.store, LAST_DREAM_KEY, &now_ts.to_string()) {
+            Ok(()) => {
+                self.cooldown_persist_failure_reported
+                    .store(false, Ordering::Relaxed);
+            }
+            Err(error) => {
+                if !self
+                    .cooldown_persist_failure_reported
+                    .swap(true, Ordering::Relaxed)
+                {
+                    warn!(
+                        "Failed to persist last dream time (in-memory cooldown retained): {error:#}"
+                    );
+                }
+            }
+        }
     }
 }
 
-fn dedup_and_cluster_candidates(
-    store: &MetadataStore,
-    embed_fn: &DreamEmbedFn,
-) -> Result<(usize, Vec<(MemoryRecord, MemoryRecord)>)> {
+fn dedup_candidates(store: &MetadataStore, embed_fn: &DreamEmbedFn) -> Result<usize> {
     let mut candidates = store.list_memories(MemoryFilter {
         scope: None,
         state: Some(MemoryState::Candidate),
         include_forgotten: false,
     })?;
     if candidates.is_empty() {
-        return Ok((0, Vec::new()));
+        return Ok(0);
     }
     // Keep newest first so older near-duplicates are rejected.
     candidates.sort_by_key(|a| std::cmp::Reverse(a.created_at));
@@ -290,7 +387,6 @@ fn dedup_and_cluster_candidates(
 
     let mut deduped = 0usize;
     let mut rejected_ids = std::collections::HashSet::new();
-    let mut reconcile_pairs = Vec::new();
 
     // 2a. Collapse near-duplicate pending candidates in the same scope.
     for i in 0..candidates.len() {
@@ -334,7 +430,6 @@ fn dedup_and_cluster_candidates(
         if cand_text.is_empty() {
             continue;
         }
-        let mut best_confirmed: Option<(f32, &MemoryRecord)> = None;
         for (k, conf) in confirmed.iter().enumerate() {
             if cand.scope != conf.scope {
                 continue;
@@ -349,78 +444,17 @@ fn dedup_and_cluster_candidates(
                     _ => 0.0,
                 }
             };
-            if sim >= DUPLICATE_COSINE_THRESHOLD {
-                if matches!(store.dismiss_duplicate_candidate(&cand.id), Ok(true)) {
-                    rejected_ids.insert(cand.id.clone());
-                    deduped += 1;
-                }
-                best_confirmed = None;
-                break;
-            }
-            if sim >= RECONCILE_MIN_COSINE && best_confirmed.is_none_or(|(best_s, _)| sim > best_s)
+            if sim >= DUPLICATE_COSINE_THRESHOLD
+                && matches!(store.dismiss_duplicate_candidate(&cand.id), Ok(true))
             {
-                best_confirmed = Some((sim, conf));
-            }
-        }
-        if let Some((_, conf)) = best_confirmed {
-            if reconcile_pairs.len() < MAX_RECONCILE_PAIRS_PER_CYCLE {
-                reconcile_pairs.push((cand.clone(), conf.clone()));
+                rejected_ids.insert(cand.id.clone());
+                deduped += 1;
+                break;
             }
         }
     }
 
-    Ok((deduped, reconcile_pairs))
-}
-
-impl Dreamer {
-    async fn reconcile_candidates_with_warm_llm(
-        &self,
-        pairs: &[(MemoryRecord, MemoryRecord)],
-        cancel: &CancellationToken,
-    ) -> usize {
-        // Re-check immediately before Pass 3 so a Sleep triggered during Passes
-        // 1-2 is never reversed by waking the engine.
-        if ProcessRegistry::global().lifecycle_state() != LifecycleState::Ready {
-            return 0;
-        }
-        let mut cfg = self.config_snapshot();
-        cfg.disable_thinking = true;
-        cfg.thinking_level = 0;
-        let engine = match InferenceEngine::connect_if_ready(&cfg).await {
-            Ok(Some(engine)) => engine,
-            _ => return 0,
-        };
-
-        let mut reconciled = 0usize;
-        for (cand, existing) in pairs {
-            if Self::is_preempted(cancel)
-                || ProcessRegistry::global().lifecycle_state() != LifecycleState::Ready
-            {
-                break;
-            }
-            let (Some(existing_text), Some(cand_text)) =
-                (existing.text.as_deref(), cand.text.as_deref())
-            else {
-                continue;
-            };
-            let prompt = format!(
-                "Compare two user memory statements.\nExisting saved memory: {}\nNew candidate: {}\n\nReply with exactly one word:\n- NOOP if the new candidate adds no new or updated fact beyond the existing memory.\n- KEEP if the new candidate updates, contradicts, or adds distinct information.",
-                existing_text, cand_text
-            );
-            let msgs = vec![
-                ChatMessage::system("You classify memory candidates strictly as NOOP or KEEP."),
-                ChatMessage::user(prompt),
-            ];
-            if let Ok(reply) = engine.chat_background(msgs).await {
-                if reply.trim().to_ascii_uppercase().starts_with("NOOP")
-                    && matches!(self.store.dismiss_duplicate_candidate(&cand.id), Ok(true))
-                {
-                    reconciled += 1;
-                }
-            }
-        }
-        reconciled
-    }
+    Ok(deduped)
 }
 
 fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {
@@ -458,6 +492,8 @@ mod tests {
 
     #[tokio::test]
     async fn dreamer_backfills_vectors_indexes_verified_tools_and_dedups_candidates() {
+        let _lifecycle = crate::test_fixtures::global_lifecycle_guard().await;
+        ProcessRegistry::global().mark_ready_for_test().await;
         let store = MetadataStore::open_in_memory().unwrap();
         store.create_session("s1", None, "Dream Test", None).unwrap();
 
@@ -571,13 +607,17 @@ mod tests {
         let cancel = CancellationToken::new();
 
         let report = dreamer
-            .run_cycle_with(embed_fn, false, &cancel)
+            .run_cycle_with(embed_fn, &cancel)
             .await
             .unwrap();
         assert_eq!(report.embedded, 1);
         assert_eq!(report.tool_outcomes_indexed, 1);
         assert_eq!(report.deduped, 1);
         assert!(!report.preempted);
+        assert!(
+            store.get_dream_state(LAST_DREAM_KEY).unwrap().is_some(),
+            "successful cycle must persist its cooldown"
+        );
 
         // Verified tool outcome is now searchable via episodic recall; denied one is NOT.
         let hits = store
@@ -597,22 +637,28 @@ mod tests {
             16,
             std::env::temp_dir().join("pivon-dream-cancel.log"),
         ));
-        let dreamer = Dreamer::new(store, journal, PivonConfig::default());
+        let dreamer = Dreamer::new(store.clone(), journal, PivonConfig::default());
         let cancel = CancellationToken::new();
         cancel.cancel();
 
         let embed_fn: DreamEmbedFn = Arc::new(|_| Some((vec![1.0], "test".to_string())));
         let report = dreamer
-            .run_cycle_with(embed_fn, false, &cancel)
+            .run_cycle_with(embed_fn, &cancel)
             .await
             .unwrap();
         assert!(report.preempted);
         assert_eq!(report.total_work(), 0);
+        assert!(
+            store.get_dream_state(LAST_DREAM_KEY).unwrap().is_some(),
+            "preempted cycle must persist its cooldown"
+        );
     }
 
     #[tokio::test]
     #[ignore = "uses locally installed ONNX MiniLM weights for live dreaming eval"]
     async fn live_minilm_dreaming_eval() {
+        let _lifecycle = crate::test_fixtures::global_lifecycle_guard().await;
+        ProcessRegistry::global().mark_ready_for_test().await;
         let minilm_dir = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(
             "Projects/local-model-storage/embedding/paraphrase-multilingual-MiniLM-L12-v2-onnx",
         );
@@ -792,7 +838,7 @@ mod tests {
         });
         let cancel = CancellationToken::new();
         let report = dreamer
-            .run_cycle_with(embed_fn, false, &cancel)
+            .run_cycle_with(embed_fn, &cancel)
             .await
             .unwrap();
 
@@ -835,7 +881,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dreamer_set_config_updates_live_and_pass3_never_wakes_sleeping_engine() {
+    async fn dreamer_set_config_updates_live_dream_enabled_gate() {
         let store = MetadataStore::open_in_memory().unwrap();
         let journal = Arc::new(AppJournal::new(
             16,
@@ -856,33 +902,201 @@ mod tests {
         cfg.dream_enabled = false;
         dreamer.set_config(cfg);
         assert!(!dreamer.can_dream(&sleep_wake, &monitor));
+    }
 
-        // Even if allow_warm_llm was true, Pass 3 must return 0 without waking
-        // when LifecycleState != Ready.
+    #[tokio::test]
+    async fn pre_cancelled_cycle_never_acquires_embedder_and_persists_cooldown() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let journal = Arc::new(AppJournal::new(
+            16,
+            std::env::temp_dir().join("pivon-dream-loader.log"),
+        ));
+        let dreamer = Dreamer::new(store.clone(), journal.clone(), PivonConfig::default());
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let loads_in_loader = loads.clone();
         let cancel = CancellationToken::new();
-        let c1 = MemoryRecord {
-            id: "c1".into(),
-            key: None,
-            text: Some("User likes tea".into()),
-            scope: MemoryScope::Global,
-            state: MemoryState::Candidate,
-            provenance: MemoryProvenance::Conversation,
-            source_session_id: None,
-            source_message_id: None,
-            revision: 1,
-            created_at: 1,
-            updated_at: 1,
-        };
-        let c2 = MemoryRecord {
-            id: "c2".into(),
-            state: MemoryState::Confirmed,
-            ..c1.clone()
-        };
+        cancel.cancel();
+
+        let report = dreamer
+            .run_cycle_with_loader(&cancel, move || {
+                loads_in_loader.fetch_add(1, Ordering::SeqCst);
+                let embed_fn: DreamEmbedFn = Arc::new(|_| None);
+                embed_fn
+            })
+            .await
+            .unwrap();
+
         assert_eq!(
-            dreamer
-                .reconcile_candidates_with_warm_llm(&[(c1, c2)], &cancel)
-                .await,
-            0
+            loads.load(Ordering::SeqCst),
+            0,
+            "pre-cancelled cycle must not acquire the embedder"
         );
+        assert!(report.preempted);
+        assert_eq!(report.total_work(), 0);
+        assert!(
+            store.get_dream_state(LAST_DREAM_KEY).unwrap().is_some(),
+            "preempted cycle must persist its cooldown"
+        );
+        let restarted = Dreamer::new(store.clone(), journal, PivonConfig::default());
+        assert!(!restarted.cooldown_elapsed(300));
+    }
+
+    #[tokio::test]
+    async fn failed_pass_persists_cooldown_so_restart_does_not_retry_within_cooldown() {
+        let _lifecycle = crate::test_fixtures::global_lifecycle_guard().await;
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let store = MetadataStore::open_in_memory().unwrap();
+        store.create_session("s_fail", None, "Fail Test", None).unwrap();
+        let u1 = MessageRecord {
+            id: "u1".to_string(),
+            session_id: "s_fail".to_string(),
+            parent_message_id: None,
+            role: "user".to_string(),
+            content: Some("My staging server runs on port 6432.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            token_count: 10,
+            created_at: 100,
+            scrubbed: false,
+        };
+        store.add_session_message(&u1).unwrap();
+        store.index_episodic_turn(&u1, None).unwrap();
+
+        let journal = Arc::new(AppJournal::new(
+            16,
+            std::env::temp_dir().join("pivon-dream-fail.log"),
+        ));
+        let dreamer = Dreamer::new(store.clone(), journal.clone(), PivonConfig::default());
+        let embed_fn: DreamEmbedFn = Arc::new(|_| panic!("injected dream pass failure"));
+        let cancel = CancellationToken::new();
+
+        let result = dreamer.run_cycle_with(embed_fn, &cancel).await;
+        assert!(result.is_err(), "injected pass failure must propagate");
+        assert!(
+            store.get_dream_state(LAST_DREAM_KEY).unwrap().is_some(),
+            "failed cycle must persist its cooldown"
+        );
+        assert!(!dreamer.cooldown_elapsed(300));
+
+        // A restarted dreamer over the same store honors the persisted
+        // cooldown instead of retrying on the next watchdog poll.
+        let restarted = Dreamer::new(store.clone(), journal, PivonConfig::default());
+        assert!(!restarted.cooldown_elapsed(300));
+    }
+
+    #[tokio::test]
+    async fn cycle_without_judge_leaves_review_queue_unchanged() {
+        let _lifecycle = crate::test_fixtures::global_lifecycle_guard().await;
+        ProcessRegistry::global().mark_ready_for_test().await;
+        let store = MetadataStore::open_in_memory().unwrap();
+        store.create_session("s_review", None, "Review Test", None).unwrap();
+        let u1 = MessageRecord {
+            id: "u1".to_string(),
+            session_id: "s_review".to_string(),
+            parent_message_id: None,
+            role: "user".to_string(),
+            content: Some("Our staging server uses port 6432.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            token_count: 10,
+            created_at: 100,
+            scrubbed: false,
+        };
+        store.add_session_message(&u1).unwrap();
+        store
+            .remember_memory(NewMemory {
+                scope: MemoryScope::Global,
+                key: "staging_port".to_string(),
+                text: "My staging server runs on port 6432.".to_string(),
+                provenance: MemoryProvenance::ExplicitUser,
+                source_session_id: Some("s_review".to_string()),
+                source_message_id: Some("u1".to_string()),
+            })
+            .unwrap();
+        let epoch = store.memory_revision_epoch().unwrap();
+        store
+            .create_conversation_memory_candidates(
+                "s_review",
+                "u1",
+                &epoch,
+                vec![NewMemoryCandidate {
+                    key: "staging_port_rephrased".to_string(),
+                    text: "Our staging server uses port 6432.".to_string(),
+                    evidence: "Our staging server uses port 6432.".to_string(),
+                }],
+            )
+            .unwrap();
+
+        let journal = Arc::new(AppJournal::new(
+            16,
+            std::env::temp_dir().join("pivon-dream-review.log"),
+        ));
+        let dreamer = Dreamer::new(store.clone(), journal, PivonConfig::default());
+        // Cosine 0.8 against the confirmed memory: below the deterministic
+        // duplicate threshold, inside the band the removed warm-LLM judge
+        // used to claim. With no judge, the candidate must be untouched.
+        let embed_fn: DreamEmbedFn = Arc::new(|text: &str| {
+            let vector = if text.contains("Our staging") {
+                vec![0.8, 0.6]
+            } else {
+                vec![1.0, 0.0]
+            };
+            Some((vector, "test-minilm".to_string()))
+        });
+        let cancel = CancellationToken::new();
+
+        let report = dreamer.run_cycle_with(embed_fn, &cancel).await.unwrap();
+        assert_eq!(report.deduped, 0);
+        assert!(!report.preempted);
+
+        let candidates = store
+            .list_memories(MemoryFilter {
+                scope: None,
+                state: Some(MemoryState::Candidate),
+                include_forgotten: false,
+            })
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].key.as_deref(), Some("staging_port_rephrased"));
+        assert_eq!(candidates[0].state, MemoryState::Candidate);
+    }
+
+    #[tokio::test]
+    async fn cooldown_persist_failure_retains_in_memory_cooldown_and_reports_once() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        let journal = Arc::new(AppJournal::new(
+            16,
+            std::env::temp_dir().join("pivon-dream-persist.log"),
+        ));
+        let dreamer = Dreamer::new(store, journal, PivonConfig::default());
+        let now = unix_now_secs();
+        assert!(!dreamer.cooldown_persist_failure_reported.load(Ordering::Relaxed));
+
+        dreamer.persist_cooldown(now, |_, _, _| {
+            Err(anyhow::anyhow!("injected persistence failure"))
+        });
+        assert!(dreamer.cooldown_persist_failure_reported.load(Ordering::Relaxed));
+        assert_eq!(dreamer.last_dream_unix.load(Ordering::Relaxed), now);
+        assert!(!dreamer.cooldown_elapsed(300));
+
+        // The latch stays set: a second failure is not reported again.
+        dreamer.persist_cooldown(now, |_, _, _| {
+            Err(anyhow::anyhow!("injected persistence failure, again"))
+        });
+        assert!(dreamer.cooldown_persist_failure_reported.load(Ordering::Relaxed));
+
+        // A successful persist clears the latch so the next failure reports.
+        dreamer.persist_cooldown(now, |store, key, value| {
+            store.set_dream_state(key, value)
+        });
+        assert!(!dreamer.cooldown_persist_failure_reported.load(Ordering::Relaxed));
     }
 }

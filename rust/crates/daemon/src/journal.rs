@@ -39,7 +39,6 @@ pub enum JournalEventType {
         embedded: usize,
         tool_outcomes_indexed: usize,
         deduped: usize,
-        reconciled: usize,
         duration_ms: u64,
     },
     DaemonStarted,
