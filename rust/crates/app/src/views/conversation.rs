@@ -890,7 +890,7 @@ impl Root {
             } else {
                 domain.clone()
             };
-            let vote = |value: Option<i8>, label: &str, active: bool, disabled: bool| {
+            let vote = |value: Option<i8>, label: &'static str, active: bool, disabled: bool| {
                 let state = self.state.clone();
                 let domain = domain.clone();
                 Button::new(SharedString::from(format!("pref-{label}-{id}")), label)
