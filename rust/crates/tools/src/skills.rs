@@ -441,9 +441,9 @@ impl Tool for SkillFinderTool {
                                         {
                                             seen_repos.push(item.full_name.clone());
                                             online_found = true;
-                                            let description = item.description.unwrap_or_else(|| {
-                                                "No description provided.".to_string()
-                                            });
+                                            let description = item.description
+                                                .as_deref()
+                                                .unwrap_or("No description provided.");
                                             let stars_str =
                                                 format!(" (⭐ {})", item.stargazers_count);
                                             online_markdown.push_str(&format_online_skill_result(
