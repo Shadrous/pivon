@@ -1469,3 +1469,227 @@ async fn recurring_task_keeps_next_run_on_transient_failure_and_all_three_types_
     drop(reopened);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn failed_postpone_keeps_task_pending_throttles_and_notifies_once_until_state_change() {
+    let _lock = s03_test_lock().await;
+
+    struct CountingNotificationChild;
+    impl crate::windows::NotificationChild for CountingNotificationChild {
+        fn try_wait(&mut self) -> std::io::Result<Option<bool>> {
+            Ok(Some(true))
+        }
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct CountingNotificationFactory {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        messages: Arc<StdMutex<Vec<String>>>,
+    }
+    impl crate::windows::NotificationChildFactory for CountingNotificationFactory {
+        fn spawn(
+            &self,
+            title: &str,
+            message: &str,
+        ) -> std::io::Result<Box<dyn crate::windows::NotificationChild>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.messages
+                .lock()
+                .unwrap()
+                .push(format!("{title}: {message}"));
+            Ok(Box::new(CountingNotificationChild))
+        }
+    }
+
+    let store = MetadataStore::open_in_memory().unwrap();
+    let monitor = Arc::new(ResourceMonitor::new(1000, Some(2000)));
+    monitor.set_mock_engine_identity(Some(777));
+    monitor
+        .set_mock_snapshot(Some(crate::resource::VramSnapshot {
+            total_mb: 8192,
+            used_mb: 7000,
+            free_mb: 1192,
+            external_used_mb: Some(6500),
+            llama_server_used_mb: Some(500),
+            gpu_utilization_pct: Some(95),
+            sampled_at_unix_ms: 1,
+        }))
+        .await;
+
+    let notification_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let notification_messages = Arc::new(StdMutex::new(Vec::new()));
+    let scheduler = TaskScheduler::new(Some(store.clone()), None, Some(monitor), None)
+        .unwrap()
+        .with_vram_retry_delay_secs(900)
+        .with_notification_factory(Arc::new(CountingNotificationFactory {
+            calls: notification_calls.clone(),
+            messages: notification_messages.clone(),
+        }));
+    scheduler.arm_next_postpone_failure();
+
+    let now_ts = Local::now().timestamp() as u64;
+    let original_next_run_at = now_ts - 5;
+    let task = ScheduledTaskRecord {
+        id: "postpone_fail".to_string(),
+        task_type: "agent_prompt".to_string(),
+        schedule_type: "interval".to_string(),
+        schedule_expr: "300".to_string(),
+        next_run_at: original_next_run_at,
+        payload: "Summarize".to_string(),
+        description: "Postpone failure test".to_string(),
+        enabled: true,
+        created_at: now_ts - 60,
+        last_run_at: None,
+        last_status: None,
+        run_count: 0,
+        max_runs: None,
+        permission_policy: "bounded_local_reads".to_string(),
+    };
+    store.add_scheduled_task(&task).unwrap();
+
+    // First evaluation: postpone fails, task stays pending (never runs early).
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+    let pending = store.get_scheduled_task("postpone_fail").unwrap().unwrap();
+    assert_eq!(pending.next_run_at, original_next_run_at);
+    assert_eq!(pending.last_status, None);
+    assert_eq!(pending.run_count, 0);
+    assert!(store.list_scheduled_task_runs("postpone_fail").unwrap().is_empty());
+    assert_eq!(scheduler.postpone_attempt_count(), 1);
+    assert_eq!(notification_calls.load(Ordering::SeqCst), 1);
+    assert!(notification_messages.lock().unwrap()[0].contains("could not be postponed"));
+
+    // Identical repeat evaluation inside the retry interval is throttled:
+    // no new postpone attempt and no repeated identical notification.
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+    let still_pending = store.get_scheduled_task("postpone_fail").unwrap().unwrap();
+    assert_eq!(still_pending.next_run_at, original_next_run_at);
+    assert_eq!(scheduler.postpone_attempt_count(), 1);
+    assert_eq!(notification_calls.load(Ordering::SeqCst), 1);
+
+    // A state change (the occurrence was rescheduled) ends suppression: the
+    // next attempt runs the real postpone and notifies again.
+    store
+        .postpone_task("postpone_fail", now_ts - 1, "test rescheduled occurrence")
+        .unwrap();
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+    let postponed = store.get_scheduled_task("postpone_fail").unwrap().unwrap();
+    assert!(postponed.next_run_at >= now_ts + 850);
+    assert!(postponed
+        .last_status
+        .unwrap()
+        .contains("delayed: vram pressure"));
+    assert_eq!(scheduler.postpone_attempt_count(), 2);
+    assert_eq!(notification_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn scheduled_tool_set_excludes_lineage_tools_and_result_id_but_keeps_independent_compute() {
+    let store = MetadataStore::open_in_memory().unwrap();
+    let mut raw = pivon_tools::default_native_tools_with_policy(0.35, None);
+    raw.push(
+        Arc::new(pivon_tools::read_result::ReadResultTool::new(
+            store.clone(),
+            None,
+        )) as Arc<dyn Tool>,
+    );
+    raw.push(
+        Arc::new(pivon_tools::recall_history::RecallHistoryTool::new(
+            store.clone(),
+            None,
+            None,
+        )) as Arc<dyn Tool>,
+    );
+
+    // The filter applied at scheduled-prompt construction.
+    let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::new(false));
+    dispatcher.register_all(TaskScheduler::scheduled_tool_set(raw));
+
+    assert!(dispatcher.get("recall_history").is_none());
+    assert!(dispatcher.get("read_result").is_none());
+    let compute = dispatcher
+        .get("compute")
+        .expect("independent compute must be retained");
+    assert!(!compute.description().contains("#rN"));
+
+    let definitions = dispatcher.openai_tools_definitions();
+    let definitions = definitions.as_array().expect("tool definitions array");
+    let function_names: Vec<&str> = definitions
+        .iter()
+        .filter_map(|definition| definition["function"]["name"].as_str())
+        .collect();
+    assert!(!function_names.contains(&"recall_history"));
+    assert!(!function_names.contains(&"read_result"));
+    assert!(function_names.contains(&"compute"));
+    let compute_definition = definitions
+        .iter()
+        .find(|definition| definition["function"]["name"] == "compute")
+        .expect("compute definition");
+    let properties = compute_definition["function"]["parameters"]["properties"]
+        .as_object()
+        .expect("compute properties");
+    assert!(!properties.contains_key("result_id"));
+    assert!(properties.contains_key("path"));
+
+    let eval = dispatcher
+        .dispatch("compute", json!({"action": "eval", "expression": "1+2"}))
+        .await
+        .expect("eval retained");
+    assert!(eval.contains("\"result\":\"3\""), "{eval}");
+
+    let date = dispatcher
+        .dispatch(
+            "compute",
+            json!({"action": "date", "op": "weekday", "date": "2026-01-05"}),
+        )
+        .await
+        .expect("date retained");
+    assert!(date.contains("Monday"), "{date}");
+
+    let csv_path = std::env::temp_dir().join(format!(
+        "pivon-scheduled-compute-table-{}.csv",
+        std::process::id()
+    ));
+    std::fs::write(&csv_path, "name,amount\nalpha,10\nbeta,20\n").unwrap();
+    let table = dispatcher
+        .dispatch(
+            "compute",
+            json!({
+                "action": "table",
+                "path": csv_path.to_string_lossy().into_owned(),
+                "aggregate_op": "sum",
+                "aggregate_column": "amount",
+            }),
+        )
+        .await
+        .expect("table by path retained");
+    assert!(table.contains("30"), "{table}");
+    let _ = std::fs::remove_file(&csv_path);
+
+    let rejected = dispatcher
+        .dispatch(
+            "compute",
+            json!({"action": "table", "result_id": "#r12345678"}),
+        )
+        .await;
+    assert!(
+        rejected.is_err(),
+        "result_id compute must be rejected in scheduled context"
+    );
+}
+
+#[tokio::test]
+async fn scheduler_start_without_tokio_runtime_returns_an_error() {
+    let _lock = s03_test_lock().await;
+    let store = MetadataStore::open_in_memory().unwrap();
+    let scheduler = Arc::new(TaskScheduler::new(Some(store), None, None, None).unwrap());
+    // A plain thread has no current Tokio runtime, unlike this test future.
+    let failed_without_runtime = std::thread::spawn(move || scheduler.start().is_err())
+        .join()
+        .expect("start thread must not panic");
+    assert!(
+        failed_without_runtime,
+        "starting without a Tokio runtime must be Err, not a silent no-op"
+    );
+}

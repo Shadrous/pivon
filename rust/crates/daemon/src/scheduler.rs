@@ -17,12 +17,11 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
-#[cfg(test)]
+use std::time::{Duration, Instant};
 use std::{future::Future, pin::Pin};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 #[cfg(test)]
 type ScheduledTaskFuture = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
@@ -91,6 +90,121 @@ impl ScheduledExecution {
     }
 }
 
+/// Reminder of a failed VRAM-pressure postpone attempt, used to throttle
+/// repeat postpone attempts and suppress identical notifications.
+struct PostponeFailureState {
+    /// Identity of the unchanged due task plus delay behind the failure.
+    signature: String,
+    last_attempt: Instant,
+    notified: bool,
+}
+
+enum PostponeGate {
+    Attempt { notify_on_failure: bool },
+    Throttled,
+}
+
+/// Scheduler-local view of the compute tool without lineage-bound operations.
+///
+/// Scheduled prompts never receive the foreground conversation lineage, so
+/// the stored-result operation is removed from the advertised schema and
+/// rejected here if called anyway. Independent operations (eval, date, and
+/// table by path) delegate unchanged to the wrapped tool. The wrapped
+/// tool itself is never granted a scope by this type.
+struct ScheduledComputeTool {
+    inner: Arc<dyn pivon_tools::Tool>,
+    description: String,
+    schema: serde_json::Value,
+}
+
+impl ScheduledComputeTool {
+    fn new(inner: Arc<dyn pivon_tools::Tool>) -> Self {
+        let mut schema = pivon_tools::Tool::parameters_schema(inner.as_ref());
+        if let Some(properties) = schema
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            properties.remove("result_id");
+        }
+        let description = pivon_tools::Tool::description(inner.as_ref())
+            .replace(" or #rN handles", "");
+        Self {
+            inner,
+            description,
+            schema,
+        }
+    }
+
+    fn result_id_rejection(args: &serde_json::Value) -> Option<anyhow::Error> {
+        args.get("result_id")
+            .filter(|value| !value.is_null())
+            .map(|_| {
+                anyhow::anyhow!("compute result_id operation is unavailable in scheduled tasks without conversation lineage; use eval, date, or table by path instead")
+            })
+    }
+}
+
+// Manual async-trait impl: pivon-daemon does not depend on async-trait in
+// production builds, so this delegates with the trait's expanded signature.
+#[allow(clippy::manual_async_fn)]
+impl pivon_tools::Tool for ScheduledComputeTool {
+    fn name(&self) -> &str {
+        pivon_tools::Tool::name(self.inner.as_ref())
+    }
+
+    fn description(&self) -> &str {
+        &self.description
+    }
+
+    fn parameters_schema(&self) -> serde_json::Value {
+        self.schema.clone()
+    }
+
+    fn is_mutating(&self) -> bool {
+        pivon_tools::Tool::is_mutating(self.inner.as_ref())
+    }
+
+    fn mutation_for_args(&self, args: &serde_json::Value) -> Result<bool> {
+        if let Some(error) = Self::result_id_rejection(args) {
+            return Err(error);
+        }
+        pivon_tools::Tool::mutation_for_args(self.inner.as_ref(), args)
+    }
+
+    fn approval_summary(&self, args: &serde_json::Value) -> Option<String> {
+        pivon_tools::Tool::approval_summary(self.inner.as_ref(), args)
+    }
+
+    fn capability(&self, args: &serde_json::Value) -> ToolCapability {
+        pivon_tools::Tool::capability(self.inner.as_ref(), args)
+    }
+
+    fn supports_offline(&self) -> bool {
+        pivon_tools::Tool::supports_offline(self.inner.as_ref())
+    }
+
+    fn shutdown(&self) {
+        pivon_tools::Tool::shutdown(self.inner.as_ref());
+    }
+
+    fn execute<'life0, 'async_trait>(
+        &'life0 self,
+        args: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<String>> + Send + 'async_trait>>
+    where
+        Self: 'async_trait,
+        'life0: 'async_trait,
+    {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if let Some(error) = Self::result_id_rejection(&args) {
+                return Err(error);
+            }
+            pivon_tools::Tool::execute(inner.as_ref(), args).await
+        })
+    }
+}
+
 /// The background task scheduler coordinating scheduled OS commands and autonomous agent tasks.
 pub struct TaskScheduler {
     store: MetadataStore,
@@ -103,6 +217,11 @@ pub struct TaskScheduler {
     cancel_token: CancellationToken,
     cancel_notify: Arc<tokio::sync::Notify>,
     active_runs: Mutex<HashMap<String, (String, CancellationToken)>>,
+    postpone_failures: Mutex<HashMap<String, PostponeFailureState>>,
+    #[cfg(test)]
+    fail_next_postpone: Arc<std::sync::atomic::AtomicBool>,
+    #[cfg(test)]
+    postpone_attempts: Arc<std::sync::atomic::AtomicUsize>,
     runtime_services: Option<Arc<RuntimeCoordinator>>,
     #[cfg(test)]
     test_executor: Option<Arc<dyn ScheduledTaskExecutor>>,
@@ -168,6 +287,11 @@ impl TaskScheduler {
             cancel_token: CancellationToken::new(),
             cancel_notify: Arc::new(tokio::sync::Notify::new()),
             active_runs: Mutex::new(HashMap::new()),
+            postpone_failures: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            fail_next_postpone: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            #[cfg(test)]
+            postpone_attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             runtime_services: None,
             #[cfg(test)]
             test_executor: None,
@@ -251,6 +375,97 @@ impl TaskScheduler {
         show_tray_notification(title, message).await
     }
 
+    /// Decide whether a repeated VRAM-pressure postpone may be attempted.
+    ///
+    /// An unchanged failure (same signature) is throttled for the existing
+    /// retry interval; after that interval the attempt may repeat but its
+    /// identical notification stays suppressed until the signature changes.
+    fn postpone_decision(
+        &self,
+        task_id: &str,
+        signature: &str,
+        retry_delay: Duration,
+        now: Instant,
+    ) -> PostponeGate {
+        let failures = self
+            .postpone_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(state) = failures.get(task_id) {
+            if state.signature == signature {
+                if now.duration_since(state.last_attempt) < retry_delay {
+                    return PostponeGate::Throttled;
+                }
+                return PostponeGate::Attempt {
+                    notify_on_failure: !state.notified,
+                };
+            }
+        }
+        PostponeGate::Attempt {
+            notify_on_failure: true,
+        }
+    }
+
+    fn record_postpone_failure(
+        &self,
+        task_id: &str,
+        signature: String,
+        now: Instant,
+        notified: bool,
+    ) {
+        let mut failures = self
+            .postpone_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let already_notified = failures
+            .get(task_id)
+            .filter(|state| state.signature == signature)
+            .is_some_and(|state| state.notified);
+        failures.insert(
+            task_id.to_string(),
+            PostponeFailureState {
+                signature,
+                last_attempt: now,
+                notified: notified || already_notified,
+            },
+        );
+    }
+
+    fn clear_postpone_failure(&self, task_id: &str) {
+        let mut failures = self
+            .postpone_failures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        failures.remove(task_id);
+    }
+
+    /// Persist one VRAM-pressure postpone; errors are the caller's to handle.
+    fn attempt_postpone_task(
+        &self,
+        task_id: &str,
+        delayed_next_run: u64,
+        reason: &str,
+    ) -> Result<()> {
+        #[cfg(test)]
+        {
+            self.postpone_attempts.fetch_add(1, Ordering::SeqCst);
+            if self.fail_next_postpone.swap(false, Ordering::SeqCst) {
+                anyhow::bail!("injected postpone failure");
+            }
+        }
+        self.store.postpone_task(task_id, delayed_next_run, reason)
+    }
+
+    #[cfg(test)]
+    fn arm_next_postpone_failure(&self) {
+        self.fail_next_postpone.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(test)]
+    fn postpone_attempt_count(&self) -> usize {
+        self.postpone_attempts.load(Ordering::SeqCst)
+    }
+
     /// Set a custom VRAM contention retry delay in seconds.
     pub fn with_vram_retry_delay_secs(mut self, delay_secs: u64) -> Self {
         self.vram_retry_delay_secs = AtomicU64::new(delay_secs);
@@ -302,12 +517,18 @@ impl TaskScheduler {
         Ok(changed)
     }
 
-    /// Start the background polling task. Returns Option<JoinHandle<()>>.
-    pub fn start(self: Arc<Self>) -> Option<JoinHandle<()>> {
+    /// Start the background polling task.
+    ///
+    /// Fails instead of silently doing nothing when there is no current
+    /// Tokio runtime to spawn the loop on.
+    pub fn start(self: Arc<Self>) -> Result<JoinHandle<()>> {
         let cancel_token = self.cancel_token.clone();
         let interval = self.poll_interval;
 
-        if let Ok(rt_handle) = tokio::runtime::Handle::try_current() {
+        let rt_handle = tokio::runtime::Handle::try_current().map_err(|_| {
+            anyhow::anyhow!("TaskScheduler requires an active Tokio runtime to start")
+        })?;
+        {
             let task = rt_handle.spawn(async move {
                 info!(
                     "TaskScheduler background loop started (interval: {:?})",
@@ -329,9 +550,7 @@ impl TaskScheduler {
                     }
                 }
             });
-            Some(task)
-        } else {
-            None
+            Ok(task)
         }
     }
 
@@ -413,49 +632,102 @@ impl TaskScheduler {
                     let retry_delay_secs = self.vram_retry_delay_secs.load(Ordering::Relaxed);
                     let delay_mins = retry_delay_secs / 60;
                     let delayed_next_run = now_ts + retry_delay_secs;
-                    warn!(
-                        "VRAM pressure/gaming detected. Postponing scheduled agent task [{}] '{}' by {} mins.",
-                        task_id, task.description, delay_mins
+                    let signature = format!(
+                        "{}|{}|{}|{delay_mins}",
+                        task_id, task.next_run_at, task.description
                     );
+                    let now = Instant::now();
+                    let notify_on_failure = match self.postpone_decision(
+                        &task_id,
+                        &signature,
+                        Duration::from_secs(retry_delay_secs),
+                        now,
+                    ) {
+                        PostponeGate::Throttled => {
+                            debug!(
+                                "Throttling repeated postpone attempt for scheduled agent task [{}] '{}' after a failed postpone; task remains pending.",
+                                task_id, task.description
+                            );
+                            return Ok(1);
+                        }
+                        PostponeGate::Attempt { notify_on_failure } => notify_on_failure,
+                    };
 
-                    if let Err(error) = self
-                        .show_notification(
-                            "Pivon: Scheduled Task Postponed",
-                            &format!(
-                                "Task '{}' was delayed by {}m due to active GPU usage / gaming.",
-                                task.description, delay_mins
-                            ),
-                        )
-                        .await
-                    {
-                        warn!("Scheduled-task postponement notification failed: {error:#}");
-                    }
-
-                    if let Some(ref journal) = self.journal {
-                        journal.record_event(
-                            JournalEventType::ScheduledTaskDelayed {
-                                task_id: task_id.clone(),
-                                reason: format!(
-                                    "VRAM pressure/gaming detected; postponed {}m",
-                                    delay_mins
-                                ),
-                            },
-                            format!(
-                                "[{}] {} -> postponed {}m",
-                                task_id, task.description, delay_mins
-                            ),
-                        );
-                    }
-
-                    let _ = self.store.postpone_task(
+                    match self.attempt_postpone_task(
                         &task_id,
                         delayed_next_run,
                         &format!("delayed: vram pressure (retrying in {}m)", delay_mins),
-                    );
+                    ) {
+                        Ok(()) => {
+                            self.clear_postpone_failure(&task_id);
+                            warn!(
+                                "VRAM pressure/gaming detected. Postponing scheduled agent task [{}] '{}' by {} mins.",
+                                task_id, task.description, delay_mins
+                            );
+                            if let Err(error) = self
+                                .show_notification(
+                                    "Pivon: Scheduled Task Postponed",
+                                    &format!(
+                                        "Task '{}' was delayed by {}m due to active GPU usage / gaming.",
+                                        task.description, delay_mins
+                                    ),
+                                )
+                                .await
+                            {
+                                warn!("Scheduled-task postponement notification failed: {error:#}");
+                            }
+                            if let Some(ref journal) = self.journal {
+                                journal.record_event(
+                                    JournalEventType::ScheduledTaskDelayed {
+                                        task_id: task_id.clone(),
+                                        reason: format!(
+                                            "VRAM pressure/gaming detected; postponed {}m",
+                                            delay_mins
+                                        ),
+                                    },
+                                    format!(
+                                        "[{}] {} -> postponed {}m",
+                                        task_id, task.description, delay_mins
+                                    ),
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            warn!(
+                                "Failed to postpone scheduled agent task [{}] '{}' under VRAM pressure; task remains pending and will be retried after {}m: {error:#}",
+                                task_id, task.description, delay_mins
+                            );
+                            let mut notified = false;
+                            if notify_on_failure {
+                                match self
+                                    .show_notification(
+                                        "Pivon: Scheduled Task Postponed",
+                                        &format!(
+                                            "Task '{}' could not be postponed due to active GPU usage / gaming; it remains pending and will be retried in {}m.",
+                                            task.description, delay_mins
+                                        ),
+                                    )
+                                    .await
+                                {
+                                    Ok(()) => notified = true,
+                                    Err(notify_error) => {
+                                        warn!("Scheduled-task postponement failure notification failed: {notify_error:#}");
+                                    }
+                                }
+                            }
+                            self.record_postpone_failure(&task_id, signature, now, notified);
+                        }
+                    }
 
                     return Ok(1);
                 }
             }
+        }
+
+        // Pressure has cleared (or does not apply): any failed-postpone
+        // suppression for this task is stale and must not outlive the run.
+        if task.task_type == "agent_prompt" {
+            self.clear_postpone_failure(&task_id);
         }
 
         #[cfg(test)]
@@ -802,6 +1074,28 @@ impl TaskScheduler {
         }
     }
 
+    /// Filter a native tool list down to what a scheduled prompt may use.
+    ///
+    /// Scheduled runs have no conversation lineage, so lineage-bound tools
+    /// are omitted entirely rather than advertised and then failing, and
+    /// compute loses only its stored-result operation. The foreground
+    /// user scope is never granted here. Independent compute operations
+    /// (eval, date, table by path) are retained through the wrapper.
+    fn scheduled_tool_set(
+        tools: Vec<Arc<dyn pivon_tools::Tool>>,
+    ) -> Vec<Arc<dyn pivon_tools::Tool>> {
+        tools
+            .into_iter()
+            .filter_map(|tool| match pivon_tools::Tool::name(tool.as_ref()) {
+                "recall_history" | "read_result" => None,
+                "compute" => Some(
+                    Arc::new(ScheduledComputeTool::new(tool)) as Arc<dyn pivon_tools::Tool>,
+                ),
+                _ => Some(tool),
+            })
+            .collect()
+    }
+
     fn scheduled_tool_allowed(
         dispatcher: &ToolDispatcher,
         tool: &str,
@@ -890,7 +1184,7 @@ impl TaskScheduler {
                     config.effective_path_policy(),
                 )
             });
-        dispatcher.register_all(native_tools);
+        dispatcher.register_all(Self::scheduled_tool_set(native_tools));
 
         // Scheduled prompts run under `ToolExecutionPolicy::new(false)`, which
         // blocks `UnrestrictedExternal` (including all MCP tools). Never start

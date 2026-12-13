@@ -167,7 +167,11 @@ impl PivonDaemon {
     }
 
     /// Start the background resource monitor, auto-sleep watchdog, and scheduled task loop.
-    pub fn start(&mut self, config: &PivonConfig) {
+    ///
+    /// Returns an error instead of silently doing nothing (and claiming
+    /// success) when there is no current Tokio runtime for the watchdog
+    /// and scheduler loops, or when either loop fails to start.
+    pub fn start(&mut self, config: &PivonConfig) -> Result<()> {
         if self
             .watchdog_handle
             .lock()
@@ -175,13 +179,14 @@ impl PivonDaemon {
             .is_some()
         {
             info!("Daemon watchdog is already running.");
-            return;
+            return Ok(());
         }
 
-        self.journal.record_event(
-            JournalEventType::DaemonStarted,
-            "Pivon daemon watchdog service started.",
-        );
+        // Require a runtime before journaling a start or spawning anything:
+        // both starters below spawn onto the current runtime.
+        tokio::runtime::Handle::try_current().map_err(|_| {
+            anyhow::anyhow!("Pivon daemon requires an active Tokio runtime to start")
+        })?;
 
         self.resource_monitor
             .set_vram_pressure_threshold_mb(config.heavy_load_threshold_mb);
@@ -196,18 +201,38 @@ impl PivonDaemon {
                 self.shutdown_token.clone(),
                 Some(self.dreamer.clone()),
             );
+        let Some(handle) = handle else {
+            return Err(anyhow::anyhow!(
+                "Pivon daemon watchdog failed to start (no active Tokio runtime)"
+            ));
+        };
         *self
             .watchdog_handle
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = handle;
+            .unwrap_or_else(|e| e.into_inner()) = Some(handle);
 
-        let sched_handle = self.task_scheduler.clone().start();
+        let sched_handle = match self.task_scheduler.clone().start() {
+            Ok(handle) => handle,
+            Err(error) => {
+                // Roll back the watchdog so a failed start leaves no loop
+                // running and the daemon can be started again.
+                if let Some(mut watchdog) = self.take_watchdog_handle() {
+                    watchdog.abort();
+                }
+                return Err(error);
+            }
+        };
         *self
             .scheduler_handle
             .lock()
-            .unwrap_or_else(|e| e.into_inner()) = sched_handle;
+            .unwrap_or_else(|e| e.into_inner()) = Some(sched_handle);
 
+        self.journal.record_event(
+            JournalEventType::DaemonStarted,
+            "Pivon daemon watchdog service started.",
+        );
         info!("Daemon and task scheduler started successfully.");
+        Ok(())
     }
 
     fn take_watchdog_handle(&self) -> Option<tokio::task::JoinHandle<()>> {
@@ -319,7 +344,7 @@ mod tests {
         let mut daemon = PivonDaemon::new_with_config_and_store(100, 10, &config, Some(store))
             .expect("construct isolated daemon");
 
-        daemon.start(&config);
+        daemon.start(&config).expect("start inside a Tokio runtime must succeed");
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
         let snapshot = daemon.resource_monitor().poll_gpu_vram().ok();
@@ -328,5 +353,38 @@ mod tests {
         }
 
         daemon.stop();
+    }
+
+    #[tokio::test]
+    async fn daemon_start_without_tokio_runtime_is_an_error_not_a_silent_success() {
+        let _lifecycle = crate::test_fixtures::global_lifecycle_guard().await;
+        let config = PivonConfig::default();
+        let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
+        let daemon = PivonDaemon::new_with_config_and_store(100, 10, &config, Some(store))
+            .expect("construct isolated daemon");
+
+        // A plain thread has no current Tokio runtime, unlike this test future.
+        let thread_config = config.clone();
+        let (daemon, start_result) = std::thread::spawn(move || {
+            let mut daemon = daemon;
+            let result = daemon.start(&thread_config);
+            (daemon, result)
+        })
+        .join()
+        .expect("start thread must not panic");
+
+        let error = start_result.expect_err("start without a Tokio runtime must fail");
+        assert!(
+            error.to_string().contains("Tokio runtime"),
+            "unexpected start error: {error:#}"
+        );
+        assert!(
+            daemon
+                .journal()
+                .recent_entries(10)
+                .iter()
+                .all(|entry| !matches!(entry.event, JournalEventType::DaemonStarted)),
+            "a failed start must not journal a successful daemon start"
+        );
     }
 }

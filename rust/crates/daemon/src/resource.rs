@@ -2,8 +2,10 @@ use anyhow::Result;
 use pivon_core::process::ProcessRegistry;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 #[cfg(test)]
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -24,16 +26,36 @@ pub struct HeavyLoadObservation {
     pub memory_pressure: Option<u32>,
 }
 
+/// One coalesced hardware sample shared by every reader of a monitor.
+///
+/// Readers within one poll interval reuse it -- including a failed reading,
+/// so concurrent callers cannot trigger a retry storm. It is keyed by the
+/// engine identity observed at capture time and is never served after that
+/// identity changes or the interval expires.
+struct SharedSample {
+    captured_at: Instant,
+    engine_identity: Option<u32>,
+    result: std::result::Result<VramSnapshot, String>,
+}
+
 /// Hardware Resource Monitor tracking GPU VRAM pressure and gaming load.
 pub struct ResourceMonitor {
     poll_interval: Duration,
     /// Hand-set threshold in MiB; 0 means automatic.
     vram_pressure_threshold_mb: AtomicU64,
     consecutive_heavy_polls: Arc<AtomicU32>,
+    shared_sample: std::sync::Mutex<Option<SharedSample>>,
     #[cfg(test)]
     mock_snapshot: Arc<Mutex<Option<VramSnapshot>>>,
     #[cfg(test)]
     mock_pressure: AtomicU32,
+    #[cfg(test)]
+    mock_poll_count: AtomicUsize,
+    #[cfg(test)]
+    mock_poll_error: std::sync::Mutex<Option<String>>,
+    /// u64::MAX means use the live server PID; 0 means no engine.
+    #[cfg(test)]
+    mock_engine_identity: AtomicU64,
 }
 
 fn llama_pid() -> Option<u32> {
@@ -49,10 +71,17 @@ impl ResourceMonitor {
             poll_interval: Duration::from_millis(poll_interval_ms),
             vram_pressure_threshold_mb: AtomicU64::new(vram_pressure_threshold_mb.unwrap_or(0)),
             consecutive_heavy_polls: Arc::new(AtomicU32::new(0)),
+            shared_sample: std::sync::Mutex::new(None),
             #[cfg(test)]
             mock_snapshot: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             mock_pressure: AtomicU32::new(0),
+            #[cfg(test)]
+            mock_poll_count: AtomicUsize::new(0),
+            #[cfg(test)]
+            mock_poll_error: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            mock_engine_identity: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -73,11 +102,68 @@ impl ResourceMonitor {
     }
 
     /// Configure a synthetic snapshot for unit testing.
+    ///
+    /// Reconfiguring the fixture invalidates any coalesced sample so the
+    /// next poll observes the new snapshot.
     #[cfg(test)]
     #[doc(hidden)]
     pub async fn set_mock_snapshot(&self, snapshot: Option<VramSnapshot>) {
-        let mut lock = self.mock_snapshot.lock().await;
-        *lock = snapshot;
+        {
+            let mut lock = self.mock_snapshot.lock().await;
+            *lock = snapshot;
+        }
+        self.invalidate_shared_snapshot();
+    }
+
+    /// Drop any coalesced sample; the next poll refreshes from hardware.
+    /// Engine swap/sleep callers can use this, and the engine-identity key
+    /// also invalidates automatically when the live PID changes or goes away.
+    pub fn invalidate_shared_snapshot(&self) {
+        let mut guard = self
+            .shared_sample
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
+    }
+
+    /// Engine identity keying the shared sample: the live server PID.
+    fn current_engine_identity(&self) -> Option<u32> {
+        #[cfg(test)]
+        let mocked_identity = self.mock_engine_identity.load(Ordering::Relaxed);
+        #[cfg(test)]
+        if mocked_identity != u64::MAX {
+            return (mocked_identity > 0).then_some(mocked_identity as u32);
+        }
+        llama_pid()
+    }
+
+    /// Configure the engine identity used as the shared-sample key in tests.
+    #[cfg(test)]
+    #[doc(hidden)]
+    pub fn set_mock_engine_identity(&self, pid: Option<u32>) {
+        self.mock_engine_identity
+            .store(pid.map_or(0, u64::from), Ordering::Relaxed);
+    }
+
+    /// Force refreshes to fail in tests (None restores mock/hardware reads).
+    #[cfg(test)]
+    #[doc(hidden)]
+    pub fn set_mock_poll_error(&self, error: Option<&str>) {
+        {
+            let mut guard = self
+                .mock_poll_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = error.map(str::to_string);
+        }
+        self.invalidate_shared_snapshot();
+    }
+
+    /// Number of uncached refresh attempts (success or failure) in tests.
+    #[cfg(test)]
+    #[doc(hidden)]
+    pub fn mock_poll_count(&self) -> usize {
+        self.mock_poll_count.load(Ordering::SeqCst)
     }
 
     /// Dynamically detect installed GPU name via NVML.
@@ -90,7 +176,61 @@ impl ResourceMonitor {
     }
 
     /// Poll the GPU for current VRAM usage, external VRAM pressure, and utilization.
+    ///
+    /// Every reader of this monitor (watchdog, scheduler, Dreamer, API VRAM
+    /// status) shares one timestamped sample per poll interval: concurrent
+    /// and repeated reads within the interval coalesce onto a single
+    /// uncached refresh, including a failed reading. An expired sample or a
+    /// sample captured for a different engine identity is refreshed, never
+    /// served as current; a failed refresh is returned as an error, never
+    /// as a stale snapshot or a zeroed one.
     pub fn poll_gpu_vram(&self) -> Result<VramSnapshot> {
+        let engine_identity = self.current_engine_identity();
+        // Hold the cache lock across the refresh so concurrent readers
+        // coalesce onto this one sample instead of each polling hardware.
+        let mut cache = self
+            .shared_sample
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(sample) = cache.as_ref() {
+            if sample.engine_identity == engine_identity
+                && sample.captured_at.elapsed() < self.poll_interval
+            {
+                return match &sample.result {
+                    Ok(snapshot) => Ok(snapshot.clone()),
+                    Err(message) => Err(anyhow::Error::msg(message.clone())),
+                };
+            }
+        }
+
+        #[cfg(test)]
+        self.mock_poll_count.fetch_add(1, Ordering::SeqCst);
+
+        let result = self.poll_gpu_vram_uncached();
+        *cache = Some(SharedSample {
+            captured_at: Instant::now(),
+            engine_identity,
+            result: match &result {
+                Ok(snapshot) => Ok(snapshot.clone()),
+                Err(error) => Err(format!("{error:#}")),
+            },
+        });
+        result
+    }
+
+    /// One uncached hardware (or mock) reading; see poll_gpu_vram.
+    fn poll_gpu_vram_uncached(&self) -> Result<VramSnapshot> {
+        #[cfg(test)]
+        {
+            let guard = self
+                .mock_poll_error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(message) = guard.as_ref() {
+                return Err(anyhow::anyhow!("{message}"));
+            }
+        }
+
         #[cfg(test)]
         if let Ok(guard) = self.mock_snapshot.try_lock() {
             if let Some(ref mock) = *guard {
@@ -402,5 +542,113 @@ mod tests {
 
         assert!(!monitor.is_gaming_or_heavy_load());
         assert_eq!(monitor.consecutive_heavy_polls(), 0);
+    }
+
+    #[tokio::test]
+    async fn simultaneous_readers_share_one_refresh_per_interval_including_failures() {
+        let monitor = ResourceMonitor::new(1000, None);
+        monitor.set_mock_engine_identity(Some(4242));
+        monitor
+            .set_mock_snapshot(Some(external(6144, 500)))
+            .await;
+
+        let first = monitor.poll_gpu_vram().expect("first poll");
+        let second = monitor.poll_gpu_vram().expect("second poll");
+        let third = monitor.poll_gpu_vram().expect("third poll");
+        assert_eq!(first, second);
+        assert_eq!(second, third);
+        assert_eq!(
+            monitor.mock_poll_count(),
+            1,
+            "readers within one interval must coalesce onto one refresh"
+        );
+
+        // A failed reading is coalesced for the interval too: no retry storm.
+        monitor.set_mock_poll_error(Some("telemetry unavailable"));
+        let failure = monitor
+            .poll_gpu_vram()
+            .expect_err("forced poll failure must propagate as an error");
+        assert!(failure.to_string().contains("telemetry unavailable"), "{failure}");
+        let cached_failure = monitor
+            .poll_gpu_vram()
+            .expect_err("cached failure must stay an error within the interval");
+        assert!(cached_failure.to_string().contains("telemetry unavailable"));
+        assert_eq!(
+            monitor.mock_poll_count(),
+            2,
+            "the failed reading must be refreshed only once per interval"
+        );
+    }
+
+    #[tokio::test]
+    async fn shared_snapshot_expires_after_the_configured_interval() {
+        let monitor = ResourceMonitor::new(250, None);
+        monitor.set_mock_engine_identity(Some(4242));
+        monitor
+            .set_mock_snapshot(Some(external(6144, 500)))
+            .await;
+
+        monitor.poll_gpu_vram().expect("first poll");
+        monitor.poll_gpu_vram().expect("second poll");
+        assert_eq!(monitor.mock_poll_count(), 1);
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        monitor.poll_gpu_vram().expect("poll after expiry");
+        assert_eq!(
+            monitor.mock_poll_count(),
+            2,
+            "an expired sample must be refreshed, never served as current"
+        );
+    }
+
+    #[tokio::test]
+    async fn engine_identity_change_invalidates_shared_snapshot_within_interval() {
+        let monitor = ResourceMonitor::new(1000, None);
+        monitor.set_mock_engine_identity(Some(111));
+        monitor
+            .set_mock_snapshot(Some(external(6144, 500)))
+            .await;
+
+        monitor.poll_gpu_vram().expect("first poll");
+        monitor.poll_gpu_vram().expect("second poll");
+        assert_eq!(monitor.mock_poll_count(), 1);
+
+        // Engine swap: a different live PID invalidates even inside the TTL.
+        monitor.set_mock_engine_identity(Some(222));
+        monitor.poll_gpu_vram().expect("poll after swap");
+        assert_eq!(monitor.mock_poll_count(), 2);
+
+        // Sleep/unload: no live engine is a different identity again.
+        monitor.set_mock_engine_identity(None);
+        monitor.poll_gpu_vram().expect("poll after unload");
+        assert_eq!(monitor.mock_poll_count(), 3);
+    }
+
+    #[tokio::test]
+    async fn unknown_telemetry_propagates_as_unknown_not_zero() {
+        let monitor = ResourceMonitor::new(1000, None);
+        monitor.set_mock_engine_identity(Some(4242));
+        monitor
+            .set_mock_snapshot(Some(VramSnapshot {
+                total_mb: 6144,
+                used_mb: 5500,
+                free_mb: 644,
+                external_used_mb: None,
+                llama_server_used_mb: None,
+                gpu_utilization_pct: None,
+                sampled_at_unix_ms: 4,
+            }))
+            .await;
+
+        let snapshot = monitor.poll_gpu_vram().expect("unknown telemetry poll");
+        assert_eq!(snapshot.external_used_mb, None, "missing must not become zero");
+        assert_eq!(
+            snapshot.llama_server_used_mb, None,
+            "missing must not become zero"
+        );
+
+        // A failed refresh is an error, not a stale or zeroed snapshot.
+        monitor.set_mock_poll_error(Some("telemetry unavailable"));
+        assert!(monitor.poll_gpu_vram().is_err());
     }
 }
