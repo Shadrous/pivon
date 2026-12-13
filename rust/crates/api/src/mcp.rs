@@ -3,8 +3,8 @@
 use crate::state::ApiState;
 use anyhow::Result;
 use pivon_core::mcp_catalog::{
-    install_catalog_entry, list_catalog_entries, set_catalog_entry_enabled,
-    uninstall_catalog_entry, McpCatalogStatus, McpDistribution,
+    catalog_status_is_installable, install_catalog_entry, list_catalog_entries,
+    set_catalog_entry_enabled, uninstall_catalog_entry, McpCatalogStatus,
 };
 pub use pivon_mcp_client::McpTrustTier;
 use serde::{Deserialize, Serialize};
@@ -23,61 +23,17 @@ pub struct McpCatalogItem {
     pub dev_available: bool,
     pub dev_binary: bool,
     pub binary_path: Option<PathBuf>,
-    /// False for unreleased entries with no pinned SHA-256 for this
-    /// platform and no dev binary, so the UI disables Install instead of
-    /// failing on click.
+    /// False when the shared core eligibility check fails for this
+    /// platform (supported target, supported payload format, immutable
+    /// versioned URL, valid non-placeholder SHA-256) and no dev binary is
+    /// available, so the UI disables Install instead of failing on click.
     pub installable: bool,
 }
 
-fn is_valid_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn current_target_triple() -> &'static str {
-    #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-    {
-        "aarch64-apple-darwin"
-    }
-    #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
-    {
-        "x86_64-apple-darwin"
-    }
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    {
-        "x86_64-unknown-linux-gnu"
-    }
-    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
-    {
-        "aarch64-unknown-linux-gnu"
-    }
-    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-    {
-        "x86_64-pc-windows-msvc"
-    }
-    #[cfg(all(target_arch = "aarch64", target_os = "windows"))]
-    {
-        "aarch64-pc-windows-msvc"
-    }
-    #[cfg(not(any(
-        all(target_arch = "aarch64", target_os = "macos"),
-        all(target_arch = "x86_64", target_os = "macos"),
-        all(target_arch = "x86_64", target_os = "linux"),
-        all(target_arch = "aarch64", target_os = "linux"),
-        all(target_arch = "x86_64", target_os = "windows"),
-        all(target_arch = "aarch64", target_os = "windows"),
-    )))]
-    {
-        "unknown"
-    }
-}
-
 fn catalog_installable(status: &McpCatalogStatus) -> bool {
-    let has_pinned_sha256 = match &status.entry.distribution {
-        McpDistribution::FirstPartyBinary { targets } => targets
-            .get(current_target_triple())
-            .is_some_and(|target| is_valid_sha256_hex(&target.sha256)),
-    };
-    has_pinned_sha256 || status.dev_available || status.dev_binary
+    // ONE shared core check (also applied in core install before any
+    // download): full download eligibility, or preserved dev fallback.
+    catalog_status_is_installable(status)
 }
 
 impl From<McpCatalogStatus> for McpCatalogItem {
@@ -289,6 +245,152 @@ mod tests {
         uninstall_mcp(&state, "office-docs").unwrap();
         assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
         assert!(state.mcp_tools.lock().unwrap().is_none());
+
+        let after = list_catalog(&state).unwrap();
+        let office_after = after.iter().find(|item| item.id == "office-docs").unwrap();
+        assert!(!office_after.installed);
+        assert!(!office_after.enabled);
+
+        match prev_dev_dir {
+            Some(val) => std::env::set_var("PIVON_MCP_DEV_DIR", val),
+            None => std::env::remove_var("PIVON_MCP_DEV_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    fn host_target_triple_for_test() -> &'static str {
+        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+        {
+            "aarch64-apple-darwin"
+        }
+        #[cfg(all(target_arch = "x86_64", target_os = "macos"))]
+        {
+            "x86_64-apple-darwin"
+        }
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        {
+            "x86_64-unknown-linux-gnu"
+        }
+        #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+        {
+            "aarch64-unknown-linux-gnu"
+        }
+        #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+        {
+            "x86_64-pc-windows-msvc"
+        }
+        #[cfg(all(target_arch = "aarch64", target_os = "windows"))]
+        {
+            "aarch64-pc-windows-msvc"
+        }
+        #[cfg(not(any(
+            all(target_arch = "aarch64", target_os = "macos"),
+            all(target_arch = "x86_64", target_os = "macos"),
+            all(target_arch = "x86_64", target_os = "linux"),
+            all(target_arch = "aarch64", target_os = "linux"),
+            all(target_arch = "x86_64", target_os = "windows"),
+            all(target_arch = "aarch64", target_os = "windows"),
+        )))]
+        {
+            "unknown"
+        }
+    }
+
+    fn synthetic_catalog_status(url: &str, sha256: &str, dev_available: bool) -> McpCatalogStatus {
+        use pivon_core::mcp_catalog::{McpCatalogEntry, McpDistribution, McpDistributionTarget};
+        use std::collections::BTreeMap;
+        let mut targets = BTreeMap::new();
+        targets.insert(
+            host_target_triple_for_test().to_string(),
+            McpDistributionTarget {
+                url: url.to_string(),
+                sha256: sha256.to_string(),
+            },
+        );
+        McpCatalogStatus {
+            entry: McpCatalogEntry {
+                id: "office-docs".to_string(),
+                name: "Office Documents".to_string(),
+                description: "synthetic offline fixture".to_string(),
+                binary: "pivon-mcp-office".to_string(),
+                trust_tier: McpTrustTier::CuratedLocalReadOnly,
+                offline_safe: true,
+                args: Vec::new(),
+                distribution: McpDistribution::FirstPartyBinary { targets },
+            },
+            installed: false,
+            enabled: false,
+            dev_available,
+            dev_binary: false,
+            binary_path: None,
+            installed_sha256: None,
+        }
+    }
+
+    #[test]
+    fn api_listing_installable_matches_shared_core_eligibility() {
+        use pivon_core::mcp_catalog::catalog_entry_is_install_eligible;
+        let triple = host_target_triple_for_test();
+        let valid_sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        let exe = if triple.contains("windows") { ".exe" } else { "" };
+        let eligible_url = format!("https://example.invalid/publisher/releases/download/v1.2.3/pivon-mcp-office-{triple}{exe}");
+
+        let eligible = synthetic_catalog_status(&eligible_url, valid_sha, false);
+        assert_eq!(
+            catalog_installable(&eligible),
+            catalog_entry_is_install_eligible(&eligible.entry, triple)
+        );
+
+        for (url, sha) in [
+            (eligible_url.clone(), String::new()),
+            (eligible_url.clone(), "0".repeat(64)),
+            (format!("https://example.invalid/publisher/releases/latest/download/pivon-mcp-office-{triple}"), valid_sha.to_string()),
+            (format!("{eligible_url}.tar.gz"), valid_sha.to_string()),
+        ] {
+            let status = synthetic_catalog_status(&url, &sha, false);
+            assert!(!catalog_installable(&status), "url={url} sha={sha}");
+            assert_eq!(
+                catalog_installable(&status),
+                catalog_entry_is_install_eligible(&status.entry, triple)
+            );
+        }
+
+        // Preserved dev-binary fallback in the listing predicate.
+        let dev_status = synthetic_catalog_status(&eligible_url, &"0".repeat(64), true);
+        assert!(catalog_installable(&dev_status));
+    }
+
+    #[tokio::test]
+    async fn api_install_rejects_ineligible_before_network_without_dev() {
+        let _lock = ENV_TEST_LOCK
+            .get_or_init(|| AsyncMutex::new(()))
+            .lock()
+            .await;
+        let prev_dev_dir = std::env::var_os("PIVON_MCP_DEV_DIR");
+
+        let root = std::env::temp_dir().join(format!("pivon-api-mcp-reject-{}", Uuid::new_v4().simple()));
+        let empty_dev_dir = root.join("empty-dev");
+        std::fs::create_dir_all(&empty_dev_dir).unwrap();
+        std::env::set_var("PIVON_MCP_DEV_DIR", &empty_dev_dir);
+
+        let config = PivonConfig {
+            data_dir: root.join("data"),
+            project_folder: Some(root.join("workspace")),
+            internet_enabled: true,
+            ..PivonConfig::default()
+        };
+        let state = ApiState::with_config(config.clone());
+
+        let listed = list_catalog(&state).unwrap();
+        let office = listed.iter().find(|item| item.id == "office-docs").unwrap();
+        assert!(!office.installable);
+        assert!(!office.installed);
+
+        let shutdowns = seed_cached_tool(&state, &config);
+        let err = install_mcp(&state, "office-docs").await.unwrap_err();
+        assert!(err.to_string().contains("is not installable"), "{}", err);
+        assert_eq!(shutdowns.load(Ordering::SeqCst), 0);
+        assert!(state.mcp_tools.lock().unwrap().is_some());
 
         let after = list_catalog(&state).unwrap();
         let office_after = after.iter().find(|item| item.id == "office-docs").unwrap();

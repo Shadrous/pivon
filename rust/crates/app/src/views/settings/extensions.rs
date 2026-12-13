@@ -316,7 +316,7 @@ impl SettingsView {
             .child(header)
             .child(caption(item.description.clone(), cx))
             .when(!item.installed && !item.installable, |el| {
-                el.child(caption("Release pending (dev binary only)", cx))
+                el.child(caption("Not installable on this platform yet", cx))
             })
             .when_some(item_error, |el, err| el.child(self.error_text(err, cx)));
 

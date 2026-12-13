@@ -1,3 +1,43 @@
+//! Curated MCP catalog (product schema v1) and installation eligibility.
+//!
+//! Product v1 schema (embedded `rust/config/mcp_catalog.json`, parsed by
+//! `RawMcpCatalog`/`McpCatalogEntry`/`McpDistribution` below):
+//! `version`, `entries[].trustTier`, `entries[].offlineSafe`, and
+//! `distribution.type` (serde tag `type`, rename_all snake_case values).
+//! Field-name mapping to the separate publisher-side sibling catalog
+//! (`pivon-mcps/catalog.json`, NEVER read at runtime by this crate):
+//!
+//! | product v1 (this file) | sibling publisher file | notes |
+//! |---|---|---|
+//! | `version` | `schema_version` | different key; product parse requires `version` |
+//! | `trustTier` | `trust_tier` | also different value casing (`curated_local_read_only` vs `CuratedLocalReadOnly`) |
+//! | `offlineSafe` | `offline_safe` | |
+//! | `distribution.type` | `distribution.kind` | serde tag is `type`, not `kind` |
+//! | (no `distribution.version`) | `distribution.version` | sibling-only field |
+//! | bare executable asset | `.tar.gz`/`.zip` archive asset | product installer writes bytes verbatim; archives unsupported |
+//!
+//! Because of those differences the sibling file is incompatible and must be
+//! rejected as product v1. No code in this workspace may import/read the
+//! sibling file at runtime; keep it that way.
+//!
+//! Placeholder SHA-256 rejection: `sha256` must be 64 hex digits and
+//! non-placeholder. Empty string fails by length, but 64 zeros (`000...0`)
+//! is length/hex-valid, so all-zero is rejected explicitly (any non-zero
+//! hex digit required). See `is_valid_non_placeholder_sha256_hex`.
+//!
+//! Publisher release prerequisites (separate publisher, not this ticket):
+//! publish an immutable versioned release; upload one bare executable per
+//! supported target (`<binary>-<target-triple>`, plus `.exe` on Windows);
+//! compute the real SHA-256 of each uploaded asset; then fill
+//! `rust/config/mcp_catalog.json` per target with an
+//! `https://<host>/<owner>/<repo>/releases/download/<version>/<asset>` URL
+//! (never `releases/latest/download/...` or other mutable/unversioned
+//! download URL) and that real 64-hex non-placeholder SHA-256. Until then
+//! entries stay ineligible and install is refused before any network.
+//! Dev-binary fallback is preserved exactly: a locally resolved dev binary
+//! (debug/`PIVON_MCP_DEV_DIR`) still installs without release pinning, and
+//! enable/disable/uninstall of existing installs is untouched.
+
 use crate::config::PivonConfig;
 use anyhow::{bail, Context, Result};
 use pivon_mcp_client::McpTrustTier;
@@ -60,6 +100,194 @@ pub struct McpCatalogStatus {
     pub dev_binary: bool,
     pub binary_path: Option<PathBuf>,
     pub installed_sha256: Option<String>,
+}
+
+/// Supported host target triples for product v1 `first_party_binary`.
+const SUPPORTED_TARGET_TRIPLES: &[&str] = &[
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+];
+
+/// Reason a catalog entry is not installable on a target. Display names
+/// the missing prerequisite so direct API/CLI install errors are actionable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpCatalogIneligibility {
+    UnsupportedTarget {
+        entry_id: String,
+        target_triple: String,
+    },
+    UnsupportedPayloadFormat {
+        entry_id: String,
+        target_triple: String,
+        url: String,
+    },
+    MutableOrUnversionedUrl {
+        entry_id: String,
+        target_triple: String,
+        url: String,
+    },
+    MissingOrPlaceholderSha256 {
+        entry_id: String,
+        target_triple: String,
+    },
+}
+
+impl std::fmt::Display for McpCatalogIneligibility {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedTarget {
+                entry_id,
+                target_triple,
+            } => write!(
+                f,
+                "Curated MCP '{entry_id}' is not installable for target '{target_triple}': missing supported target platform distribution"
+            ),
+            Self::UnsupportedPayloadFormat {
+                entry_id,
+                target_triple,
+                url,
+            } => write!(
+                f,
+                "Curated MCP '{entry_id}' is not installable for target '{target_triple}': unsupported payload format in URL '{url}' (expected bare executable asset, not an archive)"
+            ),
+            Self::MutableOrUnversionedUrl {
+                entry_id,
+                target_triple,
+                url,
+            } => write!(
+                f,
+                "Curated MCP '{entry_id}' is not installable for target '{target_triple}': URL '{url}' is not an immutable versioned approved URL (expected https://<host>/.../releases/download/<version>/<asset>; mutable 'latest' or unversioned download URLs are rejected)"
+            ),
+            Self::MissingOrPlaceholderSha256 {
+                entry_id,
+                target_triple,
+            } => write!(
+                f,
+                "Curated MCP '{entry_id}' is not installable for target '{target_triple}': missing valid non-placeholder pinned SHA-256 (expected 64-hex SHA-256; empty and all-zero placeholders are rejected)"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for McpCatalogIneligibility {}
+
+/// The ONE download-install eligibility check, shared by listing and
+/// installation. Eligible iff all of: (a) a supported target platform is
+/// present in the entry, (b) the payload is a supported bare-executable
+/// format, (c) the URL is an immutable versioned approved URL, and
+/// (d) the SHA-256 is valid and non-placeholder. Pure/synthetic: performs
+/// no network or filesystem access.
+pub fn catalog_entry_install_eligibility(
+    entry: &McpCatalogEntry,
+    target_triple: &str,
+) -> Result<(), McpCatalogIneligibility> {
+    let targets = match &entry.distribution {
+        McpDistribution::FirstPartyBinary { targets } => targets,
+    };
+    if !SUPPORTED_TARGET_TRIPLES.contains(&target_triple) {
+        return Err(McpCatalogIneligibility::UnsupportedTarget {
+            entry_id: entry.id.clone(),
+            target_triple: target_triple.to_string(),
+        });
+    }
+    let Some(target) = targets.get(target_triple) else {
+        return Err(McpCatalogIneligibility::UnsupportedTarget {
+            entry_id: entry.id.clone(),
+            target_triple: target_triple.to_string(),
+        });
+    };
+    validate_immutable_versioned_url(entry, target_triple, &target.url)?;
+    if !is_valid_non_placeholder_sha256_hex(&target.sha256) {
+        return Err(McpCatalogIneligibility::MissingOrPlaceholderSha256 {
+            entry_id: entry.id.clone(),
+            target_triple: target_triple.to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Boolean form of [`catalog_entry_install_eligibility`].
+pub fn catalog_entry_is_install_eligible(entry: &McpCatalogEntry, target_triple: &str) -> bool {
+    catalog_entry_install_eligibility(entry, target_triple).is_ok()
+}
+
+/// Listing/installable predicate shared by API listing and core install.
+/// Full download eligibility, OR the preserved dev-binary fallback
+/// (`dev_available`/`dev_binary`): a local dev binary still installs
+/// offline as before, and already-installed dev/manual management is
+/// untouched. This is the listing side of the same check core install
+/// applies (with the dev-binary branch resolved first) before any network.
+pub fn catalog_status_is_installable(status: &McpCatalogStatus) -> bool {
+    status.dev_available
+        || status.dev_binary
+        || catalog_entry_is_install_eligible(&status.entry, current_target_triple())
+}
+
+fn is_version_segment(segment: &str) -> bool {
+    let bytes = segment.as_bytes();
+    !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'.' || *b == b'_' || *b == b'-')
+        && bytes.iter().any(|b| b.is_ascii_digit())
+        && (bytes[0].is_ascii_digit()
+            || ((bytes[0] == b'v' || bytes[0] == b'V')
+                && bytes.get(1).is_some_and(|b| b.is_ascii_digit())))
+}
+
+fn validate_immutable_versioned_url(
+    entry: &McpCatalogEntry,
+    target_triple: &str,
+    url: &str,
+) -> Result<(), McpCatalogIneligibility> {
+    let mutable = || McpCatalogIneligibility::MutableOrUnversionedUrl {
+        entry_id: entry.id.clone(),
+        target_triple: target_triple.to_string(),
+        url: url.to_string(),
+    };
+    let unsupported_payload = || McpCatalogIneligibility::UnsupportedPayloadFormat {
+        entry_id: entry.id.clone(),
+        target_triple: target_triple.to_string(),
+        url: url.to_string(),
+    };
+    if url.is_empty()
+        || url.bytes().any(|b| b.is_ascii_whitespace())
+        || url.contains('?')
+        || url.contains('#')
+    {
+        return Err(mutable());
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return Err(mutable());
+    };
+    let Some(slash) = rest.find('/') else {
+        return Err(mutable());
+    };
+    let host = &rest[..slash];
+    let path = &rest[slash..];
+    if host.is_empty() || path.split('/').any(|segment| segment == "latest") {
+        return Err(mutable());
+    }
+    let Some(marker) = path.find("/releases/download/") else {
+        return Err(mutable());
+    };
+    let remainder = &path[marker + "/releases/download/".len()..];
+    let mut segments = remainder.split('/');
+    let version = segments.next().unwrap_or("");
+    let asset = segments.next().unwrap_or("");
+    if segments.next().is_some() || !is_version_segment(version) || asset.is_empty() {
+        return Err(mutable());
+    }
+    let asset_stem = asset.strip_suffix(".exe").unwrap_or(asset);
+    let expected_with_target = format!("{}-{}", entry.binary, target_triple);
+    if asset_stem != entry.binary && asset_stem != expected_with_target {
+        return Err(unsupported_payload());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -149,6 +377,13 @@ pub(crate) async fn install_entry_inner(
         );
         (bytes, sha256, true)
     } else {
+        let target_triple = current_target_triple();
+        // Shared eligibility gate (same check as listing): reject before
+        // any network traffic when ineligible; error names the prerequisite.
+        if let Err(reason) = catalog_entry_install_eligibility(&entry, target_triple) {
+            bail!("{}", reason);
+        }
+
         if !config.internet_enabled
             || !pivon_tools::ToolExecutionPolicy::current().allows(ToolCapability::PublicNetwork)
         {
@@ -158,7 +393,6 @@ pub(crate) async fn install_entry_inner(
             );
         }
 
-        let target_triple = current_target_triple();
         let target = match &entry.distribution {
             McpDistribution::FirstPartyBinary { targets } => {
                 targets.get(target_triple).with_context(|| {
@@ -170,9 +404,9 @@ pub(crate) async fn install_entry_inner(
             }
         };
 
-        if !is_valid_sha256_hex(&target.sha256) {
+        if !is_valid_non_placeholder_sha256_hex(&target.sha256) {
             bail!(
-                "Curated MCP '{}' does not have a pinned SHA-256 for target '{}'",
+                "Curated MCP '{}' does not have a valid non-placeholder pinned SHA-256 for target '{}'",
                 entry.id,
                 target_triple
             );
@@ -324,9 +558,9 @@ pub(crate) fn verify_installed_binary_for_startup(
             .unwrap_or(""),
     };
 
-    if !is_valid_sha256_hex(expected_sha256) {
+    if !is_valid_non_placeholder_sha256_hex(expected_sha256) {
         bail!(
-            "Refusing to grant {:?} trust to '{}': no pinned SHA-256 for target '{}'",
+            "Refusing to grant {:?} trust to '{}': no pinned SHA-256 (valid non-placeholder) for target '{}'",
             entry.trust_tier,
             entry.id,
             target_triple
@@ -460,8 +694,12 @@ fn sha256_file(path: &Path) -> Result<String> {
     Ok(sha256_bytes(&bytes))
 }
 
-fn is_valid_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+/// 64-hex AND non-placeholder: all-zero (`000...0`) is hex-valid, so it
+/// is rejected explicitly by requiring at least one non-zero hex digit.
+fn is_valid_non_placeholder_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes().all(|b| b.is_ascii_hexdigit())
+        && s.bytes().any(|b| b != b'0')
 }
 
 pub(crate) fn current_target_triple() -> &'static str {
