@@ -167,8 +167,7 @@ impl Dreamer {
         F: FnOnce() -> DreamEmbedFn,
     {
         if Self::is_preempted(cancel) {
-            let mut report = DreamReport::default();
-            report.preempted = true;
+            let mut report = DreamReport { preempted: true, ..Default::default() };
             self.finish_cycle(&mut report, Instant::now(), None);
             return Ok(report);
         }
