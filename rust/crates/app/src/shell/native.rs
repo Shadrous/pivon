@@ -15,6 +15,9 @@ pub enum Curve {
 }
 
 impl Curve {
+    // Only the macOS imp below calls this; on other platforms the stub
+    // animate_frame ignores the curve.
+    #[cfg(target_os = "macos")]
     pub fn seconds(self) -> f64 {
         match self {
             Curve::Grow => 0.5,

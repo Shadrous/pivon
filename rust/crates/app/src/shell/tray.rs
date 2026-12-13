@@ -1,5 +1,7 @@
 //! Notification-area icon with Show and Quit.
 
+// Linux stub constructs no actions; variants used on macOS/Windows.
+#[allow(dead_code)]
 pub enum TrayAction {
     Show,
     Quit,
