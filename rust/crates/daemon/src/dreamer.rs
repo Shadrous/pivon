@@ -627,6 +627,7 @@ mod tests {
             .search_episodic_history("s1", Some("t_denied"), "secret_plan", None, 5)
             .unwrap();
         assert!(denied_hits.is_empty());
+        ProcessRegistry::global().unload_server().await.unwrap();
     }
 
     #[tokio::test]
@@ -877,6 +878,7 @@ mod tests {
         assert_eq!(before_cands, 2);
         assert_eq!(after_cands.len(), 1);
         assert_eq!(after_cands[0].key.as_deref(), Some("coffee_pref"));
+        ProcessRegistry::global().unload_server().await.unwrap();
     }
 
     #[tokio::test]
@@ -985,6 +987,7 @@ mod tests {
         // cooldown instead of retrying on the next watchdog poll.
         let restarted = Dreamer::new(store.clone(), journal, PivonConfig::default());
         assert!(!restarted.cooldown_elapsed(300));
+        ProcessRegistry::global().unload_server().await.unwrap();
     }
 
     #[tokio::test]
@@ -1088,6 +1091,7 @@ mod tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].key.as_deref(), Some("staging_port_rephrased"));
         assert_eq!(candidates[0].state, MemoryState::Candidate);
+        ProcessRegistry::global().unload_server().await.unwrap();
     }
 
     #[tokio::test]
