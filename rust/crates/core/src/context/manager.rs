@@ -913,9 +913,7 @@ fn index_record_episodic(store: &MetadataStore, record: &MessageRecord) {
     let embedding_model_id = embedder.as_ref().map(|e| e.embedding_model_id());
     let _ = store.index_episodic_turn(
         record,
-        emb.as_deref()
-            .zip(embedding_model_id.as_deref())
-            .map(|(v, m)| (v, m)),
+        emb.as_deref().zip(embedding_model_id.as_deref()),
     );
 }
 
