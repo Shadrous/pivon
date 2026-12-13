@@ -299,6 +299,14 @@ impl Tool for ScheduleTaskTool {
         })
     }
 
+    async fn execute_result(&self, args: Value) -> Result<crate::ToolExecutionResult> {
+        let receipt = self.execute(args).await?;
+        Ok(crate::ToolExecutionResult::with_completion(
+            receipt,
+            crate::ToolCompletion::ConcreteSuccess,
+        ))
+    }
+
     async fn execute(&self, args: Value) -> Result<String> {
         let task_type = args
             .get("task_type")
@@ -487,6 +495,14 @@ impl Tool for CancelScheduledTaskTool {
             },
             "required": ["task_id"]
         })
+    }
+
+    async fn execute_result(&self, args: Value) -> Result<crate::ToolExecutionResult> {
+        let receipt = self.execute(args).await?;
+        Ok(crate::ToolExecutionResult::with_completion(
+            receipt,
+            crate::ToolCompletion::ConcreteSuccess,
+        ))
     }
 
     async fn execute(&self, args: Value) -> Result<String> {

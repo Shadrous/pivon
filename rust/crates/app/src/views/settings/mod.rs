@@ -44,10 +44,11 @@ pub enum Section {
     Data,
     Shortcuts,
     Advanced,
+    Experimental,
     Setup,
 }
 
-const SECTIONS: [(Section, &str); 11] = [
+const SECTIONS: [(Section, &str); 12] = [
     (Section::General, "General"),
     (Section::Workspace, "Workspace"),
     (Section::Extensions, "Extensions"),
@@ -58,6 +59,7 @@ const SECTIONS: [(Section, &str); 11] = [
     (Section::Data, "Data"),
     (Section::Shortcuts, "Shortcuts"),
     (Section::Advanced, "Advanced"),
+    (Section::Experimental, "Experimental"),
     (Section::Setup, "Setup and dependencies"),
 ];
 
@@ -650,6 +652,7 @@ impl Render for SettingsView {
             Section::Data => self.data(window, cx),
             Section::Shortcuts => self.shortcuts(cx),
             Section::Advanced => self.advanced(cx),
+            Section::Experimental => self.experimental(cx),
             Section::Setup => {
                 let setup = self.setup.get_or_insert_with(|| {
                     cx.new(|cx| SetupView::new(self.app.clone(), self.engine.clone(), cx))

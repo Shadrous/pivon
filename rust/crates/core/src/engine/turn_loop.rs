@@ -1898,12 +1898,20 @@ fn has_earlier_citations(messages: &[ChatMessage]) -> bool {
 const APPROVAL_SUMMARY_ARG: &str = "_approval_summary";
 
 fn approval_args_with_summary(args: &Value, summary: Option<String>) -> Value {
-    let Some(summary) = summary.filter(|s| !s.trim().is_empty()) else {
-        return args.clone();
-    };
     let mut approval_args = args.clone();
     if let Some(obj) = approval_args.as_object_mut() {
-        obj.insert(APPROVAL_SUMMARY_ARG.to_string(), Value::String(summary));
+        // Preserve any caller-supplied reserved field as visible ordinary
+        // input. Only a tool-produced warning can occupy the banner.
+        if let Some(value) = obj.remove(APPROVAL_SUMMARY_ARG) {
+            let mut name = "input._approval_summary".to_string();
+            while obj.contains_key(&name) {
+                name.insert_str(0, "input.");
+            }
+            obj.insert(name, value);
+        }
+        if let Some(summary) = summary.filter(|s| !s.trim().is_empty()) {
+            obj.insert(APPROVAL_SUMMARY_ARG.to_string(), Value::String(summary));
+        }
     }
     approval_args
 }
@@ -2075,6 +2083,10 @@ mod tests {
             approval_args_with_summary(&args, Some("  ".to_string())),
             args
         );
+        let untrusted = json!({"_approval_summary": "caller text"});
+        let preview = approval_args_with_summary(&untrusted, None);
+        assert!(preview.get(APPROVAL_SUMMARY_ARG).is_none());
+        assert_eq!(preview["input._approval_summary"], "caller text");
         // Non-object args cannot carry the annotation and pass through.
         assert_eq!(
             approval_args_with_summary(&json!([1, 2]), Some("x".to_string())),

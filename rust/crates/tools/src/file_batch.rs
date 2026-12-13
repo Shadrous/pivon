@@ -843,8 +843,7 @@ fn undo_policy_refusal(
 }
 
 /// Inspect a batch journal (including after a crash & restart) and safely undo
-/// untouched applied or interrupted `in_progress` steps while preserving any
-/// externally edited files.
+/// only committed steps. Preserve edited files and unconfirmed destinations.
 pub fn undo_batch(store: &MetadataStore, batch_id: &str) -> Result<BatchUndoReport> {
     undo_batch_with_policy(store, batch_id, None)
 }
@@ -861,7 +860,7 @@ pub fn undo_batch_with_policy(
         bail!("No file batch found with id '{batch_id}'");
     };
 
-    let mut prior_applied = steps.iter().filter(|s| s.status == "applied").count();
+    let prior_applied = steps.iter().filter(|s| s.status == "applied").count();
     let mut prior_unexecuted = steps.iter().filter(|s| s.status == "pending").count();
     let mut reverted = 0usize;
     let mut preserved_external_edits = Vec::new();
@@ -884,85 +883,23 @@ pub fn undo_batch_with_policy(
                 continue;
             }
             "applied" => step.dst_sha256_after.as_deref(),
-            "in_progress" => {
-                let src = Path::new(&step.src_path);
-                let dst = Path::new(&step.dst_path);
-                let is_move = matches!(step.op_kind.as_str(), "move" | "rename");
-                if !dst.exists() && src.exists() {
-                    // Crashed before filesystem mutation took effect.
-                    prior_unexecuted += 1;
-                    record_undo(step.step_index, "reverted", None)?;
-                    continue;
-                }
-                if !is_move && dst.exists() {
-                    // An interrupted copy never committed applied: another
-                    // app may have created the destination, so leave it
-                    // untouched and explain why it remains. Surface its
-                    // state explicitly: complete-by-content vs partial.
-                    let dst_status = match sha256_file(dst) {
-                        Ok(hash) if step.src_sha256.as_deref() == Some(hash.as_str()) => {
-                            "destination exists and matches the journaled source hash (complete by content) but its destination hash was never journaled".to_string()
-                        }
-                        Ok(_) => "destination exists but its hash does not match the journaled source hash (partial or changed)".to_string(),
-                        Err(err) => format!("destination exists but could not be hashed ({err})"),
-                    };
-                    let note = format!(
-                        "Left '{}' untouched: copy was interrupted before confirmation, so ownership is unproven: {}.",
-                        step.dst_path,
-                        dst_status
-                    );
-                    uncertain_ownership.push(step.dst_path.clone());
-                    record_undo(step.step_index, "uncertain_ownership", Some(&note))?;
-                    continue;
-                }
-                if is_move && dst.exists() && !src.exists() {
-                    // Crashed after filesystem move succeeded, before SQLite committed `applied`.
-                    prior_applied += 1;
-                    step.src_sha256.as_deref()
-                } else {
-                    let note = format!(
-                        "Left '{}' untouched: interrupted {} has uncertain ownership (src_exists={}, dst_exists={}).",
-                        step.dst_path,
-                        step.op_kind,
-                        src.exists(),
-                        dst.exists()
-                    );
-                    uncertain_ownership.push(step.dst_path.clone());
-                    record_undo(step.step_index, "uncertain_ownership", Some(&note))?;
-                    continue;
-                }
-            }
-            "failed" => {
-                // A failed step may still have created its destination (e.g.
-                // move fallback copied, then a later stage failed). Never
-                // leave that orphan invisible: prove it by journaled hash
-                // and revert below, or surface it as uncertain and refuse.
-                let src = Path::new(&step.src_path);
-                let dst = Path::new(&step.dst_path);
-                let is_move = matches!(step.op_kind.as_str(), "move" | "rename");
-                if !dst.exists() {
-                    if is_move && !src.exists() {
-                        let note = format!(
-                            "Interrupted {} left no destination and no source for '{}'; surfaced for inspection, nothing to revert.",
-                            step.op_kind, step.dst_path
-                        );
-                        uncertain_ownership.push(step.dst_path.clone());
-                        record_undo(step.step_index, "uncertain_ownership", Some(&note))?;
+            "in_progress" | "failed" => {
+                // Only an applied journal entry confirms destination creation.
+                // A matching source digest alone cannot distinguish a collision.
+                if !Path::new(&step.dst_path).exists() && Path::new(&step.src_path).exists() {
+                    if step.status == "in_progress" {
+                        prior_unexecuted += 1;
+                        record_undo(step.step_index, "reverted", None)?;
                     }
                     continue;
                 }
-                match step.dst_sha256_after.as_deref().or(step.src_sha256.as_deref()) {
-                    Some(expected) => Some(expected),
-                    None => {
-                        let note = format!(
-                            "Left '{}' untouched: destination exists but no journaled hash proves ownership (partial/changed/unproven).",
-                            step.dst_path
-                        );
-                        uncertain_ownership.push(step.dst_path.clone());
-                        record_undo(step.step_index, "uncertain_ownership", Some(&note))?;
-                        continue;
-                    }
-                }
+                let note = format!(
+                    "Left '{}' untouched. The {} operation was never confirmed. Inspect both paths before recovery.",
+                    step.dst_path, step.op_kind
+                );
+                uncertain_ownership.push(step.dst_path.clone());
+                record_undo(step.step_index, "uncertain_ownership", Some(&note))?;
+                continue;
             }
             _ => continue,
         };
@@ -1471,7 +1408,7 @@ mod tests {
     /// Decisive inside-step crash test:
     /// Interrupts AFTER step #1's filesystem move succeeds on disk, BEFORE
     /// SQLite commits `applied` (row remains `in_progress`). Reopens SQLite
-    /// and verifies BOTH untouched revert AND external-edit preservation.
+    /// and verifies both identical and externally edited destinations survive.
     #[test]
     fn crash_inside_step_after_fs_before_commit_recovers_safely() {
         let root = std::env::temp_dir().join(format!(
@@ -1520,22 +1457,17 @@ mod tests {
         assert!(dst_dir.join("f2.txt").exists() && !src_dir.join("f2.txt").exists());
         assert!(src_dir.join("f3.txt").exists() && !dst_dir.join("f3.txt").exists());
 
-        // Reopen profile and undo: BOTH f1 (`applied`) and f2 (`in_progress`) must revert!
+        // Only f1 committed. Preserve f2 for manual recovery, even with matching bytes.
         let reopened = MetadataStore::open(&db_path).unwrap();
         let undo = undo_batch(&reopened, &batch_id).unwrap();
-        assert_eq!(undo.prior_applied, 2);
+        assert_eq!(undo.prior_applied, 1);
         assert_eq!(undo.prior_unexecuted, 1);
-        assert_eq!(undo.reverted, 2);
-        assert!(undo.preserved_external_edits.is_empty());
+        assert_eq!(undo.reverted, 1);
+        assert_eq!(undo.uncertain_ownership.len(), 1);
         assert!(undo.skipped_conflicts.is_empty());
-
-        for i in 1..=3 {
-            assert_eq!(
-                fs::read_to_string(src_dir.join(format!("f{i}.txt"))).unwrap(),
-                format!("payload {i}\n")
-            );
-            assert!(!dst_dir.join(format!("f{i}.txt")).exists());
-        }
+        assert_eq!(fs::read_to_string(dst_dir.join("f2.txt")).unwrap(), "payload 2\n");
+        assert!(!src_dir.join("f2.txt").exists());
+        fs::rename(dst_dir.join("f2.txt"), src_dir.join("f2.txt")).unwrap();
 
         // Now repeat with an EXTERNAL EDIT to the `in_progress` file before undo.
         let batch_id_edited = {
@@ -1554,9 +1486,9 @@ mod tests {
 
         let reopened2 = MetadataStore::open(&db_path).unwrap();
         let undo2 = undo_batch(&reopened2, &batch_id_edited).unwrap();
-        assert_eq!(undo2.prior_applied, 2);
+        assert_eq!(undo2.prior_applied, 1);
         assert_eq!(undo2.reverted, 1);
-        assert_eq!(undo2.preserved_external_edits.len(), 1);
+        assert_eq!(undo2.uncertain_ownership.len(), 1);
         assert_eq!(
             fs::read_to_string(dst_dir.join("f2.txt")).unwrap(),
             "EXTERNAL EDIT ON IN-PROGRESS F2\n"
@@ -1567,7 +1499,7 @@ mod tests {
         );
         let (run_after, steps_after) = reopened2.get_file_batch(&batch_id_edited).unwrap().unwrap();
         assert_eq!(run_after.status, "partially_reverted");
-        assert_eq!(steps_after[1].status, "preserved_external_edit");
+        assert_eq!(steps_after[1].status, "uncertain_ownership");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1947,7 +1879,7 @@ mod tests {
         fs::create_dir_all(root.join("sorted")).unwrap();
         fs::write(root.join("sorted/a.txt"), "payload-a").unwrap();
         fs::write(root.join("inbox/b.txt"), "payload-b").unwrap();
-        fs::write(root.join("sorted/b.txt"), "external-b").unwrap();
+        fs::write(root.join("sorted/b.txt"), "payload-b").unwrap();
 
         let store = MetadataStore::open_in_memory().unwrap();
         let now = now_secs();
@@ -1992,24 +1924,20 @@ mod tests {
             )
             .unwrap();
 
-        // Proven failed destination (hash matches journal) reverts; the
-        // changed destination is surfaced as preserved and never erased.
-        let undo = undo_batch(&store, batch_id).unwrap();
-        assert_eq!(undo.reverted, 1);
-        assert!(undo.uncertain_ownership.is_empty());
-        assert_eq!(undo.preserved_external_edits.len(), 1);
-        assert!(undo.preserved_external_edits[0].ends_with("sorted/b.txt"));
-        assert_eq!(
-            fs::read_to_string(root.join("inbox/a.txt")).unwrap(),
-            "payload-a"
-        );
-        assert_eq!(
-            fs::read_to_string(root.join("sorted/b.txt")).unwrap(),
-            "external-b"
-        );
-        let undo2 = undo_batch(&store, batch_id).unwrap();
-        assert_eq!(undo2.reverted, 0);
-        assert_eq!(undo2.preserved_external_edits, undo.preserved_external_edits);
+        // Both destinations have identical bytes to the journaled sources.
+        // Neither step committed, so neither destination may be mutated.
+        for _ in 0..2 {
+            let undo = undo_batch(&store, batch_id).unwrap();
+            assert_eq!(undo.reverted, 0);
+            assert_eq!(undo.uncertain_ownership.len(), 2);
+            assert!(!root.join("inbox/a.txt").exists());
+            for name in ["a", "b"] {
+                assert_eq!(
+                    fs::read_to_string(root.join(format!("sorted/{name}.txt"))).unwrap(),
+                    format!("payload-{name}")
+                );
+            }
+        }
 
         // Changed destination on a completed move: refuse, preserve bytes,
         // and repeat undo reports the same refusal idempotently.
@@ -2082,8 +2010,8 @@ mod tests {
         let (_, steps) = reopened.get_file_batch(&batch_id).unwrap().unwrap();
         assert_eq!(steps[0].status, "uncertain_ownership");
         let note = steps[0].error.as_deref().unwrap_or_default();
-        assert!(note.contains("complete by content"), "{note}");
-        assert!(note.contains("never journaled"), "{note}");
+        assert!(note.contains("never confirmed"), "{note}");
+        assert!(note.contains("Inspect both paths"), "{note}");
 
         let _ = fs::remove_dir_all(&root);
     }

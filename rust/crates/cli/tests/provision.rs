@@ -85,3 +85,15 @@ fn invalid_files_and_unconfirmed_install_leave_profile_unchanged() {
         .contains("--yes"));
     assert_eq!(baseline, profile.config());
 }
+
+#[test]
+fn malformed_profile_reports_the_path_without_reset_or_panic() {
+    let profile = Profile::new();
+    profile.run(&["status"], true);
+    let path = profile.0.join("Pivon/config/default.toml");
+    fs::write(&path, "server_port = [").unwrap();
+    let message = profile.run(&["status"], false);
+    assert!(message.contains("default.toml"), "{message}");
+    assert!(!message.contains("panicked"), "{message}");
+    assert_eq!(profile.config(), "server_port = [");
+}

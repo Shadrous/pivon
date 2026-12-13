@@ -694,6 +694,7 @@ async fn r07_identity_rebuild_requires_complete_coverage_and_preserves_old_index
         ChunkerConfig::default(),
     )
     .unwrap();
+    fs::write(folder_b.join("unregistered.txt"), "not authorized by folder A").unwrap();
     let stats = rebuilt.index_directory(&folder_a).await.unwrap();
     assert_eq!(stats.files_failed, 0);
     assert_eq!(stats.files_indexed, 2);

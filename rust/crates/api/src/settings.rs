@@ -81,6 +81,15 @@ fn apply_daemon_config_to_existing(config: &PivonConfig) {
     ));
 }
 
+/// Desktop and setup must load the existing profile before any cached reads.
+pub fn initialize_user_profile() -> Result<()> {
+    let path = pivon_core::config::ensure_user_config_file()?;
+    let config = PivonConfig::load_or_default(&path).map_err(|error| {
+        anyhow::anyhow!("Cannot open {}. Correct the settings and retry. The file was left untouched. {error:#}", path.display())
+    })?;
+    seed_config(config)
+}
+
 /// Global configuration access.
 pub fn get_cached_config() -> &'static Mutex<PivonConfig> {
     crate::state::api_state().config.get_or_init(|| {
@@ -112,17 +121,16 @@ pub fn get_cached_config() -> &'static Mutex<PivonConfig> {
         }
         #[cfg(not(test))]
         let config = {
-            let config_path = get_default_config_path();
-            // Only a missing profile initializes defaults. A malformed or
-            // invalid existing profile fails loudly here (its bytes are
-            // untouched) instead of seeding defaults a later save would
-            // write over the user's settings. `get_config` is infallible
-            // across the app, so this startup boundary reports by panic.
-            PivonConfig::load_or_default(&config_path).unwrap_or_else(|error| {
-                panic!(
-                    "invalid configuration in {}: {error:#}. Fix or remove that file; it was left untouched.",
-                    config_path.display()
-                )
+            // Direct library users may enter without the desktop/CLI preflight.
+            // Preserve valid profiles and fail closed on invalid settings.
+            let path = get_default_config_path();
+            PivonConfig::load_or_default(&path).unwrap_or_else(|error| {
+                tracing::error!("Profile unavailable at {}: {error:#}", path.display());
+                PivonConfig {
+                    safe_mode: true,
+                    internet_enabled: false,
+                    ..PivonConfig::default()
+                }
             })
         };
         ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
@@ -314,14 +322,31 @@ fn save_config_under_transition(config: PivonConfig) -> Result<()> {
     // replacement, and only then cache/runtime publication.
     config.validate_offline_endpoints()?;
     let config_path = get_default_config_path();
+    let previous = get_config();
+    // Never let a stale cache overwrite an externally damaged profile.
+    let original = match std::fs::read(&config_path) {
+        Ok(bytes) => {
+            PivonConfig::load(&config_path)?;
+            Some(bytes)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
     config.save_atomically(&config_path)?;
-
-    let internet_enabled = config.internet_enabled;
-    let mut cached = get_cached_config().lock().unwrap();
-    *cached = config.clone();
-    drop(cached);
-    ToolExecutionPolicy::set_current_internet_enabled(internet_enabled);
-    crate::chat::update_runtime_config(&config)?;
+    if let Err(error) = crate::chat::update_runtime_config(&config) {
+        // apply_config may already have changed policy or marked a pending
+        // replacement. Restore both even if one rollback operation fails.
+        let runtime = crate::chat::update_runtime_config(&previous);
+        let disk = match original {
+            Some(bytes) => pivon_core::config::atomic_write_to_path(&config_path, &bytes),
+            None => std::fs::remove_file(&config_path).map_err(Into::into),
+        };
+        if runtime.is_err() || disk.is_err() {
+            anyhow::bail!("Could not apply settings ({error:#}). Rollback incomplete. Runtime {runtime:?}, profile {disk:?}");
+        }
+        anyhow::bail!("Could not apply settings. Previous settings restored. {error:#}");
+    }
+    *get_cached_config().lock().unwrap() = config.clone();
     apply_daemon_config_to_existing(&config);
     info!("Updated configuration saved to {}", config_path.display());
     Ok(())
@@ -520,6 +545,29 @@ mod tests {
         let reopened = PivonConfig::load(&config_path)
             .expect("a saved profile must reopen through the API loader path");
         assert_eq!(reopened.system_prompt, reopened_after_failure.system_prompt);
+    }
+
+    #[test]
+    fn rejected_runtime_change_restores_profile_and_runtime() {
+        if !crate::test_support::in_isolated_process(
+            "settings::tests::rejected_runtime_change_restores_profile_and_runtime",
+        ) {
+            return;
+        }
+        let previous = get_config();
+        save_config(previous.clone()).unwrap();
+        let coordinator = crate::chat::runtime_coordinator().unwrap();
+        let path = get_default_config_path();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut invalid = previous.clone();
+        invalid.chunk_overlap_tokens = invalid.chunk_size_tokens;
+        invalid.internet_enabled = !previous.internet_enabled;
+        let error = save_config(invalid).unwrap_err();
+        assert!(error.to_string().contains("Previous settings restored"), "{error:#}");
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+        assert_eq!(get_config().internet_enabled, previous.internet_enabled);
+        assert!(!coordinator.status().replacement_pending);
+        assert_eq!(coordinator.status().active_chunk_overlap_tokens, previous.chunk_overlap_tokens);
     }
 
     #[test]

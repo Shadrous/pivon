@@ -121,7 +121,7 @@ impl Root {
                     }) => Some((draft.clone(), *revision)),
                     _ => None,
                 };
-                if !AppState::settings_draft_retained(mode) && root.settings.is_some() {
+                if mode != Mode::Settings && root.settings.is_some() {
                     root.settings = None;
                 }
                 if active_session != root.last_session {

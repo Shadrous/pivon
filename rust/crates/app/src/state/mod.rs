@@ -492,13 +492,6 @@ impl AppState {
         self.set_mode(previous, cx);
     }
 
-    /// The Settings draft (held by the root view) survives exactly while
-    /// Settings is the mode: leaving the mode drops it, staying keeps it.
-    /// Keep-running relies on this; explicit Cancel/Save close as before.
-    pub(crate) fn settings_draft_retained(mode: Mode) -> bool {
-        mode == Mode::Settings
-    }
-
     /// Escape: leave settings, otherwise step the island down: stage to
     /// card, card to rest.
     pub fn escape(&mut self, cx: &mut Context<Self>) {
@@ -3136,20 +3129,6 @@ mod draft_ownership_tests {
         assert!(
             AppState::retained_items_to_keep(&records, retained_user).is_empty()
         );
-    }
-
-    #[test]
-    fn keep_running_keeps_settings_mode_so_draft_survives_explicit_close_discards() {
-        // Keep-running leaves the mode untouched, so a Settings session
-        // stays in Settings and its draft is retained across hide/reopen.
-        let mode_after_keep_running = Mode::Settings;
-        assert!(AppState::settings_draft_retained(mode_after_keep_running));
-        // Explicit close (Cancel/Save) returns to a non-Settings mode,
-        // which is exactly when the root drops the Settings draft.
-        assert!(!AppState::settings_draft_retained(Mode::InputBar));
-        assert!(!AppState::settings_draft_retained(Mode::Working));
-        assert!(!AppState::settings_draft_retained(Mode::Docked));
-        assert!(AppState::settings_draft_retained(Mode::Settings));
     }
 
     #[test]

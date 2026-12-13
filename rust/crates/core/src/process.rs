@@ -2,7 +2,7 @@ use crate::config::PivonConfig;
 use crate::engines::{EngineCompatibilityError, EngineKind, ModelRole};
 #[cfg(windows)]
 use crate::loopback_child::parse_listening_pid;
-use crate::loopback_child::{verify_listener_owner, LoopbackChild};
+use crate::loopback_child::{listener_ready, verify_listener_owner, LoopbackChild};
 use crate::native_diagnostics::{
     drain_output, runtime_diagnostic, DiagnosticPhase, NativeDiagnostic,
 };
@@ -1413,24 +1413,12 @@ async fn wait_for_owned_health(
                 "{engine} exited during startup; the model may be unsupported by this {engine} build or the port may be in use"
             );
         }
-        if is_healthy(client, config).await {
-            if config.engine.kind.is_managed() {
-                // A healthy response alone is not readiness: a foreign
-                // listener that grabbed the port after the availability
-                // check would answer /health while our child is still
-                // loading (and about to fail bind()). Require the listener
-                // on the port to be our spawned child, reusing the same
-                // owner verification as the managed SearXNG path. The
-                // health probe above already sends the managed API key
-                // only to a managed loopback endpoint.
-                verify_listener_owner(
-                    config.server_port,
-                    process.pid(),
-                    "managed inference server",
-                )
+        // Authenticate only after an OS ownership check, including on retries.
+        let owned = !config.engine.kind.is_managed()
+            || listener_ready(config.server_port, process.pid(), "managed inference server")
                 .await
                 .map_err(anyhow::Error::msg)?;
-            }
+        if owned && is_healthy(client, config).await {
             return Ok(true);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -1746,8 +1734,14 @@ impl ProcessRegistry {
             };
 
             if !owns_transition {
-                let healthy = is_healthy(&health_client, config).await;
                 let registered = self.has_live_process().await;
+                if registered && config.engine.kind.is_managed() {
+                    verify_listener_owner(config.server_port, self.live_server_pid(), "managed inference server")
+                        .await
+                        .map_err(anyhow::Error::msg)?;
+                }
+                let healthy = (registered || !config.engine.kind.is_managed())
+                    && is_healthy(&health_client, config).await;
                 if healthy && registered {
                     return Ok(0);
                 }
@@ -1793,7 +1787,24 @@ impl ProcessRegistry {
     }
 
     async fn start_server(&self, config: &PivonConfig, client: &reqwest::Client) -> Result<()> {
-        if is_healthy(client, config).await && self.ensure_server_registered(config).await? {
+        let can_probe = if config.engine.kind.is_managed() {
+            let candidate = if self.has_live_process().await {
+                self.live_server_pid()
+            } else if config.engine.kind.is_llama_server() {
+                find_configured_server_pid(config).await?
+            } else {
+                None
+            };
+            match candidate {
+                Some(pid) => listener_ready(config.server_port, Some(pid), "managed inference server")
+                    .await
+                    .map_err(anyhow::Error::msg)?,
+                None => false,
+            }
+        } else {
+            true
+        };
+        if can_probe && is_healthy(client, config).await && self.ensure_server_registered(config).await? {
             return Ok(());
         }
 
@@ -2999,7 +3010,9 @@ mod tests {
 
     #[tokio::test]
     async fn wait_for_owned_health_rejects_foreign_listener_while_child_alive() {
-        let (port, foreign) = spawn_foreign_health_listener().await;
+        let foreign = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        foreign.set_nonblocking(true).unwrap();
+        let port = foreign.local_addr().unwrap().port();
         let mut process = process_with_owned_child(spawn_sleeping_child());
         let config = readiness_config(port);
         let client = reqwest::Client::new();
@@ -3016,7 +3029,11 @@ mod tests {
             "mismatch must be reported as an owner mismatch: {error:#}"
         );
         let _ = process.kill().await;
-        foreign.abort();
+        assert_eq!(
+            foreign.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "a foreign listener must receive no health request"
+        );
     }
 
     #[tokio::test]

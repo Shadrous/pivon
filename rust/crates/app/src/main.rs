@@ -24,6 +24,10 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(error) = pivon_api::settings::initialize_user_profile() {
+        eprintln!("Pivon could not start. {error:#}");
+        std::process::exit(1);
+    }
     // Start the async runtime before the UI so the first call does not pay for it.
     let _ = runtime::handle();
     runtime::stop_services_on_signal();

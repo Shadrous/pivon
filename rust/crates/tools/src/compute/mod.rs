@@ -187,6 +187,20 @@ impl Tool for ComputeTool {
         }
     }
 
+    async fn execute_result(&self, args: Value) -> Result<crate::ToolExecutionResult> {
+        let scalar = matches!(args["action"].as_str().map(str::trim), Some("eval" | "date"));
+        let output = self.execute(args).await?;
+        if scalar {
+            Ok(crate::ToolExecutionResult::with_completion(
+                output,
+                crate::ToolCompletion::ConcreteSuccess,
+            ))
+        } else {
+            // A table lookup can succeed without returning any rows.
+            Ok(crate::ToolExecutionResult::text(output))
+        }
+    }
+
     async fn execute(&self, args: Value) -> Result<String> {
         let action = args
             .get("action")

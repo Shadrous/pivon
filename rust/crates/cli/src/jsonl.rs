@@ -34,8 +34,8 @@ async fn send(line: &str) -> Result<String> {
             }),
             StreamEvent::ToolStarted { tool_name, .. } => json!({"tool":tool_name}),
             StreamEvent::ToolFinished {
-                tool_name, success, ..
-            } => json!({"finished":tool_name,"success":success}),
+                tool_call_id, tool_name, success, outcome, ..
+            } => json!({"finished":tool_name,"success":success,"outcome":outcome,"call_id":tool_call_id}),
             StreamEvent::UserMessageRecorded { .. } => json!({"recorded":true}),
             _ => return,
         };

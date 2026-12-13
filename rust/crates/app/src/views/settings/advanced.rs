@@ -157,6 +157,20 @@ impl SettingsView {
         card
     }
 
+    pub(super) fn experimental(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        vec![
+            any(self.heading("Experimental", cx)),
+            any(card(cx).child(self.switch_row(
+                "selective-verification",
+                "Selective verification",
+                "Retry a failed read-only call once after checking its arguments. This can add latency.",
+                self.draft.selective_verification,
+                |c, v| c.selective_verification = v,
+                cx,
+            ))),
+        ]
+    }
+
     pub(super) fn advanced(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let d = self.draft.clone();
         let app = self.app.clone();
@@ -169,15 +183,6 @@ impl SettingsView {
                     "Offer stored-result lookup when the conversation contains a result handle or recently used the tool.",
                     d.tool_routing,
                     |c, v| c.tool_routing = v,
-                    cx,
-                ))
-                .child(divider(cx))
-                .child(self.switch_row(
-                    "selective-verification",
-                    "Selective verification (experimental)",
-                    "Retry one failed read-only call once after re-checking its arguments. One extra read-only attempt can add latency. Profiles without this setting now load it as off; an explicit saved on or off is kept.",
-                    d.selective_verification,
-                    |c, v| c.selective_verification = v,
                     cx,
                 ))
                 .child(divider(cx))

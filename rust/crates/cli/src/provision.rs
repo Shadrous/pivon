@@ -30,6 +30,9 @@ fn engine_id(kind: EngineKind) -> &'static str {
 
 pub(crate) async fn run(args: &[String]) -> Result<()> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if !matches!(args.as_slice(), [] | ["--help" | "-h" | "help"]) {
+        pivon_api::settings::initialize_user_profile()?;
+    }
     match args.as_slice() {
         [] | ["--help" | "-h" | "help"] => println!("{HELP}"),
         ["status"] => {

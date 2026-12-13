@@ -229,7 +229,7 @@ fn build_handoff_brief_from_messages(
         // Direct assistant source citations are never promoted on the
         // assistant's say-so. A citation joins verified facts only when it
         // matches a live VERIFIED tool record on URL and title, and on
-        // source_id whenever the assistant citation carries one. Anything
+        // nonempty source_id for the same invocation. Anything
         // else stays visible as an explicitly unverified reference.
         if let Some(raw_sources) = rec.sources_json.as_deref() {
             if let Ok(sources) = serde_json::from_str::<Vec<SourceEvidence>>(raw_sources) {
@@ -245,8 +245,8 @@ fn build_handoff_brief_from_messages(
                         .is_some_and(|candidates| {
                             candidates.iter().any(|candidate| {
                                 candidate.title.trim() == title
-                                    && (source_id.is_empty()
-                                        || candidate.source_id.trim() == source_id)
+                                    && !source_id.is_empty()
+                                    && candidate.source_id.trim() == source_id
                             })
                         });
                     if matches_verified {
@@ -1108,6 +1108,7 @@ mod tests {
                 hit.clone(),
                 ghost.clone(),
                 wrong_id,
+                src("", "https://example.test/hit", "Hit Title"),
                 deleted.clone(),
                 partial.clone(),
             ])
@@ -1236,15 +1237,13 @@ mod tests {
                 "rejected citation not marked unverified: {rejected_url}"
             );
         }
-        // Wrong-ID citation (right URL/title, wrong source_id) is rejected
-        // and marked unverified even though a lookalike verified source exists.
-        assert!(
-            draft.unresolved_questions.iter().any(|q| {
+        // Neither a wrong nor an absent invocation ID can borrow a verified hit.
+        assert_eq!(
+            draft.unresolved_questions.iter().filter(|q| {
                 q.contains("Unverified source reference")
                     && q.contains("https://example.test/hit")
-            }),
-            "wrong-ID citation not marked unverified: {:?}",
-            draft.unresolved_questions
+            }).count(),
+            2
         );
         // Steps stay truthful for every non-verified row.
         assert!(draft

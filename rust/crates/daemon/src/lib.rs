@@ -339,6 +339,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_daemon_lifecycle() {
+        let _policy = crate::scheduler::tests::s03_test_lock().await;
         let config = PivonConfig::default();
         let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");
         let mut daemon = PivonDaemon::new_with_config_and_store(100, 10, &config, Some(store))
@@ -357,6 +358,7 @@ mod tests {
 
     #[tokio::test]
     async fn daemon_start_without_tokio_runtime_is_an_error_not_a_silent_success() {
+        let _policy = crate::scheduler::tests::s03_test_lock().await;
         let _lifecycle = crate::test_fixtures::global_lifecycle_guard().await;
         let config = PivonConfig::default();
         let store = MetadataStore::open_in_memory().expect("open isolated scheduler store");

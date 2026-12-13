@@ -183,6 +183,11 @@ impl Tool for FileReadTool {
     }
 
     async fn execute(&self, args: serde_json::Value) -> anyhow::Result<String> {
+        Ok(self.execute_result(args).await?.output)
+    }
+
+    async fn execute_result(&self, args: serde_json::Value) -> anyhow::Result<crate::ToolExecutionResult> {
+        use crate::{ToolCompletion, ToolExecutionResult};
         let path_str = args["path"]
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("Missing 'path' parameter"))?;
@@ -223,7 +228,12 @@ impl Tool for FileReadTool {
             let content = fs::read_to_string(&path)
                 .await
                 .map_err(|e| anyhow::anyhow!("Failed to read file '{}': {}", path_str, e))?;
-            return Ok(content);
+            let status = if content.is_empty() {
+                ToolCompletion::CompletedEmpty
+            } else {
+                ToolCompletion::ConcreteSuccess
+            };
+            return Ok(ToolExecutionResult::with_completion(content, status));
         }
 
         let start_line = offset.unwrap_or(1).saturating_sub(1);
@@ -288,7 +298,14 @@ impl Tool for FileReadTool {
         if truncated {
             slice.push_str(SLICED_TRUNCATION_NOTICE);
         }
-        Ok(slice)
+        let status = if truncated {
+            ToolCompletion::Partial
+        } else if slice.is_empty() {
+            ToolCompletion::CompletedEmpty
+        } else {
+            ToolCompletion::ConcreteSuccess
+        };
+        Ok(ToolExecutionResult::with_completion(slice, status))
     }
 }
 
@@ -408,6 +425,14 @@ impl Tool for FileWriteTool {
             "Successfully wrote {} bytes to '{}'",
             content.len(),
             path_str
+        ))
+    }
+
+    async fn execute_result(&self, args: serde_json::Value) -> anyhow::Result<crate::ToolExecutionResult> {
+        let receipt = self.execute(args).await?;
+        Ok(crate::ToolExecutionResult::with_completion(
+            receipt,
+            crate::ToolCompletion::ConcreteSuccess,
         ))
     }
 }

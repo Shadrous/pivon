@@ -58,13 +58,15 @@ Record the package product version (when `-Version` is omitted, the version deri
 
 - [ ] **Settings approval with unsaved edit:** start a turn needing approval, open Settings, edit without saving, resolve the approval from Settings — the unsaved value, session, and displayed (session, request) pair survive and only that pair is decided.
 - [ ] **Concurrent sessions A/B approvals:** run two sessions needing approval; confirm the displayed pair (oldest stream first) is the one decided, a replaced/stale click is refused, and arrival opens/navigates only on the floating island, never from Settings/Docked.
-- [ ] **Keep-running draft survival:** keep the app running, send a draft that fails before persistence (and repeat with an authoritative early rejection) — draft text, attachment chips and file references are restored with pins intact; after UserMessageRecorded only are they consumed.
+- [ ] In Settings edit the system prompt without saving, open the quit dialog, choose **Keep running**, then reopen Pivon. Verify the unsaved draft and active session survive. Cancel and reopen Settings to confirm the persisted prompt is unchanged.
+- [ ] In Settings → Experimental, enable selective verification, save and reopen. Verify an explicit setting survives and a fresh profile starts with it disabled.
+- [ ] **Rejected drafts:** keep the app running, send a draft that fails before persistence (and repeat with an authoritative early rejection) — draft text, attachment chips and file references are restored with pins intact; after UserMessageRecorded only are they consumed.
 - [ ] **Repeated hide/reopen:** hide and reopen the floating surface repeatedly, counting observer/window callbacks each cycle — no duplicate, stuck, or leaked callbacks accumulate.
 - [ ] **Second-display drag + disconnect:** drag the island to a second display, then disconnect that display mid-rest/drag — it returns contained on a visible screen edge and remains operable.
 - [ ] **macOS inactive-app focus:** with another app active, trigger summon/approval paths — the island rests/opens without deadlock and a window is made key only while macOS reports Pivon active.
 - [ ] **Windows unconfined-shell warning:** on Windows, request a shell_exec — the approval preview shows the explicit unconfined-on-Windows (no OS sandbox) warning before approval, and offline unconfined execution stays blocked.
 - [ ] **Owned-child shutdown:** quit (and toggle offline/sleep) with managed llama-server/SearXNG running — only owned children stop, no foreign listener is adopted or stopped, and no orphan remains.
-- [ ] **Crash-recovery banner after interrupted batch:** interrupt a multi-file batch (crash after a step), restart — the startup banner reports completed/unexecuted steps, an external edit to a moved file is preserved, and undo reverts only untouched steps.
+- [ ] **Crash-recovery banner after interrupted batch:** interrupt a multi-file batch (crash after a step), restart — the startup banner reports completed/unexecuted steps, an external edit to a moved file is preserved, and undo reverts only unchanged steps committed as applied. An interrupted or failed destination remains untouched even when its bytes match the source.
 - [ ] **Delete message label:** open a provenance/history Forget confirmation — the destructive button reads “Delete message” and forgetting still scrubs the turn, paired tool rows, summaries and indexes (never resurfacing after rebuild).
 
 ### Carried open from the archived improvement plan

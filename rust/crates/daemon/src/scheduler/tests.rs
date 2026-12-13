@@ -262,7 +262,7 @@ fn private_loopback_child_command(port: u16, block_until_cancelled: bool) -> Str
     format!("powershell -NoProfile -NonInteractive -EncodedCommand {encoded}")
 }
 
-async fn s03_test_lock() -> AsyncMutexGuard<'static, ()> {
+pub(crate) async fn s03_test_lock() -> AsyncMutexGuard<'static, ()> {
     static LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| AsyncMutex::new(())).lock().await
 }

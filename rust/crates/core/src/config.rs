@@ -641,7 +641,7 @@ fn default_max_tokens() -> usize {
 /// written, synced, and renamed over the target, so a crash mid-write
 /// never leaves a truncated file behind. A failed write leaves any
 /// existing target bytes untouched.
-pub(crate) fn atomic_write_to_path(path: &Path, contents: &[u8]) -> Result<()> {
+pub fn atomic_write_to_path(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         fs::create_dir_all(parent).with_context(|| {
             format!(

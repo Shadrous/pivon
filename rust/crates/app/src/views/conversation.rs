@@ -1052,13 +1052,11 @@ pub(super) fn approval_preview(tool: &str, arguments: &serde_json::Value) -> Str
     let mut stripped = arguments.clone();
     let summary = stripped
         .get("_approval_summary")
-        .or_else(|| stripped.get("approval_summary"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string);
     if let Some(obj) = stripped.as_object_mut() {
         obj.remove("_approval_summary");
-        obj.remove("approval_summary");
     }
     let preview = (tool == "file_batch")
         .then(|| format_file_batch_preview(&stripped))
@@ -1197,9 +1195,9 @@ mod batch_ui_tests {
         assert!(preview.contains("not a sandbox"), "{preview}");
         assert!(preview.contains("dir"), "{preview}");
         assert!(!preview.contains("_approval_summary"), "{preview}");
-        // The unprefixed key is honored too, and no summary means no banner.
+        // Ordinary argument keys remain visible in JSON, never as banners.
         let legacy = json!({"command": "dir", "approval_summary": "heads up"});
-        assert!(approval_preview("shell_exec", &legacy).contains("heads up"));
+        assert!(approval_preview("shell_exec", &legacy).starts_with('{'));
         assert!(!approval_preview("shell_exec", &json!({"command": "dir"})).contains("unconfined"));
     }
 
