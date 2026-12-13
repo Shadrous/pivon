@@ -255,8 +255,10 @@ mod tests {
             }),
         };
 
-        let mut config = crate::config::PivonConfig::default();
-        config.context_length = 65_536;
+        let config = crate::config::PivonConfig {
+            context_length: 65_536,
+            ..Default::default()
+        };
         let client = reqwest::Client::new();
         let summary = probe_remote_gguf_fit(
             &client,
@@ -316,9 +318,11 @@ mod tests {
             physical_cores: Some(8),
             gpu: Some(GpuFacts { name: Some("Apple M1".into()), total_mb: 16_384, free_mb: 12_000 }),
         };
-        let mut config = crate::config::PivonConfig::default();
-        config.context_length = 16_384;
-        config.model_memory_budget_mb = Some(4096);
+        let config = crate::config::PivonConfig {
+            context_length: 16_384,
+            model_memory_budget_mb: Some(4096),
+            ..Default::default()
+        };
         let caps = crate::engine_caps::probe(&config.resolve_active_llama_server_path());
         let prefs = crate::tuning::prefs_for(&config, &machine, config.context_length as u64);
         let launched = crate::tuning::plan(&info, &machine, caps.as_ref(), &prefs);
