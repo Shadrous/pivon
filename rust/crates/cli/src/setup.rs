@@ -243,14 +243,18 @@ mod tests {
         let path = root.join("settings.toml");
         std::fs::write(&path, b"previous cli profile\n").unwrap();
 
-        let mut invalid_port = PivonConfig::default();
-        invalid_port.server_port = 0;
+        let invalid_port = PivonConfig {
+            server_port: 0,
+            ..Default::default()
+        };
         let error = save_cli_config(&path, &invalid_port).expect_err("port 0 must fail pre-write");
         assert!(format!("{error:#}").contains("server_port"), "{error:#}");
         assert_eq!(std::fs::read(&path).unwrap(), b"previous cli profile\n");
 
-        let mut zero_budget = PivonConfig::default();
-        zero_budget.max_tool_turns = 0;
+        let zero_budget = PivonConfig {
+            max_tool_turns: 0,
+            ..Default::default()
+        };
         let error =
             save_cli_config(&path, &zero_budget).expect_err("zero tool budget must fail pre-write");
         assert!(format!("{error:#}").contains("max_tool_turns"), "{error:#}");
@@ -266,8 +270,10 @@ mod tests {
         let original = b"previous cli profile bytes\n";
         std::fs::write(&path, original).unwrap();
 
-        let mut custom = PivonConfig::default();
-        custom.model_file = "cli-atomic-model.gguf".to_string();
+        let custom = PivonConfig {
+            model_file: "cli-atomic-model.gguf".to_string(),
+            ..Default::default()
+        };
         let tmp_path = path.with_file_name(format!(
             "settings.toml.tmp-{}",
             std::process::id()
