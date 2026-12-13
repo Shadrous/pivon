@@ -665,7 +665,10 @@ fn discover_skills_skips_dot_directories_and_non_removable_custom_roots() {
 #[tokio::test]
 async fn local_skill_tree_with_secret_files_is_rejected_before_activation() {
     for secret in [".git/config", ".kube/config", "vault.kdbx", ".env"] {
-        let label = secret.replace('/', "-").replace('.', "-");
+        let label: String = secret
+            .chars()
+            .map(|c| if c == '/' || c == '.' { '-' } else { c })
+            .collect();
         let root = unique_test_root(&format!("secret-copy-{label}"));
         let source_dir = root.path.join("source-skill");
         let secret_path = source_dir.join(secret);
