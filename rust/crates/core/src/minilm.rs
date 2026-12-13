@@ -182,10 +182,11 @@ mod tests {
     }
 
     fn config_for(dir: &Path) -> PivonConfig {
-        let mut config = PivonConfig::default();
-        config.embedding_model_file = dir.to_string_lossy().into_owned();
-        config.model_path = std::env::temp_dir().join("pivon-minilm-no-models");
-        config
+        PivonConfig {
+            embedding_model_file: dir.to_string_lossy().into_owned(),
+            model_path: std::env::temp_dir().join("pivon-minilm-no-models"),
+            ..Default::default()
+        }
     }
 
     #[test]
