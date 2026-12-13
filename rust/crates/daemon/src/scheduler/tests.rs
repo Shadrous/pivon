@@ -448,8 +448,13 @@ async fn test_task_scheduler_system_command_and_recurrence() {
     let store = MetadataStore::open_in_memory().unwrap();
     let journal_root = TestJournalRoot::new("system-command");
     let journal = journal_root.journal();
+    // Durability/recurrence must not depend on a host sandbox backend
+    // (confined shell bails where none is available); confinement itself
+    // is covered by the macOS sandbox test and the tools tests.
+    let mut config = PivonConfig::default();
+    config.confine_tools = false;
     let scheduler = Arc::new(
-        TaskScheduler::new(Some(store.clone()), None, None, Some(journal))
+        TaskScheduler::new_with_config(Some(store.clone()), None, None, Some(journal), &config)
             .expect("construct isolated scheduler"),
     );
 
@@ -495,14 +500,11 @@ async fn scheduled_exit_seven_is_durable_failure_after_reopen() {
         "exit 7".to_string()
     };
     store.add_scheduled_task(&task).unwrap();
-    let scheduler = TaskScheduler::new_with_config(
-        Some(store.clone()),
-        None,
-        None,
-        None,
-        &scheduled_config(true),
-    )
-    .unwrap();
+    // Unconfined: exit-code durability must not depend on a host sandbox.
+    let mut config = scheduled_config(true);
+    config.confine_tools = false;
+    let scheduler =
+        TaskScheduler::new_with_config(Some(store.clone()), None, None, None, &config).unwrap();
 
     assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
     let run = store
@@ -1366,6 +1368,9 @@ async fn recurring_task_keeps_next_run_on_transient_failure_and_all_three_types_
     let mut config = scheduled_config(false);
     config.server_port = port;
     config.data_dir = root.clone();
+    // Unconfined shell (below) needs the global policy enabled; see the
+    // system-command tests above for why confinement is off here.
+    config.confine_tools = false;
 
     let now_ts = Local::now().timestamp() as u64;
     let recurring_failing = ScheduledTaskRecord {
@@ -1424,7 +1429,9 @@ async fn recurring_task_keeps_next_run_on_transient_failure_and_all_three_types_
         .with_http_fixture()
         .with_notification_factory(Arc::new(FailingNotificationFactory));
 
+    ToolExecutionPolicy::set_current_internet_enabled(true);
     assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 3);
+    ToolExecutionPolicy::set_current_internet_enabled(false);
 
     drop(scheduler);
     drop(store);
