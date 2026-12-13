@@ -13,7 +13,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '0.5.0',
+    [string]$Version = '',
     [string]$BundleDir = '',
     [string]$OutputDir = 'dist',
     [string]$ExpectedBundleManifestHash = '',
@@ -210,6 +210,23 @@ function Write-ReleaseChecksums {
     Set-Content -LiteralPath $manifestPath -Value $lines -Encoding UTF8
 }
 
+$scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
+$projectRoot = (Resolve-Path -LiteralPath (Join-Path $scriptDirectory '..')).ProviderPath
+$physicalProjectRoot = Resolve-ReleasePhysicalPath -Path $projectRoot
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    # Packaging default: [workspace.package] version in rust/Cargo.toml.
+    # An explicit -Version always overrides the derived default. The MSIX
+    # identity below appends .0 as the fourth component.
+    $cargoTomlPath = Join-Path $physicalProjectRoot 'rust\Cargo.toml'
+    Assert-RequiredLeaf -Path $cargoTomlPath -Label 'Cargo version source'
+    $cargoToml = Get-Content -LiteralPath $cargoTomlPath -Raw
+    $versionMatch = [regex]::Match($cargoToml, '(?ms)^\[workspace\.package\].*?^\s*version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
+    if (-not $versionMatch.Success) {
+        throw 'Could not derive the package version from [workspace.package] version in rust/Cargo.toml. Pass -Version explicitly.'
+    }
+    $Version = $versionMatch.Groups[1].Value
+}
 Assert-ReleaseVersion -Value $Version -MsixBounds
 if ([string]::IsNullOrWhiteSpace($Publisher) -or $Publisher -match '[\r\n\x00]') {
     throw 'Publisher must be supplied explicitly and must be a single certificate subject string.'
@@ -227,9 +244,6 @@ if ($SigningMode -ne 'Unsigned' -and [string]::IsNullOrWhiteSpace($PfxPath)) {
     throw "$SigningMode signing requires an explicit PFX certificate path. No certificate will be generated automatically."
 }
 
-$scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
-$projectRoot = (Resolve-Path -LiteralPath (Join-Path $scriptDirectory '..')).ProviderPath
-$physicalProjectRoot = Resolve-ReleasePhysicalPath -Path $projectRoot
 $outputRoot = Resolve-ReleaseRelativePath -BasePath $physicalProjectRoot -RelativePath $OutputDir -Label 'OutputDir'
 $outputSegments = $OutputDir.Replace('/', '\').Split([char]'\')
 if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', '.git', 'windows', 'scripts')) {
@@ -271,7 +285,7 @@ if (@(Get-ChildItem -LiteralPath $bundlePhysical -Recurse -File | Where-Object {
     throw 'Release bundle contains local MCP server configuration.'
 }
 $bundleTemplateHash = (Get-FileHash -LiteralPath (Join-Path $bundlePhysical 'config\default.toml') -Algorithm SHA256).Hash
-$approvedTemplateHash = (Get-FileHash -LiteralPath (Join-Path $physicalProjectRoot 'windows\packaging\default.toml') -Algorithm SHA256).Hash
+$approvedTemplateHash = (Get-FileHash -LiteralPath (Join-Path $physicalProjectRoot 'rust\config\default.toml') -Algorithm SHA256).Hash
 if ($bundleTemplateHash -cne $approvedTemplateHash) { throw 'Release bundle configuration does not match the sanitized distribution template.' }
 Assert-ReleaseBundleChecksums -DirectoryPath $bundlePhysical
 

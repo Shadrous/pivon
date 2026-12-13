@@ -25,7 +25,7 @@ Use a disposable Windows user profile or another isolated profile with its own a
 
 The Windows package metadata targets x64 Windows Desktop from version `10.0.17763.0` (Windows 10 version 1809). Resource use depends on the selected model, context, driver, memory layout, and concurrent GPU workloads; no single VRAM figure is a guarantee of fit.
 
-Record the package product version (`0.5.0`) and package SHA-256, Windows version/build, display scale and resolution, GPU and driver, model filename/hash/quantization, llama-server build, context setting, offline setting, and whether VRAM telemetry is available.
+Record the package product version (when `-Version` is omitted, the version derived from `[workspace.package] version` in `rust/Cargo.toml` — currently `0.1.0`; MSIX identity appends `.0`) and package SHA-256, Windows version/build, display scale and resolution, GPU and driver, model filename/hash/quantization, llama-server build, context setting, offline setting, and whether VRAM telemetry is available.
 
 ## Checklist
 
@@ -53,6 +53,39 @@ Record the package product version (`0.5.0`) and package SHA-256, Windows versio
 | Sleep and wake | With the real server loaded, use the title-bar sleep control and the controls in **Resources and sleep**. Repeat with other GPU activity, then change the selected model and wake again. | The managed server lifecycle state and process exit are observed. Wake restores a usable inference process or reports the actual failure. No unrelated process is terminated. A shutdown-duration value is elapsed server shutdown time; it does not establish when every GPU allocation becomes reusable. |
 | Resize and accessibility | Use the overlay, Docked view, and **Settings** at narrow and wide window sizes, including a 360-pixel-wide layout. Repeat at the Windows display scaling used on the target machine, including larger text. Navigate using keyboard only and inspect long messages, errors, lists, and empty/unavailable states. | Primary controls remain reachable and readable; no clipped buttons, inert controls, stuck spinners, dummy results, or misleading unavailable-as-zero telemetry. Record the exact size/scale for any layout issue. |
 | Longer use and quit | Use the candidate for a normal-length session with repeated chat, tools, indexing/search, summaries, settings saves, and one scheduled task. Quit while idle and while a task or response is active. | No accumulating stuck work, unexplained resource growth, session crossover, orphaned managed inference/embedding child, or false cancellation result appears. |
+
+## Open native checks (boxes stay unchecked until observed on the target machine)
+
+- [ ] **Settings approval with unsaved edit:** start a turn needing approval, open Settings, edit without saving, resolve the approval from Settings — the unsaved value, session, and displayed (session, request) pair survive and only that pair is decided.
+- [ ] **Concurrent sessions A/B approvals:** run two sessions needing approval; confirm the displayed pair (oldest stream first) is the one decided, a replaced/stale click is refused, and arrival opens/navigates only on the floating island, never from Settings/Docked.
+- [ ] **Keep-running draft survival:** keep the app running, send a draft that fails before persistence (and repeat with an authoritative early rejection) — draft text, attachment chips and file references are restored with pins intact; after UserMessageRecorded only are they consumed.
+- [ ] **Repeated hide/reopen:** hide and reopen the floating surface repeatedly, counting observer/window callbacks each cycle — no duplicate, stuck, or leaked callbacks accumulate.
+- [ ] **Second-display drag + disconnect:** drag the island to a second display, then disconnect that display mid-rest/drag — it returns contained on a visible screen edge and remains operable.
+- [ ] **macOS inactive-app focus:** with another app active, trigger summon/approval paths — the island rests/opens without deadlock and a window is made key only while macOS reports Pivon active.
+- [ ] **Windows unconfined-shell warning:** on Windows, request a shell_exec — the approval preview shows the explicit unconfined-on-Windows (no OS sandbox) warning before approval, and offline unconfined execution stays blocked.
+- [ ] **Owned-child shutdown:** quit (and toggle offline/sleep) with managed llama-server/SearXNG running — only owned children stop, no foreign listener is adopted or stopped, and no orphan remains.
+- [ ] **Crash-recovery banner after interrupted batch:** interrupt a multi-file batch (crash after a step), restart — the startup banner reports completed/unexecuted steps, an external edit to a moved file is preserved, and undo reverts only untouched steps.
+- [ ] **Delete message label:** open a provenance/history Forget confirmation — the destructive button reads “Delete message” and forgetting still scrubs the turn, paired tool rows, summaries and indexes (never resurfacing after rebuild).
+
+### Carried open from the archived improvement plan
+
+Extracted from [the archived improvement plan](archive/implemented/IMPROVEMENT_PLAN.md) so its open items are not lost; boxes remain open until observed.
+
+- [ ] **Timed human denominator:** replace estimated hand timings with measured manual runs of the same 10 chores before any faster-than-by-hand claim.
+- [ ] **Shipped-path engine benchmarks (M2):** cold/warm/wake time-to-verified-completion, TTFT, requests vs tool calls, and cache reuse on the real app path for llama.cpp b12387 vs oMLX — at equal-or-better correctness.
+- [ ] **Unseen chore variations:** run held-out variations (not the development fixtures) as the release-acceptance gate.
+- [ ] **4 GB VRAM floor:** physical Windows/NVIDIA 4 GB verification gates any 4 GB support claim.
+- [ ] **Live GUI leftovers:** attachment chips with a compatible multimodal model; MiniLM install row end-to-end from Settings; sleep/wake under macOS memory pressure.
+- Deferred in that plan (do not build without the stated measured bottleneck/unblock condition): hot-swappable LoRAs, speculative decoding/new model families, held harness tricks, mode-specific sampling presets/honesty line, multimodal evals, and further platform/CUDA calibration.
+
+### Carried open from the archived dreaming plan
+
+Extracted from [the archived dreaming plan](archive/implemented/DREAMING_PLAN.md) section 6. Current Dreamer is deterministic-only (no LLM judge); these remain open.
+
+- [ ] **Idle pre-compaction:** trigger background summarisation before 75% of budget during awake-idle so interactive turns do not stall on compaction.
+- [ ] **Superseded-memory diff card:** show an old-to-new update card in Memory review (linkage/UI still open; no LLM reconciliation is shipped).
+- [ ] **Dream observability:** surface DreamCycleCompleted counters in diagnostics/island without interrupting focus.
+- [ ] **Live workday trace:** over a real workday, confirm idle dreaming never delays auto-sleep, never wakes a sleeping engine, and reaches 0% CPU/GPU once caught up.
 
 ## Performance observations
 

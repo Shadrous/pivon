@@ -21,7 +21,7 @@ Inspired by **Letta/MemGPT Sleep-Time Compute**, **Hindsight (Retain/Recall/Refl
 
 ## 2. Lifecycle & Trigger Timing
 
-Plugs directly into `SleepWakeController::start_watchdog` ([sleep_wake.rs](file:///Users/huseyinkuygun/Projects/pivon/rust/crates/daemon/src/sleep_wake.rs)):
+Plugs directly into `SleepWakeController::start_watchdog` ([sleep_wake.rs](../../../rust/crates/daemon/src/sleep_wake.rs)):
 
 ```
 User stops typing (t = 0s)

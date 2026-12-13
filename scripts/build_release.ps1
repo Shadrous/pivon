@@ -10,7 +10,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Version = '0.5.0',
+    [string]$Version = '',
     [string]$OutputDir = 'dist',
     [string]$SearxngSourcePath = '',
     [string]$SearxngVenvPath = '',
@@ -27,11 +27,23 @@ function Copy-RequiredReleaseFile {
     Copy-Item -LiteralPath $Source -Destination $DestinationDirectory -Force -ErrorAction Stop
 }
 
-Assert-ReleaseVersion -Value $Version
-
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
 $projectRoot = (Resolve-Path -LiteralPath (Join-Path $scriptDirectory '..')).ProviderPath
 $physicalProjectRoot = Resolve-ReleasePhysicalPath -Path $projectRoot
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    # Packaging default: [workspace.package] version in rust/Cargo.toml.
+    # An explicit -Version always overrides the derived default.
+    $cargoTomlPath = Join-Path $physicalProjectRoot 'rust\Cargo.toml'
+    Assert-RequiredLeaf -Path $cargoTomlPath -Label 'Cargo version source'
+    $cargoToml = Get-Content -LiteralPath $cargoTomlPath -Raw
+    $versionMatch = [regex]::Match($cargoToml, '(?ms)^\[workspace\.package\].*?^\s*version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"')
+    if (-not $versionMatch.Success) {
+        throw 'Could not derive the package version from [workspace.package] version in rust/Cargo.toml. Pass -Version explicitly.'
+    }
+    $Version = $versionMatch.Groups[1].Value
+}
+Assert-ReleaseVersion -Value $Version
 $outputRoot = Resolve-ReleaseRelativePath -BasePath $physicalProjectRoot -RelativePath $OutputDir -Label 'OutputDir'
 $outputSegments = $OutputDir.Replace('/', '\').Split([char]'\')
 if ($outputSegments[0].ToLowerInvariant() -in @('data', 'bin', 'rust', '.git', 'windows', 'scripts')) {
@@ -47,7 +59,7 @@ $zipPhysical = Resolve-ReleasePhysicalPath -Path $bundleZipPath
 Assert-ReleaseContainedPath -ChildPath $zipPhysical -ParentPath $outputRoot -Label 'ZIP output'
 $zipOwnershipPath = "$bundleZipPath.pivon"
 
-$templatePath = Join-Path $physicalProjectRoot 'windows\packaging\default.toml'
+$templatePath = Join-Path $physicalProjectRoot 'rust\config\default.toml'
 Assert-RequiredLeaf -Path $templatePath -Label 'sanitized default configuration template'
 $searxngPreparePath = Join-Path $physicalProjectRoot 'scripts\prepare_searxng_runtime.ps1'
 $searxngLockPath = Join-Path $physicalProjectRoot 'scripts\searxng_runtime.lock.json'

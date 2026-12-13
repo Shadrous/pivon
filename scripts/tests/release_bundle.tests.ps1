@@ -107,14 +107,17 @@ try {
         Copy-Item -LiteralPath (Join-Path $repoRoot "scripts\$name") -Destination $scriptsDirectory
     }
     Copy-Item -LiteralPath (Join-Path $repoRoot 'windows\packaging\AppxManifest.xml') -Destination $windowsPackagingDirectory
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'windows\packaging\default.toml') -Destination $windowsPackagingDirectory
+    $rustConfigDirectory = Join-Path $projectRoot 'rust\config'
+    New-Item -ItemType Directory -Path $rustConfigDirectory -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'rust\config\default.toml') -Destination $rustConfigDirectory
 
-    $fixtureTemplate = Join-Path $windowsPackagingDirectory 'default.toml'
+    $fixtureTemplate = Join-Path $rustConfigDirectory 'default.toml'
     $llamaDirectory = Join-Path $projectRoot 'bin\llama'
     $rustRelease = Join-Path $projectRoot 'rust\target\release'
     $releaseDirectory = $rustRelease
     $appIcon = Join-Path $projectRoot 'rust\crates\app\assets\app_icon.png'
     Write-FixtureFile -Path (Join-Path $projectRoot 'LICENSE-APACHE') -Contents 'fixture application license text'
+    Write-FixtureFile -Path (Join-Path $projectRoot 'rust\Cargo.toml') -Contents "[workspace.package]`nversion = `"0.1.0`"`n"
     Write-FixtureFile -Path (Join-Path $llamaDirectory 'LICENSE-LLVM-OpenMP') -Contents 'fixture OpenMP license text'
 
     Write-FixtureFile -Path (Join-Path $rustRelease 'pivon.exe') -Contents 'fixture desktop app'
@@ -151,7 +154,7 @@ try {
         @{ RelativePath = 'rust\target\release\pivon-cli.exe'; Output = 'missing-cli'; Expected = 'pivon-cli.exe' },
         @{ RelativePath = 'bin\llama\llama-server-impl.dll'; Output = 'missing-server-runtime'; Expected = 'llama-server-impl.dll' },
         @{ RelativePath = 'bin\llama\ggml-cpu-zen4.dll'; Output = 'missing-cpu-backend'; Expected = 'ggml-cpu-zen4.dll' },
-        @{ RelativePath = 'windows\packaging\default.toml'; Output = 'missing-config'; Expected = 'sanitized default configuration template' }
+        @{ RelativePath = 'rust\config\default.toml'; Output = 'missing-config'; Expected = 'sanitized default configuration template' }
     )
     foreach ($case in $missingCases) {
         $source = Join-Path $projectRoot $case.RelativePath

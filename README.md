@@ -84,7 +84,7 @@ A missing candidate contributes zero for that list. Exact identifiers and recenc
 
 ## Evaluation results
 
-[Recent evidence and limitations](docs/marketing/EVIDENCE.md) · [Response formatting](docs/FILE_RESPONSE_FORMAT.md) · [Agent comparison audit](docs/QWEN_AND_BONSAI.md)
+[Recent evidence and limitations](docs/marketing/EVIDENCE.md) · [Comparison reports index](docs/COMPARISONS.md) · [Response formatting](docs/FILE_RESPONSE_FORMAT.md) · [Agent comparison audit](docs/QWEN_AND_BONSAI.md)
 
 The sibling eval repo records fixture-based tool use, real-profile chores, engine timing, and branch recall separately. The following results come from **recorded December 10 runs**. The later live macOS checks below exercise the desktop and CLI and have a different purpose.
 
@@ -126,14 +126,14 @@ On December 11, the Apple Silicon desktop and CLI ran a disposable profile with 
 
 On macOS, all four Extras installed and activated from Settings. The shared runtime then used the downloaded weekday pack in an offline LFM3 1.7B turn and returned `weekday_tr: Salı` for `SALI`. The eval flags support controlled measurements of the rule packs.
 
-The project targets Apple Silicon and consumer GPUs with roughly 4–12 GB VRAM. Context recommendations use observed hardware, model size and architecture. On discrete GPUs, the automatic budget reserves the larger of about 1 GiB or 15% before rounding down. Live Windows/NVIDIA acceptance is still pending, including the 4 GB floor. [Hardware budget implementation](rust/crates/core/src/tuning.rs) · [Open measurement gates](docs/IMPROVEMENT_PLAN.md)
+The project targets Apple Silicon and consumer GPUs with roughly 4–12 GB VRAM. Context recommendations use observed hardware, model size and architecture. On discrete GPUs, the automatic budget reserves the larger of about 1 GiB or 15% before rounding down. Live Windows/NVIDIA acceptance is still pending, including the 4 GB floor. [Hardware budget implementation](rust/crates/core/src/tuning.rs) · [Open acceptance and measurement gates](docs/USER_ACCEPTANCE.md)
 
 ```sh
 cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml --workspace
 ```
 
-[Source and agent guide](AGENTS.md) · [Active improvement plan](docs/IMPROVEMENT_PLAN.md) · [Future concepts](docs/Planned/SLM_HARNESS_NEXT_CONCEPTS_PLAN.md) · [Archive](docs/archive/) · [Wave 2 handoff](docs/AUDIT_WAVE_2_HANDOFF.md)
+[Source and agent guide](AGENTS.md) · [Archived improvement plan](docs/archive/implemented/IMPROVEMENT_PLAN.md) · [Comparison reports](docs/COMPARISONS.md) · [Future concepts](docs/Planned/SLM_HARNESS_NEXT_CONCEPTS_PLAN.md) · [Archive](docs/archive/) · [Wave 2 handoff](docs/AUDIT_WAVE_2_HANDOFF.md)
 
 ## License
 

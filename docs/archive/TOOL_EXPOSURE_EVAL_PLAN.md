@@ -1,8 +1,8 @@
 # Tool Exposure Eval Plan — how to offer tools to ≤4B models
 
 > Handoff plan, 2026-12-11. Goal: decide with real evidence how Pivon shows its tools to the model.
-> Inputs: [prompt-overhead-synthesis.md](../research/prompt-overhead-synthesis.md),
-> [tool-schema-overhead.md](../research/tool-schema-overhead.md), and the reports
+> Inputs: [prompt-overhead-synthesis.md](research/prompt-overhead-synthesis.md),
+> [tool-schema-overhead.md](research/tool-schema-overhead.md), and the reports
 > `../pivon-evals/reports/evals/archive/2026-12/2026-12-10-v2_route_{qwen,lfm}_{direct,discover}.json`.
 
 ## 0. Current position (do not change the default until this plan concludes)
