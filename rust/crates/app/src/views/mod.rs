@@ -162,10 +162,9 @@ impl Root {
                     if root
                         .decided_accepted_clears
                         .insert((active_session.clone(), stream_id))
+                        && root.composer.read(cx).text() == accepted_text
                     {
-                        if root.composer.read(cx).text() == accepted_text {
-                            root.composer.update(cx, |input, cx| input.clear(cx));
-                        }
+                        root.composer.update(cx, |input, cx| input.clear(cx));
                     }
                 }
                 if dock != root.dock_label {
