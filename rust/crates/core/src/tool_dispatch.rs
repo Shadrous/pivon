@@ -120,9 +120,7 @@ impl ToolDispatcher {
     /// filesystem server's `read_file`, say) must never take its place.
     pub fn register_external(&mut self, tools: Vec<Arc<dyn Tool>>) {
         for tool in tools {
-            if matches!(tool.name(), "submit_answer" | "discover_tools")
-                || self.tools.contains_key(tool.name())
-            {
+            if self.tools.contains_key(tool.name()) {
                 warn!(
                     "Skipping external tool '{}': a built-in tool has that name",
                     tool.name()

@@ -1,7 +1,6 @@
 mod client;
 mod helpers;
 mod prompt_count;
-mod progressive;
 mod protocol;
 mod stream_parser;
 mod turn_loop;

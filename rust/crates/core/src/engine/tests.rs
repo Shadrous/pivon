@@ -4721,48 +4721,6 @@ fn template_count_preserves_original_estimate_and_generation_reserve() {
     assert_eq!(accounting.generation_reserve, 4096);
 }
 
-#[tokio::test]
-async fn progressive_discovery_and_answer_use_normal_finalization() {
-    ProcessRegistry::global().mark_ready_for_test().await;
-    let action = |name: &str, args: Value| json!({"tool_calls":[{"index":0,"id":"ctrl","type":"function","function":{"name":name,"arguments":args.to_string()}}]});
-    let (port, mut captured) = scripted_transport(vec![
-        action("discover_tools", json!({})),
-        action("submit_answer", json!({"answer":"Merhaba"})),
-    ])
-    .await;
-    let engine = InferenceEngine {
-        client: reqwest::Client::new(),
-        config: PivonConfig {
-            progressive_tools: true,
-            context_length: 8192,
-            max_tokens: 256,
-            server_host: "127.0.0.1".into(),
-            server_port: port,
-            ..PivonConfig::default()
-        },
-    };
-    let mut dispatcher = ToolDispatcher::new();
-    dispatcher.register(Arc::new(SearchFixtureTool));
-    let mut messages = vec![ChatMessage::user("Selam")];
-    let answer = engine
-        .chat_with_tools(
-            &mut messages,
-            &dispatcher,
-            |_, _| panic!("control requested approval"),
-            |_| Ok(()),
-        )
-        .await
-        .unwrap();
-    assert_eq!(answer, "Merhaba");
-    assert_eq!(messages.last().unwrap().content.as_deref(), Some("Merhaba"));
-    let first = captured.recv().await.unwrap();
-    let next = captured.recv().await.unwrap();
-    assert!(helpers::offers_tool(first.get("tools"), "discover_tools"));
-    assert!(!helpers::offers_tool(first.get("tools"), "search"));
-    assert!(helpers::offers_tool(next.get("tools"), "search"));
-    assert!(!helpers::offers_tool(next.get("tools"), "discover_tools"));
-}
-
 #[test]
 fn file_reply_reminder_keeps_the_result_and_user_request_intact() {
     let original = vec![

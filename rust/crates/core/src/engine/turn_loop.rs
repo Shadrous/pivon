@@ -8,7 +8,6 @@ use super::helpers::{
     CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
     UNFINISHED_ANSWER,
 };
-use super::progressive::{self, Action};
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, ChatStreamTimings,
     ChatStreamUsage, FunctionCall, GenerationGuard, MessageRole, ModelRequestMetrics,
@@ -66,7 +65,6 @@ struct TurnLoopState {
     untrusted_content_read: bool,
     prior_user_secrets: Vec<String>,
     offers_search: bool,
-    expanded: bool,
     earlier_citations: bool,
     action_rules: Option<ActionRules>,
     extra_outcomes: Vec<ToolOutcome>,
@@ -143,7 +141,6 @@ impl InferenceEngine {
             }
             // Context preparation can introduce a stored-result handle mid-request.
             if turn == 0
-                || (state.expanded && state.tools_schema.is_none())
                 || (self.config.routes_tools()
                     && !offers_tool(state.tools_schema.as_ref(), "read_result")
                     && crate::routing::needs_read_result(messages))
@@ -154,11 +151,6 @@ impl InferenceEngine {
                     dispatcher,
                     &mut hooks.on_event,
                 )?;
-                if progressive::enabled(&self.config) {
-                    if let Some(Value::Array(defs)) = &mut state.tools_schema {
-                        progressive::configure(defs, state.expanded, &self.config);
-                    }
-                }
                 state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
             }
             let mut prepared = self.prepare_turn_request(
@@ -209,61 +201,6 @@ impl InferenceEngine {
                 continue;
             }
 
-            if progressive::enabled(&self.config)
-                && !dispatcher.is_empty()
-                && streamed.stop.is_none()
-            {
-                match progressive::classify(
-                    &streamed.partial_tool_calls,
-                    state.tools_schema.as_ref(),
-                    prepared.answer_now,
-                ) {
-                    Action::Normal => {}
-                    action => {
-                        if !streamed.full_response.is_empty() {
-                            (hooks.on_chunk)(StreamChunkEvent::Retract(std::mem::take(
-                                &mut streamed.full_response,
-                            )));
-                        }
-                        match action {
-                            Action::Answer(answer) => {
-                                (hooks.on_event)(ToolEngineEvent::Decision {
-                                    code: "submitted_answer",
-                                })?;
-                                (hooks.on_chunk)(StreamChunkEvent::Content(answer.clone()));
-                                streamed.full_response = answer;
-                                streamed.partial_tool_calls.clear();
-                                if let Some(content) = self.finalize_turn(
-                                    &prepared,
-                                    streamed,
-                                    messages,
-                                    &mut state,
-                                    &mut hooks.on_event,
-                                    &mut hooks.on_chunk,
-                                )? {
-                                    return Ok(content);
-                                }
-                            }
-                            Action::Expand => {
-                                state.expanded = true;
-                                state.tools_schema = None;
-                                state.request_note = Some(progressive::EXPANDED);
-                                (hooks.on_event)(ToolEngineEvent::Decision {
-                                    code: "tools_expanded",
-                                })?;
-                            }
-                            Action::Invalid => {
-                                state.request_note = Some(progressive::INVALID);
-                                (hooks.on_event)(ToolEngineEvent::Decision {
-                                    code: "invalid_control",
-                                })?;
-                            }
-                            Action::Normal => unreachable!(),
-                        }
-                        continue;
-                    }
-                }
-            }
             let partial_calls = std::mem::take(&mut streamed.partial_tool_calls);
             if let Some(admitted) = self
                 .admit_tool_calls(
@@ -355,7 +292,6 @@ impl InferenceEngine {
             untrusted_content_read: has_prior_untrusted_content(messages),
             prior_user_secrets: crate::secret_taint::extract_user_secrets(messages),
             offers_search: false,
-            expanded: false,
             earlier_citations: has_earlier_citations(messages),
             action_rules: self.config.extra_rules(Module::EnTrActionNotes),
             extra_outcomes: Vec::new(),
@@ -396,32 +332,17 @@ impl InferenceEngine {
         } else {
             self.prepare_messages_with_environment(messages, &state.environment)
         };
-        if !answer_now
-            && progressive::enabled(&self.config)
-            && offers_tool(state.tools_schema.as_ref(), progressive::SUBMIT)
-        {
-            append_to_latest_user_message(&mut prepared_messages, progressive::GUIDE);
-        }
         if state.latest_user_has_attachments {
             append_to_latest_user_message(&mut prepared_messages, ATTACHED_FILES_NOTE);
         }
-        let note = match state.request_note {
-            Some(progressive::EXPANDED | progressive::INVALID) => {
-                state.request_note.take().filter(|_| !answer_now)
-            }
-            other => other,
-        };
-        if let Some(note) = note {
+        if let Some(note) = state.request_note {
             append_to_latest_user_message(&mut prepared_messages, note);
         }
         if let Some(note) = state.selective_retry_note.take() {
             append_to_latest_tool_or_user(&mut prepared_messages, &note);
         }
         wrap_untrusted_tool_outputs(&mut prepared_messages);
-        if std::mem::take(&mut state.fresh_file_read)
-            && !answer_now
-            && !offers_tool(state.tools_schema.as_ref(), progressive::SUBMIT)
-        {
+        if std::mem::take(&mut state.fresh_file_read) && !answer_now {
             super::helpers::remind_file_reply_format(&mut prepared_messages);
         }
         attach_failure_notes(&mut prepared_messages, &state.failure_notes);
@@ -884,17 +805,6 @@ impl InferenceEngine {
             detected_tool_calls = try_extract_embedded_tool_call(full_response, dispatcher);
         }
 
-        if progressive::enabled(&self.config)
-            && detected_tool_calls.as_ref().is_some_and(|calls| {
-                calls.iter().any(|call| {
-                    let name = call.function.name.as_str();
-                    matches!(name, progressive::SUBMIT | progressive::MORE)
-                        || !offers_tool(state.tools_schema.as_ref(), name)
-                })
-            })
-        {
-            anyhow::bail!("Tool call outside the active tool set");
-        }
         let mut raw_call_arguments = HashMap::new();
         if let Some(calls) = detected_tool_calls.as_mut() {
             ensure_unique_tool_call_ids(calls);

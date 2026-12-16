@@ -355,15 +355,6 @@ pub struct PivonConfig {
     /// Route tool schemas using `core/src/routing.rs` (direct all-policy tools).
     #[serde(default = "default_true")]
     pub tool_routing: bool,
-    /// Start with a small tool set and offer expansion for this request.
-    #[serde(default)]
-    pub progressive_tools: bool,
-    /// Offer only discovery until the model asks for the routed operation set.
-    #[serde(default)]
-    pub defer_tools: bool,
-    /// An omitted value preserves the original progressive-tools behavior.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub structured_answers: Option<bool>,
     /// Stable module IDs enabled explicitly for this profile.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub enabled_extras: std::collections::BTreeSet<String>,
@@ -645,9 +636,6 @@ impl Default for PivonConfig {
             conversation_memory_learning_enabled: true,
             max_tool_turns: default_max_tool_turns(),
             tool_routing: true,
-            progressive_tools: false,
-            defer_tools: false,
-            structured_answers: None,
             enabled_extras: std::collections::BTreeSet::new(),
             selective_verification: true,
             safe_mode: false,

@@ -172,15 +172,6 @@ impl SettingsView {
                     cx,
                 ))
                 .child(divider(cx))
-                .child(self.switch_row(
-                    "progressive-tools",
-                    "Progressive tools (experimental)",
-                    "Start with file reads, directory listing, project search and calculation. The model can request the remaining tools and submit an answer directly.",
-                    d.progressive_tools,
-                    |c, v| c.progressive_tools = v,
-                    cx,
-                ))
-                .child(divider(cx))
                 .child(self.switch_row("safe-mode", "Safe mode", "", d.safe_mode, |c, v| c.safe_mode = v, cx))
                 .child(divider(cx))
                 .child(self.switch_row(
