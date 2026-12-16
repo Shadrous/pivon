@@ -94,11 +94,6 @@ pub struct WeightSplit {
 }
 
 impl WeightSplit {
-    pub fn layer_total(&self, layer: usize) -> u64 {
-        self.layer_dense.get(layer).copied().unwrap_or(0)
-            + self.layer_experts.get(layer).copied().unwrap_or(0)
-    }
-
     pub fn experts_total(&self) -> u64 {
         self.layer_experts.iter().sum()
     }

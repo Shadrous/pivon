@@ -98,49 +98,6 @@ impl MetadataStore {
         .map_err(Into::into)
     }
 
-    /// Fetch a single project by its canonical root path.
-    pub fn get_project_by_root(&self, root_path: &str) -> Result<Option<ProjectRecord>> {
-        let conn = self.conn()?;
-        conn.query_row(
-            "SELECT id, name, root_path, created_at, last_opened_at
-             FROM projects WHERE root_path = ?1",
-            params![root_path],
-            project_from_row,
-        )
-        .optional()
-        .map_err(Into::into)
-    }
-
-    /// Update `last_opened_at` for an existing project.
-    pub fn touch_project(&self, project_id: &str) -> Result<()> {
-        let conn = self.conn()?;
-        let now = Self::now_secs();
-        conn.execute(
-            "UPDATE projects SET last_opened_at = ?1 WHERE id = ?2",
-            params![now as i64, project_id],
-        )?;
-        Ok(())
-    }
-
-    /// Rename a registered project.
-    pub fn rename_project(&self, project_id: &str, name: &str) -> Result<ProjectRecord> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            anyhow::bail!("Project name must not be empty");
-        }
-        let conn = self.conn()?;
-        let changed = conn.execute(
-            "UPDATE projects SET name = ?1 WHERE id = ?2",
-            params![trimmed, project_id],
-        )?;
-        if changed == 0 {
-            anyhow::bail!("Project '{}' not found", project_id);
-        }
-        drop(conn);
-        self.get_project(project_id)?
-            .ok_or_else(|| anyhow::anyhow!("Project '{}' disappeared after rename", project_id))
-    }
-
     /// Remove a project from the sidebar.
     ///
     /// Existing conversations are preserved by moving them to General (`project_id = NULL`).
@@ -272,26 +229,6 @@ impl MetadataStore {
     pub fn revoke_file_grant(&self, grant_id: &str) -> Result<bool> {
         let conn = self.conn()?;
         let deleted = conn.execute("DELETE FROM file_grants WHERE id = ?1", params![grant_id])?;
-        Ok(deleted > 0)
-    }
-
-    /// Revoke a durable file grant by `(project_id, canonical_path)`.
-    pub fn revoke_file_grant_by_path(
-        &self,
-        project_id: Option<&str>,
-        canonical_path: &str,
-    ) -> Result<bool> {
-        let conn = self.conn()?;
-        let deleted = match project_id {
-            Some(pid) => conn.execute(
-                "DELETE FROM file_grants WHERE project_id = ?1 AND canonical_path = ?2",
-                params![pid, canonical_path],
-            )?,
-            None => conn.execute(
-                "DELETE FROM file_grants WHERE project_id IS NULL AND canonical_path = ?1",
-                params![canonical_path],
-            )?,
-        };
         Ok(deleted > 0)
     }
 }

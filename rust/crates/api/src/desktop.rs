@@ -588,7 +588,7 @@ pub async fn shutdown_runtime() -> Result<()> {
     crate::setup::cancel_active_model_downloads().await;
     crate::engine_setup::cancel_active_installs();
     let searxng_shutdown = pivon_core::searxng::stop_managed_searxng().await;
-    // Awaits the daemon's watchdog/scheduler handles (bounded) via stop_async.
+    // Awaits the daemon's watchdog/scheduler handles (bounded) via stop_async_shared.
     crate::system::stop_daemon_async().await?;
     chat::shutdown_runtime().await?;
     searxng_shutdown?;

@@ -101,7 +101,7 @@ impl SettingsView {
             .child(caption("Curated priors and older aggregate ratings whose origin may not be recorded. These are not your preferences.", cx))
             .child(self.trust_filter.clone());
         if let Some(error) = self.trust_error.clone() {
-            trust = trust.child(self.error_text(error, cx));
+            trust = trust.child(error_text(error, cx));
         }
         for record in self.trusted.clone() {
             let view = this.clone();
@@ -258,7 +258,7 @@ impl SettingsView {
                         ));
             }
             (None, Some(e)) => {
-                storage = storage.child(self.error_text(e.clone(), cx)).child(
+                storage = storage.child(error_text(e.clone(), cx)).child(
                     Button::new("retry-storage", "Retry")
                         .small()
                         .on_click(cx.listener(|v, _, _, cx| v.load_storage(cx))),

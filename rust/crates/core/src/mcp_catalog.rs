@@ -333,7 +333,7 @@ pub(crate) fn verify_installed_binary_for_startup(
         );
     }
 
-    let actual_sha256 = sha256_file(&installed.binary_path)?;
+    let actual_sha256 = pivon_tools::file_batch::sha256_file(&installed.binary_path)?;
     if !actual_sha256.eq_ignore_ascii_case(expected_sha256) {
         bail!(
             "Refusing to grant {:?} trust to '{}': SHA-256 mismatch (expected {}, got {})",
@@ -452,12 +452,6 @@ fn binary_filename(binary: &str) -> String {
 
 fn sha256_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
-}
-
-fn sha256_file(path: &Path) -> Result<String> {
-    let bytes =
-        std::fs::read(path).with_context(|| format!("Failed to read '{}'", path.display()))?;
-    Ok(sha256_bytes(&bytes))
 }
 
 fn is_valid_sha256_hex(s: &str) -> bool {

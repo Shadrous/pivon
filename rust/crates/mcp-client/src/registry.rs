@@ -56,11 +56,6 @@ impl McpRegistry {
         self.clients.insert(name.to_string(), client);
     }
 
-    /// List registered server names.
-    pub fn list_servers(&self) -> Vec<String> {
-        self.clients.keys().cloned().collect()
-    }
-
     /// Collect all wrapped tools from all active MCP servers.
     pub async fn collect_all_tools(&self) -> Vec<Arc<dyn Tool>> {
         let mut all_tools = Vec::new();

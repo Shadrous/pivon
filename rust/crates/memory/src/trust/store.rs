@@ -6,7 +6,7 @@ use crate::trust::seeds::{get_curated_seed_domains, TrustTier};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tracing::{debug, info};
@@ -241,12 +241,6 @@ impl TrustStore {
         store.ensure_seeded()?;
 
         Ok(store)
-    }
-
-    /// Open default database at `data/db/pivon.db`
-    pub fn open_default() -> Result<Self> {
-        let default_path = PathBuf::from("data/db/pivon.db");
-        Self::open(default_path)
     }
 
     /// Open in-memory store for testing
@@ -544,7 +538,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread;
 
-    fn unique_db_path(label: &str) -> PathBuf {
+    fn unique_db_path(label: &str) -> std::path::PathBuf {
         static NEXT_PATH: AtomicU64 = AtomicU64::new(1);
         std::env::temp_dir().join(format!(
             "pivon-trust-{label}-{}-{}.db",

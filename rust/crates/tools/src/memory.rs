@@ -45,10 +45,6 @@ pub fn memory_tool_schemas() -> Vec<Value> {
     })]
 }
 
-pub fn memory_tools(store: MetadataStore) -> Vec<Arc<dyn Tool>> {
-    memory_tools_with_default_project(store, None)
-}
-
 pub fn memory_tools_with_default_project(
     store: MetadataStore,
     default_project_root: Option<String>,

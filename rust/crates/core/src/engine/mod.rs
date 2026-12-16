@@ -110,16 +110,6 @@ impl<F, E, C, A, P> TurnHooks<F, E, C, A, P> {
             prepare_request: self.prepare_request,
         }
     }
-
-    pub fn with_prepare_request<P2>(self, prepare_request: P2) -> TurnHooks<F, E, C, A, P2> {
-        TurnHooks {
-            should_approve: self.should_approve,
-            on_event: self.on_event,
-            on_chunk: self.on_chunk,
-            on_request: self.on_request,
-            prepare_request,
-        }
-    }
 }
 
 pub(super) fn maybe_apply_strict_tool_schemas(

@@ -95,7 +95,7 @@ impl SettingsView {
             );
         }
         if let Some(error) = self.model_error.clone() {
-            models = models.child(self.error_text(error, cx));
+            models = models.child(error_text(error, cx));
         }
         models = models.child(caption("Put .gguf models in the models folder. Vision projectors (mmproj) can go there or in a mmproj subfolder.", cx));
         out.push(any(models));
@@ -311,7 +311,7 @@ impl SettingsView {
         }
 
         if let Some(err) = &self.loop_head_error {
-            section = section.child(self.error_text(err.clone(), cx));
+            section = section.child(error_text(err.clone(), cx));
         }
 
         let current_selection = d.loop_head_config();
@@ -450,7 +450,7 @@ impl SettingsView {
                     )
                     .child(badges)
                     .when_some(item.error.clone(), |el, err| {
-                        el.child(self.error_text(err, cx))
+                        el.child(error_text(err, cx))
                     })
                     .when(
                         !item.verified && !overview.internet_enabled,
@@ -695,7 +695,10 @@ impl SettingsView {
                     )),
             );
         if let Some(error) = self.vram_error.clone() {
-            gpu = gpu.child(self.error_text(format!("GPU telemetry unavailable: {error}"), cx));
+            gpu = gpu.child(error_text(
+                format!("GPU telemetry unavailable: {error}"),
+                cx,
+            ));
         }
         let lifecycle = if status.is_sleeping {
             "The model is unloaded. It loads again on your next message."
@@ -711,7 +714,7 @@ impl SettingsView {
             ))
             .child(body_muted(lifecycle, cx))
             .when_some(status.storage_error.clone(), |el, e| {
-                el.child(self.error_text(
+                el.child(error_text(
                     format!("Storage unavailable. Correct the data location and retry: {e}"),
                     cx,
                 ))

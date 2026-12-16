@@ -131,7 +131,7 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-fn sha256_file(path: &Path) -> Result<String> {
+pub fn sha256_file(path: &Path) -> Result<String> {
     let file = fs::File::open(path)
         .with_context(|| format!("failed to open '{}' for hashing", path.display()))?;
     let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);

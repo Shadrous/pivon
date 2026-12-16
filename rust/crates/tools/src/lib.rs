@@ -247,11 +247,6 @@ impl ToolExecutionPolicy {
         }
     }
 
-    /// Policy that permits all registered tool capabilities.
-    pub fn allow_all() -> Self {
-        Self::new(true)
-    }
-
     /// Return the process-wide policy shared by all production dispatchers.
     pub fn current() -> Self {
         CURRENT_POLICY.get_or_init(|| Self::new(true)).clone()

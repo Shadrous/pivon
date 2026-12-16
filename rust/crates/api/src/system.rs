@@ -65,14 +65,6 @@ pub fn get_global_daemon() -> anyhow::Result<Arc<PivonDaemon>> {
         .ok_or_else(|| anyhow::anyhow!("global daemon initialization did not publish"))
 }
 
-/// Stop the process-owned daemon without constructing it if it was never used.
-pub fn stop_daemon() -> anyhow::Result<()> {
-    if let Some(daemon) = crate::state::api_state().daemon.get().cloned() {
-        daemon.stop_shared();
-    }
-    Ok(())
-}
-
 /// Stop the process-owned daemon without constructing it if it was never
 /// used, awaiting its watchdog and scheduler handles (bounded) instead of
 /// aborting them immediately.

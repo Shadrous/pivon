@@ -104,7 +104,7 @@ impl SettingsView {
             ));
         }
         if let Some(error) = self.extras_error.clone() {
-            extras = extras.child(self.error_text(error, cx));
+            extras = extras.child(error_text(error, cx));
         }
         any(extras)
     }
@@ -223,9 +223,7 @@ impl SettingsView {
         ));
 
         if let Some((None, error)) = self.extensions_error.clone() {
-            catalog_card = catalog_card
-                .child(divider(cx))
-                .child(self.error_text(error, cx));
+            catalog_card = catalog_card.child(divider(cx)).child(error_text(error, cx));
         }
 
         if self.extensions_loading && self.extensions.is_empty() {
@@ -318,7 +316,7 @@ impl SettingsView {
             .when(!item.installed && !item.installable, |el| {
                 el.child(caption("Release pending (dev binary only)", cx))
             })
-            .when_some(item_error, |el, err| el.child(self.error_text(err, cx)));
+            .when_some(item_error, |el, err| el.child(error_text(err, cx)));
 
         let id_install = item.id.clone();
         let id_toggle = item.id.clone();

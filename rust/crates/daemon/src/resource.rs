@@ -228,11 +228,6 @@ impl ResourceMonitor {
         external_used_mb > threshold_mb
     }
 
-    pub fn is_gaming_or_heavy_load_with_counter(&self, counter: &AtomicU32) -> bool {
-        self.observe_heavy_load_with_counter(counter)
-            .is_ok_and(|observation| observation.is_some())
-    }
-
     /// Retrieve the current consecutive heavy load poll count.
     pub fn consecutive_heavy_polls(&self) -> u32 {
         self.consecutive_heavy_polls.load(Ordering::SeqCst)

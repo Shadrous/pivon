@@ -4,9 +4,7 @@
 use anyhow::{bail, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fmt;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use tokio::io::AsyncWriteExt;
@@ -425,9 +423,11 @@ pub fn verify_loop_head_in_dir(
     let actual_sha256 = match cached_sha {
         Some(sha) => sha,
         None => {
-            let sha = sha256_file_hex(&weights_path).map_err(|err| LoopHeadError::Io {
-                id: id.clone(),
-                reason: err.to_string(),
+            let sha = pivon_tools::file_batch::sha256_file(&weights_path).map_err(|err| {
+                LoopHeadError::Io {
+                    id: id.clone(),
+                    reason: err.to_string(),
+                }
             })?;
             if let Ok(mut guard) = cache.lock() {
                 if guard.len() > 64 {
@@ -481,20 +481,6 @@ pub fn verify_loop_head_in_dir(
         config_path,
         config: parsed_config,
     })
-}
-
-fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
 }
 
 /// List installation and verification status for all curated Loop Heads.

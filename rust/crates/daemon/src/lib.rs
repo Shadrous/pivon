@@ -229,12 +229,6 @@ impl PivonDaemon {
         self.stop_handles();
     }
 
-    /// Stop the background watchdog and scheduler tasks from a shared
-    /// reference (see stop_async_shared).
-    pub fn stop_shared(&self) {
-        self.stop_handles();
-    }
-
     fn stop_handles(&self) {
         self.shutdown_token.cancel();
         self.task_scheduler.stop();
@@ -249,14 +243,6 @@ impl PivonDaemon {
             "Pivon daemon watchdog service stopped.",
         );
         info!("Daemon stopped.");
-    }
-
-    /// Stop the background watchdog and scheduler tasks, awaiting each
-    /// handle with a bounded timeout so a graceful shutdown does not abort
-    /// a task that is already finishing. Only aborts (with a warning) when
-    /// a handle does not finish within the timeout.
-    pub async fn stop_async(&mut self) {
-        self.stop_handles_async().await;
     }
 
     /// Stop the background watchdog and scheduler tasks, awaiting handles,

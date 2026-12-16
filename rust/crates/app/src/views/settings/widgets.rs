@@ -212,13 +212,5 @@ impl SettingsView {
             ))
     }
 
-    pub(super) fn error_text(
-        &self,
-        text: impl Into<SharedString>,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        error_text(text, cx)
-    }
-
     // -- sections -----------------------------------------------------------
 }
