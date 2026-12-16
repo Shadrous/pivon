@@ -118,7 +118,6 @@ try {
     Write-FixtureFile -Path (Join-Path $llamaDirectory 'LICENSE-LLVM-OpenMP') -Contents 'fixture OpenMP license text'
 
     Write-FixtureFile -Path (Join-Path $rustRelease 'pivon.exe') -Contents 'fixture desktop app'
-    Write-FixtureFile -Path (Join-Path $rustRelease 'pivon-cli.exe') -Contents 'fixture CLI'
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'config\default.toml') -Contents "system_prompt = 'LOCAL DEVELOPER PROMPT'; data_dir = 'C:\Users\secret\runtime'"
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'developer.pdb') -Contents 'developer debug symbols'
     Write-FixtureFile -Path (Join-Path $releaseDirectory 'data\logs\protected-runtime.log') -Contents 'captured private log'
@@ -148,7 +147,6 @@ try {
     $packager = Join-Path $scriptsDirectory 'package_msix.ps1'
     $missingCases = @(
         @{ RelativePath = 'rust\target\release\pivon.exe'; Output = 'missing-app'; Expected = 'pivon.exe' },
-        @{ RelativePath = 'rust\target\release\pivon-cli.exe'; Output = 'missing-cli'; Expected = 'pivon-cli.exe' },
         @{ RelativePath = 'bin\llama\llama-server-impl.dll'; Output = 'missing-server-runtime'; Expected = 'llama-server-impl.dll' },
         @{ RelativePath = 'bin\llama\ggml-cpu-zen4.dll'; Output = 'missing-cpu-backend'; Expected = 'ggml-cpu-zen4.dll' },
         @{ RelativePath = 'windows\packaging\default.toml'; Output = 'missing-config'; Expected = 'sanitized default configuration template' }
@@ -205,7 +203,6 @@ try {
     $bundle = Join-Path $projectRoot 'package-out\Pivon-v0.5.0-win-x64'
     $fixtureManifestHash = (Get-FileHash -LiteralPath (Join-Path $bundle 'SHA256SUMS.txt') -Algorithm SHA256).Hash.ToLowerInvariant()
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Pivon.exe')) 'GUI executable must be packaged.'
-    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'pivon-cli.exe')) 'CLI executable must be packaged.'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $bundle 'data'))) 'The native app bundle has no data directory.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\llama-server-impl.dll')) 'The llama launcher implementation DLL must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\cublasLt64_13.dll')) 'The selected CUDA runtime libraries must be packaged.'

@@ -106,6 +106,21 @@ impl SettingsView {
         for record in self.trusted.clone() {
             let view = this.clone();
             let domain = record.domain.clone();
+            let set_score = |delta: f64| {
+                let (view, domain) = (this.clone(), record.domain.clone());
+                let score = (record.trust_score + delta).clamp(1.0, 10.0);
+                move |_: &mut Window, cx: &mut gpui::App| {
+                    let (view, domain) = (view.clone(), domain.clone());
+                    state::run_or_toast(
+                        cx,
+                        "Could not change the score",
+                        move || pivon_api::search::set_domain_trust(domain, score, None),
+                        move |_, cx| {
+                            let _ = view.update(cx, |v, cx| v.load_trust(cx));
+                        },
+                    );
+                }
+            };
             trust = trust.child(
                 div()
                     .flex()
@@ -123,10 +138,17 @@ impl SettingsView {
                             .text_size(TEXT_CAPTION)
                             .text_color(theme.ink_muted)
                             .child(format!(
-                                "{:.2} · {} ratings · {}",
-                                record.trust_score, record.total_ratings, record.tier
+                                "{} ratings · {}",
+                                record.total_ratings, record.tier
                             )),
                     )
+                    .child(stepper(
+                        format!("trust-{}", record.domain),
+                        format!("{:.1}", record.trust_score).into(),
+                        set_score(-0.5),
+                        set_score(0.5),
+                        cx,
+                    ))
                     .child(
                         Button::icon(
                             SharedString::from(format!("del-trust-{}", record.domain)),

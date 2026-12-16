@@ -6,6 +6,7 @@
 
 mod assets;
 mod components;
+mod provision;
 mod runtime;
 mod shell;
 mod state;
@@ -15,6 +16,14 @@ mod views;
 use gpui::{AppContext, Application};
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "setup") {
+        if let Err(error) = runtime::handle().block_on(provision::run(&args[2..])) {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let start_minimized = std::env::args().any(|a| a == "--minimized");
     let _instance = match shell::instance::acquire() {
         Ok(Some(guard)) => guard,

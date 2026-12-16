@@ -6,7 +6,7 @@ use pivon_core::engines::EngineKind;
 use std::path::Path;
 use std::time::Duration;
 
-pub(crate) const HELP: &str = "Usage: pivon-cli setup <command>
+pub(crate) const HELP: &str = "Usage: pivon setup <command>
 
   status                       Check chat and optional dependencies
   engines                      List engines and supported install commands
@@ -128,9 +128,9 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
             println!("Selected model: {}", path.display());
         }
         ["install-engine", _] => {
-            bail!("Review `pivon-cli setup engines`, then pass --yes to consent.")
+            bail!("Review `pivon setup engines`, then pass --yes to consent.")
         }
-        _ => bail!("Invalid setup command. Run `pivon-cli setup --help` for usage."),
+        _ => bail!("Invalid setup command. Run `pivon setup --help` for usage."),
     }
     Ok(())
 }

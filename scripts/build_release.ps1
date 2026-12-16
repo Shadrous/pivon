@@ -106,20 +106,18 @@ $requiredLlamaFiles = @(
 )
 
 if (-not $SkipRust) {
-    Write-Host ' [Pivon Pipeline] Compiling Rust release binaries (pivon-app, pivon-cli)...' -ForegroundColor Cyan
+    Write-Host ' [Pivon Pipeline] Compiling Rust release binary (pivon-app)...' -ForegroundColor Cyan
     Push-Location (Join-Path $physicalProjectRoot 'rust')
     try {
-        cargo build --release -p pivon-app -p pivon-cli
+        cargo build --release -p pivon-app
         if ($LASTEXITCODE -ne 0) { throw "Rust cargo release build failed with exit code $LASTEXITCODE" }
     } finally {
         Pop-Location
     }
 } else {
-    Write-Host ' [Pivon Pipeline] Skipping Rust build; existing app and CLI output will be validated.' -ForegroundColor Yellow
+    Write-Host ' [Pivon Pipeline] Skipping Rust build; existing app output will be validated.' -ForegroundColor Yellow
 }
 
-$rustCliPath = Join-Path $rustReleaseDirectory 'pivon-cli.exe'
-Assert-RequiredLeaf -Path $rustCliPath -Label 'Rust CLI executable'
 $rustAppPath = Join-Path $rustReleaseDirectory 'pivon.exe'
 Assert-RequiredLeaf -Path $rustAppPath -Label 'Rust desktop app executable'
 foreach ($relative in $requiredLlamaFiles) {
@@ -165,7 +163,6 @@ Set-Content -LiteralPath (Join-Path $bundlePath 'PIVON_RELEASE_BUNDLE.txt') -Val
 
 Write-Host ' [Pivon Pipeline] Assembling allowlisted release files...' -ForegroundColor Cyan
 Copy-RequiredReleaseFile -Source $rustAppPath -DestinationDirectory $bundlePath -Label 'pivon.exe'
-Copy-RequiredReleaseFile -Source $rustCliPath -DestinationDirectory $bundlePath -Label 'pivon-cli.exe'
 Copy-RequiredReleaseFile -Source $appLicenseSource -DestinationDirectory $bundlePath -Label 'LICENSE-APACHE'
 
 $destinationConfigDirectory = Join-Path $bundlePath 'config'

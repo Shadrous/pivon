@@ -241,54 +241,6 @@ pub async fn set_model_loop_depth(model_file: &str, depth: LoopDepth) -> Result<
     set_model_loop_head(model_file, current.loop_head_id, depth).await
 }
 
-/// Apply `--loops <1..4>` to `config` in-memory without mutating saved desktop settings,
-/// failing closed if unsupported or unverified.
-pub fn resolve_cli_loop_depth(config: &mut PivonConfig, num_loops: u8) -> Result<()> {
-    if !(1..=4).contains(&num_loops) {
-        bail!("--loops must be between 1 and 4 (got {num_loops})");
-    }
-    let model_file = config.model_file.clone();
-    let current = config.loop_head_config();
-
-    if num_loops == 1 {
-        return apply_model_loop_head_to_config(
-            config,
-            &model_file,
-            current.loop_head_id,
-            LoopDepth::Off,
-        );
-    }
-
-    let loop_head_id = if let Some(id) = current.loop_head_id {
-        id
-    } else {
-        let overview = loop_heads_overview(config);
-        let mut candidates: Vec<_> = overview
-            .items
-            .into_iter()
-            .filter(|item| item.verified && item.compatible_with_model)
-            .collect();
-        if candidates.len() == 1 {
-            candidates.remove(0).entry.id
-        } else if candidates.is_empty() {
-            bail!(
-                "no verified curated Loop Head is attached or installed for '{}'",
-                model_file
-            );
-        } else {
-            bail!(
-                "multiple compatible Loop Heads are installed for '{}'; select one in Settings > Models first",
-                model_file
-            );
-        }
-    };
-
-    let entry = pivon_core::loop_heads::find_curated_loop_head(&loop_head_id)
-        .ok_or_else(|| anyhow!("loop head '{loop_head_id}' is not in the curated allowlist"))?;
-    let depth = LoopDepth::from_num_loops(num_loops, entry.max_loops);
-    apply_model_loop_head_to_config(config, &model_file, Some(loop_head_id), depth)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,14 +263,5 @@ mod tests {
             .as_deref()
             .is_some_and(|m| m.contains("llama.cpp")));
         assert!(!overview.items.is_empty());
-    }
-
-    #[test]
-    fn resolve_cli_loop_depth_rejects_out_of_range() {
-        let mut config = PivonConfig::default();
-        let err = resolve_cli_loop_depth(&mut config, 0).unwrap_err();
-        assert!(err.to_string().contains("between 1 and 4"));
-        let err = resolve_cli_loop_depth(&mut config, 5).unwrap_err();
-        assert!(err.to_string().contains("between 1 and 4"));
     }
 }

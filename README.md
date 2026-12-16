@@ -2,7 +2,7 @@
 
 **A local AI desktop assistant and an open Rust harness for small language models.** Pivon gives a 1.7B or 4B model tools it can use for real work, including exact calculations, file operations you can review and undo, and searchable history grounded in the original turn.
 
-The GPUI desktop app and CLI share the same Rust runtime. Run a compatible model locally, use local documents and memory, and choose whether to enable web search or external services.
+The GPUI desktop app runs on a headless Rust runtime that the eval runner drives too. Run a compatible model locally, use local documents and memory, and choose whether to enable web search or external services.
 
 [Get started](#get-started) · [What Pivon does](#what-pivon-does) · [How the harness works](#how-the-harness-works) · [Evaluation results](#evaluation-results) · [Verification](#verification)
 
@@ -15,19 +15,13 @@ cargo xtask prepare-runtimes
 cargo run --manifest-path rust/Cargo.toml -p pivon-app
 ```
 
-Run these from the repository root. `prepare-runtimes` downloads and verifies the pinned runtime artifacts. In **Settings → Setup and dependencies**, choose an engine and point to an existing model or use the model catalog. Start with **Qwen3.5 4B** for general use or **LFM3 1.7B Q8** for lighter use. Install the optional ONNX MiniLM folder to use semantic search, conversation recall and workflow matching.
+Run these from the repository root. `prepare-runtimes` downloads and verifies the pinned runtime artifacts. In **Settings → Setup and dependencies**, choose an engine and point to an existing model or use the model catalog. Start with **Qwen3.5 4B** for general use or **LFM3 1.7B Q8** for lighter use. Install the optional ONNX MiniLM folder to use semantic search and conversation recall.
 
 The managed runtime supports upstream `llama.cpp`, a separate Bonsai `llama.cpp` build for supported ternary weights, and oMLX on Apple Silicon. You can also configure an external OpenAI-compatible endpoint. The Mac build uses a floating island and a docked workspace. The Windows portable build includes a managed SearXNG runtime. [Build and packaging guide](docs/BUILD.md)
 
-```sh
-cargo run --manifest-path rust/Cargo.toml -p pivon-cli
-```
-
 The desktop opens even if you have no engine or model yet. Sending a draft with missing local files opens Setup and keeps your draft. After setup, close Settings and send it again.
 
-For unattended setup, run `pivon-cli setup status`, `pivon-cli setup engines`, or `pivon-cli setup models` under the account that will run Pivon. These commands use the default profile without starting chat. Use `pivon-cli setup --help` for installation and existing-file options. Review engine install commands before using `install-engine <id> --yes`.
-
-Use `/help` inside the CLI. `--config <path.toml>` selects a profile configuration, `--prompt <text>` runs a single prompt, and `--version` reports the CLI version.
+For unattended setup, run `pivon setup status`, `pivon setup engines`, or `pivon setup models` with the app binary under the account that will run Pivon (`cargo run -p pivon-app -- setup status` from a checkout). These commands use the default profile without opening a window. Use `pivon setup --help` for installation and existing-file options. Review engine install commands before using `install-engine <id> --yes`.
 
 ## What Pivon does
 
@@ -60,7 +54,7 @@ Tool approvals and network policy apply with every module enabled. Pivon downloa
 
 ```mermaid
 flowchart LR
-    U[Desktop or CLI] --> C[Branch-aware context]
+    U[Desktop] --> C[Branch-aware context]
     C --> M[Local model]
     M --> V[Argument validation and policy]
     V -->|Approval required| A[User reviews preview]

@@ -13,7 +13,7 @@ impl Profile {
     }
 
     fn run(&self, args: &[&str], success: bool) -> String {
-        let result = Command::new(env!("CARGO_BIN_EXE_pivon-cli"))
+        let result = Command::new(env!("CARGO_BIN_EXE_pivon"))
             .env("LOCALAPPDATA", &self.0)
             .current_dir(&self.0)
             .arg("setup")
@@ -41,7 +41,7 @@ impl Drop for Profile {
 }
 
 #[test]
-fn either_selection_order_persists_across_cli_invocations() {
+fn either_selection_order_persists_across_setup_invocations() {
     for embedding_first in [true, false] {
         let profile = Profile::new();
         let chat = profile.0.join("fixture.gguf");

@@ -25,7 +25,7 @@ fn test_data_dir() -> PathBuf {
 }
 
 /// Seed or replace the process-global API configuration before initializing
-/// runtime services (used by `pivon-cli --config` and headless callers).
+/// runtime services (used by the `cargo xtask jsonl` eval runner and headless callers).
 pub fn seed_config(config: PivonConfig) {
     ToolExecutionPolicy::set_current_internet_enabled(config.internet_enabled);
     if let Some(lock) = crate::state::api_state().config.get() {

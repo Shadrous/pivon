@@ -1,4 +1,5 @@
 mod download;
+mod jsonl;
 mod llama;
 mod locks;
 mod searxng;
@@ -19,6 +20,9 @@ async fn main() -> Result<()> {
         return Ok(());
     };
 
+    if command == "jsonl" {
+        return jsonl::run(&args[1..]).await;
+    }
     let repo_root = find_repo_root()?;
     match command {
         "prepare-runtimes" => run_prepare_runtimes(&repo_root, &args[1..]).await,
@@ -125,7 +129,8 @@ fn print_usage() {
     println!(
         "Usage: cargo xtask <command> [options]\n\n\
          Commands:\n\
-           prepare-runtimes   Download/verify pinned llama.cpp and build relocatable SearXNG\n\n\
+           prepare-runtimes   Download/verify pinned llama.cpp and build relocatable SearXNG\n\
+           jsonl --config <f> Eval chat over the normal Send path, one JSON prompt per line\n\n\
          Options for prepare-runtimes:\n\
            --llama-only       Prepare only llama.cpp\n\
            --searxng-only     Prepare only SearXNG\n\

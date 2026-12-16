@@ -7,7 +7,6 @@ members = [
     "crates/mcp-client",
     "crates/api",
     "crates/app",
-    "crates/cli",
     "crates/xtask",
 ]
 resolver = "2"
@@ -36,7 +35,6 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = "0.7"
 toml = "0.8"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 urlencoding = "2.1"
 uuid = { version = "1.0", features = ["v4"] }
 walkdir = "2.5"

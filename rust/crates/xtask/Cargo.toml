@@ -8,6 +8,9 @@ publish = false
 [dependencies]
 anyhow = { workspace = true }
 futures-util = { workspace = true }
+pivon-api = { path = "../api" }
+pivon-core = { path = "../core" }
+pivon-tools = { path = "../tools" }
 regex = { workspace = true }
 reqwest = { workspace = true, features = ["stream"] }
 serde = { workspace = true }

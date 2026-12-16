@@ -49,11 +49,11 @@ cargo run -p pivon-app
 
 The debug `pivon.exe` lands in `rust/target/debug`, beside the staged `bin/searxng` tree.
 
-### Rust CLI (all platforms)
+### Unattended setup and eval runner (all platforms)
 
 ```bash
-cargo run --manifest-path rust/Cargo.toml -p pivon-cli -- --help
-cargo run --manifest-path rust/Cargo.toml -p pivon-cli
+cargo run --manifest-path rust/Cargo.toml -p pivon-app -- setup --help
+cargo run --manifest-path rust/Cargo.toml -p pivon-xtask -- jsonl --config /path/to/profile.toml
 ```
 
-The CLI accepts `--config <path.toml>` for a specific configuration file and `--prompt <text>` for a single prompt. Use `/help` in the interactive prompt for the command list and `--version` for the CLI version. The GUI is the primary setup flow.
+`pivon setup` provisions the default profile without opening a window. The GUI is the primary setup flow. `xtask jsonl` reads one `{"prompt":"..."}` per line and sends each through the normal Send path in a fresh conversation, denying approvals.

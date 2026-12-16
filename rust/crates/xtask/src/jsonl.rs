@@ -1,4 +1,5 @@
-//! Non-interactive chat transport. Every record starts a fresh conversation.
+//! Eval transport over the production Send path: one JSON prompt per stdin
+//! line, each in a fresh conversation, approvals denied, events as JSON lines.
 use anyhow::{Context, Result};
 use pivon_api::chat::{self, StreamEvent};
 use serde_json::{json, Value};
@@ -60,7 +61,19 @@ async fn send(line: &str) -> Result<String> {
     }
 }
 
-pub(super) async fn run() -> Result<()> {
+pub(crate) async fn run(args: &[String]) -> Result<()> {
+    let path = match args {
+        [flag, path] if flag == "--config" => path,
+        _ => anyhow::bail!("usage: cargo xtask jsonl --config <profile.toml>"),
+    };
+    let config = pivon_core::config::PivonConfig::load(std::path::Path::new(path))?;
+    pivon_tools::page_reader::set_enabled(config.search_page_reading);
+    pivon_api::settings::seed_config(config);
+    tokio::spawn(async {
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = pivon_api::desktop::shutdown_for_signal().await;
+        std::process::exit(130);
+    });
     for line in io::stdin().lock().lines() {
         let result = match send(&line?).await {
             Ok(answer) => json!({"done":true,"answer":answer}),
@@ -69,5 +82,5 @@ pub(super) async fn run() -> Result<()> {
         println!("{result}");
         io::stdout().flush()?;
     }
-    Ok(())
+    pivon_api::desktop::shutdown_for_signal().await
 }

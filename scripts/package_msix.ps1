@@ -148,7 +148,7 @@ function Assert-ReleaseBundleAllowlist {
     param([string]$DirectoryPath)
     $searxngInventory = Get-ValidatedSearxngRuntimeInventory -BundleRoot $DirectoryPath
     $expectedFiles = @(
-        'pivon.exe', 'pivon-cli.exe', 'LICENSE-APACHE',
+        'pivon.exe', 'LICENSE-APACHE',
         'PIVON_RELEASE_BUNDLE.txt', 'FIRST_RUN.txt', 'SHA256SUMS.txt', 'bin\searxng\RUNTIME_MANIFEST.json',
         'config\default.toml', 'Assets\Pivon.png', 'scripts\install_service.ps1',
         'scripts\uninstall_service.ps1', 'scripts\startup_contract.ps1',
@@ -252,7 +252,7 @@ if ($actualBundleManifestHash -cne $ExpectedBundleManifestHash.Trim().ToLowerInv
 Write-Host " [Pivon MSIX] Trusted builder checksum manifest matched: $actualBundleManifestHash" -ForegroundColor Cyan
 
 $requiredBundleFiles = @(
-    'pivon.exe', 'pivon-cli.exe',
+    'pivon.exe',
     'config\default.toml', 'bin\llama\llama-server.exe', 'FIRST_RUN.txt',
     'PIVON_RELEASE_BUNDLE.txt'
 )
