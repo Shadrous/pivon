@@ -1706,12 +1706,7 @@ fn test_strip_thought_tags() {
 
     let think_text = "<think>\nPlanning steps...\n</think>Answer here.";
     assert_eq!(strip_thought_tags(think_text), "Answer here.");
-}
-
-#[test]
-fn test_strip_thought_tags_clean() {
-    let text = "Hello world!";
-    assert_eq!(strip_thought_tags(text), "Hello world!");
+    assert_eq!(strip_thought_tags("Hello world!"), "Hello world!");
 }
 
 #[test]

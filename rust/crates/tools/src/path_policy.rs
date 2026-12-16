@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn blocks_secret_files_even_inside_root() {
+    fn blocks_secret_files_inside_root_and_device_paths() {
         let root = temp_dir("secrets");
         let policy = PathPolicy::new(root.clone());
 
@@ -458,15 +458,6 @@ mod tests {
                 "unexpected error for {secret}: {err}"
             );
         }
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn blocks_unc_and_device_paths() {
-        let root = temp_dir("devices");
-        let policy = PathPolicy::new(root.clone());
-
         for bad in [
             r"\\server\share\file.txt",
             r"\\.\PhysicalDrive0",

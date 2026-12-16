@@ -213,12 +213,13 @@ mod tests {
     }
 
     #[test]
-    fn valid_citations_or_named_sources_add_nothing() {
+    fn valid_citations_named_sources_or_unrelated_answers_add_nothing() {
         let sources = race_sources();
         for answer in [
             "Lando Norris won in Las Vegas [1].",
             "Norris won [1][2].",
             "According to formula1.com, Norris won.",
+            "I could not verify that.",
         ] {
             assert_eq!(citation_addendum(answer, &sources, 2), None, "{answer}");
         }
@@ -248,14 +249,6 @@ mod tests {
         )];
         let note = citation_addendum("About 567,131 people live there.", &sources, 1).unwrap();
         assert!(note.contains("ine.pt"), "{note}");
-    }
-
-    #[test]
-    fn unrelated_answer_gets_no_sources_line() {
-        assert_eq!(
-            citation_addendum("I could not verify that.", &race_sources(), 2),
-            None
-        );
     }
 
     #[test]

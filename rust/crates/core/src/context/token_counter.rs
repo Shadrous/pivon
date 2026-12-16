@@ -156,17 +156,12 @@ mod tests {
     use crate::engine::{FunctionCall, ToolCall};
 
     #[test]
-    fn test_estimate_text_english_and_code() {
+    fn test_estimate_text_english_code_and_cjk() {
         let counter = TokenCounter::new("127.0.0.1", 8080);
         let text =
             "Hello world! This is a simple test function: fn add(a: i32, b: i32) -> i32 { a + b }";
         let tokens = counter.estimate_text(text);
         assert!((20..=40).contains(&tokens), "Estimated {} tokens", tokens);
-    }
-
-    #[test]
-    fn test_estimate_text_multilingual_cjk() {
-        let counter = TokenCounter::new("127.0.0.1", 8080);
         // Chinese text (Nanbeige / Qwen testing)
         let text = "你好，世界！这是一个多语言测试。";
         let tokens = counter.estimate_text(text);
