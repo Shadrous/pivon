@@ -291,7 +291,6 @@ impl Root {
                     || !self.state.read(cx).draft_file_refs.is_empty(),
                 |el| el.child(self.attachment_chips(cx)),
             )
-            .when_some(self.command_palette(cx), |el, palette| el.child(palette))
             .child(self.composer.clone())
             .child(
                 div()
@@ -313,99 +312,6 @@ impl Root {
                     )
                     .child(self.send_button(cx)),
             )
-    }
-
-    /// `/` composer auto-suggest popup (`1.17`) surfacing slash commands
-    /// and `/wf` saved workflows.
-    fn command_palette(&self, cx: &Context<Self>) -> Option<Div> {
-        let draft = self.composer.read(cx).text().to_string();
-        let token_start = draft
-            .char_indices()
-            .rfind(|(_, c)| c.is_whitespace())
-            .map(|(i, c)| i + c.len_utf8())
-            .unwrap_or(0);
-        let token = &draft[token_start..];
-        if !token.starts_with('/') {
-            return None;
-        }
-
-        let state = self.state.read(cx);
-        let items = pivon_core::workflows::suggest_palette_items(
-            token,
-            &state.workflows,
-            &[],
-            &[],
-            &[],
-            7,
-        );
-        if items.is_empty() {
-            return None;
-        }
-
-        let theme = *cx.theme();
-        let prefix = draft[..token_start].to_string();
-        let composer = self.composer.clone();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .p(px(4.))
-                .rounded(RADIUS_MD)
-                .border_1()
-                .border_color(theme.stroke)
-                .bg(theme.surface_raised)
-                .children(items.into_iter().enumerate().map(move |(idx, item)| {
-                    let kind_icon = match item.kind {
-                        pivon_core::workflows::PaletteKind::Command => Icon::Clock,
-                        pivon_core::workflows::PaletteKind::Workflow => Icon::Thinking,
-                    };
-                    let replacement = format!("{prefix}{}", item.insert_text);
-                    let composer = composer.clone();
-                    let badge = item.kind.badge();
-                    div()
-                        .id(SharedString::from(format!("palette-item-{idx}")))
-                        .flex()
-                        .items_center()
-                        .gap(SPACE_2)
-                        .px(SPACE_2)
-                        .py(px(5.))
-                        .rounded(RADIUS_SM)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(theme.surface_hover))
-                        .on_click(move |_, _, cx| {
-                            let text = replacement.clone();
-                            composer.update(cx, |input, cx| input.set_text(text, cx));
-                        })
-                        .child(icon(kind_icon, theme.ink_muted, px(13.)))
-                        .child(
-                            div()
-                                .text_size(TEXT_CAPTION)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme.ink)
-                                .whitespace_nowrap()
-                                .child(item.title),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_size(TEXT_CAPTION)
-                                .text_color(theme.ink_muted)
-                                .child(item.description),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme.ink_muted)
-                                .whitespace_nowrap()
-                                .child(badge),
-                        )
-                })),
-        )
     }
 
     /// `+`: attach media or non-media files (path references / durable read grants).

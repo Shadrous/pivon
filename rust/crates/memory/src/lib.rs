@@ -5,7 +5,6 @@ pub mod retriever;
 pub mod sources;
 pub mod trust;
 pub mod vector_store;
-pub mod workflows;
 
 pub mod net {
     /// Returns true when `host` refers to the local loopback interface

@@ -2,13 +2,12 @@
 //! check, save and install decision is made by `api::engine_setup`.
 
 use crate::assets::Icon;
-use crate::components::input::{InputEvent, TextInput};
+use crate::components::input::TextInput;
 use crate::components::*;
 use crate::runtime;
 use crate::theme::*;
 use gpui::{
-    div, prelude::*, px, Context, Entity, EventEmitter, PathPromptOptions, SharedString,
-    Subscription, Window,
+    div, prelude::*, px, Context, Entity, EventEmitter, PathPromptOptions, SharedString, Window,
 };
 use pivon_api::engine_setup::{
     self as engines, CompatibilityIssueDto, EngineInstallPhase, EngineInstallStatusDto,
@@ -26,7 +25,6 @@ pub struct EngineCard {
     draft: Option<EngineSelectionDto>,
     chat: Entity<TextInput>,
     embedding: Entity<TextInput>,
-    router: Entity<TextInput>,
     load_error: Option<String>,
     saving: bool,
     message: Option<String>,
@@ -34,8 +32,6 @@ pub struct EngineCard {
     confirm_install: Option<EngineKind>,
     install: Option<EngineInstallStatusDto>,
     install_error: Option<String>,
-    same_router_path: bool,
-    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<EngineCardEvent> for EngineCard {}
@@ -44,25 +40,11 @@ impl EngineCard {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let chat = cx.new(|cx| TextInput::new(cx, "Chat model file or folder"));
         let embedding = cx.new(|cx| TextInput::new(cx, "RAG embedding model file or ONNX folder"));
-        let router = cx.new(|cx| TextInput::new(cx, "Workflow matching model (ONNX folder)"));
-        let _subscriptions = vec![
-            cx.subscribe(&embedding, |card, _, event, cx| {
-                if matches!(event, InputEvent::Changed) {
-                    card.refresh_same_router_path(cx);
-                }
-            }),
-            cx.subscribe(&router, |card, _, event, cx| {
-                if matches!(event, InputEvent::Changed) {
-                    card.refresh_same_router_path(cx);
-                }
-            }),
-        ];
         let mut card = Self {
             setup: None,
             draft: None,
             chat,
             embedding,
-            router,
             load_error: None,
             saving: false,
             message: None,
@@ -70,8 +52,6 @@ impl EngineCard {
             confirm_install: None,
             install: None,
             install_error: None,
-            same_router_path: false,
-            _subscriptions,
         };
         card.load(false, cx);
         card
@@ -111,51 +91,13 @@ impl EngineCard {
         self.embedding.update(cx, |i, cx| {
             i.set_text(selection.embedding_model_path.clone(), cx)
         });
-        self.router.update(cx, |i, cx| {
-            i.set_text(selection.router_model_path.clone(), cx)
-        });
         self.draft = Some(selection);
-        self.refresh_same_router_path(cx);
-    }
-
-    fn refresh_same_router_path(&mut self, cx: &mut Context<Self>) {
-        if !self.draft.as_ref().is_some_and(|d| d.separate_router_model) {
-            self.same_router_path = false;
-            return;
-        }
-        let emb_text = self.embedding.read(cx).text().trim().to_string();
-        let router_text = self.router.read(cx).text().trim().to_string();
-        if emb_text.is_empty() || router_text.is_empty() {
-            self.same_router_path = false;
-            return;
-        }
-        if emb_text == router_text {
-            self.same_router_path = true;
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let same = runtime::blocking(move || {
-                std::fs::canonicalize(&emb_text)
-                    .ok()
-                    .zip(std::fs::canonicalize(&router_text).ok())
-                    .is_some_and(|(a, b)| a == b)
-            })
-            .await;
-            let _ = this.update(cx, |card, cx| {
-                if card.same_router_path != same {
-                    card.same_router_path = same;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn current(&self, cx: &Context<Self>) -> Option<EngineSelectionDto> {
         let mut selection = self.draft.clone()?;
         selection.chat_model_path = self.chat.read(cx).text().trim().to_string();
         selection.embedding_model_path = self.embedding.read(cx).text().trim().to_string();
-        selection.router_model_path = self.router.read(cx).text().trim().to_string();
         Some(selection)
     }
 
@@ -255,31 +197,6 @@ impl EngineCard {
                     &card.chat
                 };
                 input.update(cx, |i, cx| i.set_text(text, cx));
-                card.refresh_same_router_path(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn pick_router_model(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Use this workflow matching model folder".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update(cx, |card, cx| {
-                let text = path.display().to_string();
-                card.router.update(cx, |i, cx| i.set_text(text, cx));
-                card.refresh_same_router_path(cx);
                 cx.notify();
             });
         })
@@ -420,11 +337,7 @@ impl Render for EngineCard {
                             cx.listener(|c, _, w, cx| c.pick_model(ModelRole::Chat, w, cx)),
                         )),
                 )
-                .child(strong(if draft.separate_router_model {
-                    "RAG embedding model (ONNX)"
-                } else {
-                    "Embedding and workflow matching model (ONNX)"
-                }))
+                .child(strong("Embedding model (ONNX)"))
                 .child(
                     div()
                         .flex()
@@ -433,59 +346,7 @@ impl Render for EngineCard {
                         .child(Button::icon("pick-embed", Icon::Folder).on_click(
                             cx.listener(|c, _, w, cx| c.pick_model(ModelRole::Embedding, w, cx)),
                         )),
-                )
-                .child({
-                    let this = cx.entity().downgrade();
-                    div()
-                        .pt(SPACE_1)
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            Switch::new(
-                                "separate-router-model",
-                                "Use separate models for RAG and workflow matching",
-                                draft.separate_router_model,
-                            )
-                            .on_toggle(move |value, _, cx| {
-                                let _ = this.update(cx, |c, cx| {
-                                    if let Some(d) = &mut c.draft {
-                                        d.separate_router_model = value;
-                                    }
-                                    c.refresh_same_router_path(cx);
-                                    cx.notify();
-                                });
-                            }),
-                        )
-                        .child(caption(
-                            if draft.separate_router_model {
-                                "Select a separate ONNX folder for workflow matching below."
-                            } else {
-                                "One model handles knowledge search and workflow matching."
-                            },
-                            cx,
-                        ))
-                });
-        if draft.separate_router_model {
-            let same_path = self.same_router_path;
-            card = card
-                .child(strong("Workflow matching model"))
-                .child(
-                    div()
-                        .flex()
-                        .gap(SPACE_2)
-                        .child(div().flex_1().child(self.router.clone()))
-                        .child(Button::icon("pick-router", Icon::Folder).on_click(
-                            cx.listener(|c, _, w, cx| c.pick_router_model(w, cx)),
-                        )),
-                )
-                .when(same_path, |el| {
-                    el.child(caption(
-                        "Matches the RAG embedding model — Pivon will treat this as unified and load only one copy.",
-                        cx,
-                    ))
-                });
-        }
+                );
         // Install offers for engines that need one.
         for option in self
             .setup

@@ -7,7 +7,6 @@
 //! A single shared `Arc<OnnxMiniLmEmbedder>` powers:
 //! - Local RAG (`EmbeddingProvider`)
 //! - Episodic conversation recall
-//! - Procedural workflow matching (`1.17`)
 
 use crate::embedder::unigram::UnigramTokenizer;
 use crate::embedder::{

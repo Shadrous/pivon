@@ -6,7 +6,7 @@
 
 **Send** and Enter retain the normal tool path, including native and MCP tools, approval checks and the selected thinking budget. The request begins with concise instructions, with the host facts in the system message. The model no longer sees a fabricated user message and “Noted.” response. Tool schemas supply the inventory. Pivon still supplies guidance on privacy, untrusted results, grounding, skills and personal facts. Exact previous stock prompt strings are recognized at request time. Edited prompts stay intact.
 
-**Answer now** sends the current draft once without native or MCP tools, workflow suggestions or live host details. The API skips tool registration and the engine ignores unsolicited calls. The same session, custom instructions, reviewed memory, history, media and thinking settings remain available. Referenced files require Send because reading them takes a tool. This button neither interrupts generation nor changes the next send.
+**Answer now** sends the current draft once without native or MCP tools or live host details. The API skips tool registration and the engine ignores unsolicited calls. The same session, custom instructions, reviewed memory, history, media and thinking settings remain available. Referenced files require Send because reading them takes a tool. This button neither interrupts generation nor changes the next send.
 
 **Memory** uses a narrower database projection, borrowed IDs and a shared branch walk with cycle detection. The final check reads live rows for up to 256 candidates directly and falls back to scanning the session for larger sets. Full and scoped rebuilds clear the affected full-text rows once in a transaction and recheck each source. Ordinary writes still replace individual entries.
 

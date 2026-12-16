@@ -372,17 +372,6 @@ pub struct PivonConfig {
     #[serde(default = "default_embedding_model")]
     pub embedding_model_file: String,
 
-    /// When enabled, use a separate model for workflow matching and
-    /// another for RAG embeddings. If both resolve
-    /// to the same path, Pivon treats this as disabled and loads one copy.
-    #[serde(default = "default_false")]
-    pub separate_router_model: bool,
-
-    /// Optional path to a separate routing ONNX folder (used when
-    /// `separate_router_model` is true and distinct from the RAG embedding model).
-    #[serde(default)]
-    pub router_model_path: String,
-
     /// Max chunk token length for RAG indexing.
     #[serde(default = "default_chunk_tokens")]
     pub chunk_size_tokens: usize,
@@ -640,8 +629,6 @@ impl Default for PivonConfig {
             selective_verification: true,
             safe_mode: false,
             embedding_model_file: default_embedding_model(),
-            separate_router_model: false,
-            router_model_path: String::new(),
             chunk_size_tokens: default_chunk_tokens(),
             chunk_overlap_tokens: default_overlap_tokens(),
             internet_enabled: true,
@@ -1105,37 +1092,6 @@ impl PivonConfig {
     /// bundled-model rules as the inference model path.
     pub fn resolve_embedding_model_path(&self) -> PathBuf {
         self.resolve_embedding_model_path_at(&user_profile_root())
-    }
-
-    /// Resolve the configured separate routing model path, if non-empty.
-    pub fn resolve_router_model_path(&self) -> Option<PathBuf> {
-        let trimmed = self.router_model_path.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        Some(self.resolve_named_model_path_at_roots(
-            trimmed,
-            &user_profile_root(),
-            &application_root_candidates(),
-        ))
-    }
-
-    /// Return the distinct routing model path when `separate_router_model` is
-    /// enabled and points to a different path than the RAG embedding model.
-    ///
-    /// If both resolve to the same canonical path, returns `None` so Pivon
-    /// behaves identically to disabled and never loads the same model twice.
-    pub fn effective_router_model_path(&self) -> Option<PathBuf> {
-        if !self.separate_router_model {
-            return None;
-        }
-        let router = self.resolve_router_model_path()?;
-        let embedding = self.resolve_embedding_model_path();
-        let router_key = router.canonicalize().unwrap_or_else(|_| router.clone());
-        let embedding_key = embedding
-            .canonicalize()
-            .unwrap_or_else(|_| embedding.clone());
-        (router_key != embedding_key).then_some(router)
     }
 
     fn resolve_embedding_model_path_at(&self, profile_root: &Path) -> PathBuf {
@@ -1860,26 +1816,5 @@ mod tests {
         assert!(error.to_string().contains("loopback"));
 
         ToolExecutionPolicy::set_current_internet_enabled(previous_policy);
-    }
-
-    #[test]
-    fn separate_router_model_deduplicates_matching_path() {
-        let mut config = PivonConfig {
-            model_path: PathBuf::from("/tmp/models"),
-            embedding_model_file: "/tmp/models/embedding/minilm-onnx".to_string(),
-            separate_router_model: false,
-            router_model_path: "/tmp/models/embedding/other-router-onnx".to_string(),
-            ..PivonConfig::default()
-        };
-        assert!(config.effective_router_model_path().is_none());
-
-        config.separate_router_model = true;
-        assert_eq!(
-            config.effective_router_model_path(),
-            Some(PathBuf::from("/tmp/models/embedding/other-router-onnx"))
-        );
-
-        config.router_model_path = "/tmp/models/embedding/minilm-onnx".to_string();
-        assert!(config.effective_router_model_path().is_none());
     }
 }
