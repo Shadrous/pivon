@@ -794,6 +794,18 @@ mod tests {
             .unwrap();
         assert_eq!(candidate.state, MemoryState::Rejected);
         assert_eq!(candidate.text, None);
-        assert_eq!(store.list_memory_revisions(&old.id).unwrap().len(), 2);
+        assert_eq!(
+            store
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM explicit_memory_revisions WHERE memory_id = ?1",
+                    [&old.id],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
     }
 }

@@ -26,8 +26,7 @@ use tokio_util::sync::CancellationToken;
 /// Consolidated runtime state for the Pivon API layer.
 ///
 /// Production desktop callers share [`ApiState::global()`]; tests or embedded
-/// callers can construct independent instances with [`ApiState::new()`] or
-/// [`ApiState::with_config()`].
+/// callers can construct independent instances with [`ApiState::new()`].
 pub struct ApiState {
     // Settings & config transition
     pub(crate) config: OnceLock<Mutex<PivonConfig>>,
@@ -85,13 +84,6 @@ impl ApiState {
             next_model_download_id: AtomicU64::new(1),
             model_downloads: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// Create an isolated `ApiState` pre-seeded with `config`.
-    pub fn with_config(config: PivonConfig) -> Self {
-        let state = Self::new();
-        let _ = state.config.set(Mutex::new(config));
-        state
     }
 
     /// Process-default `ApiState` used by the desktop UI and free-function API.
@@ -184,8 +176,10 @@ mod tests {
             ..Default::default()
         };
 
-        let state_a = ApiState::with_config(cfg_a);
-        let state_b = ApiState::with_config(cfg_b);
+        let state_a = ApiState::new();
+        let state_b = ApiState::new();
+        state_a.config.set(Mutex::new(cfg_a)).unwrap();
+        state_b.config.set(Mutex::new(cfg_b)).unwrap();
 
         assert_eq!(
             state_a.config.get().unwrap().lock().unwrap().context_length,

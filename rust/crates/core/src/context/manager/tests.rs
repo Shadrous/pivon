@@ -44,27 +44,29 @@ fn source_evidence_survives_reopen_and_branch_without_crossing_invocations() {
             .record_assistant_message_in(&mut context, None, Some(&calls))
             .unwrap();
         manager
-            .record_tool_message_with_sources_in(
+            .record_tool_message_with_outcome_in(
                 &mut context,
                 "first output",
                 "source-a",
                 "search",
                 &[source("first")],
+                pivon_memory::ToolOutcomeStatus::Unverified,
             )
             .unwrap();
         manager
-            .record_tool_message_with_sources_in(
+            .record_tool_message_with_outcome_in(
                 &mut context,
                 "second output",
                 "source-b",
                 "search",
                 &[source("second")],
+                pivon_memory::ToolOutcomeStatus::Unverified,
             )
             .unwrap();
         let answer = manager
             .record_assistant_message_in(&mut context, Some("Answer [1] [2]"), None)
             .unwrap();
-        manager.activate_context(&context);
+        manager.activate_context_if_foreground(&context);
         let branch = manager
             .branch_from_message(&answer.id, Some("Evidence branch"))
             .unwrap();
@@ -115,10 +117,12 @@ fn test_context_manager_full_lifecycle() {
     assert_eq!(s.title, "Test Lifecycle");
 
     // 2. Record turns
-    manager.record_user_message("Hello, assistant!").unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    manager.record_user_message_in(&mut turn, "Hello, assistant!").unwrap();
     manager
-        .record_assistant_message(Some("Hello! How can I help?"), None)
+        .record_assistant_message_in(&mut turn, Some("Hello! How can I help?"), None)
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
 
     // 3. Assemble context
     let ctx = manager.assemble_context(None).unwrap();
@@ -161,8 +165,9 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
         let other = store
             .create_session("memory-scope-a", None, "Other", None)
             .unwrap();
+        let mut turn = manager.bind_session(None).unwrap();
         manager
-            .record_user_message("Which language should I use for project code?")
+            .record_user_message_in(&mut turn, "Which language should I use for project code?")
             .unwrap();
 
         for (key, text, scope) in [
@@ -210,9 +215,11 @@ fn explicit_memories_are_fresh_scoped_relevant_accounted_and_survive_restart() {
     manager
         .create_session(Some("Preference after restart"), None, None)
         .unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
     manager
-        .record_user_message("Which language should I use for project code?")
+        .record_user_message_in(&mut turn, "Which language should I use for project code?")
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
     let new_session_context = manager.bind_session(None).unwrap();
     let new_session_assembly = manager
         .assemble_context_in(&new_session_context, None)
@@ -418,13 +425,17 @@ fn test_switch_session_restores_latest_leaf_for_follow_up() {
     let session = manager
         .create_session(Some("Follow-up Test"), None, None)
         .unwrap();
-    manager.record_user_message("My name is Ada.").unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    manager.record_user_message_in(&mut turn, "My name is Ada.").unwrap();
     let assistant = manager
-        .record_assistant_message(Some("Nice to meet you, Ada."), None)
+        .record_assistant_message_in(&mut turn, Some("Nice to meet you, Ada."), None)
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
 
     manager.switch_session(&session.id).unwrap();
-    let follow_up = manager.record_user_message("What is my name?").unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    let follow_up = manager.record_user_message_in(&mut turn, "What is my name?").unwrap();
+    manager.activate_context_if_foreground(&turn);
 
     assert_eq!(follow_up.parent_message_id, Some(assistant.id));
     let assembled = manager.assemble_context(None).unwrap();
@@ -458,7 +469,9 @@ fn stream_context_survives_switch_and_branch_then_reloads_from_sqlite() {
         manager.assemble_context_in(&stream_a, None).unwrap();
 
         let session_b = manager.create_session(Some("Stream B"), None, None).unwrap();
-        let user_b = manager.record_user_message("belongs to B").unwrap();
+        let mut turn = manager.bind_session(None).unwrap();
+        let user_b = manager.record_user_message_in(&mut turn, "belongs to B").unwrap();
+        manager.activate_context_if_foreground(&turn);
         let _branch_b = manager
             .branch_from_message(&user_b.id, Some("B branch"))
             .unwrap();
@@ -571,8 +584,9 @@ fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
 
     let reopened_manager = ContextManager::new(reopened.clone(), &PivonConfig::default());
     reopened_manager.switch_session(&session_id).unwrap();
+    let mut turn = reopened_manager.bind_session(None).unwrap();
     let follow_up = reopened_manager
-        .record_user_message("continue from the saved tool turn")
+        .record_user_message_in(&mut turn, "continue from the saved tool turn")
         .unwrap();
     assert_eq!(
         follow_up.parent_message_id.as_deref(),
@@ -653,7 +667,9 @@ fn test_context_manager_system_prompt_is_grounded_with_tools() {
     let manager = ContextManager::new(store, &config);
 
     manager.create_session(Some("Grounded Test"), None, None).unwrap();
-    manager.record_user_message("Check schedule").unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    manager.record_user_message_in(&mut turn, "Check schedule").unwrap();
+    manager.activate_context_if_foreground(&turn);
 
     let ctx = manager.assemble_context(None).unwrap();
     let sys_msg = ctx.messages.first().expect("system message exists");
@@ -674,11 +690,13 @@ fn direct_answer_is_one_submission_and_keeps_custom_instructions_and_history() {
     };
     let manager = ContextManager::new(MetadataStore::open_in_memory().unwrap(), &config);
     manager.create_session(Some("Direct"), None, None).unwrap();
-    manager.record_user_message("Önceki mesaj").unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    manager.record_user_message_in(&mut turn, "Önceki mesaj").unwrap();
     manager
-        .record_assistant_message(Some("Tamam."), None)
+        .record_assistant_message_in(&mut turn, Some("Tamam."), None)
         .unwrap();
-    manager.record_user_message("Şimdi?").unwrap();
+    manager.record_user_message_in(&mut turn, "Şimdi?").unwrap();
+    manager.activate_context_if_foreground(&turn);
     let session = manager.bind_session(None).unwrap();
     let direct = manager
         .assemble_submission(&session, None, &manager.token_counter, true)
@@ -705,9 +723,11 @@ fn transient_environment_refreshes_each_assembly_without_persisting_or_misaccoun
     let config = PivonConfig::default();
     let mut manager = ContextManager::new(store.clone(), &config);
     let session = manager.create_session(Some("Environment"), None, None).unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
     manager
-        .record_user_message("Keep the original prompt")
+        .record_user_message_in(&mut turn, "Keep the original prompt")
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
     let history_before = store.get_session_messages(&session.id).unwrap();
     let clock_values = Arc::new(Mutex::new(std::collections::VecDeque::from([
         crate::config::HostEnvironment {
@@ -776,10 +796,12 @@ fn test_context_stats_partitions_sum_to_assembled_tokens() {
     manager
         .create_session(Some("Partition Sum Test"), None, None)
         .unwrap();
-    manager.record_user_message("Hello, how are you?").unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    manager.record_user_message_in(&mut turn, "Hello, how are you?").unwrap();
     manager
-        .record_assistant_message(Some("I am doing great! Let's write some code."), None)
+        .record_assistant_message_in(&mut turn, Some("I am doing great! Let's write some code."), None)
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
 
     manager.assemble_context(None).unwrap();
     let stats = manager.get_context_stats().unwrap();
@@ -816,12 +838,14 @@ fn test_context_stats_separates_tools_and_skills_overhead() {
             arguments: "{}".to_string(),
         },
     }];
+    let mut turn = manager.bind_session(None).unwrap();
     manager
-        .record_assistant_message(None, Some(&skill_call))
+        .record_assistant_message_in(&mut turn, None, Some(&skill_call))
         .unwrap();
     manager
-        .record_tool_message("Loaded skill instructions", "call_1", "read_skills")
+        .record_tool_message_in(&mut turn, "Loaded skill instructions", "call_1", "read_skills")
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
     manager.assemble_context(None).unwrap();
     let stats = manager.get_context_stats().unwrap();
 
@@ -865,12 +889,13 @@ async fn request_accounting_uses_exact_schema_and_sent_history_window() {
     manager
         .create_session(Some("Request Accounting"), None, None)
         .unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
     for index in 0..24 {
         manager
-            .record_user_message(&format!("user turn {index}: {}", "context ".repeat(24)))
+            .record_user_message_in(&mut turn, &format!("user turn {index}: {}", "context ".repeat(24)))
             .unwrap();
         manager
-            .record_assistant_message(
+            .record_assistant_message_in(&mut turn, 
                 Some(&format!(
                     "assistant turn {index}: {}",
                     "response ".repeat(24)
@@ -879,6 +904,7 @@ async fn request_accounting_uses_exact_schema_and_sent_history_window() {
             )
             .unwrap();
     }
+    manager.activate_context_if_foreground(&turn);
 
     let small_schema = serde_json::json!([
         { "type": "function", "function": {
@@ -925,9 +951,11 @@ fn branch_from_message_is_collision_free_and_indexes_episodic() {
     let config = PivonConfig::default();
     let mut manager = ContextManager::new(store, &config);
     let session = manager.create_session(Some("Root"), None, None).unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
     let u1 = manager
-        .record_user_message("UniqueAlphaToken in root conversation")
+        .record_user_message_in(&mut turn, "UniqueAlphaToken in root conversation")
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
 
     let b1 = manager
         .branch_from_message(&u1.id, Some("Branch 1"))
@@ -945,7 +973,7 @@ fn branch_from_message_is_collision_free_and_indexes_episodic() {
 
     let hits = manager
         .metadata_store
-        .search_episodic_history(&b2.id, None, "UniqueAlphaToken", None, 5)
+        .search_episodic_history_excluding(&b2.id, None, "UniqueAlphaToken", None, 5, None)
         .unwrap();
     assert!(
         !hits.is_empty(),

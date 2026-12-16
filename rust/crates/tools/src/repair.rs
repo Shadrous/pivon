@@ -94,24 +94,6 @@ pub fn coerce_to_schema(schema: &Value, args: &mut Value) -> Vec<String> {
     notes
 }
 
-/// Parse and coerce in one step. When nothing is recoverable the raw text is
-/// preserved under `raw`, which every tool rejects as invalid.
-pub fn repair_arguments(raw: &str, schema: Option<&Value>) -> RepairedArguments {
-    let Some(mut repaired) = parse_arguments(raw) else {
-        let mut value = Map::new();
-        value.insert("raw".to_string(), Value::String(raw.to_string()));
-        return RepairedArguments {
-            value: Value::Object(value),
-            notes: vec!["arguments are not a JSON object".to_string()],
-        };
-    };
-    if let Some(schema) = schema {
-        let notes = coerce_to_schema(schema, &mut repaired.value);
-        repaired.notes.extend(notes);
-    }
-    repaired
-}
-
 fn coerce_value(name: &str, property: &Value, value: &mut Value) -> Option<String> {
     if let Some(options) = property.get("enum").and_then(Value::as_array) {
         let text = value.as_str()?;
@@ -238,12 +220,14 @@ mod tests {
     #[test]
     fn well_formed_arguments_pass_through_unchanged() {
         let raw = r#"{"query": "weather", "effort": "quick"}"#;
-        let repaired = repair_arguments(raw, Some(&schema()));
+        let mut repaired = parse_arguments(raw).unwrap();
+        let notes = coerce_to_schema(&schema(), &mut repaired.value);
         assert_eq!(
             repaired.value,
             json!({"query": "weather", "effort": "quick"})
         );
         assert!(repaired.notes.is_empty(), "{:?}", repaired.notes);
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]
@@ -260,12 +244,6 @@ mod tests {
         assert_eq!(parse_arguments("  ").unwrap().value, json!({}));
         assert!(parse_arguments("not json").is_none());
         assert!(parse_arguments("[1, 2]").is_none());
-    }
-
-    #[test]
-    fn unrecoverable_text_is_kept_for_the_tool_to_reject() {
-        let repaired = repair_arguments("search for cats", Some(&schema()));
-        assert_eq!(repaired.value, json!({"raw": "search for cats"}));
     }
 
     #[test]

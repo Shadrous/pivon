@@ -117,24 +117,22 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
         .join("db")
         .join("pivon.db");
     let parent = create_session(Some("Parent conversation".into()), None).unwrap();
-    let parent_message = get_context_manager()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .record_user_message("Keep this parent branch")
-        .unwrap();
+    let parent_message = {
+        let manager = get_context_manager().unwrap().lock().unwrap();
+        let mut turn = manager.bind_session(None).unwrap();
+        manager.record_user_message_in(&mut turn, "Keep this parent branch").unwrap()
+    };
     let branch =
         branch_session(parent_message.id.clone(), Some("Branch to remove".into())).unwrap();
     assert_eq!(
         branch.parent_session_id.as_deref(),
         Some(parent.id.as_str())
     );
-    let branch_message = get_context_manager()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .record_user_message("Delete this child branch")
-        .unwrap();
+    let branch_message = {
+        let manager = get_context_manager().unwrap().lock().unwrap();
+        let mut turn = manager.bind_session(None).unwrap();
+        manager.record_user_message_in(&mut turn, "Delete this child branch").unwrap()
+    };
 
     let store = get_runtime_services().unwrap().metadata_store();
     store
@@ -1237,7 +1235,9 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
     let cm = ContextManager::new(reopened, &cfg);
     cm.set_active_leaf("s1", Some("m_asst_reply".to_string()))
         .unwrap();
-    cm.record_user_message("What did I say earlier?").unwrap();
+    let mut turn = cm.bind_session(None).unwrap();
+    cm.record_user_message_in(&mut turn, "What did I say earlier?").unwrap();
+    cm.activate_context_if_foreground(&turn);
     let assembled = cm.assemble_context(None).unwrap();
     for msg in &assembled.messages {
         let serialized = serde_json::to_string(msg).unwrap();

@@ -199,7 +199,19 @@ fn grounding_is_reserved_before_filling_history() {
         })
         .collect();
     let assembled =
-        SlidingWindow::assemble("system", &injected, &[], &history, &budget, &counter, None)
+        SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+            system_prompt: "system",
+            injected_memory: &injected,
+            summaries: &[],
+            branch_messages: &history,
+            budget: &budget,
+            token_counter: &counter,
+            tools_schema: None,
+            session_id: "",
+            project_root: None,
+            explicit_memories: &[],
+            model_input: &ModelInput::default(),
+        })
             .unwrap();
     assert!(assembled.accounting.injected_tokens > 0);
     assert!(assembled.accounting.included_history_messages > 0);
@@ -251,15 +263,19 @@ fn test_sliding_window_assembly_and_budget_respect() {
         });
     }
 
-    let assembled = SlidingWindow::assemble(
-        "System instructions",
-        &injected_memory,
-        &summaries,
-        &messages,
-        &budget,
-        &token_counter,
-        None,
-    )
+    let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "System instructions",
+        injected_memory: &injected_memory,
+        summaries: &summaries,
+        branch_messages: &messages,
+        budget: &budget,
+        token_counter: &token_counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
     .unwrap();
 
     assert!(!assembled.messages.is_empty());
@@ -309,15 +325,19 @@ fn large_tool_group_is_omitted_as_a_whole_and_latest_prompt_is_retained() {
         record("latest", "user", "next prompt", None, None, None),
     ];
 
-    let assembled = SlidingWindow::assemble(
-        "system",
-        &InjectedMemory::new(),
-        &[],
-        &history,
-        &budget,
-        &counter,
-        None,
-    )
+    let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &[],
+        branch_messages: &history,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
     .unwrap();
 
     assert!(assembled
@@ -360,15 +380,19 @@ fn fitting_multi_call_group_keeps_envelope_and_all_results() {
         record("latest", "user", "continue", None, None, None),
     ];
 
-    let assembled = SlidingWindow::assemble(
-        "system",
-        &InjectedMemory::new(),
-        &[],
-        &history,
-        &budget,
-        &counter,
-        None,
-    )
+    let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &[],
+        branch_messages: &history,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
     .unwrap();
     let messages = &assembled.messages;
     let assistant_index = messages
@@ -398,15 +422,19 @@ fn oversized_latest_prompt_returns_capacity_error_instead_of_system_only_request
         None,
     )];
 
-    let error = SlidingWindow::assemble(
-        "system",
-        &InjectedMemory::new(),
-        &[],
-        &history,
-        &budget,
-        &counter,
-        None,
-    )
+    let error = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &[],
+        branch_messages: &history,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
     .expect_err("latest prompt overflow must be explicit");
     assert!(error.to_string().contains("current user prompt"));
 }
@@ -525,15 +553,19 @@ fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
         record("m5", "user", "latest question", None, None, None),
     ];
 
-    let first = SlidingWindow::assemble(
-        "system",
-        &InjectedMemory::new(),
-        &[],
-        &history,
-        &budget,
-        &counter,
-        None,
-    )
+    let first = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &[],
+        branch_messages: &history,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
     .unwrap();
     assert!(first.needs_compaction);
     assert_eq!(first.messages_to_compact.len(), 4);
@@ -546,15 +578,19 @@ fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
         "Compacted m1..m4",
         10,
     )];
-    let second = SlidingWindow::assemble(
-        "system",
-        &InjectedMemory::new(),
-        &covered,
-        &history,
-        &budget,
-        &counter,
-        None,
-    )
+    let second = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &covered,
+        branch_messages: &history,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
     .unwrap();
     assert!(!second.needs_compaction);
     assert!(second.messages_to_compact.is_empty());
@@ -601,15 +637,19 @@ fn branch_isolation_l1_summary_on_branch_a_does_not_suppress_branch_b_compaction
         10,
     )];
 
-    let assembled = SlidingWindow::assemble(
-        "system",
-        &InjectedMemory::new(),
-        &branch_a_summary,
-        &branch_b,
-        &budget,
-        &counter,
-        None,
-    )
+    let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &branch_a_summary,
+        branch_messages: &branch_b,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
     .unwrap();
     assert!(assembled.needs_compaction);
     let ids: Vec<&str> = assembled

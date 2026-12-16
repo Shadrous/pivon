@@ -71,10 +71,6 @@ impl HierarchicalSummarizer {
         self
     }
 
-    pub async fn summarize_block(&self, messages: &[MessageRecord]) -> Result<String> {
-        Ok(self.summarize_block_with_provenance(messages).await?.text)
-    }
-
     async fn summarize_block_with_provenance(
         &self,
         messages: &[MessageRecord],

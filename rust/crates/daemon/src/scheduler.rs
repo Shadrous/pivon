@@ -251,12 +251,6 @@ impl TaskScheduler {
         show_tray_notification(title, message).await
     }
 
-    /// Set a custom VRAM contention retry delay in seconds.
-    pub fn with_vram_retry_delay_secs(mut self, delay_secs: u64) -> Self {
-        self.vram_retry_delay_secs = AtomicU64::new(delay_secs);
-        self
-    }
-
     /// Update the VRAM contention retry delay used by future scheduled tasks.
     pub fn set_vram_retry_delay_secs(&self, delay_secs: u64) {
         self.vram_retry_delay_secs

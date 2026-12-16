@@ -235,19 +235,6 @@ impl ToolDispatcher {
         tool.execute_result(args).await
     }
 
-    /// Dispatch a tool while retaining ownership until cancellation cleanup is
-    /// observed or explicitly classified as incomplete/uncertain.
-    pub async fn dispatch_with_cancellation(
-        &self,
-        name: &str,
-        args: Value,
-        cancel_token: Option<&CancellationToken>,
-    ) -> anyhow::Result<String> {
-        self.dispatch_with_cancellation_result(name, args, cancel_token)
-            .await
-            .map(|result| result.output)
-    }
-
     /// Dispatch a tool with cancellation ownership and preserve structured
     /// process outcomes through the same bounded cleanup path.
     pub async fn dispatch_with_cancellation_result(

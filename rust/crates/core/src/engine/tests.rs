@@ -132,7 +132,13 @@ impl TestInferenceExt for InferenceEngine {
                 initial_accounting: None,
                 cancel_token,
             },
-            TurnHooks::new(should_approve, on_event).with_on_chunk(on_chunk),
+            TurnHooks {
+                should_approve,
+                on_event,
+                on_chunk,
+                on_request: noop_request,
+                prepare_request: noop_prepare,
+            },
         )
         .await
     }
@@ -162,9 +168,13 @@ impl TestInferenceExt for InferenceEngine {
                 initial_accounting,
                 cancel_token,
             },
-            TurnHooks::new(should_approve, on_event)
-                .with_on_chunk(on_chunk)
-                .with_on_request(on_request),
+            TurnHooks {
+                should_approve,
+                on_event,
+                on_chunk,
+                on_request,
+                prepare_request: noop_prepare,
+            },
         )
         .await
     }
@@ -1963,12 +1973,17 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
         score: 0.99,
         pinned: true,
     });
+    let mut turn = manager.bind_session(None).unwrap();
     for index in 0..28 {
         manager
-            .record_user_message(&format!("history user {index}: {}", "context ".repeat(18)))
+            .record_user_message_in(
+                &mut turn,
+                &format!("history user {index}: {}", "context ".repeat(18)),
+            )
             .unwrap();
         manager
-            .record_assistant_message(
+            .record_assistant_message_in(
+                &mut turn,
                 Some(&format!(
                     "history assistant {index}: {}",
                     "response ".repeat(18)
@@ -1986,15 +2001,17 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
         },
     }];
     manager
-        .record_assistant_message(None, Some(&skill_call))
+        .record_assistant_message_in(&mut turn, None, Some(&skill_call))
         .unwrap();
     manager
-        .record_tool_message(
+        .record_tool_message_in(
+            &mut turn,
             "Loaded skill result: follow the repository implementation contract.",
             "skill_call",
             "read_skills",
         )
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
 
     let mut dispatcher = ToolDispatcher::new();
     dispatcher.register(Arc::new(AccountingFixtureTool));
@@ -2087,7 +2104,12 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
         let messages: Vec<ChatMessage> =
             serde_json::from_value(payload.get("messages").cloned().expect("messages payload"))
                 .unwrap();
-        counter.estimate_messages(&messages) + counter.estimate_tools(payload.get("tools"))
+        messages
+            .iter()
+            .map(|m| counter.estimate_message(m))
+            .sum::<usize>()
+            + 2
+            + counter.estimate_tools(payload.get("tools"))
     };
     for (payload, snapshot) in [
         (&first_payload, &snapshots[0]),
@@ -2151,7 +2173,11 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
         serde_json::from_value(small_payload["messages"].clone()).unwrap();
     assert_eq!(
         small_snapshots[0].assembled_tokens,
-        TokenCounter::new("127.0.0.1", small_port).estimate_messages(&small_messages)
+        small_messages
+            .iter()
+            .map(|m| TokenCounter::new("127.0.0.1", small_port).estimate_message(m))
+            .sum::<usize>()
+            + 2
     );
 }
 
@@ -2196,9 +2222,11 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
         let session = guard
             .create_session(Some("Memory request fixture"), None, None)
             .unwrap();
+        let mut turn = guard.bind_session(None).unwrap();
         guard
-            .record_user_message("Which language should I use for project code?")
+            .record_user_message_in(&mut turn, "Which language should I use for project code?")
             .unwrap();
+        guard.activate_context_if_foreground(&turn);
         guard.bind_session(Some(&session.id)).unwrap()
     };
     let context = Arc::new(std::sync::Mutex::new(context));
@@ -2370,7 +2398,11 @@ async fn outgoing_requests_refresh_scoped_memory_after_a_tool_forgets_it() {
         );
         assert_eq!(
             snapshot.assembled_tokens,
-            counter.estimate_messages(&sent_messages)
+            sent_messages
+                .iter()
+                .map(|m| counter.estimate_message(m))
+                .sum::<usize>()
+                + 2
                 + counter.estimate_tools(payload.get("tools"))
         );
     }
@@ -2462,7 +2494,10 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
         let session = manager
             .create_session(Some("C01 boundary"), None, None)
             .unwrap();
-        manager.record_user_message("old request").unwrap();
+        let mut turn = manager.bind_session(None).unwrap();
+        manager
+            .record_user_message_in(&mut turn, "old request")
+            .unwrap();
         let calls = vec![
             ToolCall {
                 id: "old_call_a".to_string(),
@@ -2482,15 +2517,18 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
             },
         ];
         manager
-            .record_assistant_message(Some("old assistant envelope"), Some(&calls))
+            .record_assistant_message_in(&mut turn, Some("old assistant envelope"), Some(&calls))
             .unwrap();
         manager
-            .record_tool_message("small old result a", "old_call_a", "old_tool_a")
+            .record_tool_message_in(&mut turn, "small old result a", "old_call_a", "old_tool_a")
             .unwrap();
         manager
-            .record_tool_message("small old result b", "old_call_b", "old_tool_b")
+            .record_tool_message_in(&mut turn, "small old result b", "old_call_b", "old_tool_b")
             .unwrap();
-        manager.record_user_message("latest prompt").unwrap();
+        manager
+            .record_user_message_in(&mut turn, "latest prompt")
+            .unwrap();
+        manager.activate_context_if_foreground(&turn);
 
         let assembled = manager.assemble_context(None).unwrap();
         assert!(assembled
@@ -2550,7 +2588,11 @@ async fn c01_context_boundary_captures_valid_suffix_and_preserves_sqlite_history
             .collect();
         assert_eq!(payload_tool_ids, ["old_call_a", "old_call_b"]);
         let counter = TokenCounter::new("127.0.0.1", port);
-        let payload_input_tokens = counter.estimate_messages(&payload_messages);
+        let payload_input_tokens = payload_messages
+            .iter()
+            .map(|m| counter.estimate_message(m))
+            .sum::<usize>()
+            + 2;
         let snapshots = request_snapshot.lock().unwrap().clone();
         assert_eq!(snapshots.len(), 1);
         assert_eq!(snapshots[0].assembled_tokens, payload_input_tokens);
@@ -2625,9 +2667,11 @@ async fn c01_oversized_latest_prompt_errors_before_private_transport_accepts() {
     manager
         .create_session(Some("C01 overflow"), None, None)
         .unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
     manager
-        .record_user_message(&"latest prompt ".repeat(10_000))
+        .record_user_message_in(&mut turn, &"latest prompt ".repeat(10_000))
         .unwrap();
+    manager.activate_context_if_foreground(&turn);
     let error = manager
         .assemble_context(None)
         .expect_err("mandatory prompt overflow must be returned before HTTP");
@@ -4108,7 +4152,13 @@ async fn tool_call_markup_strip_emits_retract_and_streams_unfinished_answer() {
     let reply = engine
         .execute_turn(
             TurnRequest::new(&mut messages, &ToolDispatcher::new()),
-            TurnHooks::new(|_, _, _| async { true }, |_| Ok(())).with_on_chunk(|c| chunks.push(c)),
+            TurnHooks {
+                should_approve: |_: String, _: String, _: Value| async { true },
+                on_event: |_: ToolEngineEvent| Ok(()),
+                on_chunk: |c: StreamChunkEvent| chunks.push(c),
+                on_request: noop_request,
+                prepare_request: noop_prepare,
+            },
         )
         .await
         .unwrap();
@@ -4339,7 +4389,13 @@ async fn repetition_trim_retracts_removed_tail_before_notice() {
     let reply = engine
         .execute_turn(
             TurnRequest::new(&mut messages, &ToolDispatcher::new()),
-            TurnHooks::new(|_, _, _| async { true }, |_| Ok(())).with_on_chunk(|c| chunks.push(c)),
+            TurnHooks {
+                should_approve: |_: String, _: String, _: Value| async { true },
+                on_event: |_: ToolEngineEvent| Ok(()),
+                on_chunk: |c: StreamChunkEvent| chunks.push(c),
+                on_request: noop_request,
+                prepare_request: noop_prepare,
+            },
         )
         .await
         .unwrap();
@@ -4677,7 +4733,11 @@ async fn schema_planning_reuses_only_matching_schema_on_managed_loopback() {
     manager
         .create_session(Some("Schema budget"), None, None)
         .unwrap();
-    manager.record_user_message("Read a.txt").unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    manager
+        .record_user_message_in(&mut turn, "Read a.txt")
+        .unwrap();
+    manager.activate_context_if_foreground(&turn);
     let session = manager.bind_session(None).unwrap();
     assert!(manager.assemble_context_in(&session, Some(&tools)).is_err());
     let assembled = manager

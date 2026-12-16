@@ -1197,9 +1197,9 @@ async fn test_task_scheduler_vram_pressure_postpones_agent_prompt() {
         .await;
 
     // Trigger 3 debounce polls so heavy load is recognized
-    assert!(!resource_monitor.is_gaming_or_heavy_load()); // Poll 1
-    assert!(!resource_monitor.is_gaming_or_heavy_load()); // Poll 2
-    assert!(resource_monitor.is_gaming_or_heavy_load()); // Poll 3 (debounce reached)
+    assert!(resource_monitor.observe_heavy_load().unwrap().is_none()); // Poll 1
+    assert!(resource_monitor.observe_heavy_load().unwrap().is_none()); // Poll 2
+    assert!(resource_monitor.observe_heavy_load().unwrap().is_some()); // Poll 3 (debounce reached)
 
     let scheduler = Arc::new(
         TaskScheduler::new(
@@ -1208,9 +1208,9 @@ async fn test_task_scheduler_vram_pressure_postpones_agent_prompt() {
             Some(resource_monitor.clone()),
             Some(journal),
         )
-        .expect("construct isolated scheduler")
-        .with_vram_retry_delay_secs(900), // 15 minutes
+        .expect("construct isolated scheduler"),
     );
+    scheduler.set_vram_retry_delay_secs(900); // 15 minutes
 
     let now_ts = Local::now().timestamp() as u64;
 

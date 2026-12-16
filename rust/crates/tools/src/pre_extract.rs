@@ -152,47 +152,6 @@ pub fn compact_ripgrep_matches(matches: &[String], max_per_file: usize) -> Strin
     lines.join("\n")
 }
 
-/// Extract a compact top-level symbol/heading outline for a large file so a
-/// sliced `read_file` gives the model the map before the slice.
-pub fn extract_file_outline(lines: &[&str], max_items: usize) -> Option<String> {
-    if lines.len() < 40 {
-        return None;
-    }
-    let mut items = Vec::new();
-    for (idx, raw) in lines.iter().enumerate() {
-        let trimmed = raw.trim();
-        let is_heading = trimmed.starts_with("# ") || trimmed.starts_with("## ");
-        let is_symbol = trimmed.starts_with("pub fn ")
-            || trimmed.starts_with("pub async fn ")
-            || trimmed.starts_with("fn ")
-            || trimmed.starts_with("async fn ")
-            || trimmed.starts_with("pub struct ")
-            || trimmed.starts_with("struct ")
-            || trimmed.starts_with("pub enum ")
-            || trimmed.starts_with("enum ")
-            || trimmed.starts_with("impl ")
-            || trimmed.starts_with("class ")
-            || trimmed.starts_with("def ")
-            || trimmed.starts_with("export function ")
-            || trimmed.starts_with("function ");
-        if is_heading || is_symbol {
-            let sig: String = trimmed.chars().take(72).collect();
-            items.push(format!("L{}: {sig}", idx + 1));
-            if items.len() >= max_items {
-                break;
-            }
-        }
-    }
-    if items.is_empty() {
-        return None;
-    }
-    Some(format!(
-        "[File outline ({} lines): {}]",
-        lines.len(),
-        items.join(" | ")
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,16 +177,5 @@ mod tests {
         assert!(compacted.contains("noisy.rs (12 matches):"));
         assert!(compacted.contains("+8 more in noisy.rs"));
         assert!(compacted.contains("clean.rs (1 match):"));
-    }
-
-    #[test]
-    fn extract_file_outline_maps_large_files_only() {
-        let mut lines = vec!["// filler"; 45];
-        lines[2] = "pub struct AuthConfig {";
-        lines[20] = "pub fn verify_token(token: &str) -> bool {";
-        let outline = extract_file_outline(&lines, 10).unwrap();
-        assert!(outline.contains("L3: pub struct AuthConfig"));
-        assert!(outline.contains("L21: pub fn verify_token"));
-        assert!(extract_file_outline(&lines[..10], 10).is_none());
     }
 }

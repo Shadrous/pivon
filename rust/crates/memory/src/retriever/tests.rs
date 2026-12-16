@@ -122,7 +122,7 @@ async fn test_rag_pipeline_end_to_end() {
     let stats = pipeline.index_directory(&temp_dir).await.unwrap();
     assert_eq!(stats.files_indexed, 2);
     assert!(stats.chunks_created >= 2);
-    assert_eq!(pipeline.vector_count(), stats.chunks_created);
+    assert_eq!(pipeline.vector_store.lock().unwrap().len(), stats.chunks_created);
 
     // Search for architectural terms
     let hits = pipeline
@@ -155,9 +155,9 @@ async fn packet_b_uses_path_identity_and_replaces_empty_documents() {
     assert_eq!(pipeline.metadata_store.count_documents().unwrap(), 2);
 
     fs::write(&left, "").unwrap();
-    assert_eq!(pipeline.index_file(&left).await.unwrap(), Some(0));
-    assert_eq!(pipeline.metadata_store.count_chunks().unwrap(), 1);
-    assert_eq!(pipeline.vector_count(), 1);
+    assert_eq!(pipeline.index_directory(&root).await.unwrap().chunks_created, 0);
+    assert_eq!(pipeline.metadata_store.get_storage_stats().unwrap().chunk_count, 1);
+    assert_eq!(pipeline.vector_store.lock().unwrap().len(), 1);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -180,7 +180,7 @@ async fn packet_b_wipe_forces_unchanged_content_to_reembed() {
     assert!(vectors.exists());
     assert!(pipeline.clear_cache().unwrap());
     assert!(!vectors.exists());
-    assert_eq!(pipeline.vector_count(), 0);
+    assert_eq!(pipeline.vector_store.lock().unwrap().len(), 0);
     let stats = pipeline.index_directory(&root).await.unwrap();
     assert_eq!(stats.files_indexed, 1);
     assert!(vectors.exists());
@@ -254,7 +254,11 @@ async fn partial_rescan_cannot_certify_another_folders_interrupted_update() {
         writer.index_directory(&b).await.unwrap();
         let stale = open();
         fs::write(&source, "NEW spacecraft lunar rocket").unwrap();
-        writer.index_file(&source).await.unwrap();
+        {
+            let _lock = writer.acquire_durable_lock().await.unwrap();
+            writer.prepare_for_mutation_locked().unwrap();
+            writer.index_file_locked(&source).await.unwrap();
+        }
         drop(writer);
         let reader = if reopen {
             drop(stale);
@@ -328,7 +332,11 @@ async fn r05_interrupted_publication_requires_rebuild_and_recovers() {
     // A metadata commit without the matching vector publication must not
     // hydrate the old vector file after the owner is reopened.
     fs::write(&source, "metadata is newer than the vector artifact").unwrap();
-    pipeline.index_file(&source).await.unwrap();
+    {
+        let _lock = pipeline.acquire_durable_lock().await.unwrap();
+        pipeline.prepare_for_mutation_locked().unwrap();
+        pipeline.index_file_locked(&source).await.unwrap();
+    }
     let dirty = pipeline
         .metadata_store
         .get_vector_publication_state()
@@ -358,7 +366,11 @@ async fn r05_interrupted_publication_requires_rebuild_and_recovers() {
     // intact while the dirty marker still forces recovery on reopen.
     let previous_artifact = fs::read(&vectors).unwrap();
     fs::write(&source, "before replacement interruption").unwrap();
-    reopened.index_file(&source).await.unwrap();
+    {
+        let _lock = reopened.acquire_durable_lock().await.unwrap();
+        reopened.prepare_for_mutation_locked().unwrap();
+        reopened.index_file_locked(&source).await.unwrap();
+    }
     assert!(reopened
         .persist_with_interruption(PersistPoint::BeforeVectorReplace)
         .is_err());
@@ -381,7 +393,11 @@ async fn r05_interrupted_publication_requires_rebuild_and_recovers() {
     // Failure after atomic replacement but before the final SQLite marker
     // is also recoverable and is never treated as a clean generation.
     fs::write(&source, "after replacement interruption").unwrap();
-    before_recovery.index_file(&source).await.unwrap();
+    {
+        let _lock = before_recovery.acquire_durable_lock().await.unwrap();
+        before_recovery.prepare_for_mutation_locked().unwrap();
+        before_recovery.index_file_locked(&source).await.unwrap();
+    }
     assert!(before_recovery
         .persist_with_interruption(PersistPoint::AfterVectorReplace)
         .is_err());
@@ -465,7 +481,7 @@ async fn packet_b_rescan_removes_deleted_sources() {
     let stats = pipeline.index_directory(&root).await.unwrap();
     assert_eq!(stats.files_removed, 1);
     assert_eq!(pipeline.metadata_store.count_documents().unwrap(), 0);
-    assert_eq!(pipeline.vector_count(), 0);
+    assert_eq!(pipeline.vector_store.lock().unwrap().len(), 0);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -839,7 +855,11 @@ async fn r06_independent_owners_refresh_before_mutating() {
     )
     .unwrap();
 
-    first.index_file(&source_a).await.unwrap();
+    {
+        let _lock = first.acquire_durable_lock().await.unwrap();
+        first.prepare_for_mutation_locked().unwrap();
+        first.index_file_locked(&source_a).await.unwrap();
+    }
     let stale_persist = second.persist().unwrap_err();
     assert!(stale_persist.to_string().contains("requires rebuild"));
     first.persist().unwrap();
@@ -851,7 +871,11 @@ async fn r06_independent_owners_refresh_before_mutating() {
 
     // `second` was opened before A published. Its mutation must refresh A
     // under the cross-process lock instead of overwriting A's vectors.
-    second.index_file(&source_b).await.unwrap();
+    {
+        let _lock = second.acquire_durable_lock().await.unwrap();
+        second.prepare_for_mutation_locked().unwrap();
+        second.index_file_locked(&source_b).await.unwrap();
+    }
     second.persist().unwrap();
     assert_eq!(second.metadata_store.count_documents().unwrap(), 2);
 
@@ -919,7 +943,7 @@ async fn r06_competing_directory_owners_serialize_full_publication() {
     )
     .unwrap();
     assert_eq!(reopened.metadata_store.count_documents().unwrap(), 2);
-    assert_eq!(reopened.vector_count(), 2);
+    assert_eq!(reopened.vector_store.lock().unwrap().len(), 2);
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1003,7 +1027,7 @@ fn r06_private_subprocess_harness_preserves_shared_root_updates() {
     )
     .unwrap();
     assert_eq!(competing.metadata_store.count_documents().unwrap(), 2);
-    assert_eq!(competing.vector_count(), 2);
+    assert_eq!(competing.vector_store.lock().unwrap().len(), 2);
 
     let interrupted_root = test_root("subprocess-interrupted");
     let interrupted_source = interrupted_root.join("source.txt");
@@ -1071,12 +1095,19 @@ fn r06_pipeline_child_updates_shared_root() {
     .unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     if role == "interrupt" {
-        runtime.block_on(pipeline.index_file(&source)).unwrap();
+        {
+            let _lock = runtime.block_on(pipeline.acquire_durable_lock()).unwrap();
+            pipeline.prepare_for_mutation_locked().unwrap();
+            runtime.block_on(pipeline.index_file_locked(&source)).unwrap();
+        }
         std::process::exit(0);
     }
-    runtime
-        .block_on(pipeline.index_file_and_persist(&source))
-        .unwrap();
+    {
+        let _lock = runtime.block_on(pipeline.acquire_durable_lock()).unwrap();
+        pipeline.prepare_for_mutation_locked().unwrap();
+        runtime.block_on(pipeline.index_file_locked(&source)).unwrap();
+        pipeline.persist_at_locked(PersistPoint::None).unwrap();
+    }
 }
 
 #[test]

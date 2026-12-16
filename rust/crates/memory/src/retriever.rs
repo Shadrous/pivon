@@ -830,28 +830,6 @@ impl RagPipeline {
             .unwrap_or_default()
     }
 
-    /// Index a single file with incremental SHA-256 hash checking.
-    pub async fn index_file(&self, path: &Path) -> Result<Option<usize>> {
-        let _write_guard = self.write_lock.lock().await;
-        let _durable_lock = self.acquire_durable_lock().await?;
-        self.prepare_for_mutation_locked()?;
-        self.index_file_locked(path).await
-    }
-
-    /// Index a single file and persist the vector index under one
-    /// cross-process publication lock, serializing competing writers across
-    /// the full index -> persist cycle.
-    pub async fn index_file_and_persist(&self, path: &Path) -> Result<Option<usize>> {
-        let _write_guard = self.write_lock.lock().await;
-        let _durable_lock = self.acquire_durable_lock().await?;
-        self.prepare_for_mutation_locked()?;
-        let indexed = self.index_file_locked(path).await?;
-        if indexed.is_some() {
-            self.persist_at_locked(PersistPoint::None)?;
-        }
-        Ok(indexed)
-    }
-
     async fn index_file_locked(&self, path: &Path) -> Result<Option<usize>> {
         if !path.exists() || !path.is_file() {
             anyhow::bail!("Path {:?} is not a readable file", path);
@@ -1473,14 +1451,6 @@ impl RagPipeline {
         }
 
         Ok(results)
-    }
-
-    /// Number of vectors indexed.
-    pub fn vector_count(&self) -> usize {
-        self.vector_store
-            .lock()
-            .map(|v| v.len())
-            .unwrap_or_default()
     }
 
     /// Report embedding backend readiness without starting a managed process.

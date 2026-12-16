@@ -17,7 +17,7 @@ std::thread_local! {
         std::cell::RefCell::new(None);
 }
 
-/// One source-backed episodic hit returned from `search_episodic_history`.
+/// One source-backed episodic hit returned from `search_episodic_history_excluding`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EpisodicHit {
     pub message_id: String,
@@ -875,26 +875,6 @@ impl MetadataStore {
     }
 
     /// Hybrid (FTS5 lexical + MiniLM semantic) search strictly scoped to the
-    /// active branch lineage (`session_id` + `leaf_message_id`).
-    pub fn search_episodic_history(
-        &self,
-        session_id: &str,
-        leaf_message_id: Option<&str>,
-        query: &str,
-        query_embedding: Option<&[f32]>,
-        limit: usize,
-    ) -> Result<Vec<EpisodicHit>> {
-        self.search_episodic_history_excluding(
-            session_id,
-            leaf_message_id,
-            query,
-            query_embedding,
-            limit,
-            None,
-        )
-    }
-
-    /// Hybrid (FTS5 lexical + MiniLM semantic) search strictly scoped to the
     /// active branch lineage, optionally excluding a specific message ID (such
     /// as the current in-flight user question).
     pub fn search_episodic_history_excluding(
@@ -1500,7 +1480,7 @@ mod tests {
                 [sid], |row| row.get(0)).unwrap();
             assert_eq!(count, 1);
             let hits = store
-                .search_episodic_history(sid, None, "ZX123456", None, 6)
+                .search_episodic_history_excluding(sid, None, "ZX123456", None, 6, None)
                 .unwrap();
             assert_eq!(hits.len(), 1);
             assert_eq!(hits[0].session_id, sid);
@@ -1557,7 +1537,7 @@ mod tests {
 
         // 1. Exact identifier recall
         let id_hits = store
-            .search_episodic_history("s1", Some(&m4_a.id), "What was ERR_9921_KESTREL?", None, 5)
+            .search_episodic_history_excluding("s1", Some(&m4_a.id), "What was ERR_9921_KESTREL?", None, 5, None)
             .unwrap();
         assert!(!id_hits.is_empty());
         assert!(id_hits.iter().any(|h| h.message_id == "m1"));
@@ -1565,27 +1545,27 @@ mod tests {
 
         // 2. Turkish diacritics/case recall (searching without diacritics still matches!)
         let tr_hits = store
-            .search_episodic_history("s1", Some(&m4_a.id), "Istanbul butce toplantisi", None, 5)
+            .search_episodic_history_excluding("s1", Some(&m4_a.id), "Istanbul butce toplantisi", None, 5, None)
             .unwrap();
         assert!(!tr_hits.is_empty());
         assert_eq!(tr_hits[0].message_id, "m3");
 
         // 3. Branch divergence: Branch A sees 9443 and NEVER 7443; Branch B sees 7443 and NEVER 9443
         let branch_a = store
-            .search_episodic_history("s1", Some(&m4_a.id), "production deployment port", None, 5)
+            .search_episodic_history_excluding("s1", Some(&m4_a.id), "production deployment port", None, 5, None)
             .unwrap();
         assert!(branch_a.iter().any(|h| h.message_id == "m4_a"));
         assert!(!branch_a.iter().any(|h| h.message_id == "m4_b"));
 
         let branch_b = store
-            .search_episodic_history("s1", Some(&m4_b.id), "production deployment port", None, 5)
+            .search_episodic_history_excluding("s1", Some(&m4_b.id), "production deployment port", None, 5, None)
             .unwrap();
         assert!(branch_b.iter().any(|h| h.message_id == "m4_b"));
         assert!(!branch_b.iter().any(|h| h.message_id == "m4_a"));
 
         // 4. Unanswerable query returns empty
         let empty = store
-            .search_episodic_history("s1", Some(&m4_a.id), "quantum telescope orbit", None, 5)
+            .search_episodic_history_excluding("s1", Some(&m4_a.id), "quantum telescope orbit", None, 5, None)
             .unwrap();
         assert!(empty.is_empty());
     }
@@ -1657,13 +1637,7 @@ mod tests {
 
         // Before forget: secret is retrievable both lexically and semantically.
         let before = store
-            .search_episodic_history(
-                "s1",
-                Some(&m3.id),
-                "ZEBRA-7741-VAULT",
-                Some(&[1.0, 0.0, 0.0]),
-                5,
-            )
+            .search_episodic_history_excluding("s1", Some(&m3.id), "ZEBRA-7741-VAULT", Some(&[1.0, 0.0, 0.0]), 5, None)
             .unwrap();
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].message_id, "m1");
@@ -1673,13 +1647,7 @@ mod tests {
 
         // Immediately after forget: zero hits lexically or semantically.
         let after = store
-            .search_episodic_history(
-                "s1",
-                Some(&m3.id),
-                "ZEBRA-7741-VAULT",
-                Some(&[1.0, 0.0, 0.0]),
-                5,
-            )
+            .search_episodic_history_excluding("s1", Some(&m3.id), "ZEBRA-7741-VAULT", Some(&[1.0, 0.0, 0.0]), 5, None)
             .unwrap();
         assert!(
             after.is_empty(),
@@ -1708,13 +1676,7 @@ mod tests {
         );
 
         let after_rebuild = store
-            .search_episodic_history(
-                "s1",
-                Some(&m3.id),
-                "ZEBRA-7741-VAULT",
-                Some(&[1.0, 0.0, 0.0]),
-                5,
-            )
+            .search_episodic_history_excluding("s1", Some(&m3.id), "ZEBRA-7741-VAULT", Some(&[1.0, 0.0, 0.0]), 5, None)
             .unwrap();
         assert!(
             after_rebuild.is_empty(),
@@ -1722,7 +1684,7 @@ mod tests {
         );
 
         let intact = store
-            .search_episodic_history("s1", Some(&m3.id), "PivonGuest", Some(&[0.0, 1.0, 0.0]), 5)
+            .search_episodic_history_excluding("s1", Some(&m3.id), "PivonGuest", Some(&[0.0, 1.0, 0.0]), 5, None)
             .unwrap();
         assert_eq!(intact.len(), 1);
         assert_eq!(intact[0].message_id, "m3");
@@ -2073,7 +2035,7 @@ mod tests {
         );
 
         let hits = store
-            .search_episodic_history("s1", Some("leaf-b"), "ZEBRA_991", None, 5)
+            .search_episodic_history_excluding("s1", Some("leaf-b"), "ZEBRA_991", None, 5, None)
             .unwrap();
         assert!(
             hits.is_empty(),
@@ -2081,7 +2043,7 @@ mod tests {
         );
 
         let hits_b = store
-            .search_episodic_history("s1", Some("leaf-b"), "ORION_442", None, 5)
+            .search_episodic_history_excluding("s1", Some("leaf-b"), "ORION_442", None, 5, None)
             .unwrap();
         assert!(!hits_b.is_empty());
         assert!(hits_b.iter().all(|h| h.message_id != "root-a"));
@@ -2121,7 +2083,7 @@ mod tests {
         });
 
         let hits = store
-            .search_episodic_history("s1", Some("m2"), "RACE_TOKEN_777", None, 5)
+            .search_episodic_history_excluding("s1", Some("m2"), "RACE_TOKEN_777", None, 5, None)
             .unwrap();
         assert!(
             hits.iter()
@@ -2279,13 +2241,7 @@ mod tests {
 
         let query_vec = [1.0f32, 0.0f32];
         let hits = store
-            .search_episodic_history(
-                "s1",
-                Some("m1"),
-                "What is our CEO's favorite espresso roast?",
-                Some(&query_vec),
-                6,
-            )
+            .search_episodic_history_excluding("s1", Some("m1"), "What is our CEO's favorite espresso roast?", Some(&query_vec), 6, None)
             .unwrap();
         assert!(
             hits.is_empty(),
@@ -2380,13 +2336,7 @@ mod tests {
             .unwrap();
 
         let hits = store
-            .search_episodic_history(
-                "s1",
-                Some("t1"),
-                "SECRET_TOOL_TOKEN_999",
-                Some(&[1.0, 0.0]),
-                5,
-            )
+            .search_episodic_history_excluding("s1", Some("t1"), "SECRET_TOOL_TOKEN_999", Some(&[1.0, 0.0]), 5, None)
             .unwrap();
         assert!(hits.is_empty());
     }
@@ -2416,7 +2366,7 @@ mod tests {
 
         // Searching before Dream Pass 1b must NOT insert a raw tool row into episodic_turns.
         let _ = store
-            .search_episodic_history("s1", Some("t1"), "deploy_prod_script", None, 5)
+            .search_episodic_history_excluding("s1", Some("t1"), "deploy_prod_script", None, 5, None)
             .unwrap();
         {
             let conn = store.conn().unwrap();
@@ -2443,7 +2393,7 @@ mod tests {
         assert_eq!(rebuilt, 2);
 
         let hits = store
-            .search_episodic_history("s1", Some("t1"), "deploy_prod_script", Some(&[0.5, 0.5]), 5)
+            .search_episodic_history_excluding("s1", Some("t1"), "deploy_prod_script", Some(&[0.5, 0.5]), 5, None)
             .unwrap();
         assert!(hits
             .iter()
@@ -2556,7 +2506,7 @@ mod tests {
         store.index_episodic_turn(&active, None).unwrap();
 
         let hits = store
-            .search_episodic_history("s1", Some(&active.id), "KestrelBranchMarker", None, 5)
+            .search_episodic_history_excluding("s1", Some(&active.id), "KestrelBranchMarker", None, 5, None)
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message_id, "active_target");

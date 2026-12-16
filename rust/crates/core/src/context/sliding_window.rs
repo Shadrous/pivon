@@ -117,8 +117,8 @@ impl ContextAccounting {
             }
         }
 
-        // estimate_messages adds the model-independent conversation prefix /
-        // suffix estimate. Keep it visible instead of hiding it in system.
+        // The model-independent conversation prefix / suffix estimate.
+        // Keep it visible instead of hiding it in system.
         let framing_tokens = 2;
         let system_tokens = system_message_tokens.saturating_sub(
             semantic
@@ -204,31 +204,6 @@ struct HistoryUnit {
 }
 
 impl SlidingWindow {
-    /// Assemble the full context prompt respecting the model's budget ceiling.
-    pub fn assemble(
-        system_prompt: &str,
-        injected_memory: &InjectedMemory,
-        summaries: &[SummaryRecord],
-        branch_messages: &[MessageRecord],
-        budget: &ContextBudget,
-        token_counter: &TokenCounter,
-        tools_schema: Option<&Value>,
-    ) -> Result<AssembledContext> {
-        Self::assemble_with_explicit_memories(AssemblyInput {
-            system_prompt,
-            injected_memory,
-            summaries,
-            branch_messages,
-            budget,
-            token_counter,
-            tools_schema,
-            session_id: "",
-            project_root: None,
-            explicit_memories: &[],
-            model_input: &ModelInput::default(),
-        })
-    }
-
     pub(crate) fn assemble_with_explicit_memories(
         input: AssemblyInput<'_>,
     ) -> Result<AssembledContext> {

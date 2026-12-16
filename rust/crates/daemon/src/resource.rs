@@ -198,11 +198,6 @@ impl ResourceMonitor {
         Ok(None)
     }
 
-    pub fn is_gaming_or_heavy_load(&self) -> bool {
-        self.observe_heavy_load()
-            .is_ok_and(|observation| observation.is_some())
-    }
-
     /// Single-poll heavy-load check without mutating the watchdog's 3-poll
     /// debounce counter (used by `TaskScheduler` so an `agent_prompt` due
     /// during active gaming does not wake the model on poll 1).
@@ -231,11 +226,6 @@ impl ResourceMonitor {
     /// Retrieve the current consecutive heavy load poll count.
     pub fn consecutive_heavy_polls(&self) -> u32 {
         self.consecutive_heavy_polls.load(Ordering::SeqCst)
-    }
-
-    /// Reset debounce counter.
-    pub fn reset_debounce(&self) {
-        self.consecutive_heavy_polls.store(0, Ordering::SeqCst);
     }
 }
 
@@ -272,20 +262,19 @@ mod tests {
         // 2.5 GB of other programs on a 6 GB card is not heavy load...
         monitor.set_mock_snapshot(Some(external(6144, 2500))).await;
         for _ in 0..3 {
-            assert!(!monitor.is_gaming_or_heavy_load());
+            assert!(monitor.observe_heavy_load().unwrap().is_none());
         }
         // ...but the same 2.5 GB counts on a 4 GB card.
         monitor.set_mock_snapshot(Some(external(4096, 2500))).await;
-        assert!(!monitor.is_gaming_or_heavy_load());
-        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
         let observation = monitor.observe_heavy_load().unwrap().unwrap();
         assert_eq!(observation.threshold_mb, 2048);
 
         // Unknown card size never reports heavy load.
-        monitor.reset_debounce();
         monitor.set_mock_snapshot(Some(external(0, 9000))).await;
         for _ in 0..3 {
-            assert!(!monitor.is_gaming_or_heavy_load());
+            assert!(monitor.observe_heavy_load().unwrap().is_none());
         }
 
         // A hand-set threshold wins.
@@ -293,7 +282,7 @@ mod tests {
         assert_eq!(monitor.vram_pressure_threshold_mb(), Some(4000));
         monitor.set_mock_snapshot(Some(external(4096, 2500))).await;
         for _ in 0..3 {
-            assert!(!monitor.is_gaming_or_heavy_load());
+            assert!(monitor.observe_heavy_load().unwrap().is_none());
         }
     }
 
@@ -306,19 +295,18 @@ mod tests {
             .await;
         monitor.set_mock_pressure(1);
         for _ in 0..3 {
-            assert!(!monitor.is_gaming_or_heavy_load());
+            assert!(monitor.observe_heavy_load().unwrap().is_none());
         }
         // Warning pressure for three polls is heavy load.
         monitor.set_mock_pressure(2);
-        assert!(!monitor.is_gaming_or_heavy_load());
-        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
         let observation = monitor.observe_heavy_load().unwrap().unwrap();
         assert_eq!(observation.memory_pressure, Some(2));
         // A hand-set threshold replaces the pressure level.
-        monitor.reset_debounce();
         monitor.set_vram_pressure_threshold_mb(Some(13_000));
         for _ in 0..3 {
-            assert!(!monitor.is_gaming_or_heavy_load());
+            assert!(monitor.observe_heavy_load().unwrap().is_none());
         }
     }
 
@@ -338,7 +326,7 @@ mod tests {
                 sampled_at_unix_ms: 4,
             }))
             .await;
-        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
         assert_eq!(monitor.consecutive_heavy_polls(), 0);
 
         // Normal snapshot: 2680 MB Pivon, 500 MB external, 20% GPU util
@@ -354,7 +342,7 @@ mod tests {
             }))
             .await;
 
-        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
         assert_eq!(monitor.consecutive_heavy_polls(), 0);
 
         // Heavy external load: 4500 MB external VRAM (game launched)
@@ -371,15 +359,15 @@ mod tests {
             .await;
 
         // Poll 1: heavy detected, but debounce requires 3
-        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
         assert_eq!(monitor.consecutive_heavy_polls(), 1);
 
         // Poll 2: heavy detected, count is 2
-        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
         assert_eq!(monitor.consecutive_heavy_polls(), 2);
 
         // Poll 3: confirmed heavy load!
-        assert!(monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_some());
         assert_eq!(monitor.consecutive_heavy_polls(), 3);
 
         // Normal snapshot clears debounce counter
@@ -395,7 +383,7 @@ mod tests {
             }))
             .await;
 
-        assert!(!monitor.is_gaming_or_heavy_load());
+        assert!(monitor.observe_heavy_load().unwrap().is_none());
         assert_eq!(monitor.consecutive_heavy_polls(), 0);
     }
 }

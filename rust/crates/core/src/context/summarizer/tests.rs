@@ -809,9 +809,10 @@ async fn summarization_uses_new_runtime_configuration_after_change() {
     task.await.unwrap();
     assert_eq!(
         summarizer
-            .summarize_block(&[message("user", "second")])
+            .summarize_block_with_provenance(&[message("user", "second")])
             .await
-            .unwrap(),
+            .unwrap()
+            .text,
         "from-b"
     );
     let _ = server_a.await;
@@ -1105,14 +1106,20 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
     let budget = ContextBudget::new(500, 200);
     let counter = TokenCounter::new("127.0.0.1", port);
 
-    let assembled = SlidingWindow::assemble(
-        "system",
-        &InjectedMemory::new(),
-        &all_summaries,
-        &all_messages,
-        &budget,
-        &counter,
-        None,
+    let assembled = SlidingWindow::assemble_with_explicit_memories(
+        crate::context::sliding_window::AssemblyInput {
+            system_prompt: "system",
+            injected_memory: &InjectedMemory::new(),
+            summaries: &all_summaries,
+            branch_messages: &all_messages,
+            budget: &budget,
+            token_counter: &counter,
+            tools_schema: None,
+            session_id: "",
+            project_root: None,
+            explicit_memories: &[],
+            model_input: &crate::attachments::ModelInput::default(),
+        },
     )
     .unwrap();
     let sys = assembled.messages[0].content.as_deref().unwrap();

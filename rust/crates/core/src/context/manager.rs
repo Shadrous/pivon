@@ -400,14 +400,6 @@ impl ContextManager {
         mem.clear_ephemeral();
     }
 
-    /// Record a user message to the active session tree.
-    pub fn record_user_message(&self, content: &str) -> Result<MessageRecord> {
-        let mut context = self.bind_session(None)?;
-        let record = self.record_user_message_in(&mut context, content)?;
-        self.activate_context(&context);
-        Ok(record)
-    }
-
     /// Record a user message through an already admitted session context.
     pub fn record_user_message_in(
         &self,
@@ -443,18 +435,6 @@ impl ContextManager {
         Ok(record)
     }
 
-    /// Record an assistant response (with optional tool calls) to the active session tree.
-    pub fn record_assistant_message(
-        &self,
-        content: Option<&str>,
-        tool_calls: Option<&[ToolCall]>,
-    ) -> Result<MessageRecord> {
-        let mut context = self.bind_session(None)?;
-        let record = self.record_assistant_message_in(&mut context, content, tool_calls)?;
-        self.activate_context(&context);
-        Ok(record)
-    }
-
     /// Record an assistant response through an already admitted session
     /// context, independent of the mutable foreground selection.
     pub fn record_assistant_message_in(
@@ -485,20 +465,6 @@ impl ContextManager {
         )
     }
 
-    /// Record a tool execution output to the active session tree.
-    #[cfg(test)]
-    pub fn record_tool_message(
-        &self,
-        content: &str,
-        tool_call_id: &str,
-        name: &str,
-    ) -> Result<MessageRecord> {
-        let mut context = self.bind_session(None)?;
-        let record = self.record_tool_message_in(&mut context, content, tool_call_id, name)?;
-        self.activate_context(&context);
-        Ok(record)
-    }
-
     /// Record a tool result through an already admitted session context.
     pub fn record_tool_message_in(
         &self,
@@ -513,25 +479,6 @@ impl ContextManager {
             tool_call_id,
             name,
             &[],
-            pivon_memory::ToolOutcomeStatus::Unverified,
-        )
-    }
-
-    /// Persist evidence on the same protocol record as its originating invocation.
-    pub fn record_tool_message_with_sources_in(
-        &self,
-        context: &mut SessionContext,
-        content: &str,
-        tool_call_id: &str,
-        name: &str,
-        sources: &[pivon_memory::SourceEvidence],
-    ) -> Result<MessageRecord> {
-        self.record_tool_message_with_outcome_in(
-            context,
-            content,
-            tool_call_id,
-            name,
-            sources,
             pivon_memory::ToolOutcomeStatus::Unverified,
         )
     }
@@ -608,11 +555,6 @@ impl ContextManager {
         self.metadata_store
             .get_session(&context.session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' no longer exists", context.session_id))
-    }
-
-    fn activate_context(&self, context: &SessionContext) {
-        *self.active_session_id.lock().unwrap() = Some(context.session_id.clone());
-        *self.active_leaf_id.lock().unwrap() = context.leaf_id.clone();
     }
 
     /// Advance the foreground continuation only when it still points at the

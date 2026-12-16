@@ -249,7 +249,11 @@ mod tests {
             internet_enabled: false,
             ..PivonConfig::default()
         };
-        let state = ApiState::with_config(config.clone());
+        let state = ApiState::new();
+        state
+            .config
+            .set(std::sync::Mutex::new(config.clone()))
+            .unwrap();
 
         let initial = list_catalog(&state).unwrap();
         let office = initial

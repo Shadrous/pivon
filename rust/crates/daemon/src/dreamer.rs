@@ -578,11 +578,11 @@ mod tests {
 
         // Verified tool outcome is now searchable via episodic recall; denied one is NOT.
         let hits = store
-            .search_episodic_history("s1", Some("t_denied"), "release_plan.md", None, 5)
+            .search_episodic_history_excluding("s1", Some("t_denied"), "release_plan.md", None, 5, None)
             .unwrap();
         assert!(hits.iter().any(|h| h.message_id == "t_ok"));
         let denied_hits = store
-            .search_episodic_history("s1", Some("t_denied"), "secret_plan", None, 5)
+            .search_episodic_history_excluding("s1", Some("t_denied"), "secret_plan", None, 5, None)
             .unwrap();
         assert!(denied_hits.is_empty());
     }
@@ -760,10 +760,10 @@ mod tests {
         let q_xling = "Which city is the annual architecture review meeting held in?";
         let q_xling_vec = embedder.embed_text_sync(q_xling).unwrap();
         let before_xling = store
-            .search_episodic_history("s_eval", Some(&leaf), q_xling, Some(&q_xling_vec), 5)
+            .search_episodic_history_excluding("s_eval", Some(&leaf), q_xling, Some(&q_xling_vec), 5, None)
             .unwrap();
         let before_tool = store
-            .search_episodic_history("s_eval", Some(&leaf), "nginx_prod.conf", None, 5)
+            .search_episodic_history_excluding("s_eval", Some(&leaf), "nginx_prod.conf", None, 5, None)
             .unwrap();
         let before_cands = store
             .list_memories(MemoryFilter {
@@ -795,13 +795,13 @@ mod tests {
 
         // Measure AFTER dream
         let after_xling = store
-            .search_episodic_history("s_eval", Some(&leaf), q_xling, Some(&q_xling_vec), 5)
+            .search_episodic_history_excluding("s_eval", Some(&leaf), q_xling, Some(&q_xling_vec), 5, None)
             .unwrap();
         let after_tool = store
-            .search_episodic_history("s_eval", Some(&leaf), "nginx_prod.conf", None, 5)
+            .search_episodic_history_excluding("s_eval", Some(&leaf), "nginx_prod.conf", None, 5, None)
             .unwrap();
         let after_denied = store
-            .search_episodic_history("s_eval", Some(&leaf), "secrets_vault", None, 5)
+            .search_episodic_history_excluding("s_eval", Some(&leaf), "secrets_vault", None, 5, None)
             .unwrap();
         let after_cands = store
             .list_memories(MemoryFilter {

@@ -262,12 +262,4 @@ impl MetadataStore {
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0))?;
         Ok(count as usize)
     }
-
-    /// Total count of indexed chunks.
-    pub fn count_chunks(&self) -> Result<usize> {
-        let conn = self.conn()?;
-
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM chunks", [], |r| r.get(0))?;
-        Ok(count as usize)
-    }
 }

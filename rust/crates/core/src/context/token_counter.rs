@@ -135,15 +135,6 @@ impl TokenCounter {
         tokens
     }
 
-    /// Estimate total tokens for a slice of ChatMessages.
-    pub fn estimate_messages(&self, messages: &[ChatMessage]) -> usize {
-        messages
-            .iter()
-            .map(|m| self.estimate_message(m))
-            .sum::<usize>()
-            + 2 // Conversation prefix/suffix
-    }
-
     /// Estimate tokens for an OpenAI tool definitions JSON payload.
     pub fn estimate_tools(&self, tools_schema: Option<&Value>) -> usize {
         match tools_schema {

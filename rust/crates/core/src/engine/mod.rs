@@ -89,28 +89,6 @@ where
     }
 }
 
-impl<F, E, C, A, P> TurnHooks<F, E, C, A, P> {
-    pub fn with_on_chunk<C2>(self, on_chunk: C2) -> TurnHooks<F, E, C2, A, P> {
-        TurnHooks {
-            should_approve: self.should_approve,
-            on_event: self.on_event,
-            on_chunk,
-            on_request: self.on_request,
-            prepare_request: self.prepare_request,
-        }
-    }
-
-    pub fn with_on_request<A2>(self, on_request: A2) -> TurnHooks<F, E, C, A2, P> {
-        TurnHooks {
-            should_approve: self.should_approve,
-            on_event: self.on_event,
-            on_chunk: self.on_chunk,
-            on_request,
-            prepare_request: self.prepare_request,
-        }
-    }
-}
-
 pub(super) fn maybe_apply_strict_tool_schemas(
     config: &PivonConfig,
     tools_schema: &mut Option<Value>,

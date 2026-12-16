@@ -641,7 +641,7 @@ fn test_metadata_store_in_memory_crud() {
     let store = MetadataStore::open_in_memory().unwrap();
 
     assert_eq!(store.count_documents().unwrap(), 0);
-    assert_eq!(store.count_chunks().unwrap(), 0);
+    assert_eq!(store.get_storage_stats().unwrap().chunk_count, 0);
 
     let chunks = vec![
         Chunk {
@@ -668,7 +668,7 @@ fn test_metadata_store_in_memory_crud() {
     assert!(old_ids.is_empty());
 
     assert_eq!(store.count_documents().unwrap(), 1);
-    assert_eq!(store.count_chunks().unwrap(), 2);
+    assert_eq!(store.get_storage_stats().unwrap().chunk_count, 2);
 
     // Check document retrieval
     let doc = store.get_document("src/main.rs").unwrap().unwrap();
@@ -684,7 +684,7 @@ fn test_metadata_store_in_memory_crud() {
     let deleted_ids = store.delete_document_by_path("src/main.rs").unwrap();
     assert_eq!(deleted_ids.len(), 2);
     assert_eq!(store.count_documents().unwrap(), 0);
-    assert_eq!(store.count_chunks().unwrap(), 0);
+    assert_eq!(store.get_storage_stats().unwrap().chunk_count, 0);
 }
 
 #[test]
@@ -947,16 +947,19 @@ fn deleting_leaf_session_scrubs_pending_candidate_and_preserves_unrelated_memory
         .unwrap()
         .is_empty());
 
-    let revisions = reopened.list_memory_revisions(&candidate.id).unwrap();
-    assert_eq!(
-        revisions
-            .iter()
-            .map(|revision| revision.revision)
-            .collect::<Vec<_>>(),
-        vec![1, 2]
-    );
-    assert_eq!(revisions[0].change, "created");
-    assert_eq!(revisions[1].change, "updated");
+    let revisions: Vec<(i64, String)> = reopened
+        .conn
+        .lock()
+        .unwrap()
+        .prepare("SELECT revision, change_kind FROM explicit_memory_revisions WHERE memory_id = ?1 ORDER BY revision")
+        .unwrap()
+        .query_map([&candidate.id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(revisions.iter().map(|r| r.0).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(revisions[0].1, "created");
+    assert_eq!(revisions[1].1, "updated");
 
     let reopened_global = memories
         .iter()
@@ -1315,7 +1318,9 @@ fn reset_trust_scores_preserves_domain_preferences_and_seeds_canonical_columns()
     trust
         .set_domain_preference("lowtrust.example", Some(-1))
         .unwrap();
-    trust.record_rating("doc.rust-lang.org", 1.0).unwrap();
+    trust
+        .set_domain_trust("doc.rust-lang.org", 1.0, Some(1))
+        .unwrap();
 
     let count = store.reset_trust_scores_to_curated().unwrap();
     assert!(count > 30);

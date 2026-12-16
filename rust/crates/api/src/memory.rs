@@ -228,10 +228,15 @@ mod tests {
             .list_memories(MemoryFilter::default())
             .unwrap()
             .is_empty());
-        assert_eq!(
-            reopened.list_memory_revisions(&created.id).unwrap().len(),
-            3
-        );
+        let revisions: i64 = rusqlite::Connection::open(&database)
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM explicit_memory_revisions WHERE memory_id = ?1",
+                [&created.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(revisions, 3);
     }
 
     #[test]

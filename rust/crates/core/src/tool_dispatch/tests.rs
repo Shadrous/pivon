@@ -127,7 +127,7 @@ async fn cancellation_drops_in_flight_tool_future() {
         let cancellation = cancellation.clone();
         async move {
             dispatcher
-                .dispatch_with_cancellation("blocking_tool", json!({}), Some(&cancellation))
+                .dispatch_with_cancellation_result("blocking_tool", json!({}), Some(&cancellation))
                 .await
         }
     });
@@ -200,7 +200,11 @@ async fn external_mcp_effect_reports_uncertain_cleanup_and_keeps_owner() {
         let cancellation = cancellation.clone();
         async move {
             dispatcher
-                .dispatch_with_cancellation("mcp_external_effect", json!({}), Some(&cancellation))
+                .dispatch_with_cancellation_result(
+                    "mcp_external_effect",
+                    json!({}),
+                    Some(&cancellation),
+                )
                 .await
         }
     });

@@ -180,16 +180,6 @@ pub struct MemoryUpdate {
     pub text: String,
 }
 
-/// Content-free audit marker for one revision in a record's lineage.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MemoryRevision {
-    pub memory_id: String,
-    pub revision: u64,
-    pub changed_at: u64,
-    pub change: String,
-}
-
 /// Additive migration for databases created before explicit memory existed.
 pub(super) fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(
@@ -407,25 +397,6 @@ impl MetadataStore {
         tx.commit()?;
         super::schema::truncate_wal(&conn)?;
         Ok(true)
-    }
-
-    /// Return content-free revision markers for a memory's update lineage.
-    pub fn list_memory_revisions(&self, id: &str) -> Result<Vec<MemoryRevision>> {
-        let conn = self.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT memory_id, revision, changed_at, change_kind
-             FROM explicit_memory_revisions WHERE memory_id = ?1 ORDER BY revision ASC",
-        )?;
-        let rows = stmt.query_map(params![id], |row| {
-            Ok(MemoryRevision {
-                memory_id: row.get(0)?,
-                revision: row.get::<_, i64>(1)? as u64,
-                changed_at: row.get::<_, i64>(2)? as u64,
-                change: row.get(3)?,
-            })
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .context("failed to read explicit memory lineage")
     }
 }
 
@@ -682,7 +653,19 @@ mod tests {
         assert_eq!(updated.id, original.id);
         assert_eq!(updated.revision, 2);
         assert_eq!(updated.created_at, original.created_at);
-        assert_eq!(store.list_memory_revisions(&original.id).unwrap().len(), 2);
+        assert_eq!(
+            store
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM explicit_memory_revisions WHERE memory_id = ?1",
+                    [&original.id],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
+            2
+        );
         drop(store);
 
         let store = MetadataStore::open(&path).unwrap();
@@ -732,7 +715,16 @@ mod tests {
         assert_eq!(tombstones[0].key, None);
         assert_eq!(tombstones[0].revision, 3);
         assert_eq!(
-            reopened.list_memory_revisions(&original.id).unwrap().len(),
+            reopened
+                .conn
+                .lock()
+                .unwrap()
+                .query_row(
+                    "SELECT COUNT(*) FROM explicit_memory_revisions WHERE memory_id = ?1",
+                    [&original.id],
+                    |row| row.get::<_, i64>(0)
+                )
+                .unwrap(),
             3
         );
         let conn = Connection::open(&path).unwrap();

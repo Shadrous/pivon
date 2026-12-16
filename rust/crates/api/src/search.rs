@@ -136,9 +136,6 @@ mod tests {
                 .trust_score,
             8.0
         );
-        active_store
-            .record_rating("review-fixture.invalid", 9.0)
-            .unwrap();
         assert!(list_trusted_domains(10, 0, Some("review-fixture".into()))
             .unwrap()
             .iter()
