@@ -97,10 +97,9 @@ fn is_app_owned_run_command(command: &str) -> bool {
             parts.next().unwrap_or("").trim(),
         )
     };
-    let app_executable = Path::new(executable).file_name().is_some_and(|name| {
-        name.to_string_lossy().eq_ignore_ascii_case("pivon.exe")
-            || name.to_string_lossy().eq_ignore_ascii_case("pivon-cli.exe")
-    });
+    let app_executable = Path::new(executable)
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("pivon.exe"));
     app_executable && (arguments.is_empty() || arguments == "--minimized")
 }
 
@@ -258,12 +257,12 @@ mod tests {
     }
 
     #[test]
-    fn cli_registration_selects_sibling_gui_and_is_idempotent() {
+    fn helper_registration_selects_sibling_gui_and_is_idempotent() {
         let root = test_root("portable");
         std::fs::create_dir_all(&root).unwrap();
-        let cli = root.join("pivon-cli.exe");
+        let cli = root.join("pivon-xtask.exe");
         let gui = root.join("pivon.exe");
-        std::fs::write(&cli, b"fixture cli").unwrap();
+        std::fs::write(&cli, b"fixture helper").unwrap();
         std::fs::write(&gui, b"fixture gui").unwrap();
 
         let selected = resolve_gui_executable_at(&cli, &root).unwrap();
@@ -290,13 +289,13 @@ mod tests {
         let root = test_root("development");
         let release = root.join("rust/target/release/pivon.exe");
         let debug = root.join("rust/target/debug/pivon.exe");
-        let cli = root.join("tools/pivon-cli.exe");
+        let cli = root.join("tools/pivon-xtask.exe");
         std::fs::create_dir_all(release.parent().unwrap()).unwrap();
         std::fs::create_dir_all(debug.parent().unwrap()).unwrap();
         std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
         std::fs::write(&release, b"fixture release gui").unwrap();
         std::fs::write(&debug, b"fixture debug gui").unwrap();
-        std::fs::write(&cli, b"fixture cli").unwrap();
+        std::fs::write(&cli, b"fixture helper").unwrap();
         assert_eq!(resolve_gui_executable_at(&cli, &root).unwrap(), release);
 
         std::fs::remove_file(&release).unwrap();

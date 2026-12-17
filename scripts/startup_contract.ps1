@@ -96,8 +96,7 @@ function Test-PivonLegacyTaskOwnedByCurrentUser {
     $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $ownerSid = Resolve-PivonSid ([string]$Task.UserId)
     $executableName = [System.IO.Path]::GetFileName([string]$Task.Execute)
-    return $ownerSid -eq $currentSid -and
-        $executableName -in @('pivon.exe', 'pivon-cli.exe')
+    return $ownerSid -eq $currentSid -and $executableName -eq 'pivon.exe'
 }
 
 function Test-PivonRunValueOwnedByCurrentUser {
@@ -110,7 +109,7 @@ function Test-PivonRunValueOwnedByCurrentUser {
     }
     if (-not $match.Success) { return $false }
     $executableName = [System.IO.Path]::GetFileName($match.Groups[1].Value)
-    return $executableName -in @('pivon.exe', 'pivon-cli.exe')
+    return $executableName -eq 'pivon.exe'
 }
 
 function Invoke-PivonStartupInstall {

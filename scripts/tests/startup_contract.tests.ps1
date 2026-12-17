@@ -52,7 +52,7 @@ $ops = @{
 }
 
 # Default Run-key install is idempotent and removes only the app's alternate task.
-$state.Tasks['Pivon-Background-Daemon'] = [pscustomobject]@{ Execute = (Join-Path $root 'pivon-cli.exe'); Arguments = '--minimized'; WorkingDirectory = $root; HasLogonTrigger = $true; UserId = $currentSid }
+$state.Tasks['Pivon-Background-Daemon'] = [pscustomobject]@{ Execute = (Join-Path $root 'pivon.exe'); Arguments = '--minimized'; WorkingDirectory = $root; HasLogonTrigger = $true; UserId = $currentSid }
 Invoke-PivonStartupInstall -Mechanism Registry -ExecutablePath $portable -InstallRoot $root @ops
 Invoke-PivonStartupInstall -Mechanism Registry -ExecutablePath $portable -InstallRoot $root @ops
 Assert-Equal 1 $state.RegistryWrites 'Repeated registry install must write only once'
