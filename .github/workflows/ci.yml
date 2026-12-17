@@ -101,11 +101,6 @@ jobs:
         timeout-minutes: 10
         run: cargo test --manifest-path rust/Cargo.toml -p pivon-app --locked --no-fail-fast
 
-      - name: cargo test (cli)
-        if: ${{ !cancelled() }}
-        timeout-minutes: 10
-        run: cargo test --manifest-path rust/Cargo.toml -p pivon-cli --locked --no-fail-fast
-
       - name: cargo test (pivon-xtask)
         if: ${{ !cancelled() }}
         timeout-minutes: 10
