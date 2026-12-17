@@ -211,7 +211,7 @@ mod tests {
         serde_json::json!([{
             "source_id": "1", "url": url, "title": "t", "snippet": "s", "domain": "example.org",
             "provider": "searxng", "relevance_score": 0.5, "rank_score": 0.5,
-            "domain_prior_score": 0.0, "legacy_rating_count": 0,
+            "domain_prior_score": 0.0,
             "domain_preference": null, "preference_available": true
         }])
         .to_string()

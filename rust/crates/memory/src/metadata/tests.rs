@@ -1308,7 +1308,7 @@ fn test_storage_stats_and_data_export_flow() {
 }
 
 #[test]
-fn reset_trust_scores_preserves_domain_preferences_and_seeds_canonical_columns() {
+fn reset_trust_scores_preserves_domain_preferences_and_restores_seed_scores() {
     let store = MetadataStore::open_in_memory().unwrap();
     let trust = crate::TrustStore::from_metadata_store(&store).unwrap();
 
@@ -1318,9 +1318,7 @@ fn reset_trust_scores_preserves_domain_preferences_and_seeds_canonical_columns()
     trust
         .set_domain_preference("lowtrust.example", Some(-1))
         .unwrap();
-    trust
-        .set_domain_trust("doc.rust-lang.org", 1.0, Some(1))
-        .unwrap();
+    trust.set_domain_trust("doc.rust-lang.org", 1.0).unwrap();
 
     let count = store.reset_trust_scores_to_curated().unwrap();
     assert!(count > 30);
@@ -1342,43 +1340,13 @@ fn reset_trust_scores_preserves_domain_preferences_and_seeds_canonical_columns()
             .map(|p| p.preference),
         Some(-1)
     );
-
-    // Canonical seed columns must be populated accurately.
-    let conn = store.conn.lock().unwrap();
-    let (trust_score, total_ratings, feedback_sum, feedback_count, prior_score, prior_weight, version): (
-        f64,
-        i64,
-        f64,
-        i64,
-        f64,
-        f64,
-        i64,
-    ) = conn
-        .query_row(
-            "SELECT trust_score, total_ratings, feedback_sum, feedback_count,
-                    prior_score, prior_weight, statistics_version
-             FROM source_trust WHERE domain = 'doc.rust-lang.org'",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
-        )
-        .unwrap();
-    assert_eq!(trust_score, 10.0);
-    assert_eq!(total_ratings, 0);
-    assert_eq!(feedback_sum, 0.0);
-    assert_eq!(feedback_count, 0);
-    assert_eq!(prior_score, 10.0);
-    assert_eq!(prior_weight, 50.0);
-    assert_eq!(version, 1);
+    assert_eq!(
+        trust
+            .get_domain_trust("doc.rust-lang.org")
+            .unwrap()
+            .trust_score,
+        10.0
+    );
 }
 
 #[test]
@@ -1405,7 +1373,9 @@ fn export_session_json_isolates_active_strict_branch() {
         created_at,
     };
 
-    store.add_session_message(&mk("root", None, "ROOT_MSG", 1)).unwrap();
+    store
+        .add_session_message(&mk("root", None, "ROOT_MSG", 1))
+        .unwrap();
     store
         .add_session_message(&mk("sib", Some("root"), "SIBLING_BRANCH_MSG", 2))
         .unwrap();

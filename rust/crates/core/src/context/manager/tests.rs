@@ -24,7 +24,6 @@ fn source_evidence_survives_reopen_and_branch_without_crossing_invocations() {
         relevance_score: 1.0,
         rank_score: 1.0,
         domain_prior_score: 5.0,
-        legacy_rating_count: 0,
         domain_preference: None,
         preference_available: true,
     };

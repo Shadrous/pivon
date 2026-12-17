@@ -429,7 +429,6 @@ impl Tool for EvidenceFixtureTool {
                 relevance_score: 0.8,
                 rank_score: 0.8,
                 domain_prior_score: 5.0,
-                legacy_rating_count: 0,
                 domain_preference: None,
                 preference_available: true,
             }],

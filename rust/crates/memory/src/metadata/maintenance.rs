@@ -16,7 +16,7 @@ impl MetadataStore {
         let session_count = count_rows(&conn, "SELECT COUNT(*) FROM sessions")?;
         let message_count = count_rows(&conn, "SELECT COUNT(*) FROM messages")?;
         let summary_count = count_rows(&conn, "SELECT COUNT(*) FROM summaries")?;
-        let trust_domain_count = count_rows(&conn, "SELECT COUNT(*) FROM source_trust")?;
+        let trust_domain_count = count_rows(&conn, "SELECT COUNT(*) FROM domain_trust")?;
         let scheduled_task_count = count_rows(&conn, "SELECT COUNT(*) FROM scheduled_tasks")?;
         let memory_count = count_rows(
             &conn,
@@ -162,20 +162,16 @@ impl MetadataStore {
         let mut conn = self.conn()?;
 
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM source_trust", [])?;
+        tx.execute("DELETE FROM domain_trust", [])?;
 
         let seeds = crate::trust::seeds::get_curated_seed_domains();
         let count = seeds.len();
 
         {
-            let mut stmt = tx.prepare(
-                "INSERT INTO source_trust (
-                    domain, trust_score, total_ratings, feedback_sum, feedback_count,
-                    prior_score, prior_weight, statistics_version
-                 ) VALUES (?1, ?2, 0, 0.0, 0, ?2, ?3, 1)",
-            )?;
-            for (domain, score, ratings) in seeds {
-                stmt.execute(params![domain, score, ratings as f64])?;
+            let mut stmt =
+                tx.prepare("INSERT INTO domain_trust (domain, trust_score) VALUES (?1, ?2)")?;
+            for (domain, score) in seeds {
+                stmt.execute(params![domain, score])?;
             }
         }
 

@@ -98,7 +98,10 @@ impl SettingsView {
 
         let mut trust = card(cx)
             .child(strong("Ranking scores"))
-            .child(caption("Curated priors and older aggregate ratings whose origin may not be recorded. These are not your preferences.", cx))
+            .child(caption(
+                "Curated seed scores, adjustable per domain. These are not your preferences.",
+                cx,
+            ))
             .child(self.trust_filter.clone());
         if let Some(error) = self.trust_error.clone() {
             trust = trust.child(error_text(error, cx));
@@ -114,7 +117,7 @@ impl SettingsView {
                     state::run_or_toast(
                         cx,
                         "Could not change the score",
-                        move || pivon_api::search::set_domain_trust(domain, score, None),
+                        move || pivon_api::search::set_domain_trust(domain, score),
                         move |_, cx| {
                             let _ = view.update(cx, |v, cx| v.load_trust(cx));
                         },
@@ -137,10 +140,7 @@ impl SettingsView {
                         div()
                             .text_size(TEXT_CAPTION)
                             .text_color(theme.ink_muted)
-                            .child(format!(
-                                "{} ratings · {}",
-                                record.total_ratings, record.tier
-                            )),
+                            .child(record.tier.clone()),
                     )
                     .child(stepper(
                         format!("trust-{}", record.domain),

@@ -1,7 +1,6 @@
 //! Trust score bounds, the neutral prior and search rank blending.
 
 pub const DEFAULT_NEUTRAL_PRIOR: f64 = 5.0;
-pub const DEFAULT_PRIOR_WEIGHT: f64 = 3.0;
 pub const MIN_TRUST_SCORE: f64 = 1.0;
 pub const MAX_TRUST_SCORE: f64 = 10.0;
 

@@ -25,8 +25,6 @@ pub struct SourceEvidence {
     pub relevance_score: f64,
     pub rank_score: f64,
     pub domain_prior_score: f64,
-    /// Aggregate legacy ratings whose individual origin may be unknown.
-    pub legacy_rating_count: i64,
     pub domain_preference: Option<i8>,
     pub preference_available: bool,
 }

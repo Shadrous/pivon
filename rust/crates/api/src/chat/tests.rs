@@ -687,7 +687,6 @@ fn source_event_and_durable_record_share_the_same_invocation_evidence() {
         relevance_score: 1.0,
         rank_score: 0.8,
         domain_prior_score: 5.0,
-        legacy_rating_count: 0,
         domain_preference: None,
         preference_available: true,
     }];

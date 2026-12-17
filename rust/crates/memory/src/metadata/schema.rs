@@ -105,15 +105,9 @@ impl MetadataStore {
 
             CREATE INDEX IF NOT EXISTS idx_summaries_session_id ON summaries(session_id);
 
-            CREATE TABLE IF NOT EXISTS source_trust (
+            CREATE TABLE IF NOT EXISTS domain_trust (
                 domain TEXT PRIMARY KEY,
-                trust_score REAL NOT NULL,
-                total_ratings INTEGER NOT NULL,
-                feedback_sum REAL NOT NULL DEFAULT 0.0,
-                feedback_count INTEGER NOT NULL DEFAULT 0,
-                prior_score REAL NOT NULL DEFAULT 5.0,
-                prior_weight REAL NOT NULL DEFAULT 3.0,
-                statistics_version INTEGER NOT NULL DEFAULT 1
+                trust_score REAL NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS domain_preferences (
@@ -227,7 +221,6 @@ impl MetadataStore {
         )?;
 
         explicit_memory::migrate(conn)?;
-        crate::trust::store::migrate_legacy_schema(conn)?;
 
         ensure_columns(
             conn,

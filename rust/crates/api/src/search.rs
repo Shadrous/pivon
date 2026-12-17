@@ -35,10 +35,10 @@ pub fn set_domain_preference(
 }
 
 /// Explicitly set or override a domain's trust score.
-pub fn set_domain_trust(domain: String, score: f64, count: Option<i64>) -> Result<TrustRecord> {
+pub fn set_domain_trust(domain: String, score: f64) -> Result<TrustRecord> {
     let runtime = crate::chat::get_runtime_services()?;
     let store = TrustStore::from_metadata_store(&runtime.metadata_store())?;
-    store.set_domain_trust(&domain, score, count)
+    store.set_domain_trust(&domain, score)
 }
 
 /// List domains from the SQLite trust store with pagination and optional search query.
@@ -128,7 +128,7 @@ mod tests {
         let mut config = crate::settings::get_config();
         config.data_dir = saved_root.path.clone();
         crate::settings::save_config(config).unwrap();
-        set_domain_trust("review-fixture.invalid".into(), 8.0, Some(2)).unwrap();
+        set_domain_trust("review-fixture.invalid".into(), 8.0).unwrap();
         assert_eq!(
             active_store
                 .get_domain_trust("review-fixture.invalid")

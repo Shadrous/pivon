@@ -167,11 +167,6 @@ impl SearchTool {
                 .get_domain_preference(&domain)
                 .map(|pref| (pref.map(|v| v.preference), true))
                 .unwrap_or((None, false));
-            let domain_prior_score = trust_store
-                .get_domain_prior_score(&domain)
-                .ok()
-                .flatten()
-                .unwrap_or(trust_record.trust_score);
             let rank_score = (calculate_composite_rank_score(
                 item.relevance,
                 trust_record.trust_score,
@@ -187,8 +182,7 @@ impl SearchTool {
                 provider: "SearXNG".to_owned(),
                 relevance_score: item.relevance,
                 rank_score,
-                domain_prior_score,
-                legacy_rating_count: trust_record.total_ratings,
+                domain_prior_score: trust_record.trust_score,
                 domain_preference,
                 preference_available,
             };
