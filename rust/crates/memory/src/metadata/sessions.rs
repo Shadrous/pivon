@@ -153,16 +153,15 @@ impl MetadataStore {
     }
 
     /// Recover claims only when the persisted owner process is demonstrably dead.
-    /// Unknown legacy owners remain claimed because clearing them would not be
-    /// evidence-based and could race a live owner from an older build.
     pub fn recover_stale_summarization_flags(&self) -> Result<usize> {
         let mut conn = self.conn()?;
         let owners = {
-            let mut statement = conn
-                .prepare("SELECT id, summarizing_owner FROM sessions WHERE is_summarizing <> 0")?;
+            let mut statement = conn.prepare(
+                "SELECT id, summarizing_owner FROM sessions WHERE is_summarizing <> 0 AND summarizing_owner IS NOT NULL",
+            )?;
             let owners = statement
                 .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             owners
@@ -170,9 +169,6 @@ impl MetadataStore {
         let transaction = conn.transaction()?;
         let mut recovered = 0;
         for (session_id, owner) in owners {
-            let Some(owner) = owner else {
-                continue;
-            };
             #[cfg(any(test, feature = "test-helpers"))]
             let query_failed = self.take_process_instance_query_failure();
             #[cfg(not(any(test, feature = "test-helpers")))]
@@ -394,7 +390,7 @@ impl MetadataStore {
             );
         }
 
-        let branch = self.get_strict_branch_messages(session_id, leaf_message_id)?;
+        let branch = self.get_branch_messages(session_id, leaf_message_id)?;
         let matches: Vec<&MessageRecord> = branch
             .iter()
             .filter(|msg| {
@@ -422,54 +418,16 @@ impl MetadataStore {
         }
     }
 
-    /// Reconstruct the linear active branch from root to the specified leaf message (or latest message).
-    ///
-    /// Preserves legacy multi-root sessions as one chronological context for UI display.
+    /// Reconstruct the linear ancestry from root to `leaf_message_id` (or latest leaf).
     pub fn get_branch_messages(
         &self,
         session_id: &str,
         leaf_message_id: Option<&str>,
     ) -> Result<Vec<MessageRecord>> {
-        self.get_branch_messages_with_policy(session_id, leaf_message_id, true)
-    }
-
-    /// Reconstruct the strict linear ancestry from root to `leaf_message_id` (or latest leaf).
-    ///
-    /// Never widens a legacy multi-root session into sibling roots; disclosure and recall
-    /// callers must use this so evidence from unrelated roots cannot leak across branches.
-    pub fn get_strict_branch_messages(
-        &self,
-        session_id: &str,
-        leaf_message_id: Option<&str>,
-    ) -> Result<Vec<MessageRecord>> {
-        self.get_branch_messages_with_policy(session_id, leaf_message_id, false)
-    }
-
-    fn get_branch_messages_with_policy(
-        &self,
-        session_id: &str,
-        leaf_message_id: Option<&str>,
-        allow_multi_root_chronological: bool,
-    ) -> Result<Vec<MessageRecord>> {
         let all_messages = self.get_session_messages(session_id)?;
         if all_messages.is_empty() {
             return Ok(Vec::new());
         }
-
-        // Older GUI builds persisted each turn as a separate root because the
-        // active leaf was not restored when a session was selected. Preserve
-        // that existing conversation history as one chronological context
-        // until subsequent messages naturally link to the latest leaf.
-        if allow_multi_root_chronological {
-            let root_count = all_messages
-                .iter()
-                .filter(|message| message.parent_message_id.is_none())
-                .count();
-            if root_count > 1 {
-                return Ok(all_messages);
-            }
-        }
-
         Self::select_lineage(all_messages, leaf_message_id)
     }
 
@@ -740,87 +698,6 @@ mod tests {
             token_count: 8,
             created_at,
         }
-    }
-
-    #[test]
-    fn multi_root_legacy_session_preserves_display_but_strict_ancestry_isolates_disclosure() {
-        let store = MetadataStore::open_in_memory().expect("in-memory metadata store");
-        store.create_session("s1", None, "Multi-root", None).unwrap();
-
-        // Root A (legacy disconnected root with distinct tool evidence).
-        store
-            .add_session_message(&msg(
-                "s1",
-                "root-a",
-                None,
-                "user",
-                None,
-                "Root A question",
-                1,
-            ))
-            .unwrap();
-        store
-            .add_session_message(&msg(
-                "s1",
-                "tool-aaaaaaaa",
-                Some("root-a"),
-                "tool",
-                Some("read_file"),
-                "SECRET_ALPHA_EVIDENCE",
-                2,
-            ))
-            .unwrap();
-
-        // Root B (second disconnected root with its own tool evidence).
-        store
-            .add_session_message(&msg(
-                "s1",
-                "root-b",
-                None,
-                "user",
-                None,
-                "Root B question",
-                3,
-            ))
-            .unwrap();
-        store
-            .add_session_message(&msg(
-                "s1",
-                "tool-bbbbbbbb",
-                Some("root-b"),
-                "tool",
-                Some("read_file"),
-                "SECRET_BETA_EVIDENCE",
-                4,
-            ))
-            .unwrap();
-
-        // Legacy chronological display still returns all messages across both roots.
-        let legacy = store
-            .get_branch_messages("s1", Some("tool-bbbbbbbb"))
-            .unwrap();
-        assert_eq!(legacy.len(), 4);
-
-        // Strict ancestry returns only Root B's lineage.
-        let strict_b = store
-            .get_strict_branch_messages("s1", Some("tool-bbbbbbbb"))
-            .unwrap();
-        let strict_ids: Vec<&str> = strict_b.iter().map(|m| m.id.as_str()).collect();
-        assert_eq!(strict_ids, vec!["root-b", "tool-bbbbbbbb"]);
-
-        // Stored-result lookup from Root B must NOT disclose Root A's tool output.
-        assert_eq!(
-            store
-                .get_tool_message_in_branch("s1", Some("tool-bbbbbbbb"), "#rtool-aaaaaaaa")
-                .unwrap(),
-            None
-        );
-        assert_eq!(
-            store
-                .get_tool_message_in_branch("s1", Some("tool-bbbbbbbb"), "#rtool-bbbbbbbb")
-                .unwrap(),
-            Some(("read_file".to_string(), "SECRET_BETA_EVIDENCE".to_string()))
-        );
     }
 
     #[test]

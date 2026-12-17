@@ -93,8 +93,8 @@ pub fn user_config_path() -> PathBuf {
     user_profile_root().join("config").join("default.toml")
 }
 
-/// Create the user configuration once, preserving an existing writable
-/// legacy settings file before falling back to a read-only package template.
+/// Create the user configuration once from the package template, or from the
+/// built-in defaults when no template exists.
 pub fn ensure_user_config_file() -> Result<PathBuf> {
     let config_path = user_config_path();
     let candidates = application_config_candidates();
@@ -102,7 +102,7 @@ pub fn ensure_user_config_file() -> Result<PathBuf> {
         .iter()
         .find(|candidate| candidate.is_file())
         .map(PathBuf::as_path);
-    initialize_user_config_file(&config_path, &candidates, template)?;
+    initialize_user_config_file(&config_path, template)?;
     Ok(config_path)
 }
 
@@ -111,7 +111,6 @@ pub fn ensure_user_config_file() -> Result<PathBuf> {
 /// the real user profile or current working directory.
 pub fn initialize_user_config_file(
     config_path: &Path,
-    legacy_candidates: &[PathBuf],
     package_template: Option<&Path>,
 ) -> Result<()> {
     if config_path.is_file() {
@@ -126,17 +125,7 @@ pub fn initialize_user_config_file(
         })?;
     }
 
-    let legacy = legacy_candidates
-        .iter()
-        .find(|candidate| is_existing_writable_file(candidate));
-    let contents = if let Some(source) = legacy {
-        fs::read(source).with_context(|| {
-            format!(
-                "could not preserve existing settings from {}",
-                source.display()
-            )
-        })?
-    } else if let Some(template) = package_template.filter(|path| path.is_file()) {
+    let contents = if let Some(template) = package_template.filter(|path| path.is_file()) {
         fs::read(template).with_context(|| {
             format!(
                 "could not read package configuration template {}",
@@ -177,16 +166,6 @@ pub fn initialize_user_config_file(
         });
     }
     Ok(())
-}
-
-fn is_existing_writable_file(path: &Path) -> bool {
-    let Ok(metadata) = fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() || metadata.permissions().readonly() {
-        return false;
-    }
-    OpenOptions::new().append(true).open(path).is_ok()
 }
 
 fn application_config_candidates() -> Vec<PathBuf> {
@@ -230,16 +209,6 @@ fn application_root_candidates_at(executable: &Path, source_project_root: &Path)
         return vec![root.to_path_buf(), source_project_root.to_path_buf()];
     }
     vec![source_project_root.to_path_buf()]
-}
-
-fn existing_legacy_data_root(data_dir: &Path, application_roots: &[PathBuf]) -> Option<PathBuf> {
-    if data_dir.is_absolute() {
-        return None;
-    }
-    application_roots.iter().find_map(|root| {
-        let candidate = root.join(data_dir);
-        candidate.join("db/pivon.db").is_file().then_some(candidate)
-    })
 }
 
 fn resolve_relative_path(relative: &Path, application_roots: &[PathBuf]) -> PathBuf {
@@ -1060,12 +1029,8 @@ impl PivonConfig {
         )
     }
 
-    // Only the exact shipped defaults are superseded. Keep edited profiles intact.
     fn assistant_prompt(&self) -> &str {
-        match self.system_prompt.as_str() {
-            PREVIOUS_TEMPLATE_PROMPT | PREVIOUS_RUST_PROMPT => DEFAULT_ASSISTANT_PROMPT,
-            custom => custom,
-        }
+        &self.system_prompt
     }
 
     /// The one-shot answer action never advertises tools, even if the last
@@ -1132,7 +1097,7 @@ impl PivonConfig {
         if !model_path.is_absolute() {
             if let Ok(relative_to_data) = model_path.strip_prefix("data") {
                 let user_model = self
-                    .resolve_data_dir_at_roots(profile_root, application_roots)
+                    .resolve_data_dir_at(profile_root)
                     .join(relative_to_data);
                 if user_model.exists() {
                     return user_model;
@@ -1193,24 +1158,8 @@ impl PivonConfig {
     }
 
     fn resolve_data_dir_at(&self, profile_root: &Path) -> PathBuf {
-        self.resolve_data_dir_at_roots(profile_root, &application_root_candidates())
-    }
-
-    fn resolve_data_dir_at_roots(
-        &self,
-        profile_root: &Path,
-        application_roots: &[PathBuf],
-    ) -> PathBuf {
         if self.data_dir.is_absolute() {
             self.data_dir.clone()
-        } else if let Some(legacy_root) =
-            existing_legacy_data_root(&self.data_dir, application_roots)
-        {
-            // Keep an existing portable database at its prior location. If
-            // the package was moved to a read-only location, callers receive
-            // the resulting open/write error instead of silently creating an
-            // empty database in LocalAppData.
-            legacy_root
         } else {
             profile_root.join(&self.data_dir)
         }
@@ -1220,14 +1169,6 @@ impl PivonConfig {
 use pivon_memory::is_loopback_host;
 
 const DEFAULT_ASSISTANT_PROMPT: &str = "You are Pivon, a helpful local assistant.";
-const PREVIOUS_TEMPLATE_PROMPT: &str = "You are Pivon, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting.";
-
-const PREVIOUS_RUST_PROMPT: &str = concat!(
-    "You are Pivon, a fast, accurate AI assistant with local inference and storage. Optional online tools are controlled by the user's enforced offline setting. ",
-    "When answering questions that require real-time time/date, search, files, or system operations, you MUST call the appropriate tool directly. ",
-    "NEVER narrate your planning steps or explain what you plan to do before calling a tool. ",
-    "Provide your conversational response only after receiving tool results.",
-);
 
 pub(crate) fn host_environment_block(environment: &HostEnvironment) -> String {
     format!(
@@ -1360,22 +1301,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_removed_keys_deserialize_cleanly_and_prompt_uses_current_tools() {
-        let root = private_test_root("confirmation-policy");
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("config.toml");
-        let legacy = format!(
-            "{}\nrequire_tool_confirmation = false\nembedding_server_port = 8081\n",
-            toml::to_string(&PivonConfig::default()).unwrap()
-        );
-        fs::write(&path, legacy).unwrap();
-
-        let config = PivonConfig::load(&path).unwrap();
-        let prompt = config.build_grounded_system_prompt();
+    fn grounded_prompt_names_the_current_tools() {
+        let prompt = PivonConfig::default().build_grounded_system_prompt();
         for current in ["`search`", "`knowledge_search`", "`memory`"] {
             assert!(prompt.contains(current), "prompt omits {current}");
         }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1403,10 +1333,7 @@ mod tests {
         };
         let application_roots = Vec::new();
 
-        assert_eq!(
-            config.resolve_data_dir_at_roots(&root, &application_roots),
-            root.join("data")
-        );
+        assert_eq!(config.resolve_data_dir_at(&root), root.join("data"));
         assert_eq!(
             config.resolve_model_path_at_roots(&root, &application_roots),
             root.join("data/models").join(&config.model_file)
@@ -1414,7 +1341,7 @@ mod tests {
 
         config.data_dir = root.join("selected-data");
         assert_eq!(
-            config.resolve_data_dir_at_roots(&root, &application_roots),
+            config.resolve_data_dir_at(&root),
             root.join("selected-data")
         );
         let _ = fs::remove_dir_all(root.parent().unwrap());
@@ -1454,28 +1381,6 @@ mod tests {
     }
 
     #[test]
-    fn existing_portable_database_is_kept_at_its_previous_root() {
-        let fixture = private_test_root("legacy-data");
-        let package_root = fixture.join("portable");
-        let prior_data = package_root.join("data");
-        let profile_root = fixture.join("LocalAppData/Pivon");
-        fs::create_dir_all(prior_data.join("db")).unwrap();
-        fs::write(prior_data.join("db/pivon.db"), b"fixture database").unwrap();
-
-        let config = PivonConfig {
-            data_dir: PathBuf::from("data"),
-            ..PivonConfig::default()
-        };
-        assert_eq!(
-            config.resolve_data_dir_at_roots(&profile_root, std::slice::from_ref(&package_root)),
-            prior_data,
-            "existing user database must not be hidden behind a new empty profile database"
-        );
-
-        fs::remove_dir_all(fixture).unwrap();
-    }
-
-    #[test]
     fn read_only_package_keeps_bundled_model_resolution_independent_of_cwd() {
         let fixture = private_test_root("packaged-model");
         let package_root = fixture.join("package");
@@ -1502,7 +1407,7 @@ mod tests {
             "a packaged model remains discoverable when mutable data moves to LocalAppData"
         );
         assert_eq!(
-            config.resolve_data_dir_at_roots(&profile_root, std::slice::from_ref(&package_root)),
+            config.resolve_data_dir_at(&profile_root),
             profile_root.join("data"),
             "an empty read-only package data directory is not used as mutable storage"
         );
@@ -1511,46 +1416,18 @@ mod tests {
     }
 
     #[test]
-    fn user_config_initialization_preserves_legacy_settings_or_uses_read_only_template() {
+    fn user_config_initialization_uses_the_package_template() {
         let root = private_test_root("config-init");
-        let package = root.join("package");
         let user = root.join("LocalAppData/Pivon/config/default.toml");
-        let legacy = package.join("rust/config/default.toml");
-        let template = package.join("config/default.toml");
-        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        let template = root.join("package/config/default.toml");
         fs::create_dir_all(template.parent().unwrap()).unwrap();
-        fs::write(&legacy, "legacy_user_setting = true\n").unwrap();
         fs::write(&template, "package_template_setting = true\n").unwrap();
 
-        initialize_user_config_file(&user, std::slice::from_ref(&legacy), Some(&template)).unwrap();
+        initialize_user_config_file(&user, Some(&template)).unwrap();
         assert_eq!(
             fs::read_to_string(&user).unwrap(),
-            "legacy_user_setting = true\n",
-            "writable previous settings take precedence over the shipped template"
+            "package_template_setting = true\n"
         );
-        fs::remove_dir_all(&root).unwrap();
-
-        let root = private_test_root("readonly-template");
-        let package = root.join("package");
-        let user = root.join("LocalAppData/Pivon/config/default.toml");
-        let legacy = package.join("rust/config/default.toml");
-        let template = package.join("config/default.toml");
-        fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-        fs::create_dir_all(template.parent().unwrap()).unwrap();
-        fs::write(&legacy, "read_only_package_settings = true\n").unwrap();
-        fs::write(&template, "package_template_setting = true\n").unwrap();
-        let original_permissions = fs::metadata(&legacy).unwrap().permissions();
-        let mut permissions = original_permissions.clone();
-        permissions.set_readonly(true);
-        fs::set_permissions(&legacy, permissions).unwrap();
-
-        initialize_user_config_file(&user, std::slice::from_ref(&legacy), Some(&template)).unwrap();
-        assert_eq!(
-            fs::read_to_string(&user).unwrap(),
-            "package_template_setting = true\n",
-            "read-only package configuration must never be the mutable settings file"
-        );
-        fs::set_permissions(&legacy, original_permissions).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1611,19 +1488,14 @@ mod tests {
     }
 
     #[test]
-    fn only_exact_shipped_prompts_receive_the_compact_default() {
-        for previous in [PREVIOUS_TEMPLATE_PROMPT, PREVIOUS_RUST_PROMPT] {
-            let mut config = PivonConfig {
-                system_prompt: previous.into(),
-                ..PivonConfig::default()
-            };
-            assert_eq!(config.assistant_prompt(), DEFAULT_ASSISTANT_PROMPT);
-            assert_eq!(config.system_prompt, previous);
-            config.system_prompt.push_str(" Yanıtı kısa tut.");
-            assert!(config
-                .direct_answer_prompt()
-                .starts_with(&config.system_prompt));
-        }
+    fn direct_answer_prompt_starts_with_the_saved_prompt() {
+        let config = PivonConfig {
+            system_prompt: "Custom prompt. Yanıtı kısa tut.".into(),
+            ..PivonConfig::default()
+        };
+        assert!(config
+            .direct_answer_prompt()
+            .starts_with(&config.system_prompt));
     }
 
     #[test]

@@ -49,21 +49,17 @@ pub fn pointerize_tool_output(message_id: &str, tool_name: &str, text: &str) -> 
 ///
 /// Only calls with a persisted [`ToolOutcomeStatus::VerifiedSuccess`] result
 /// enter `Inspected`, `Written`, `Ran`, or `Saved/Scheduled`. Pending-review
-/// submissions, denials, failures, cancellations, and legacy unverified records
+/// submissions, denials, failures, cancellations, and unverified results
 /// are preserved under distinct non-completed labels so compacted context and
 /// handoff briefs never report an unexecuted or failed action as done.
 pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
     let mut outcomes_by_call_id: HashMap<&str, (ToolOutcomeStatus, &str)> = HashMap::new();
     for rec in messages {
         if rec.role == "tool" {
-            if let Some(call_id) = rec.tool_call_id.as_deref() {
-                outcomes_by_call_id.insert(
-                    call_id,
-                    (
-                        rec.tool_outcome.unwrap_or(ToolOutcomeStatus::Unverified),
-                        rec.content.as_deref().unwrap_or(""),
-                    ),
-                );
+            if let (Some(call_id), Some(outcome)) = (rec.tool_call_id.as_deref(), rec.tool_outcome)
+            {
+                outcomes_by_call_id
+                    .insert(call_id, (outcome, rec.content.as_deref().unwrap_or("")));
             }
         }
     }
@@ -177,7 +173,7 @@ pub fn build_session_ledger(messages: &[MessageRecord]) -> Option<String> {
     }
     if !unverified.is_empty() {
         let items: Vec<String> = unverified.into_iter().take(8).collect();
-        lines.push(format!("Unverified (legacy): {}", items.join(", ")));
+        lines.push(format!("Unverified: {}", items.join(", ")));
     }
     if lines.is_empty() {
         return None;
@@ -504,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn session_ledger_never_marks_denied_failed_pending_or_legacy_as_completed() {
+    fn session_ledger_never_marks_denied_failed_pending_or_unverified_as_completed() {
         let calls = serde_json::to_string(&vec![
             ToolCall {
                 id: "denied_write".into(),
@@ -539,11 +535,11 @@ mod tests {
                 },
             },
             ToolCall {
-                id: "legacy_write".into(),
+                id: "unverified_write".into(),
                 call_type: "function".into(),
                 function: FunctionCall {
                     name: "write_file".into(),
-                    arguments: r#"{"path":"old.txt","content":"legacy"}"#.into(),
+                    arguments: r#"{"path":"old.txt","content":"unverified"}"#.into(),
                 },
             },
         ])
@@ -567,8 +563,11 @@ mod tests {
                 "memory",
                 Some(ToolOutcomeStatus::PendingReview),
             ),
-            // Legacy record with no persisted outcome column (`None`).
-            mk_tool_result("legacy_write", "write_file", None),
+            mk_tool_result(
+                "unverified_write",
+                "write_file",
+                Some(ToolOutcomeStatus::Unverified),
+            ),
         ])
         .unwrap();
 
@@ -580,7 +579,7 @@ mod tests {
         assert!(ledger.contains("Failed/Cancelled: "));
         assert!(ledger.contains("shell_exec:rm -rf build"));
         assert!(ledger.contains("shell_exec:cargo build"));
-        assert!(ledger.contains("Unverified (legacy): write_file:old.txt"));
+        assert!(ledger.contains("Unverified: write_file:old.txt"));
     }
 
     #[test]

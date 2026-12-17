@@ -190,10 +190,6 @@ fn skill_search_dirs(custom_paths: Option<&[PathBuf]>) -> Vec<PathBuf> {
         if ws_primary.exists() {
             search_dirs.push(ws_primary);
         }
-        let ws_fallback = PathBuf::from(".skills");
-        if ws_fallback.exists() {
-            search_dirs.push(ws_fallback);
-        }
     }
     search_dirs
 }
@@ -802,7 +798,6 @@ fn allowed_skill_roots() -> Vec<PathBuf> {
         roots.push(home.join(".agents").join("skills"));
     }
     roots.push(PathBuf::from(".agents").join("skills"));
-    roots.push(PathBuf::from(".skills"));
     roots
         .into_iter()
         .filter_map(|root| root.canonicalize().ok())

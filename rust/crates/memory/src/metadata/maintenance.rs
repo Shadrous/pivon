@@ -46,7 +46,7 @@ impl MetadataStore {
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
 
-        let messages = self.get_strict_branch_messages(session_id, None)?;
+        let messages = self.get_branch_messages(session_id, None)?;
         let summaries = self.get_summaries(session_id, None)?;
 
         let mut md = String::new();
@@ -125,7 +125,7 @@ impl MetadataStore {
             .get_session(session_id)?
             .ok_or_else(|| anyhow::anyhow!("Session '{}' not found", session_id))?;
 
-        let messages = self.get_strict_branch_messages(session_id, None)?;
+        let messages = self.get_branch_messages(session_id, None)?;
         let summaries = self.get_summaries(session_id, None)?;
 
         let payload = serde_json::json!({

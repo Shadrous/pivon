@@ -132,7 +132,6 @@ impl SkillCatalog {
         let roots = [
             ("user_skills", Self::global_skills_dir()),
             ("workspace_skills", Some(Self::workspace_skills_dir())),
-            ("workspace_legacy", Some(PathBuf::from(".skills"))),
         ];
         let sources = roots
             .into_iter()

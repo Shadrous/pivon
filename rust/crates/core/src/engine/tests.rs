@@ -2758,7 +2758,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
             "action": "remember",
             "key": "approval_probe",
             "text": "must not persist when denied",
-            "scope": {"kind": "global"}
+            "scope": "global"
         }),
         "approval was denied".to_string(),
     )
@@ -2787,7 +2787,7 @@ async fn denied_memory_tool_approval_leaves_configured_store_unchanged() {
     assert!(memory_tool
         .mutation_for_args(&serde_json::json!({
             "action": "remember", "key": "approval_probe", "text": "must not persist when denied",
-            "scope": {"kind": "global"}
+            "scope": "global"
         }))
         .unwrap());
     dispatcher.register(Arc::new(memory_tool));

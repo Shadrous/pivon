@@ -97,8 +97,8 @@ impl MetadataStore {
                 summary_text TEXT NOT NULL,
                 token_count INTEGER NOT NULL,
                 created_at INTEGER NOT NULL,
-                method TEXT NOT NULL DEFAULT 'legacy',
-                degraded INTEGER NOT NULL DEFAULT 1,
+                method TEXT NOT NULL,
+                degraded INTEGER NOT NULL,
                 failure_reason TEXT,
                 FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
             );
@@ -244,15 +244,12 @@ impl MetadataStore {
             ],
         )?;
 
-        // Older databases predate summary provenance. Existing rows are
-        // intentionally marked legacy/degraded instead of being presented as
-        // successful model summaries.
         ensure_columns(
             conn,
             "summaries",
             &[
-                ("method", "TEXT NOT NULL DEFAULT 'legacy'"),
-                ("degraded", "INTEGER NOT NULL DEFAULT 1"),
+                ("method", "TEXT NOT NULL"),
+                ("degraded", "INTEGER NOT NULL"),
                 ("failure_reason", "TEXT"),
             ],
         )?;
@@ -267,32 +264,6 @@ impl MetadataStore {
                 ),
                 ("revision", "INTEGER NOT NULL DEFAULT 0"),
             ],
-        )?;
-
-        // Older task rows were created before unattended permission snapshots
-        // existed. Their default was not truthful for system commands or
-        // reminders, so normalize by task type and quarantine unknown legacy
-        // types instead of silently broadening their authority.
-        conn.execute(
-            "UPDATE scheduled_tasks
-             SET permission_policy = CASE task_type
-                 WHEN 'system_command' THEN 'exact_system_command'
-                 WHEN 'reminder' THEN 'notify_only'
-                 WHEN 'agent_prompt' THEN 'bounded_local_reads'
-                 ELSE permission_policy
-             END
-             WHERE task_type IN ('system_command', 'reminder', 'agent_prompt')
-               AND (permission_policy = 'bounded_local_reads'
-                    OR permission_policy IS NULL)",
-            [],
-        )?;
-        conn.execute(
-            "UPDATE scheduled_tasks
-             SET enabled = 0,
-                 last_status = 'needs-attention: unsupported legacy task type'
-             WHERE task_type NOT IN ('system_command', 'agent_prompt', 'reminder')
-               AND enabled = 1",
-            [],
         )?;
 
         ensure_columns(

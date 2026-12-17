@@ -597,69 +597,6 @@ fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
 }
 
 #[test]
-fn test_legacy_disconnected_roots_remain_in_context() {
-    let store = MetadataStore::open_in_memory().unwrap();
-    let config = PivonConfig::default();
-    let manager = ContextManager::new(store, &config);
-    let session = manager
-        .create_session(Some("Legacy History"), None, None)
-        .unwrap();
-
-    manager
-        .metadata_store()
-        .add_session_message(&MessageRecord {
-            id: "legacy_user".to_string(),
-            session_id: session.id.clone(),
-            parent_message_id: None,
-            role: "user".to_string(),
-            content: Some("The user's original requirement".to_string()),
-            name: None,
-            tool_call_id: None,
-            tool_calls_json: None,
-            sources_json: None,
-            attachments_json: None,
-            tool_outcome: None,
-            scrubbed: false,
-            token_count: 8,
-            created_at: 1,
-        })
-        .unwrap();
-    manager
-        .metadata_store()
-        .add_session_message(&MessageRecord {
-            id: "legacy_assistant".to_string(),
-            session_id: session.id.clone(),
-            parent_message_id: None,
-            role: "assistant".to_string(),
-            content: Some("The assistant's original answer".to_string()),
-            name: None,
-            tool_call_id: None,
-            tool_calls_json: None,
-            sources_json: None,
-            attachments_json: None,
-            tool_outcome: None,
-            scrubbed: false,
-            token_count: 8,
-            created_at: 2,
-        })
-        .unwrap();
-
-    manager.switch_session(&session.id).unwrap();
-    let assembled = manager.assemble_context(None).unwrap();
-    let contents: Vec<&str> = assembled
-        .messages
-        .iter()
-        .filter_map(|message| message.content.as_deref())
-        .collect();
-    assert!(contents
-        .iter()
-        .any(|content| content.contains("original requirement")));
-    assert!(contents
-        .iter()
-        .any(|content| content.contains("original answer")));
-}
-
-#[test]
 fn test_context_manager_system_prompt_is_grounded_with_tools() {
     let store = MetadataStore::open_in_memory().unwrap();
     let config = PivonConfig::default();

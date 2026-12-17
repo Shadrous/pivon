@@ -289,23 +289,6 @@ fn is_recall_entry_header(line: &str) -> bool {
 const RECALL_SCRUBBED_PLACEHOLDER: &str =
     "Recalled conversation history: [referenced turn removed by user].";
 
-fn extract_turn_number_from_title(title: &str) -> Option<usize> {
-    let rest = title.trim_start().strip_prefix("Turn #")?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        None
-    } else {
-        digits.parse::<usize>().ok()
-    }
-}
-
-fn header_matches_turn_number(line: &str, turn_num: usize) -> bool {
-    let trimmed = line.trim_start();
-    trimmed.contains(&format!("[Turn #{turn_num} "))
-        || trimmed.contains(&format!("[Turn #{turn_num}|"))
-        || trimmed.contains(&format!("[Turn #{turn_num}]"))
-}
-
 fn filter_recall_lines<F>(content: &str, mut matches_target: F) -> Option<Vec<&str>>
 where
     F: FnMut(&str) -> bool,
@@ -331,16 +314,14 @@ where
     removed_any.then_some(kept_lines)
 }
 
-/// Remove any recall_history entry block referencing `message_id` (matched by
+/// Remove any recall_history entry block referencing `message_id`, matched by
 /// its exact full `msg:<message_id>` token so turns sharing a timestamp prefix
-/// are never collateral-scrubbed, or by unique `Turn #N` from `removed_sources`
-/// for legacy persisted recall outputs, falling back to whole-result
-/// invalidation when partial scrubbing is unsafe).
+/// are never collateral-scrubbed. Without a match, a result that cited the
+/// message is replaced whole.
 fn scrub_recall_output_for_message(
     content: &str,
     message_id: &str,
     removed_sources: &[crate::sources::SourceEvidence],
-    kept_sources: &[crate::sources::SourceEvidence],
 ) -> Option<String> {
     if message_id.is_empty() {
         return None;
@@ -357,39 +338,6 @@ fn scrub_recall_output_for_message(
 
     if removed_sources.is_empty() {
         return None;
-    }
-
-    // Legacy persisted recall output without `| msg:<id> |`: preserve sibling
-    // excerpts only when `removed_sources` uniquely identifies a single Turn #N
-    // entry block and no removed snippet remains in the kept text.
-    let turn_nums: HashSet<usize> = removed_sources
-        .iter()
-        .filter_map(|s| extract_turn_number_from_title(&s.title))
-        .collect();
-    if turn_nums.len() == 1 && turn_nums.len() <= removed_sources.len() {
-        let turn_num = *turn_nums.iter().next().unwrap();
-        let kept_shares_turn = kept_sources
-            .iter()
-            .filter_map(|s| extract_turn_number_from_title(&s.title))
-            .any(|t| t == turn_num);
-        if !kept_shares_turn {
-            if let Some(kept_lines) =
-                filter_recall_lines(content, |line| header_matches_turn_number(line, turn_num))
-            {
-                let has_remaining_entry =
-                    kept_lines.iter().any(|line| is_recall_entry_header(line));
-                if has_remaining_entry {
-                    let joined = kept_lines.join("\n");
-                    let snippet_leaked = removed_sources.iter().any(|s| {
-                        let snip = s.snippet.trim();
-                        !snip.is_empty() && joined.contains(snip)
-                    });
-                    if !snippet_leaked {
-                        return Some(joined);
-                    }
-                }
-            }
-        }
     }
 
     Some(RECALL_SCRUBBED_PLACEHOLDER.to_string())
@@ -532,9 +480,9 @@ pub(crate) fn scrub_message_in_tx(
         let updated_content = if other_role == "tool"
             && (other_name.as_deref() == Some("recall_history") || !removed_sources.is_empty())
         {
-            other_content.as_deref().and_then(|c| {
-                scrub_recall_output_for_message(c, message_id, &removed_sources, &kept_sources)
-            })
+            other_content
+                .as_deref()
+                .and_then(|c| scrub_recall_output_for_message(c, message_id, &removed_sources))
         } else {
             None
         };
@@ -2000,53 +1948,6 @@ mod tests {
     }
 
     #[test]
-    fn multi_root_legacy_session_episodic_recall_isolates_roots() {
-        let store = MetadataStore::open_in_memory().unwrap();
-        store
-            .create_session("s1", None, "Multi-root recall", None)
-            .unwrap();
-
-        add_turn(
-            &store,
-            "s1",
-            "root-a",
-            None,
-            "user",
-            "Root A token ZEBRA_991",
-        );
-        add_turn(
-            &store,
-            "s1",
-            "root-b",
-            None,
-            "user",
-            "Root B token ORION_442",
-        );
-        add_turn(
-            &store,
-            "s1",
-            "leaf-b",
-            Some("root-b"),
-            "assistant",
-            "Acknowledged ORION_442.",
-        );
-
-        let hits = store
-            .search_episodic_history_excluding("s1", Some("leaf-b"), "ZEBRA_991", None, 5, None)
-            .unwrap();
-        assert!(
-            hits.is_empty(),
-            "strict ancestry must not disclose Root A from Root B: {hits:?}"
-        );
-
-        let hits_b = store
-            .search_episodic_history_excluding("s1", Some("leaf-b"), "ORION_442", None, 5, None)
-            .unwrap();
-        assert!(!hits_b.is_empty());
-        assert!(hits_b.iter().all(|h| h.message_id != "root-a"));
-    }
-
-    #[test]
     fn inflight_episodic_recall_racing_forget_never_returns_forgotten_text() {
         let store = std::sync::Arc::new(MetadataStore::open_in_memory().unwrap());
         store.create_session("s1", None, "Race test", None).unwrap();
@@ -2091,129 +1992,6 @@ mod tests {
             hits.iter().any(|h| h.message_id == "m2"),
             "non-forgotten sibling hit should still be returned"
         );
-    }
-
-    #[test]
-    fn forget_scrubs_legacy_recall_output_with_source_evidence_safely() {
-        let store = MetadataStore::open_in_memory().unwrap();
-        store
-            .create_session("s1", None, "Legacy recall scrub", None)
-            .unwrap();
-
-        add_turn(&store, "s1", "m_forget", None, "user", "LEGACY_SECRET_111");
-        add_turn(
-            &store,
-            "s1",
-            "m_keep",
-            Some("m_forget"),
-            "user",
-            "LEGACY_SIBLING_222",
-        );
-
-        let legacy_turn_sources = vec![
-            crate::sources::SourceEvidence {
-                source_id: "history:m_forget".to_string(),
-                url: "pivon://history/s1/m_forget".to_string(),
-                title: "Turn #1 (user, 2023-11-14)".to_string(),
-                snippet: "LEGACY_SECRET_111".to_string(),
-                domain: "conversation-history".to_string(),
-                provider: "episodic_recall".to_string(),
-                relevance_score: 0.9,
-                rank_score: 0.9,
-                domain_prior_score: 1.0,
-                domain_preference: None,
-                preference_available: false,
-            },
-            crate::sources::SourceEvidence {
-                source_id: "history:m_keep".to_string(),
-                url: "pivon://history/s1/m_keep".to_string(),
-                title: "Turn #2 (user, 2023-11-14)".to_string(),
-                snippet: "LEGACY_SIBLING_222".to_string(),
-                domain: "conversation-history".to_string(),
-                provider: "episodic_recall".to_string(),
-                relevance_score: 0.8,
-                rank_score: 0.8,
-                domain_prior_score: 1.0,
-                domain_preference: None,
-                preference_available: false,
-            },
-        ];
-
-        // 1. Legacy format with Turn #N headers (no `| msg:<id> |` token):
-        //    forgetting m_forget must scrub Turn #1 while preserving Turn #2.
-        let legacy_structured_output = concat!(
-            "Recalled conversation history:\n",
-            "1. [Turn #1 | 2023-11-14 | user | lexical] LEGACY_SECRET_111\n",
-            "2. [Turn #2 | 2023-11-14 | user | lexical] LEGACY_SIBLING_222"
-        )
-        .to_string();
-
-        store
-            .add_session_message(&MessageRecord {
-                id: "recall_structured".to_string(),
-                session_id: "s1".to_string(),
-                parent_message_id: Some("m_keep".to_string()),
-                role: "tool".to_string(),
-                content: Some(legacy_structured_output),
-                name: Some("recall_history".to_string()),
-                tool_call_id: Some("call_legacy_1".to_string()),
-                tool_calls_json: None,
-                sources_json: Some(serde_json::to_string(&legacy_turn_sources).unwrap()),
-                attachments_json: None,
-                tool_outcome: None,
-                scrubbed: false,
-                token_count: 20,
-                created_at: 30,
-            })
-            .unwrap();
-
-        // 2. Legacy short-marker format without Turn #N headers (unsafe to partial-edit):
-        //    must fall back to whole-result invalidation.
-        let legacy_short_marker_output =
-            "[#r m_for] LEGACY_SECRET_111\n[#r m_kee] LEGACY_SIBLING_222".to_string();
-
-        store
-            .add_session_message(&MessageRecord {
-                id: "recall_short_marker".to_string(),
-                session_id: "s1".to_string(),
-                parent_message_id: Some("recall_structured".to_string()),
-                role: "tool".to_string(),
-                content: Some(legacy_short_marker_output),
-                name: Some("recall_history".to_string()),
-                tool_call_id: Some("call_legacy_2".to_string()),
-                tool_calls_json: None,
-                sources_json: Some(serde_json::to_string(&legacy_turn_sources).unwrap()),
-                attachments_json: None,
-                tool_outcome: None,
-                scrubbed: false,
-                token_count: 20,
-                created_at: 31,
-            })
-            .unwrap();
-
-        assert!(store.forget_message("m_forget").unwrap());
-
-        let messages = store.get_session_messages("s1").unwrap();
-        let structured = messages
-            .iter()
-            .find(|m| m.id == "recall_structured")
-            .unwrap();
-        let structured_text = structured.content.as_deref().unwrap_or_default();
-        assert!(
-            !structured_text.contains("LEGACY_SECRET_111"),
-            "legacy structured recall must scrub forgotten turn: {structured_text}"
-        );
-        assert!(
-            structured_text.contains("LEGACY_SIBLING_222"),
-            "legacy structured recall must preserve sibling turn: {structured_text}"
-        );
-
-        let short_marker = messages
-            .iter()
-            .find(|m| m.id == "recall_short_marker")
-            .unwrap();
-        let short_text = short_marker.content.as_deref().unwrap_or_default();
-        assert_eq!(short_text, RECALL_SCRUBBED_PLACEHOLDER);
     }
 
     #[test]

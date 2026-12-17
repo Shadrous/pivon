@@ -430,14 +430,6 @@ fn read_scope(fields: &Fields, default_project_root: Option<&str>) -> Result<Mem
             };
             scope_from_kind(&kind, resolved_project_root, session_id)?
         }
-        Some(Value::Object(object)) => {
-            if project_root.is_some() || session_id.is_some() {
-                anyhow::bail!(
-                    "pass project_root/session_id either inside scope or beside it, not both"
-                );
-            }
-            legacy_object_scope(object)?
-        }
         Some(_) => anyhow::bail!("memory scope must be \"global\", \"project\" or \"session\""),
     };
     if let MemoryScope::Project { project_root } = &scope {
@@ -469,26 +461,6 @@ fn scope_from_kind(
         }
         _ => anyhow::bail!("unknown memory scope '{kind}'; use global, project or session"),
     }
-}
-
-fn legacy_object_scope(object: &Fields) -> Result<MemoryScope> {
-    let kind = object
-        .get("kind")
-        .and_then(Value::as_str)
-        .context("memory scope requires a string kind")?;
-    let allowed: &[&str] = match kind {
-        "global" => &["kind"],
-        "project" => &["kind", "project_root"],
-        "session" => &["kind", "session_id"],
-        _ => anyhow::bail!("unknown memory scope kind '{kind}'"),
-    };
-    if object
-        .keys()
-        .any(|field| !allowed.contains(&field.as_str()))
-    {
-        anyhow::bail!("memory scope contains fields that are not valid for '{kind}'");
-    }
-    serde_json::from_value(Value::Object(object.clone())).context("invalid memory scope")
 }
 
 /// Use the supplied key, or derive a short label from the text. The key is a
@@ -596,21 +568,18 @@ mod tests {
         assert!(tool
             .mutation_for_args(&json!({
                 "action": "remember", "key": "language", "text": "English",
-                "scope": {"kind": "global"}
+                "scope": "global"
             }))
             .unwrap());
         for invalid in [
             json!({"action": "delete_all"}),
             json!({"action": "list", "memory_id": "forged"}),
-            json!({"action": "remember", "key": "x", "text": "y", "scope": {"kind": "global", "session_id": "other"}}),
             json!({"action": "update", "memory_id": "x", "key": "y"}),
             json!({"action": "remember", "text": "y", "scope": "galaxy"}),
             json!({"action": "remember", "text": "y", "scope": "project"}),
             json!({"action": "remember", "text": "y", "scope": "global", "session_id": "other"}),
-            json!({"action": "remember", "text": "y", "scope": {"kind": "global"}, "session_id": "other"}),
             json!({"action": "remember", "key": "only-a-key"}),
             json!({}),
-            json!({"action": "forget", "memory_id": "x", "scope": {"kind": "system"}}),
         ] {
             assert!(
                 tool.mutation_for_args(&invalid).is_err(),
@@ -672,8 +641,8 @@ mod tests {
             json!({"action": "remember", "text": "My birthday is on May 3."}),
             // Bare string scope and explicit nulls.
             json!({"action": "remember", "text": "I prefer short answers.", "scope": "global", "key": null, "memory_id": null}),
-            // Earlier object form.
-            json!({"action": "remember", "key": "theme", "text": "Dark mode.", "scope": {"kind": "global"}}),
+            // Explicit key.
+            json!({"action": "remember", "key": "theme", "text": "Dark mode.", "scope": "global"}),
         ] {
             assert!(tool.mutation_for_args(&args).unwrap(), "{args}");
             tool.execute(args).await.unwrap();
@@ -707,7 +676,7 @@ mod tests {
             &tool
                 .execute(json!({
                     "action": "remember", "key": "language", "text": "I prefer English",
-                    "scope": {"kind": "global"}
+                    "scope": "global"
                 }))
                 .await
                 .unwrap(),
@@ -722,14 +691,14 @@ mod tests {
         let mismatch = tool
             .execute(json!({
                 "action": "update", "memory_id": id,
-                "scope": {"kind": "session", "session_id": "different"},
+                "scope": "session", "session_id": "different",
                 "key": "language", "text": "French"
             }))
             .await
             .expect_err("update must match the record's scope");
         assert!(mismatch.to_string().contains("scope"));
 
-        tool.execute(json!({"action": "forget", "memory_id": id, "scope": {"kind": "global"}}))
+        tool.execute(json!({"action": "forget", "memory_id": id, "scope": "global"}))
             .await
             .unwrap();
         assert!(store

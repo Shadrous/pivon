@@ -1067,7 +1067,6 @@ fn validate_skill_installation_root(root: &Path) -> Result<PathBuf> {
     if let Some(global) = crate::skills::SkillCatalog::global_skills_dir() {
         allowed.push(global);
     }
-    allowed.push(PathBuf::from(".skills"));
     let allowed = allowed
         .into_iter()
         .filter_map(|path| path.canonicalize().ok())

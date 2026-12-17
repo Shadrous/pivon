@@ -107,11 +107,6 @@ pub struct SessionDeleteCounts {
 }
 
 /// Structured durable outcome for a persisted `role = "tool"` message.
-///
-/// Legacy records created before structured outcomes were persisted have
-/// `None` in SQLite and are treated as [`ToolOutcomeStatus::Unverified`]:
-/// they are never promoted to verified facts in the session ledger or
-/// handoff brief.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolOutcomeStatus {
@@ -125,7 +120,7 @@ pub enum ToolOutcomeStatus {
     Failed,
     /// User cancelled execution before completion.
     Cancelled,
-    /// Legacy record or uncertain cleanup without verified outcome evidence.
+    /// Uncertain cleanup without verified outcome evidence.
     Unverified,
 }
 
@@ -149,7 +144,7 @@ impl ToolOutcomeStatus {
             "failed" => Some(Self::Failed),
             "cancelled" => Some(Self::Cancelled),
             "unverified" => Some(Self::Unverified),
-            _ => Some(Self::Unverified),
+            _ => None,
         }
     }
 }
@@ -193,7 +188,7 @@ pub struct SummaryRecord {
     pub summary_text: String,
     pub token_count: usize,
     pub created_at: u64,
-    /// How this summary was produced: `llm`, `extractive`, or `legacy`.
+    /// How this summary was produced: `llm` or `extractive`.
     pub method: String,
     /// True when the summary is degraded and must not be presented as an LLM result.
     pub degraded: bool,

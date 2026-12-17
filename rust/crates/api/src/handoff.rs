@@ -99,7 +99,8 @@ fn build_handoff_brief_from_messages(
         HashMap::new();
     for rec in messages {
         if rec.role == "tool" {
-            if let Some(call_id) = rec.tool_call_id.as_deref() {
+            if let (Some(call_id), Some(outcome)) = (rec.tool_call_id.as_deref(), rec.tool_outcome)
+            {
                 let sources: Vec<SourceEvidence> = rec
                     .sources_json
                     .as_deref()
@@ -107,11 +108,7 @@ fn build_handoff_brief_from_messages(
                     .unwrap_or_default();
                 outcomes_by_call_id.insert(
                     call_id,
-                    (
-                        rec.tool_outcome.unwrap_or(ToolOutcomeStatus::Unverified),
-                        rec.content.as_deref().unwrap_or(""),
-                        sources,
-                    ),
+                    (outcome, rec.content.as_deref().unwrap_or(""), sources),
                 );
             }
         }
@@ -182,8 +179,7 @@ fn build_handoff_brief_from_messages(
                                 .push(format!("Cancelled before completion: {label}"));
                         }
                         ToolOutcomeStatus::Unverified => {
-                            non_completed_steps
-                                .push(format!("Unverified (legacy record): {label}"));
+                            non_completed_steps.push(format!("Unverified: {label}"));
                         }
                     }
                 }
@@ -614,7 +610,7 @@ mod tests {
                     call("c2", "write_file", r#"{"path":"config.toml"}"#),
                     call("c3", "shell_exec", r#"{"command":"cargo test"}"#),
                     call("c4", "memory", r#"{"action":"remember"}"#),
-                    call("c5", "read_file", r#"{"path":"legacy.txt"}"#),
+                    call("c5", "read_file", r#"{"path":"unverified.txt"}"#),
                 ]),
                 None,
             ),
@@ -650,7 +646,14 @@ mod tests {
                 None,
                 Some(ToolOutcomeStatus::PendingReview),
             ),
-            msg("t5", "tool", Some("legacy"), Some("c5"), None, None), // Unverified legacy
+            msg(
+                "t5",
+                "tool",
+                Some("unverified"),
+                Some("c5"),
+                None,
+                Some(ToolOutcomeStatus::Unverified),
+            ),
             msg(
                 "a2",
                 "assistant",
@@ -662,7 +665,7 @@ mod tests {
         ];
 
         let mut draft = build_handoff_brief_from_messages("s1", "Config Audit", &messages);
-        // Verified facts MUST contain ONLY c1 (notes/summary.md), never denied/failed/pending/legacy.
+        // Verified facts MUST contain ONLY c1 (notes/summary.md), never denied/failed/pending/unverified.
         assert_eq!(draft.verified_facts.len(), 1);
         assert!(draft.verified_facts[0].contains("notes/summary.md"));
         assert!(!draft
@@ -676,7 +679,7 @@ mod tests {
         assert!(!draft
             .verified_facts
             .iter()
-            .any(|f| f.contains("legacy.txt")));
+            .any(|f| f.contains("unverified.txt")));
 
         // Non-completed steps must truthfully report Denied, Failed, PendingReview, and Unverified.
         assert_eq!(draft.non_completed_steps.len(), 4);

@@ -92,7 +92,7 @@ impl MemoryProvenance {
 
     fn from_db(value: &str) -> Result<Self> {
         match value {
-            "explicit_user" | "import" => Ok(Self::ExplicitUser),
+            "explicit_user" => Ok(Self::ExplicitUser),
             "conversation" => Ok(Self::Conversation),
             _ => bail!("stored memory has unknown provenance"),
         }
@@ -193,7 +193,7 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
             scope_session_id TEXT,
             source_session_id TEXT,
             source_message_id TEXT,
-            provenance TEXT NOT NULL CHECK(provenance IN ('explicit_user', 'conversation', 'import')),
+            provenance TEXT NOT NULL CHECK(provenance IN ('explicit_user', 'conversation')),
             state TEXT NOT NULL CHECK(state IN ('confirmed', 'candidate', 'rejected', 'forgotten')),
             revision INTEGER NOT NULL CHECK(revision >= 1),
             created_at INTEGER NOT NULL,
@@ -847,18 +847,8 @@ mod tests {
     }
 
     #[test]
-    fn existing_schema_migrates_and_source_links_require_matching_session() {
-        let (root, path) = private_db("legacy");
-        let legacy = Connection::open(&path).unwrap();
-        legacy.execute_batch(
-            "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent_session_id TEXT, title TEXT NOT NULL,
-                 is_summarizing INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-             CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, parent_message_id TEXT,
-                 role TEXT NOT NULL, content TEXT, name TEXT, tool_call_id TEXT, tool_calls_json TEXT,
-                 token_count INTEGER NOT NULL, created_at INTEGER NOT NULL);",
-        ).unwrap();
-        drop(legacy);
-
+    fn source_links_require_matching_session() {
+        let (root, path) = private_db("source-links");
         let store = MetadataStore::open(&path).unwrap();
         add_session(&store, "session-a");
         add_session(&store, "session-b");
@@ -924,14 +914,6 @@ mod tests {
         assert_eq!(
             store.list_memories(MemoryFilter::default()).unwrap()[0].id,
             record.id
-        );
-    }
-
-    #[test]
-    fn legacy_import_provenance_maps_to_explicit_user() {
-        assert_eq!(
-            MemoryProvenance::from_db("import").unwrap(),
-            MemoryProvenance::ExplicitUser
         );
     }
 }
