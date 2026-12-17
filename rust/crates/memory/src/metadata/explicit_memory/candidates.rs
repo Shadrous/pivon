@@ -82,7 +82,7 @@ impl MetadataStore {
         }
         let source_row: Option<(Option<String>, i64)> = tx
             .query_row(
-                "SELECT content, COALESCE(scrubbed, 0) FROM messages
+                "SELECT content, scrubbed FROM messages
                  WHERE id = ?1 AND session_id = ?2 AND role = 'user'",
                 params![source_message_id, source_session_id],
                 |row| Ok((row.get(0)?, row.get(1)?)),

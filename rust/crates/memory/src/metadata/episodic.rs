@@ -653,7 +653,7 @@ impl MetadataStore {
         // Never re-index a scrubbed message.
         let is_scrubbed: i64 = tx
             .query_row(
-                "SELECT COALESCE(scrubbed, 0) FROM messages WHERE id = ?1",
+                "SELECT scrubbed FROM messages WHERE id = ?1",
                 params![msg.id],
                 |row| row.get(0),
             )
@@ -708,7 +708,7 @@ impl MetadataStore {
                 "SELECT id, session_id, parent_message_id, role, name, content, created_at
                  FROM messages
                  WHERE (?1 IS NULL OR session_id = ?1)
-                   AND COALESCE(scrubbed, 0) = 0
+                   AND scrubbed = 0
                    AND content IS NOT NULL
                    AND trim(content) != ''
                    AND (
@@ -763,7 +763,7 @@ impl MetadataStore {
                     "SELECT role, name, content FROM messages
                      WHERE id = ?1
                        AND session_id = ?2
-                       AND COALESCE(scrubbed, 0) = 0
+                       AND scrubbed = 0
                        AND content IS NOT NULL
                        AND trim(content) != ''
                        AND (
@@ -925,7 +925,7 @@ impl MetadataStore {
                 for msg in missing {
                     let is_scrubbed: i64 = tx
                         .query_row(
-                            "SELECT COALESCE(scrubbed, 0) FROM messages WHERE id = ?1",
+                            "SELECT scrubbed FROM messages WHERE id = ?1",
                             params![msg.id],
                             |row| row.get(0),
                         )
@@ -1101,7 +1101,7 @@ impl MetadataStore {
         let live_ids: HashSet<String> = {
             let conn = self.conn()?;
             let live = "SELECT id FROM messages WHERE session_id = ?1
-                     AND COALESCE(scrubbed, 0) = 0
+                     AND scrubbed = 0
                      AND content IS NOT NULL AND TRIM(content) != ''";
             // Limit the final source check to ranked candidates for sparse
             // queries. Keep a session scan for broad semantic result sets.
@@ -1232,7 +1232,7 @@ impl MetadataStore {
             let is_live: i64 = tx
                 .query_row(
                     "SELECT COUNT(*) FROM messages
-                     WHERE id = ?1 AND COALESCE(scrubbed, 0) = 0 AND content IS NOT NULL",
+                     WHERE id = ?1 AND scrubbed = 0 AND content IS NOT NULL",
                     params![mid],
                     |row| row.get(0),
                 )
@@ -1320,7 +1320,7 @@ impl MetadataStore {
             let is_live: i64 = tx
                 .query_row(
                     "SELECT COUNT(*) FROM messages
-                     WHERE id = ?1 AND COALESCE(scrubbed, 0) = 0 AND content IS NOT NULL",
+                     WHERE id = ?1 AND scrubbed = 0 AND content IS NOT NULL",
                     params![id],
                     |row| row.get(0),
                 )

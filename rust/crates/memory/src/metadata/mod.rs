@@ -359,7 +359,7 @@ impl MetadataStore {
         )?;
         enable_wal_with_retry(&conn)?;
         conn.execute_batch("BEGIN IMMEDIATE")?;
-        match Self::create_and_migrate_schema(&conn) {
+        match Self::create_schema(&conn) {
             Ok(()) => conn.execute_batch("COMMIT").map_err(Into::into),
             Err(error) => {
                 let _ = conn.execute_batch("ROLLBACK");

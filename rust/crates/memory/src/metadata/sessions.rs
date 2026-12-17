@@ -347,7 +347,7 @@ impl MetadataStore {
         let conn = self.conn()?;
 
         let mut stmt = conn.prepare(
-            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome, COALESCE(scrubbed, 0)
+            "SELECT id, session_id, parent_message_id, role, content, name, tool_call_id, tool_calls_json, sources_json, token_count, created_at, attachments_json, tool_outcome, scrubbed
              FROM messages WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
         )?;
 
@@ -443,7 +443,7 @@ impl MetadataStore {
             // depends on chronological order.
             let mut sql = String::from(
                 "SELECT id, session_id, parent_message_id, role, content, name,
-                        NULL, NULL, NULL, 0, created_at, NULL, tool_outcome, COALESCE(scrubbed, 0)
+                        NULL, NULL, NULL, 0, created_at, NULL, tool_outcome, scrubbed
                  FROM messages WHERE session_id = ?1",
             );
             if leaf.is_none() {
