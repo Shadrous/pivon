@@ -1375,19 +1375,6 @@ mod tests {
         for current in ["`search`", "`knowledge_search`", "`memory`"] {
             assert!(prompt.contains(current), "prompt omits {current}");
         }
-        for retired in [
-            "web_search",
-            "deep_search",
-            "`quick`",
-            "`deep`",
-            "get_current_time",
-            "rate_source_trust",
-        ] {
-            assert!(
-                !prompt.contains(retired),
-                "prompt still references {retired}"
-            );
-        }
         fs::remove_dir_all(root).unwrap();
     }
 

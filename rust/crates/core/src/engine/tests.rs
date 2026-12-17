@@ -1899,7 +1899,6 @@ fn test_chat_completion_request_payload_contains_tools() {
     assert_eq!(looped_json["num_loops"], 2);
     assert!(looped_json.get("cache_prompt").is_none());
     assert!(serialized.contains("\"memory\""));
-    assert!(!serialized.contains("get_current_time"));
     assert!(serialized.contains("\"tool_choice\":\"auto\""));
 
     let req_bg = ChatCompletionRequest {

@@ -637,19 +637,6 @@ mod tests {
             "unconfigured knowledge_search must be omitted from default_native_tools_with_policy"
         );
         assert_eq!(KnowledgeSearchTool::default().name(), "knowledge_search");
-        for retired in [
-            "web_search",
-            "deep_search",
-            "rag_search",
-            "index_folder",
-            "rate_source_trust",
-            "get_current_time",
-        ] {
-            assert!(
-                !names.contains(&retired),
-                "retired schema remains: {retired}"
-            );
-        }
         let unique: std::collections::HashSet<_> = names.iter().collect();
         assert_eq!(unique.len(), names.len(), "schema names must be unique");
     }

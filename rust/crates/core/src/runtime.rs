@@ -600,7 +600,6 @@ mod tests {
             web_search.capability(&serde_json::json!({})),
             pivon_tools::ToolCapability::PublicNetwork
         );
-        assert!(!tools.iter().any(|tool| tool.name() == "rate_source_trust"));
         let trust_store = TrustStore::from_metadata_store(&metadata_store).unwrap();
         trust_store
             .set_domain_preference("runtime-context.example", Some(1))

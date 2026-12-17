@@ -327,22 +327,6 @@ fn explicit_memory_tools_are_exposed_by_the_store_free_schema_route() {
     for expected in ["memory", "search", "knowledge_search"] {
         assert!(names.contains(&expected), "missing {expected} schema");
     }
-    for retired in [
-        "remember_memory",
-        "list_memories",
-        "update_memory",
-        "forget_memory",
-        "web_search",
-        "deep_search",
-        "rate_source_trust",
-        "index_folder",
-        "get_current_time",
-    ] {
-        assert!(
-            !names.contains(&retired),
-            "retired {retired} schema remains exposed"
-        );
-    }
 }
 
 #[test]

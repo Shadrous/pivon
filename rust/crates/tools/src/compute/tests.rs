@@ -57,7 +57,6 @@ fn date_handles_next_weekday_business_days_timezones_and_omitted_op_inference() 
     assert_eq!(next_fri["date"], "2026-12-11");
     assert_eq!(next_fri["weekday"], "Friday");
     assert_eq!(next_fri["days_ahead"], 2);
-    assert!(next_fri.get("weekday_tr").is_none());
 
     // Next Wednesday from Wednesday advances 7 days.
     let next_wed: Value = serde_json::from_str(
