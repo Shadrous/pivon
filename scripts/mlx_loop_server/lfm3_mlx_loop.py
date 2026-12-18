@@ -525,6 +525,12 @@ def _normalize_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             entry["content"] = "\n".join(text_parts)
         elif content is None:
             entry["content"] = ""
+        if entry.get("tool_calls"):
+            # OpenAI sends arguments as a JSON string; chat templates iterate a mapping.
+            entry["tool_calls"] = [
+                {**call, "function": {**call["function"], "arguments": json.loads(call["function"]["arguments"])}}
+                for call in entry["tool_calls"]
+            ]
         normalized.append(entry)
     return normalized
 
@@ -543,6 +549,7 @@ class LoadedLoopRuntime:
         tokenizer: Any,
         stream_fn: Callable[..., Iterator[int]],
         eos_token_ids: set[int],
+        tool_module: Optional[Any] = None,
     ):
         self.backend = backend
         self.model_id = model_id
@@ -553,6 +560,18 @@ class LoadedLoopRuntime:
         self.tokenizer = tokenizer
         self._stream_fn = stream_fn
         self.eos_token_ids = eos_token_ids
+        self.tool_module = tool_module
+
+    def parse_tool_calls(
+        self, text: str, tools: Optional[List[Dict[str, Any]]]
+    ) -> Tuple[str, List[Dict[str, Any]]]:
+        """Return the text without its tool calls, and the calls in OpenAI shape."""
+        if not tools or self.tool_module is None:
+            return text, []
+        from mlx_vlm.tools import process_tool_calls
+
+        result = process_tool_calls(text, self.tool_module, tools)
+        return (result.remaining_text, result.calls) if result.calls else (text, [])
 
     def format_chat_prompt(
         self,
@@ -653,6 +672,7 @@ def load_loop_runtime(
     try:
         import mlx_vlm
         from mlx_vlm.models.base import create_attention_mask, create_ssm_mask
+        from mlx_vlm.tools import _infer_tool_parser_from_processor, load_tool_module
 
         model, processor = mlx_vlm.load(model_path)
         tokenizer = getattr(processor, "tokenizer", processor)
@@ -665,6 +685,7 @@ def load_loop_runtime(
             create_ssm_mask_fn=create_ssm_mask,
         )
         eos_ids = _extract_eos_ids(tokenizer, getattr(lang_model, "config", None))
+        tool_parser = _infer_tool_parser_from_processor(processor)
         return LoadedLoopRuntime(
             backend="mlx",
             model_id=model_id,
@@ -675,6 +696,7 @@ def load_loop_runtime(
             tokenizer=tokenizer,
             stream_fn=runner.stream_generate,
             eos_token_ids=eos_ids,
+            tool_module=load_tool_module(tool_parser) if tool_parser else None,
         )
     except Exception as mlx_err:
         raise RuntimeError(f"Failed to load MLX loop runtime: {mlx_err}") from mlx_err

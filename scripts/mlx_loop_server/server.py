@@ -61,49 +61,6 @@ def _apply_stop_sequences(text: str, stop: Optional[Union[str, Sequence[str]]]) 
     return text, False
 
 
-def _extract_tool_calls(text: str) -> tuple[str, List[Dict[str, Any]]]:
-    """Parse `<tool_call>...</tool_call>` or `<|tool_call_start|>...<|tool_call_end|>` blocks."""
-    import re
-
-    tool_calls: List[Dict[str, Any]] = []
-    patterns = [
-        (r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL),
-        (r"<\|tool_call_start\|>\s*(.*?)\s*<\|tool_call_end\|>", re.DOTALL),
-    ]
-    cleaned = text
-    for pattern, flags in patterns:
-        matches = list(re.finditer(pattern, cleaned, flags))
-        if not matches:
-            continue
-        for match in matches:
-            raw_inner = match.group(1).strip()
-            try:
-                payload = json.loads(raw_inner)
-            except Exception:
-                continue
-            if not isinstance(payload, dict):
-                continue
-            fn = payload.get("function") if isinstance(payload.get("function"), dict) else payload
-            name = fn.get("name") or fn.get("tool_name")
-            if not isinstance(name, str) or not name:
-                continue
-            args = fn.get("arguments")
-            if args is None:
-                args = fn.get("parameters", {})
-            args_str = args if isinstance(args, str) else json.dumps(args)
-            tool_calls.append(
-                {
-                    "id": f"call_{uuid.uuid4().hex[:12]}",
-                    "type": "function",
-                    "function": {"name": name, "arguments": args_str},
-                }
-            )
-        if tool_calls:
-            cleaned = re.sub(pattern, "", cleaned, flags=flags).strip()
-            break
-    return cleaned, tool_calls
-
-
 def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> FastAPI:
     app = FastAPI(title="Pivon MLX Loop Server", version="0.1.0")
     inference_lock = threading.Lock()
@@ -182,7 +139,10 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
         effective_loops = clamp_num_loops(raw_loops, runtime.max_loops)
         stop = body.get("stop")
         stops = _normalize_stops(stop)
-        max_stop_len = max((len(s) for s in stops), default=0)
+        tool_marker = runtime.tool_module.tool_call_start if tools and runtime.tool_module else None
+        # Text that may be the start of a stop sequence or a tool call is held back.
+        held_markers = stops + [tool_marker] if tool_marker else stops
+        max_held_len = max((len(s) for s in held_markers), default=0)
         model_name = str(body.get("model") or runtime.model_id)
         completion_id = f"chatcmpl-{uuid.uuid4().hex[:16]}"
         created = int(time.time())
@@ -248,7 +208,9 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
                                 yield f"data: {json.dumps(chunk)}\n\n"
                             break
 
-                        safe_end = max(emitted_len, len(acc) - max(0, max_stop_len - 1))
+                        safe_end = max(emitted_len, len(acc) - max(0, max_held_len - 1))
+                        if tool_marker and tool_marker in acc:
+                            safe_end = acc.index(tool_marker)
                         emit = acc[emitted_len:safe_end]
                         emitted_len = safe_end
                         if emit:
@@ -267,7 +229,9 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
                             }
                             yield f"data: {json.dumps(chunk)}\n\n"
 
-                    if not hit_stop and emitted_len < len(acc):
+                    final_text = _apply_stop_sequences(acc, stops)[0] if hit_stop else acc
+                    _, tool_calls = runtime.parse_tool_calls(final_text, tools)
+                    if not tool_calls and not hit_stop and emitted_len < len(acc):
                         tail = acc[emitted_len:]
                         if tail:
                             chunk = {
@@ -285,20 +249,7 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
                             }
                             yield f"data: {json.dumps(chunk)}\n\n"
 
-                    final_text = _apply_stop_sequences(acc, stops)[0] if hit_stop else acc
-                    tool_calls: List[Dict[str, Any]] = []
-                    if tools:
-                        _, tool_calls = _extract_tool_calls(final_text)
                     if tool_calls:
-                        tc_deltas = [
-                            {
-                                "index": idx,
-                                "id": tc["id"],
-                                "type": "function",
-                                "function": tc["function"],
-                            }
-                            for idx, tc in enumerate(tool_calls)
-                        ]
                         tc_chunk = {
                             "id": completion_id,
                             "object": "chat.completion.chunk",
@@ -307,7 +258,7 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
                             "choices": [
                                 {
                                     "index": 0,
-                                    "delta": {"tool_calls": tc_deltas},
+                                    "delta": {"tool_calls": tool_calls},
                                     "finish_reason": None,
                                 }
                             ],
@@ -370,11 +321,7 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
                     break
             text = acc
 
-        tool_calls: List[Dict[str, Any]] = []
-        if tools:
-            cleaned, tool_calls = _extract_tool_calls(text)
-            if tool_calls:
-                text = cleaned
+        text, tool_calls = runtime.parse_tool_calls(text, tools)
         if tool_calls:
             finish_reason = "tool_calls"
         elif not hit_stop and stats.get("hit_max_tokens"):

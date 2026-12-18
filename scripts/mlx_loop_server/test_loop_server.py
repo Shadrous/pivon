@@ -26,11 +26,13 @@ if str(SERVER_DIR) not in sys.path:
 import mlx.core as mx
 import mlx.nn as nn
 
+from mlx_vlm.tools import load_tool_module
 from lfm3_mlx_loop import (
     LoadedLoopRuntime,
     LoopCoreConfig,
     MlxLfm3LoopCore,
     MlxLoopedRunner,
+    _normalize_messages,
     clamp_num_loops,
 )
 from server import create_app, parse_args, validate_loopback_host
@@ -351,11 +353,12 @@ class TestLoopServerContract(unittest.TestCase):
             max_tokens: int = 512,
             num_loops: int = 1,
             temperature: float = 0.0,
-            top_p: float = 1.0,
-            eos_token_ids: Any = None,
+            **_sampling: Any,
         ):
             cls.recorded_loops.append(num_loops)
             reply = f"loops={num_loops}"
+            if "read a.txt" in "".join(map(chr, prompt_ids)):
+                reply = "Reading.<tool_call>\n<function=read_file>\n<parameter=path>\na.txt\n</parameter>\n</function>\n</tool_call>"
             for ch in reply:
                 yield ord(ch)
 
@@ -369,6 +372,7 @@ class TestLoopServerContract(unittest.TestCase):
             tokenizer=_DummyTokenizer(),
             stream_fn=fake_stream,
             eos_token_ids=set(),
+            tool_module=load_tool_module("qwen3_coder"),
         )
         app = create_app(runtime, api_key=cls.api_key)
 
@@ -485,6 +489,33 @@ class TestLoopServerContract(unittest.TestCase):
             if "content" in delta:
                 content_parts.append(delta["content"])
         self.assertEqual("".join(content_parts), "loops=2")
+
+    def test_tool_calls_in_the_models_own_format(self) -> None:
+        payload = {
+            "messages": [{"role": "user", "content": "read a.txt"}],
+            "tools": [{"type": "function", "function": {"name": "read_file", "parameters": {}}}],
+        }
+        for stream in (False, True):
+            with self._request(
+                "/v1/chat/completions", method="POST", body={**payload, "stream": stream}, token=self.api_key
+            ) as resp:
+                raw = resp.read().decode("utf-8")
+            if stream:
+                chunks = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: {")]
+                parts = [c["choices"][0]["delta"] for c in chunks]
+            else:
+                parts = [json.loads(raw)["choices"][0]["message"]]
+            self.assertEqual("".join(p.get("content", "") for p in parts), "Reading.")
+            calls = [call for p in parts for call in p.get("tool_calls", [])]
+            self.assertEqual(
+                [call["function"] for call in calls],
+                [{"name": "read_file", "arguments": '{"path": "a.txt"}'}],
+            )
+
+    def test_history_tool_arguments_reach_the_template_as_a_mapping(self) -> None:
+        call = {"id": "c", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.txt"}'}}
+        normalized = _normalize_messages([{"role": "assistant", "content": "", "tool_calls": [call]}])
+        self.assertEqual(normalized[0]["tool_calls"][0]["function"]["arguments"], {"path": "a.txt"})
 
 
 if __name__ == "__main__":
