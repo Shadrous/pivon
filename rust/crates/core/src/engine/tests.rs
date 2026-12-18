@@ -938,6 +938,60 @@ async fn repeated_failures_get_a_note_then_an_answer_with_a_visible_notice() {
 }
 
 #[tokio::test]
+async fn unreadable_tool_arguments_are_recorded_as_json_and_reported_to_the_model() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let (port, mut captured) = scripted_transport(vec![
+        json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
+            "function": {"name": "accounting_tool", "arguments": "{\"payload\": \"a"}}]}),
+        json!({"content": "Done."}),
+    ])
+    .await;
+    let config = PivonConfig {
+        context_length: 8192,
+        max_tokens: 256,
+        tool_routing: false,
+        server_host: "127.0.0.1".to_string(),
+        server_port: port,
+        model_path: std::env::temp_dir().join("pivon-badargs-model-root"),
+        model_file: "badargs-fixture.gguf".to_string(),
+        server_path: std::env::temp_dir().join("pivon-badargs-server.exe"),
+        ..PivonConfig::default()
+    };
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config,
+    };
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(AccountingFixtureTool));
+    let mut messages = vec![ChatMessage::user("Run the fixture.")];
+    engine
+        .chat_with_tools(
+            &mut messages,
+            &dispatcher,
+            |_, _| true,
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
+    captured.recv().await.unwrap();
+    let request = captured.recv().await.unwrap();
+    let sent = request["messages"].as_array().unwrap();
+    let call = sent.iter().find(|m| m["tool_calls"].is_array()).unwrap();
+    let arguments = call["tool_calls"][0]["function"]["arguments"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(arguments).unwrap(),
+        json!({"raw": "{\"payload\": \"a"})
+    );
+    let result = sent.iter().find(|m| m["role"] == "tool").unwrap();
+    assert!(result["content"]
+        .as_str()
+        .unwrap()
+        .contains("Invalid arguments"));
+}
+
+#[tokio::test]
 async fn answer_citing_sources_without_a_search_is_retried_with_one() {
     ProcessRegistry::global().mark_ready_for_test().await;
     let (port, mut captured) = scripted_transport(vec![

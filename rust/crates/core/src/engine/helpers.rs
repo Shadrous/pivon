@@ -111,10 +111,14 @@ pub(super) fn record_learned_recovery(
 
 /// Repair common argument mistakes before validation, approval and dispatch,
 /// so the stored call, the approval prompt and the execution all agree.
+/// Arguments that cannot be read are kept as `{"raw": …}`: chat templates
+/// fail on history whose arguments are not a JSON object.
 pub(super) fn repair_tool_call_arguments(calls: &mut [ToolCall], dispatcher: &ToolDispatcher) {
     for call in calls {
         let Some(mut repaired) = pivon_tools::repair::parse_arguments(&call.function.arguments)
         else {
+            call.function.arguments =
+                serde_json::json!({ "raw": call.function.arguments }).to_string();
             continue;
         };
         if let Some(tool) = dispatcher.get(&call.function.name) {
@@ -134,6 +138,9 @@ pub(super) fn repair_tool_call_arguments(calls: &mut [ToolCall], dispatcher: &To
         }
     }
 }
+
+/// Tool result for a call whose arguments could not be read.
+pub(super) const INVALID_ARGUMENTS: &str = "Invalid arguments: they were not a JSON object, so the tool did not run. Call it again with one complete JSON object.";
 
 pub(super) fn ensure_unique_tool_call_ids(calls: &mut [ToolCall]) {
     // Model-provided IDs are request-local and can be repeated after sliding

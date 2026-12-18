@@ -5,8 +5,8 @@ use super::helpers::{
     ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error, offers_tool,
     record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
     wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
-    CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
-    UNFINISHED_ANSWER,
+    CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS, SEARCH_BEFORE_CITING,
+    STOPPED_ANSWER, UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, ChatStreamTimings,
@@ -842,8 +842,8 @@ impl InferenceEngine {
             && !state.selective_retry_used
             && turn + 1 < self.config.max_tool_turns
             && tool_calls.iter().all(|call| {
-                let args_val: Value = serde_json::from_str(&call.function.arguments)
-                    .unwrap_or(json!({ "raw": call.function.arguments }));
+                let args_val: Value =
+                    serde_json::from_str(&call.function.arguments).unwrap_or_default();
                 !dispatcher
                     .mutation_for_args(&call.function.name, &args_val)
                     .unwrap_or(false)
@@ -853,8 +853,8 @@ impl InferenceEngine {
         if selective_candidate
             && state.local_content_read
             && tool_calls.iter().any(|call| {
-                let args_val: Value = serde_json::from_str(&call.function.arguments)
-                    .unwrap_or(json!({ "raw": call.function.arguments }));
+                let args_val: Value =
+                    serde_json::from_str(&call.function.arguments).unwrap_or_default();
                 is_outbound_search_tool(&call.function.name, &args_val)
             })
         {
@@ -883,8 +883,8 @@ impl InferenceEngine {
             }
 
             let tool_name = call.function.name;
-            let args_val: Value = serde_json::from_str(&call.function.arguments)
-                .unwrap_or(json!({ "raw": call.function.arguments }));
+            let args_val: Value =
+                serde_json::from_str(&call.function.arguments).unwrap_or_default();
 
             if !selective_candidate {
                 on_event(ToolEngineEvent::CallingTool {
@@ -895,6 +895,20 @@ impl InferenceEngine {
                 })?;
             }
             call_arguments.insert(call.id.clone(), args_val.clone());
+
+            if pivon_tools::repair::parse_arguments(&raw_call_arguments[&call.id]).is_none() {
+                skipped_calls.push(ToolExecutionRecord {
+                    index: idx,
+                    call_id: call.id,
+                    tool_name,
+                    output: INVALID_ARGUMENTS.to_string(),
+                    success: false,
+                    outcome: pivon_memory::ToolOutcomeStatus::Failed,
+                    sources: Vec::new(),
+                    cleanup: Some(CleanupStatus::Observed),
+                });
+                continue;
+            }
 
             if let Some(note) = state.loop_guard.check(&tool_name, &args_val) {
                 info!("Skipped a repeated '{}' call", tool_name);
@@ -1091,7 +1105,10 @@ impl InferenceEngine {
             );
         }
 
-        let skipped_calls = !admitted.skipped_calls.is_empty();
+        let skipped_calls = admitted
+            .skipped_calls
+            .iter()
+            .any(|call| call.output != INVALID_ARGUMENTS);
         results.extend(admitted.skipped_calls);
         results.extend(
             admitted
