@@ -166,11 +166,6 @@ impl SettingsView {
                     view.draft.embedding_model_file = latest.embedding_model_file.clone();
                 }
                 view.saved = latest;
-                view.app.update(cx, |s, cx| {
-                    s.refresh_setup_status(cx);
-                    s.refresh_active_loop_head(cx);
-                    s.refresh_input_modalities(cx);
-                });
                 view.scan_models(cx);
                 view.refresh_learned_fixes(cx);
                 view.refresh_loop_heads(cx);

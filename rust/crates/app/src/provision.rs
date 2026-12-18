@@ -116,7 +116,7 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
                 );
                 selection.embedding_model_path = path_arg(&path)?;
             }
-            let result = engine_setup::save_engine_selection(selection)?;
+            let result = engine_setup::save_engine_selection(selection).await?;
             if !result.saved {
                 let reasons = result
                     .issues

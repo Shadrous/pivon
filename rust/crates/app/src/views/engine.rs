@@ -5,6 +5,7 @@ use crate::assets::Icon;
 use crate::components::input::TextInput;
 use crate::components::*;
 use crate::runtime;
+use crate::state;
 use crate::theme::*;
 use gpui::{
     div, prelude::*, px, Context, Entity, EventEmitter, PathPromptOptions, SharedString, Window,
@@ -114,13 +115,18 @@ impl EngineCard {
         self.issues.clear();
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = runtime::blocking(move || engines::save_engine_selection(selection)).await;
+            let result = runtime::run(engines::save_engine_selection(selection)).await;
+            // Settings may be closed by now: loading waits for a running reply.
+            let _ = cx.update(state::refresh_engine);
             let _ = this.update(cx, |card, cx| {
                 card.saving = false;
                 match result {
                     Ok(result) if result.saved => {
                         card.set_draft(result.selection, cx);
-                        card.message = Some("Engine and models saved.".into());
+                        card.message = Some(match result.load_error {
+                            None => "Engine and models saved.".into(),
+                            Some(error) => format!("Saved, but the model did not load: {error}"),
+                        });
                         cx.emit(EngineCardEvent::Saved);
                         card.load(true, cx);
                     }
@@ -554,7 +560,7 @@ impl Render for EngineCard {
                     Button::new(
                         "engine-save",
                         if self.saving {
-                            "Checking…"
+                            "Applying…"
                         } else {
                             "Save engine and models"
                         },

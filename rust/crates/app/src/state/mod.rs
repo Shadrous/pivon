@@ -197,6 +197,16 @@ impl EventEmitter<AppEvent> for AppState {}
 pub struct AppStateHandle(pub Entity<AppState>);
 impl Global for AppStateHandle {}
 
+/// Re-read what the app shows about the engine after it changed.
+pub fn refresh_engine(cx: &mut App) {
+    let app = cx.global::<AppStateHandle>().0.clone();
+    app.update(cx, |state, cx| {
+        state.refresh_setup_status(cx);
+        state.refresh_active_loop_head(cx);
+        state.refresh_input_modalities(cx);
+    });
+}
+
 /// Show an error toast from anywhere.
 pub fn notify_error(cx: &mut App, message: impl Into<SharedString>) {
     let message = message.into();
@@ -1548,8 +1558,7 @@ impl AppState {
         }));
     }
 
-    /// Save the full settings form. Rebinds the summon shortcut when it changed,
-    /// and loads a newly selected llama.cpp/Bonsai model so the save applies.
+    /// Save the full settings form. Rebinds the summon shortcut when it changed.
     pub fn save_settings(
         &mut self,
         candidate: PivonConfig,
@@ -1560,27 +1569,8 @@ impl AppState {
             if let Some(pending) = pending {
                 pending.await;
             }
-            let previous = pivon_api::settings::get_config();
             let hotkey = candidate.hotkey_summon.clone();
-            let model_changed = candidate.model_file != previous.model_file
-                || candidate.model_path != previous.model_path;
-            let reload_with = candidate.clone();
             let result = runtime::run(desktop::save_settings(candidate)).await;
-            let reload =
-                if result.is_ok() && model_changed && reload_with.engine.kind.is_llama_server() {
-                    Some(
-                        runtime::run(async move {
-                            desktop::switch_model(&previous, &reload_with).await
-                        })
-                        .await,
-                    )
-                } else {
-                    None
-                };
-            let reload_error = match &reload {
-                Some(Err(error)) => Some(format!("{error:#}")),
-                _ => None,
-            };
             this.update(cx, |state, cx| {
                 state.config = pivon_api::settings::get_config();
                 state.refresh_setup_status(cx);
@@ -1590,18 +1580,9 @@ impl AppState {
                         cx.emit(AppEvent::RebindSummon(hotkey));
                     }
                 }
-                if let Some(error) = &reload_error {
-                    state.error(
-                        format!("Settings saved, but the new model did not load: {error}"),
-                        cx,
-                    );
-                }
                 cx.notify();
             })?;
-            match reload {
-                Some(Err(error)) => Err(error),
-                _ => result.map(|_| ()),
-            }
+            result.map(|_| ())
         })
     }
 

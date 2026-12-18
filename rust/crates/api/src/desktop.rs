@@ -167,24 +167,13 @@ pub async fn preload_model() -> Result<()> {
 pub async fn switch_model(baseline: &PivonConfig, requested: &PivonConfig) -> Result<PivonConfig> {
     let latest = crate::settings::get_config();
     let saved = merge_config_changes(baseline, requested, &latest)?;
-    // Skip eager Loop Head reconciliation. This operation owns the load and
+    // Skip the eager reload. This operation owns the load and
     // must also roll back if the config was saved but runtime apply failed.
     let error = match save_config_and_apply(saved.clone()) {
-        Ok(()) => {
-            // Reclaim the current model's memory before planning its replacement.
-            if baseline.model_file != requested.model_file
-                || baseline.model_path != requested.model_path
-                || baseline.engine.kind != requested.engine.kind
-            {
-                let _ = pivon_core::process::ProcessRegistry::global()
-                    .unload_server()
-                    .await;
-            }
-            match load_model().await {
-                Ok(()) => return Ok(saved),
-                Err(error) => error,
-            }
-        }
+        Ok(()) => match load_model().await {
+            Ok(()) => return Ok(saved),
+            Err(error) => error,
+        },
         Err(error) => {
             if !config_is_saved(&saved) {
                 return Err(error);
@@ -334,7 +323,7 @@ pub fn save_config_and_apply(config: PivonConfig) -> Result<()> {
     crate::system::apply_daemon_config(&config)
 }
 
-fn config_is_saved(candidate: &PivonConfig) -> bool {
+pub(crate) fn config_is_saved(candidate: &PivonConfig) -> bool {
     let persisted = crate::settings::get_config();
     match (
         serde_json::to_value(persisted),
@@ -346,7 +335,7 @@ fn config_is_saved(candidate: &PivonConfig) -> bool {
 }
 
 /// Save configuration, apply it, and reconcile the managed search service and
-/// Loop Head server when relevant settings changed. Search failures never undo a
+/// the running engine when relevant settings changed. Search failures never undo a
 /// saved policy.
 pub async fn save_config_reconciling(config: PivonConfig) -> Result<()> {
     let previous = crate::settings::get_config();
@@ -360,37 +349,12 @@ pub async fn save_config_reconciling(config: PivonConfig) -> Result<()> {
             tracing::warn!(detail = ?status.detail, "managed SearXNG reconciliation failed");
         }
     }
-    reconcile_loop_head_server(&previous, &saved).await?;
+    // A sleeping app stays asleep and uses the new settings when it wakes.
+    if !crate::system::is_daemon_sleeping() && !pivon_core::process::same_server(&previous, &saved)
+    {
+        load_model().await?;
+    }
     Ok(())
-}
-
-/// Transparently restart the managed oMLX / `mlx_loop_server` backend when
-/// toggling a Loop Head between `Off` and active (or changing the active
-/// Loop Head ID, model, or engine) while a model is loaded.
-async fn reconcile_loop_head_server(previous: &PivonConfig, current: &PivonConfig) -> Result<()> {
-    let omlx = pivon_core::engines::EngineKind::Omlx;
-    if current.engine.kind != omlx && previous.engine.kind != omlx {
-        return Ok(());
-    }
-    let was_loop_server = previous.effective_num_loops() > 1;
-    let now_loop_server = current.effective_num_loops() > 1;
-    let old_id = previous.loop_head_config().loop_head_id;
-    let new_id = current.loop_head_config().loop_head_id;
-    let model_or_engine_changed = previous.model_file != current.model_file
-        || previous.model_path != current.model_path
-        || previous.engine.kind != current.engine.kind;
-    let loop_head_changed =
-        was_loop_server != now_loop_server || (now_loop_server && old_id != new_id);
-    if !model_or_engine_changed && !loop_head_changed {
-        return Ok(());
-    }
-    if crate::system::is_daemon_sleeping() || !crate::system::get_system_status().is_model_loaded {
-        return Ok(());
-    }
-    let _ = pivon_core::process::ProcessRegistry::global()
-        .unload_server()
-        .await;
-    load_model().await
 }
 
 /// The sampling the selected model's maker ships with the weights, shown as

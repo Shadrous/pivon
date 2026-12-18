@@ -37,15 +37,13 @@ struct ServerConfigIdentity {
     speculative: bool,
     parallel_slots: Option<u32>,
     budget_mb: Option<u64>,
+    /// Set only while a Loop Head is on.
     loop_head_id: Option<String>,
-    loop_head_active: bool,
 }
 
 impl ServerConfigIdentity {
     fn from_config(config: &PivonConfig) -> Self {
         let loop_cfg = config.loop_head_config();
-        let loop_head_active =
-            loop_cfg.loop_head_id.is_some() && loop_cfg.depth != crate::loop_heads::LoopDepth::Off;
         Self {
             engine: config.engine.kind,
             model_path: config.resolve_model_path(),
@@ -62,10 +60,16 @@ impl ServerConfigIdentity {
             speculative: config.engine.speculative,
             parallel_slots: config.engine.parallel_slots,
             budget_mb: config.model_memory_budget_mb,
-            loop_head_id: loop_cfg.loop_head_id,
-            loop_head_active,
+            loop_head_id: loop_cfg
+                .loop_head_id
+                .filter(|_| loop_cfg.depth != crate::loop_heads::LoopDepth::Off),
         }
     }
+}
+
+/// Whether one running server can serve both configurations.
+pub fn same_server(a: &PivonConfig, b: &PivonConfig) -> bool {
+    ServerConfigIdentity::from_config(a) == ServerConfigIdentity::from_config(b)
 }
 
 /// How to start one managed engine: program, arguments and extra environment.
@@ -1662,7 +1666,8 @@ impl ProcessRegistry {
     }
 
     /// Ensure the configured server is healthy and represented by the registry.
-    /// Concurrent callers wait for the one owner performing startup.
+    /// Concurrent callers wait for the one owner performing startup. Replacing a
+    /// server that runs another configuration waits for its active leases.
     pub async fn ensure_server_ready(
         &self,
         config: &PivonConfig,
@@ -1673,6 +1678,7 @@ impl ProcessRegistry {
         let desired_identity = ServerConfigIdentity::from_config(config);
         loop {
             let notified = self.lifecycle_notify.notified();
+            let released = self.lease_notify.notified();
             let claim = {
                 let mut inner = self.lifecycle.lock().await;
                 match inner.state {
@@ -1682,21 +1688,8 @@ impl ProcessRegistry {
                     {
                         Some(false)
                     }
-                    LifecycleState::Ready => {
-                        if self.active_lease_count() > 0 {
-                            anyhow::bail!(
-                                "cannot replace the inference server while {} inference lease(s) are active",
-                                self.active_lease_count()
-                            );
-                        }
-                        inner.state = LifecycleState::Loading;
-                        inner.active_config = None;
-                        inner.last_error = None;
-                        self.lifecycle_state
-                            .store(LifecycleState::Loading.as_u8(), Ordering::SeqCst);
-                        Some(true)
-                    }
-                    LifecycleState::Unloaded | LifecycleState::Failed => {
+                    LifecycleState::Ready if self.active_lease_count() > 0 => None,
+                    LifecycleState::Ready | LifecycleState::Unloaded | LifecycleState::Failed => {
                         inner.state = LifecycleState::Loading;
                         inner.active_config = None;
                         inner.last_error = None;
@@ -1708,7 +1701,10 @@ impl ProcessRegistry {
             };
 
             let Some(owns_transition) = claim else {
-                notified.await;
+                tokio::select! {
+                    () = notified => {}
+                    () = released => {}
+                }
                 continue;
             };
 
@@ -1760,6 +1756,16 @@ impl ProcessRegistry {
     }
 
     async fn start_server(&self, config: &PivonConfig, client: &reqwest::Client) -> Result<()> {
+        let wanted = ServerConfigIdentity::from_config(config);
+        let runs_other = self
+            .server_process
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|process| process.identity() != Some(&wanted));
+        if runs_other {
+            self.stop_server_process().await?;
+        }
         if is_healthy(client, config).await && self.ensure_server_registered(config).await? {
             return Ok(());
         }
@@ -1773,18 +1779,7 @@ impl ProcessRegistry {
             );
         }
 
-        self.cancel_prewarm();
-        if let Some(mut stale) = self.take_server_process().await {
-            if let Err(error) = stale.kill().await {
-                if stale.is_alive() {
-                    let restored_pid = stale.pid().unwrap_or(0);
-                    let mut guard = self.server_process.lock().await;
-                    *guard = Some(stale);
-                    self.live_pid.store(restored_pid, Ordering::SeqCst);
-                }
-                return Err(error.context("failed to replace the existing llama-server"));
-            }
-        }
+        self.stop_server_process().await?;
 
         // Refuse to spawn when a foreign listener already holds the port;
         // otherwise `wait_for_owned_health` would accept the foreign `/health`
@@ -1821,6 +1816,22 @@ impl ProcessRegistry {
         self.live_pid.store(spawned_pid, Ordering::SeqCst);
         let mut inner = self.lifecycle.lock().await;
         inner.active_config = Some(ServerConfigIdentity::from_config(config));
+        Ok(())
+    }
+
+    async fn stop_server_process(&self) -> Result<()> {
+        self.cancel_prewarm();
+        if let Some(mut stale) = self.take_server_process().await {
+            if let Err(error) = stale.kill().await {
+                if stale.is_alive() {
+                    let restored_pid = stale.pid().unwrap_or(0);
+                    let mut guard = self.server_process.lock().await;
+                    *guard = Some(stale);
+                    self.live_pid.store(restored_pid, Ordering::SeqCst);
+                }
+                return Err(error.context("failed to replace the existing llama-server"));
+            }
+        }
         Ok(())
     }
 
@@ -1933,7 +1944,7 @@ impl ProcessRegistry {
     /// Adopt a configured server that is already listening on its API port.
     ///
     /// Returns `true` when the registry has a live controllable server after
-    /// this call. A healthy HTTP endpoint alone is not sufficient because the
+    /// this call, even one started with another configuration. A healthy HTTP endpoint alone is not sufficient because the
     /// sleep path must be able to terminate the backing process.
     pub async fn ensure_server_registered(&self, config: &PivonConfig) -> Result<bool> {
         if !config.engine.kind.is_managed() {
@@ -1947,7 +1958,10 @@ impl ProcessRegistry {
         {
             let mut guard = self.server_process.lock().await;
             if let Some(process) = guard.as_mut() {
-                if process.refresh_alive().await && process.identity() == Some(&desired_identity) {
+                if process.refresh_alive().await {
+                    if process.identity() != Some(&desired_identity) {
+                        return Ok(true);
+                    }
                     let pid = process.pid().unwrap_or(0);
                     drop(guard);
                     self.live_pid.store(pid, Ordering::SeqCst);
@@ -2490,7 +2504,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn active_lease_blocks_idle_model_replacement() {
+    async fn replacing_a_model_waits_for_the_active_lease() {
         let registry = ProcessRegistry::new();
         let current = PivonConfig::default();
         let mut replacement = current.clone();
@@ -2510,13 +2524,24 @@ mod tests {
             .await
             .expect("configured live process is admitted");
         let client = reqwest::Client::new();
-        let error = registry
-            .ensure_server_ready(&replacement, &client)
+        let mut load = Box::pin(registry.ensure_server_ready(&replacement, &client));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut load)
+                .await
+                .is_err(),
+            "replacement must wait for the active lease"
+        );
+        assert_eq!(registry.lifecycle_state(), LifecycleState::Ready);
+        // Sleep must still control the old server after the config changed.
+        assert!(registry
+            .ensure_server_registered(&replacement)
             .await
-            .expect_err("replacement must wait for the active lease");
-        assert!(error.to_string().contains("active"));
+            .unwrap());
         assert_eq!(registry.lifecycle_state(), LifecycleState::Ready);
         drop(lease);
+        // The replacement model file does not exist, so only the stop succeeds.
+        load.await.unwrap_err();
+        assert!(registry.get_server_process().lock().await.is_none());
     }
 
     #[cfg(windows)]

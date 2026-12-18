@@ -133,6 +133,8 @@ pub struct EngineSaveResultDto {
     pub saved: bool,
     pub issues: Vec<CompatibilityIssueDto>,
     pub selection: EngineSelectionDto,
+    /// Why the saved model did not load, when it was due to load now.
+    pub load_error: Option<String>,
 }
 
 /// Engines, their install state here, and the saved selection.
@@ -153,9 +155,9 @@ pub(crate) fn check_engine_selection(selection: &EngineSelectionDto) -> Vec<Comp
     issues_for(selection)
 }
 
-/// Save a selection. An incompatible selection is not saved; its issues are
-/// returned for the UI to prompt with.
-pub fn save_engine_selection(selection: EngineSelectionDto) -> Result<EngineSaveResultDto> {
+/// Save a selection and load it unless the app sleeps. An incompatible
+/// selection is not saved; its issues are returned for the UI to prompt with.
+pub async fn save_engine_selection(selection: EngineSelectionDto) -> Result<EngineSaveResultDto> {
     let mut issues = issues_for(&selection);
     let previous = saved_selection(&crate::settings::get_config());
     // Preserve idempotent setup while keeping a completely empty profile invalid.
@@ -185,13 +187,20 @@ pub fn save_engine_selection(selection: EngineSelectionDto) -> Result<EngineSave
             saved: false,
             issues,
             selection,
+            load_error: None,
         });
     }
-    let config = crate::settings::update_config(|config| apply_selection(config, &selection))?;
+    let mut config = crate::settings::get_config();
+    apply_selection(&mut config, &selection)?;
+    let load_error = match crate::desktop::save_config_reconciling(config.clone()).await {
+        Err(error) if crate::desktop::config_is_saved(&config) => Some(format!("{error:#}")),
+        result => result.map(|()| None)?,
+    };
     Ok(EngineSaveResultDto {
         saved: true,
         issues: Vec::new(),
         selection: saved_selection(&config),
+        load_error,
     })
 }
 
