@@ -11,6 +11,9 @@ const SETTINGS: (f32, f32) = (900.0, 640.0);
 /// The black rim around the summon card's composer on a side edge, and
 /// below it on every edge.
 pub const CARD_OUTLINE: f32 = 6.0;
+/// Least width of the open island: the card's chip row with every chip and
+/// button showing, and a stretch left to drag it by.
+const OPEN_WIDTH: f32 = 500.0;
 /// Content height assumed for the summon card until it has been measured.
 pub const CARD_CONTENT_GUESS: u16 = 96;
 
@@ -178,15 +181,15 @@ pub fn island_size(shape: Shape, edge: Edge, screen: &Screen) -> Size<Pixels> {
             let above = card_inset_top(edge, screen);
             let height = above + f32::from(content) + CARD_OUTLINE;
             let width = if edge == Edge::Top {
-                (notch_width + 200.0).max(420.0)
+                (notch_width + 200.0).max(OPEN_WIDTH)
             } else {
-                400.0
+                OPEN_WIDTH
             };
             (width, height)
         }
         (Shape::Stage, _) => {
             let tall = f32::from(screen.area.size.height) * 0.86;
-            ((notch_width + 160.0).max(460.0), tall.min(760.0))
+            ((notch_width + 160.0).max(OPEN_WIDTH), tall.min(760.0))
         }
     };
     // Never wider or taller than the room the edge leaves.
