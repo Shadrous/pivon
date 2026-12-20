@@ -15,6 +15,10 @@ On Apple Silicon, `omlx`'s bundled Python already includes `mlx`, `mlx_vlm`, `sa
   --api-key <private-token>
 ```
 
+## Prompt reuse
+
+The server keeps the last chat's cache, so a request that continues it only runs its new tokens. `usage.prompt_tokens_details.cached_tokens` reports how many were reused. Changing `num_loops` starts over. Requests at 1 loop (Pivon's background tasks) neither use nor replace the saved chat.
+
 ## Endpoints
 
 - `GET /health`: Readiness probe (`{"status": "ok", "loop_head": true, "loop_head_id": ..., "max_loops": 4}`).

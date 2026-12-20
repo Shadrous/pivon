@@ -26,6 +26,9 @@ if str(SERVER_DIR) not in sys.path:
 import mlx.core as mx
 import mlx.nn as nn
 
+from mlx_vlm.models.base import create_attention_mask, create_ssm_mask
+from mlx_vlm.models.lfm3.config import ModelConfig
+from mlx_vlm.models.lfm3.language import LanguageModel
 from mlx_vlm.tools import load_tool_module
 from lfm3_mlx_loop import (
     LoadedLoopRuntime,
@@ -326,6 +329,64 @@ class TestMlxLoopMathAndCache(unittest.TestCase):
         self.assertEqual(clamp_num_loops(-3, 4), 1)
         self.assertEqual(clamp_num_loops(2, 4), 2)
         self.assertEqual(clamp_num_loops(99, 4), 4)
+
+
+class TestPromptReuse(unittest.TestCase):
+    """Runs oMLX's own LFM3 layers, so every real cache type is rewound."""
+
+    def setUp(self) -> None:
+        mx.random.seed(3)
+        kinds = ["conv", "full_attention", "conv", "sliding_attention", "full_attention", "sliding_attention"]
+        model = LanguageModel(
+            ModelConfig(
+                hidden_size=32,
+                intermediate_size=48,
+                num_hidden_layers=6,
+                num_attention_heads=4,
+                num_key_value_heads=2,
+                vocab_size=64,
+                layer_types=kinds,
+                sliding_window=8,
+            )
+        )
+        cfg = LoopCoreConfig(hidden_size=32, intermediate_size=16, loop_start=2, loop_end=4, dt_rank=4)
+        core = MlxLfm3LoopCore(cfg).attach_to_model(model)
+        mx.eval(model.parameters(), core.parameters())
+        self.new_runner = lambda: MlxLoopedRunner(model, core, create_attention_mask, create_ssm_mask)
+        self.runner = self.new_runner()
+
+    def ask(self, prompt: List[int], expected_reuse: int, num_loops: int = 4) -> List[int]:
+        """Reply to `prompt`, which must match the reply of a runner with nothing saved."""
+        stats: Dict[str, Any] = {}
+        reply = list(self.runner.stream_generate(prompt, 12, num_loops, stats=stats))
+        self.assertEqual(reply, list(self.new_runner().stream_generate(prompt, 12, num_loops)))
+        self.assertEqual(stats["cached_tokens"], expected_reuse)
+        return reply
+
+    def test_reused_prompts_reply_like_fresh_ones(self) -> None:
+        prompt = [(i * 7) % 61 for i in range(40)]
+        reply = self.ask(prompt, 0)
+        # The next message continues after the reply.
+        longer = prompt + reply + [5, 9, 2]
+        self.ask(longer, 52)
+        # An edited reply goes back to the end of the first prompt, again and again.
+        for edited in ([1, 2, 3], [4, 5]):
+            self.ask(prompt + edited, 39)
+        # The same prompt again, a background task at 1 loop, then another loop depth.
+        self.ask(prompt, 39)
+        self.ask([8] * 20, 0, num_loops=1)
+        self.ask(prompt, 39)
+        self.ask(prompt, 0, num_loops=2)
+        # A change near the start leaves nothing to reuse.
+        self.ask(prompt, 39, num_loops=2)
+        self.ask([60] + prompt, 0, num_loops=2)
+
+    def test_a_cancelled_reply_leaves_a_usable_prompt(self) -> None:
+        prompt = [(i * 7) % 61 for i in range(40)]
+        cancelled = self.runner.stream_generate(prompt, 12, 4)
+        next(cancelled), next(cancelled)
+        cancelled.close()
+        self.ask(prompt + [3, 4], 39)
 
 
 class _DummyTokenizer:

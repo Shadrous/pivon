@@ -9,9 +9,10 @@ Implements the exact math of `lfm3_loop_core.py`:
 
 from __future__ import annotations
 
+import copy
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -79,6 +80,7 @@ def clamp_num_loops(num_loops: Optional[int], max_loops: int) -> int:
 try:
     import mlx.core as mx
     import mlx.nn as nn
+    from mlx_vlm.models.cache import KVCache
 
     MLX_AVAILABLE = True
 except ImportError:
@@ -278,6 +280,50 @@ def _unwrap_language_model(model: Any) -> Any:
     return model.language_model if hasattr(model, "language_model") else model
 
 
+PREFILL_CHUNK = 512
+MAX_CHECKPOINTS = 8
+
+
+@dataclass
+class _SavedPrompt:
+    """The last chat's cache, so its next request only runs the new tokens.
+
+    Full-attention slots can be cut back to any position. Sliding-window and
+    ShortConv slots cannot, so `checkpoints` holds `(position, copies of them)`.
+    """
+
+    num_loops: int
+    cache: List[List[Any]]
+    tokens: List[int] = field(default_factory=list)
+    checkpoints: List[Tuple[int, List[List[Any]]]] = field(default_factory=list)
+
+    def checkpoint(self, tokens: List[int]) -> None:
+        kept = [[None if isinstance(c, KVCache) else copy.deepcopy(c) for c in slots] for slots in self.cache]
+        mx.eval([c.state for slots in kept for c in slots if c is not None])
+        self.tokens = tokens
+        self.checkpoints = [*self.checkpoints, (len(tokens), kept)][-MAX_CHECKPOINTS:]
+
+    def rewind(self, prompt_ids: List[int]) -> int:
+        """Return to the last checkpoint that `prompt_ids` starts with; 0 if none."""
+        shared = 0
+        # At least one prompt token has to run to produce logits.
+        for old, new in zip(self.tokens, prompt_ids[:-1]):
+            if old != new:
+                break
+            shared += 1
+        self.checkpoints = [c for c in self.checkpoints if c[0] <= shared]
+        if not self.checkpoints:
+            return 0
+        position, kept = self.checkpoints[-1]
+        for slots, copies in zip(self.cache, kept):
+            for k, saved in enumerate(copies):
+                if saved is None:
+                    slots[k].offset = min(slots[k].offset, position)
+                else:
+                    slots[k] = copy.deepcopy(saved)
+        return position
+
+
 class MlxLoopedRunner:
     """Autoregressive MLX runner with per-loop KV + ShortConv cache slots."""
 
@@ -293,6 +339,7 @@ class MlxLoopedRunner:
         self.core = core
         self._create_attention_mask = create_attention_mask_fn
         self._create_ssm_mask = create_ssm_mask_fn
+        self._saved: Optional[_SavedPrompt] = None
 
     def make_loop_cache(self) -> List[List[Any]]:
         """Allocate `cache[layer_idx][loop_idx]` slots.
@@ -406,11 +453,35 @@ class MlxLoopedRunner:
         presence_penalty: float = 0.0,
         eos_token_ids: Optional[set[int]] = None,
         exit_threshold: Optional[float] = None,
+        stats: Optional[Dict[str, Any]] = None,
     ) -> Iterator[int]:
-        cache = self.make_loop_cache()
-        tokens = mx.array([prompt_ids], dtype=mx.int32)
+        # Pivon's background tasks run at 1 loop; they must not replace the chat.
+        reusable = num_loops > 1 and exit_threshold is None
+        run, reused = None, 0
+        if reusable:
+            run, self._saved = self._saved, None
+            if run is not None and run.num_loops == num_loops:
+                reused = run.rewind(prompt_ids)
+        if not reused:
+            run = _SavedPrompt(num_loops, self.make_loop_cache())
+        if stats is not None:
+            stats["cached_tokens"] = reused
+        cache = run.cache
+
+        last = len(prompt_ids) - 1
+        for start in range(reused, last, PREFILL_CHUNK):
+            chunk = mx.array([prompt_ids[start : min(start + PREFILL_CHUNK, last)]], dtype=mx.int32)
+            self.forward_step(chunk, cache=cache, num_loops=num_loops, exit_threshold=exit_threshold)
+            mx.eval([c.state for slots in cache for c in slots])
+        if reusable:
+            if reused < last:
+                run.checkpoint(prompt_ids[:last])
+            self._saved = run
         logits, cache, _ = self.forward_step(
-            tokens, cache=cache, num_loops=num_loops, exit_threshold=exit_threshold
+            mx.array([prompt_ids[last:]], dtype=mx.int32),
+            cache=cache,
+            num_loops=num_loops,
+            exit_threshold=exit_threshold,
         )
         generated_ids: List[int] = []
         next_tok = _sample_mlx(
@@ -448,6 +519,8 @@ class MlxLoopedRunner:
                 generated_ids=generated_ids,
             )
             mx.eval(next_tok)
+        if reusable:
+            run.checkpoint(prompt_ids + generated_ids)
 
 
 def _sample_mlx(
@@ -639,6 +712,7 @@ class LoadedLoopRuntime:
                 repetition_penalty=repetition_penalty,
                 presence_penalty=presence_penalty,
                 eos_token_ids=self.eos_token_ids,
+                stats=state,
             ):
                 generated_ids.append(tok_id)
                 state["completion_tokens"] = len(generated_ids)

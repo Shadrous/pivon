@@ -289,6 +289,7 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
                             "prompt_tokens": prompt_tokens,
                             "completion_tokens": completion_tokens,
                             "total_tokens": prompt_tokens + completion_tokens,
+                            "prompt_tokens_details": {"cached_tokens": stats.get("cached_tokens", 0)},
                         }
                     yield f"data: {json.dumps(done_chunk)}\n\n"
                     yield "data: [DONE]\n\n"
@@ -353,6 +354,7 @@ def create_app(runtime: LoadedLoopRuntime, api_key: Optional[str] = None) -> Fas
                     "prompt_tokens": prompt_tokens,
                     "completion_tokens": completion_tokens,
                     "total_tokens": prompt_tokens + completion_tokens,
+                    "prompt_tokens_details": {"cached_tokens": stats.get("cached_tokens", 0)},
                 },
             }
         )
