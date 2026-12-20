@@ -666,6 +666,9 @@ def load_loop_runtime(
         )
     if not MLX_AVAILABLE:
         raise RuntimeError("MLX runtime is unavailable in this Python environment")
+    # MLX keeps freed buffers for reuse. Every prompt length needs new sizes, so
+    # they only pile up (11 GB after three 4x replies) until macOS runs short.
+    mx.set_cache_limit(0)
     resolved_lh_id = loop_head_id or lh_path.name
     model_id = Path(model_path).name or model_path
 
