@@ -201,6 +201,7 @@ impl Global for AppStateHandle {}
 pub fn refresh_engine(cx: &mut App) {
     let app = cx.global::<AppStateHandle>().0.clone();
     app.update(cx, |state, cx| {
+        state.config = pivon_api::settings::get_config();
         state.refresh_setup_status(cx);
         state.refresh_active_loop_head(cx);
         state.refresh_input_modalities(cx);
