@@ -1103,7 +1103,7 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
     let m7 = add_msg("m7", "user", "What database did we pick?", 7);
     let all_messages = vec![m1, m2, m3, m4, m5, m6, m7];
     let all_summaries = store.get_summaries(&session.id, None).unwrap();
-    let budget = ContextBudget::new(500, 200);
+    let budget = ContextBudget::new(560, 200);
     let counter = TokenCounter::new("127.0.0.1", port);
 
     let assembled = SlidingWindow::assemble_with_explicit_memories(

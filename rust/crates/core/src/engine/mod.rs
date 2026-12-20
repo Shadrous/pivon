@@ -300,6 +300,24 @@ impl InferenceEngine {
             prepared.push(ChatMessage::system(&grounded));
         }
 
+        let is_typed = |message: &ChatMessage| {
+            message.role == MessageRole::User
+                && message.name.as_deref() != Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
+        };
+        // Messages from outside the conversation store are being sent now.
+        if let Some(latest) = prepared.iter_mut().rev().find(|message| is_typed(message)) {
+            latest
+                .sent_at
+                .get_or_insert_with(|| environment.local_datetime.clone());
+        }
+        for message in prepared.iter_mut() {
+            if let Some(sent_at) = message.sent_at.take() {
+                let text = message.content.take().unwrap_or_default();
+                let note = crate::config::sent_note(&sent_at);
+                message.content = Some(format!("{text}\n\n{note}"));
+            }
+        }
+
         prepared
     }
 

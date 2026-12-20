@@ -704,6 +704,11 @@ impl SlidingWindow {
             .as_deref()
             .and_then(|json_str| serde_json::from_str::<Vec<ToolCall>>(json_str).ok());
 
+        let sent_at = (role == MessageRole::User)
+            .then(|| chrono::DateTime::from_timestamp(rec.created_at as i64, 0))
+            .flatten()
+            .map(|time| crate::config::local_minute(&time.with_timezone(&chrono::Local)));
+
         ChatMessage {
             role,
             content,
@@ -712,6 +717,7 @@ impl SlidingWindow {
             tool_calls,
             reasoning_content: None,
             media,
+            sent_at,
         }
     }
 }

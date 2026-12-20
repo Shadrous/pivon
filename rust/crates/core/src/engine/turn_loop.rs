@@ -328,6 +328,10 @@ impl InferenceEngine {
             if !matches!(prepared.first(), Some(m) if m.role == MessageRole::System) {
                 prepared.insert(0, ChatMessage::system(self.config.direct_answer_prompt()));
             }
+            // Host details, the time included, are left out here.
+            for message in &mut prepared {
+                message.sent_at = None;
+            }
             prepared
         } else {
             self.prepare_messages_with_environment(messages, &state.environment)
@@ -836,6 +840,7 @@ impl InferenceEngine {
             tool_calls: Some(tool_calls.clone()),
             reasoning_content: None,
             media: Default::default(),
+            sent_at: None,
         });
 
         let mut selective_candidate = self.config.selective_verification

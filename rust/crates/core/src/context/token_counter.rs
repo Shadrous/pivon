@@ -111,6 +111,10 @@ impl TokenCounter {
 
         tokens += message.media.tokens;
 
+        if let Some(ref sent_at) = message.sent_at {
+            tokens += self.estimate_text(&crate::config::sent_note(sent_at)) + 1;
+        }
+
         if let Some(ref reasoning) = message.reasoning_content {
             tokens += self.estimate_text(reasoning) + 2;
         }

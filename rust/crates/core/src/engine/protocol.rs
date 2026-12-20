@@ -55,6 +55,10 @@ pub struct ChatMessage {
     /// Attachments sent to the model with this message.
     #[serde(skip)]
     pub media: MessageMedia,
+    /// Local time a stored user message was sent. The outgoing request shows it
+    /// after the text, the same way on every later turn.
+    #[serde(skip)]
+    pub sent_at: Option<String>,
 }
 
 /// Attachments a message carries to the model. Ones the model cannot read,
@@ -111,6 +115,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             media: MessageMedia::default(),
+            sent_at: None,
         }
     }
 
@@ -123,6 +128,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             media: MessageMedia::default(),
+            sent_at: None,
         }
     }
 
@@ -135,6 +141,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             media: MessageMedia::default(),
+            sent_at: None,
         }
     }
 
@@ -151,6 +158,7 @@ impl ChatMessage {
             tool_calls: None,
             reasoning_content: None,
             media: MessageMedia::default(),
+            sent_at: None,
         }
     }
 }

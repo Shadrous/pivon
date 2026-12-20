@@ -28,10 +28,7 @@ pub fn current_host_environment() -> HostEnvironment {
     let local = chrono::Local::now();
     let utc_offset = local.format("%:z").to_string();
     HostEnvironment {
-        // Minutes, not seconds: the block sits early in the system prompt, so
-        // any change makes the engine re-read the tool schemas and the whole
-        // conversation after it.
-        local_datetime: local.format("%Y-%m-%d %H:%M").to_string(),
+        local_datetime: local_minute(&local),
         timezone_name: host_timezone_name(&local, &utc_offset),
         utc_offset,
         operating_system: std::env::consts::OS.to_string(),
@@ -40,6 +37,10 @@ pub fn current_host_environment() -> HostEnvironment {
             .map(|path| path.display().to_string())
             .unwrap_or_else(|_| "unavailable".to_string()),
     }
+}
+
+pub(crate) fn local_minute(time: &chrono::DateTime<chrono::Local>) -> String {
+    time.format("%Y-%m-%d %H:%M").to_string()
 }
 
 #[cfg(windows)]
@@ -1170,10 +1171,12 @@ use pivon_memory::is_loopback_host;
 
 const DEFAULT_ASSISTANT_PROMPT: &str = "You are Pivon, a helpful local assistant.";
 
+/// Holds the date but not the time. The block sits before the tool schemas and
+/// the conversation, so a clock here would make the engine read all of them
+/// again every minute. `sent_note` gives the time on each user message.
 pub(crate) fn host_environment_block(environment: &HostEnvironment) -> String {
     format!(
-        "<host_environment>\n{} {} (UTC offset {})\n{}{} {} | {}\n</host_environment>",
-        environment.local_datetime,
+        "<host_environment>\n- The app, not the user, adds the local time after each user message. The newest one is the current time.\n- Time zone: {} (UTC offset {})\n{}- {} {} | {}\n</host_environment>",
         environment.timezone_name,
         environment.utc_offset,
         upcoming_dates(&environment.local_datetime),
@@ -1181,6 +1184,11 @@ pub(crate) fn host_environment_block(environment: &HostEnvironment) -> String {
         environment.architecture,
         environment.workspace,
     )
+}
+
+/// The local time a user message was sent, as the model sees it after the text.
+pub(crate) fn sent_note(local_datetime: &str) -> String {
+    format!("<host_environment>Local time: {local_datetime}</host_environment>")
 }
 
 /// Today's weekday and the next seven dates with their weekdays, so a small
@@ -1534,7 +1542,11 @@ mod tests {
         let prompt = config.build_grounded_system_prompt_with_environment(&environment);
 
         assert!(prompt.starts_with(&saved_prompt));
-        assert!(prompt.contains("2099-12-31 23:59:58"));
+        assert!(prompt.contains("Today is Thursday 2099-12-31"));
+        assert!(
+            !prompt.contains("23:59"),
+            "a clock here would break prompt reuse"
+        );
         assert_eq!(prompt.matches("<host_environment>").count(), 1);
         assert!(prompt.contains("in the user's language"));
         assert!(prompt.contains("search's optional `language`"));

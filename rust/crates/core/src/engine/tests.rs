@@ -479,6 +479,7 @@ async fn reused_or_missing_model_ids_are_normalized_before_envelopes_and_results
             }]),
             reasoning_content: None,
             media: Default::default(),
+            sent_at: None,
         },
         ChatMessage::tool("old result", "call_0", "evidence_fixture"),
         ChatMessage::user("repeat the same tool twice"),
@@ -604,8 +605,8 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
     );
     let first_prompt = first[0].content.as_deref().unwrap();
     let second_prompt = second[0].content.as_deref().unwrap();
-    assert!(first_prompt.contains("2026-09-26 23:59:59"));
-    assert!(second_prompt.contains("2026-09-27 00:00:01"));
+    assert!(first_prompt.contains("Today is Saturday 2026-09-26"));
+    assert!(second_prompt.contains("Today is Sunday 2026-09-27"));
     assert!(second_prompt.contains("UTC (UTC offset +00:00)"));
     assert_eq!(second_prompt.matches("<host_environment>").count(), 1);
     assert!(second_prompt.contains("Keep these system rules."));
@@ -616,17 +617,18 @@ fn direct_request_refreshes_environment_and_call_ids_are_fresh_across_requests()
         ChatMessage::assistant("first answer"),
         ChatMessage::user("what time is it?"),
     ];
-    let early = engine
-        .prepare_messages_with_environment(&conversation, &test_environment("2026-09-27 09:00"));
-    let late = engine
+    let sent = engine
         .prepare_messages_with_environment(&conversation, &test_environment("2026-09-27 09:07"));
-    assert_ne!(early[0].content, late[0].content);
-    let system = late[0].content.as_deref().unwrap();
+    let system = sent[0].content.as_deref().unwrap();
     assert!(system.starts_with("Keep these system rules."));
-    assert!(system.contains("2026-09-27 09:07"));
-    assert_eq!(late.len(), conversation.len());
-    assert_eq!(late[1].content.as_deref(), Some("first question"));
-    assert_eq!(late[3].content.as_deref(), Some("what time is it?"));
+    assert_eq!(sent.len(), conversation.len());
+    assert_eq!(sent[1].content.as_deref(), Some("first question"));
+    assert_eq!(
+        sent[3].content.as_deref(),
+        Some(
+            "what time is it?\n\n<host_environment>Local time: 2026-09-27 09:07</host_environment>"
+        )
+    );
 
     let make_call = || ToolCall {
         id: "call_0".to_string(),
@@ -673,15 +675,83 @@ fn environment_stays_in_one_system_message() {
     );
     let system = first[0].content.as_deref().unwrap();
     assert_eq!(first[0].role, MessageRole::System);
-    assert!(system.contains("2026-11-22 09:00"));
+    assert!(!system.contains("09:00"));
     assert_eq!(first.len(), 2);
-    assert_eq!(first[1].content.as_deref(), Some("hi"));
+    assert_eq!(
+        first[1].content.as_deref(),
+        Some("hi\n\n<host_environment>Local time: 2026-11-22 09:00</host_environment>")
+    );
     let refreshed = second[0].content.as_deref().unwrap();
     assert_eq!(refreshed.matches("<host_environment>").count(), 1);
-    assert!(refreshed.contains("2026-11-22 09:05"));
     assert_eq!(second.len(), 4);
     assert_eq!(second[2].content.as_deref(), Some("Hello!"));
-    assert_eq!(second[3].content.as_deref(), Some("what day is it?"));
+    assert_eq!(
+        second[3].content.as_deref(),
+        Some(
+            "what day is it?\n\n<host_environment>Local time: 2026-11-22 09:05</host_environment>"
+        )
+    );
+}
+
+#[test]
+fn a_later_minute_extends_the_prompt_without_changing_its_start() {
+    let config = PivonConfig::default();
+    let store = pivon_memory::metadata::MetadataStore::open_in_memory().unwrap();
+    let session = store.create_session("clock", None, "Clock", None).unwrap();
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config,
+    };
+    let nine = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 22, 9, 0, 0).unwrap();
+    let mut parent = None;
+    let mut request_after = |role: &str, text: &str, minute: i64| {
+        let time = nine + chrono::Duration::minutes(minute);
+        let id = format!("m{minute}");
+        store
+            .add_session_message(&pivon_memory::metadata::MessageRecord {
+                id: id.clone(),
+                session_id: session.id.clone(),
+                parent_message_id: parent.replace(id),
+                role: role.into(),
+                content: Some(text.into()),
+                name: None,
+                tool_call_id: None,
+                tool_calls_json: None,
+                sources_json: None,
+                attachments_json: None,
+                tool_outcome: None,
+                scrubbed: false,
+                token_count: 1,
+                created_at: time.timestamp() as u64,
+            })
+            .unwrap();
+        let manager = crate::context::ContextManager::new(store.clone(), &engine.config);
+        let context = manager.bind_session(Some(&session.id)).unwrap();
+        let mut environment = engine.config.host_environment();
+        environment.local_datetime = crate::config::local_minute(&time);
+        let messages = manager
+            .assemble_context_in(&context, None)
+            .unwrap()
+            .messages;
+        let sent = engine.prepare_messages_with_environment(&messages, &environment);
+        sent.iter()
+            .map(|m| m.content.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let first = request_after("user", "hi", 0);
+    request_after("assistant", "Hello!", 1);
+    let second = request_after("user", "what time is it?", 7);
+
+    assert_eq!(second[..first.len()], first);
+    assert_eq!(
+        first[1],
+        "hi\n\n<host_environment>Local time: 2026-11-22 09:00</host_environment>"
+    );
+    assert_eq!(
+        second[3],
+        "what time is it?\n\n<host_environment>Local time: 2026-11-22 09:07</host_environment>"
+    );
 }
 
 struct ConcurrentCancellationTool {

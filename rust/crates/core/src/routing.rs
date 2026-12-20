@@ -321,6 +321,7 @@ mod tests {
                 }]),
                 reasoning_content: None,
                 media: Default::default(),
+                sent_at: None,
             },
             ChatMessage::tool("chunk", "call_rr_1", "read_result"),
             ChatMessage::assistant("Done."),

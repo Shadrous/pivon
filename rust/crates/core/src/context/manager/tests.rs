@@ -693,9 +693,9 @@ fn transient_environment_refreshes_each_assembly_without_persisting_or_misaccoun
 
     assert_eq!(first_system.matches("<host_environment>").count(), 1);
     assert_eq!(second_system.matches("<host_environment>").count(), 1);
-    assert!(first_system.contains("2026-09-26 23:59:58"));
+    assert!(first_system.contains("2026-09-26"));
     assert!(first_system.contains("Europe/Istanbul (UTC offset +03:00)"));
-    assert!(second_system.contains("2026-09-27 00:01:02"));
+    assert!(second_system.contains("Today is Sunday 2026-09-27"));
     assert!(second_system.contains("UTC (UTC offset +00:00)"));
     assert!(second_system.contains("C:\\work\\project"));
     assert!(!second_system.contains("User Home"));
