@@ -220,9 +220,9 @@ async fn table_reconciles_filtered_csv_with_path_policy_and_branch_results() {
     let scope = ResultScopeHandle::new("s1", Some(msg_id.to_string()));
     let tool = ComputeTool::with_context(Some(policy), store, Some(scope));
 
-    assert!(!tool.is_mutating());
+    // Read-only even when the model leaves out `action`: never ask for approval.
     assert!(!tool
-        .mutation_for_args(&json!({"action": "table", "path": "invoices.csv"}))
+        .mutation_for_args(&json!({"expression": "48213 * 9177"}))
         .unwrap());
 
     // Filtered semicolon CSV sum.

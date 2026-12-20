@@ -175,18 +175,6 @@ impl Tool for ComputeTool {
         ToolCapability::LocalOnly
     }
 
-    fn mutation_for_args(&self, args: &Value) -> Result<bool> {
-        let action = args
-            .get("action")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .context("compute requires 'action' ('eval', 'date', or 'table')")?;
-        match action {
-            "eval" | "date" | "table" => Ok(false),
-            other => bail!("unknown compute action '{other}'; use eval, date, or table"),
-        }
-    }
-
     async fn execute(&self, args: Value) -> Result<String> {
         let action = args
             .get("action")

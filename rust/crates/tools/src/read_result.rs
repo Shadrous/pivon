@@ -121,17 +121,6 @@ impl Tool for ReadResultTool {
         ToolCapability::LocalOnly
     }
 
-    fn mutation_for_args(&self, args: &Value) -> anyhow::Result<bool> {
-        let id = args
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| anyhow::anyhow!("read_result requires a non-empty 'id' handle"))?;
-        let _ = id;
-        Ok(false)
-    }
-
     async fn execute(&self, args: Value) -> anyhow::Result<String> {
         let id = args
             .get("id")
