@@ -49,7 +49,8 @@ impl SettingsView {
                 ),
                 cx,
             ));
-        if self.models.is_empty() {
+        let gguf = d.engine.kind.is_llama_server();
+        if gguf && self.models.is_empty() {
             models = models.child(body_muted("No .gguf files in the models folder.", cx));
         }
         for name in self.models.clone() {
@@ -97,7 +98,11 @@ impl SettingsView {
         if let Some(error) = self.model_error.clone() {
             models = models.child(error_text(error, cx));
         }
-        models = models.child(caption("Put .gguf models in the models folder. Vision projectors (mmproj) can go there or in a mmproj subfolder.", cx));
+        models = models.child(caption(if gguf {
+            "Put .gguf models in the models folder. Vision projectors (mmproj) can go there or in a mmproj subfolder.".to_string()
+        } else {
+            format!("Choose the model for {} under Chat engine above.", d.engine.kind.display_name())
+        }, cx));
         out.push(any(models));
 
         // Context and sampling.
