@@ -17,7 +17,7 @@ cargo run --manifest-path rust/Cargo.toml -p pivon-app
 
 Run these from the repository root. `prepare-runtimes` downloads and verifies the pinned runtime artifacts. In **Settings → Setup and dependencies**, choose an engine and point to an existing model or use the model catalog. Start with **Qwen3.5 4B** for general use or **LFM3 1.7B Q8** for lighter use. Install the optional ONNX MiniLM folder to use semantic search and conversation recall.
 
-The managed runtime supports upstream `llama.cpp`, a separate Bonsai `llama.cpp` build for supported ternary weights, and oMLX on Apple Silicon. You can also configure an external OpenAI-compatible endpoint. The Mac build uses a floating island and a docked workspace. The Windows portable build includes a managed SearXNG runtime. [Build and packaging guide](docs/BUILD.md)
+The managed runtime supports upstream `llama.cpp`, a separate Bonsai `llama.cpp` build for supported ternary weights, and oMLX on Apple Silicon. You can also configure an external OpenAI-compatible endpoint. On Apple Silicon with oMLX, LFM3 1.7B can run with the curated [Loop Head preview](https://huggingface.co/Shadrous/LFM3-1.7B-LoopHead-Preview), which passes each token through the middle layers up to four times. Install it under **Settings → Model and engine**, then set the depth from the composer chip. The Mac build uses a floating island and a docked workspace. The Windows portable build includes a managed SearXNG runtime. [Build and packaging guide](docs/BUILD.md)
 
 The desktop opens even if you have no engine or model yet. Sending a draft with missing local files opens Setup and keeps your draft. After setup, close Settings and send it again.
 
@@ -48,7 +48,7 @@ Open **Settings → Extensions → Pivon Extras** and click **Install** next to 
 | **English/Turkish citations** | Localize the appended source heading and filter common English and Turkish words when matching claims to sources. |
 | **Turkish dates** | Accept Turkish weekday names in the date tool and include the localized weekday in the result. |
 
-Tool approvals and network policy apply with every module enabled. Pivon downloads the small rule packs from the public sibling repository using your online-tools setting. Profiles upgrading from the earlier bundled version install each pack once. For controlled comparisons, the eval harness accepts a repeatable `--extra <module-id>` flag and records the enabled modules in its JSON report. [Pivon Extras source and contribution guide](https://github.com/Shadrous/pivon-extra) · [Eval flags](https://github.com/Shadrous/pivon-evals/tree/feat/harness-v2-evals#running-evals-expects-pivon-next-to-this-repo)
+Tool approvals and network policy apply with every module enabled. Pivon downloads the small rule packs from the public sibling repository using your online-tools setting. Profiles upgrading from the earlier bundled version install each pack once. For controlled comparisons, the eval harness accepts a repeatable `--extra <module-id>` flag and records the enabled modules in its JSON report. [Pivon Extras source and contribution guide](https://github.com/Shadrous/pivon-extra) · [Eval flags](https://github.com/Shadrous/pivon-evals#running-evals-expects-pivon-next-to-this-repo)
 
 ## How the harness works
 
@@ -80,7 +80,7 @@ A missing candidate contributes zero for that list. Exact identifiers and recenc
 
 [Recent evidence and limitations](docs/marketing/EVIDENCE.md) · [Response formatting](docs/FILE_RESPONSE_FORMAT.md) · [Agent comparison audit](docs/QWEN_AND_BONSAI.md)
 
-The sibling eval repo records fixture-based tool use, real-profile chores, engine timing, and branch recall separately. The following results come from **recorded December 10 runs**. The later live macOS checks below exercise the desktop and CLI and have a different purpose.
+The sibling eval repo records fixture-based tool use, real-profile chores, engine timing, and branch recall separately. The following results come from **recorded December 10 runs**. The later live macOS checks below exercise the app itself and have a different purpose.
 
 ### Compute tool on and off
 
@@ -116,7 +116,7 @@ Record the fixture revision, weights and quantization, engine build, context and
 
 ## Verification
 
-On December 11, the Apple Silicon desktop and CLI ran a disposable profile with **LFM3 1.7B Q8, pinned llama.cpp b12387 and ONNX MiniLM**. Live checks covered chat and exact arithmetic, branching and handoff, Settings approval and persistence, a real file grant, batch copy and undo, indexing and retrieval, reviewed memory, local skill inspection, reminder controls and CLI sleep/wake. The workspace suite passed **758 tests**, with two ignored, and the deterministic routing smoke passed **61 checks across five languages**. [Live check details and platform limits](docs/USER_ACCEPTANCE.md#macos-live-smoke-2026-12-11)
+On December 11, the Apple Silicon desktop and the command-line client of that time (since removed) ran a disposable profile with **LFM3 1.7B Q8, pinned llama.cpp b12387 and ONNX MiniLM**. Live checks covered chat and exact arithmetic, branching and handoff, Settings approval and persistence, a real file grant, batch copy and undo, indexing and retrieval, reviewed memory, local skill inspection, reminder controls and CLI sleep/wake. The workspace suite passed **758 tests**, with two ignored, and the deterministic routing smoke passed **61 checks across five languages**. [Live check details and platform limits](docs/USER_ACCEPTANCE.md#macos-live-smoke-2026-12-11)
 
 On macOS, all four Extras installed and activated from Settings. The shared runtime then used the downloaded weekday pack in an offline LFM3 1.7B turn and returned `weekday_tr: Salı` for `SALI`. The eval flags support controlled measurements of the rule packs.
 
@@ -127,7 +127,7 @@ cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D war
 cargo test --manifest-path rust/Cargo.toml --workspace
 ```
 
-[Source and agent guide](AGENTS.md) · [Active improvement plan](docs/IMPROVEMENT_PLAN.md) · [Future concepts](docs/Planned/SLM_HARNESS_NEXT_CONCEPTS_PLAN.md) · [Archive](docs/archive/) · [Wave 2 handoff](docs/AUDIT_WAVE_2_HANDOFF.md)
+[Source and agent guide](AGENTS.md) · [Active improvement plan](docs/IMPROVEMENT_PLAN.md) · [Future concepts](docs/Planned/SLM_HARNESS_NEXT_CONCEPTS_PLAN.md) · [Archive](docs/archive/)
 
 ## License
 

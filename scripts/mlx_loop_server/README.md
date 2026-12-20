@@ -7,7 +7,7 @@ Lightweight OpenAI-compatible loopback server (`127.0.0.1`) that executes curate
 On Apple Silicon, `omlx`'s bundled Python already includes `mlx`, `mlx_vlm`, `safetensors`, `transformers`, `fastapi`, and `uvicorn`:
 
 ```sh
-/opt/homebrew/Cellar/omlx/0.8.0rc1/libexec/bin/python3.11 scripts/mlx_loop_server/server.py \
+"$(brew --prefix omlx)/libexec/bin/python3.11" scripts/mlx_loop_server/server.py \
   --host 127.0.0.1 \
   --port 8000 \
   --model ~/Projects/local-model-storage/mlx/LFM3-1.7B-MLX-8bit \
@@ -19,6 +19,8 @@ On Apple Silicon, `omlx`'s bundled Python already includes `mlx`, `mlx_vlm`, `sa
 
 The server keeps the last chat's cache, so a request that continues it only runs its new tokens. `usage.prompt_tokens_details.cached_tokens` reports how many were reused. Changing `num_loops` starts over. Requests at 1 loop (Pivon's background tasks) neither use nor replace the saved chat.
 
+The cache lives here because this server replaces `omlx serve` while a Loop Head is on, so oMLX's own cache is not running. Remove this server and its cache only once one of Pivon's engines runs Loop Heads natively.
+
 ## Endpoints
 
 - `GET /health`: Readiness probe (`{"status": "ok", "loop_head": true, "loop_head_id": ..., "max_loops": 4}`).
@@ -29,5 +31,5 @@ The server keeps the last chat's cache, so a request that continues it only runs
 ## Tests
 
 ```sh
-/opt/homebrew/Cellar/omlx/0.8.0rc1/libexec/bin/python3.11 -m unittest discover -s scripts/mlx_loop_server -p "test_*.py" -v
+"$(brew --prefix omlx)/libexec/bin/python3.11" -m unittest discover -s scripts/mlx_loop_server -p "test_*.py" -v
 ```

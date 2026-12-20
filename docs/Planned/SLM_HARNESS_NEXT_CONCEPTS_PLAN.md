@@ -79,9 +79,9 @@ Structured tool outcomes now reach the CLI and desktop. The secret-echo guard an
 ### Concept 6 — Compiled Deterministic Micro-Workflows ("SLM Plans, Rust Executes")
 - **Verified Gap:**
   - Pivon's Phase 2 North Star targets recurring personal chores (*"Every Friday, gather notes for this project, list unresolved items with citations, and stage referenced files"*).
-  - Today, scheduled `agent_prompt` tasks and saved workflows re-run a full multi-turn `1.7B–4B` agent loop every time (4–8 model requests, 60–120 s, compounding per-turn failure probability `p^k`).
+  - Today, scheduled `agent_prompt` tasks re-run a full multi-turn `1.7B–4B` agent loop every time (4–8 model requests, 60–120 s, compounding per-turn failure probability `p^k`).
 - **Concept Design:**
-  - Allow promoting a verified recurring chore into a **hybrid typed workflow** stored in SQLite (`memory/src/workflows.rs`):
+  - Allow promoting a verified recurring chore into a **hybrid typed workflow** stored in SQLite (a new store; the earlier workflow matching was removed):
     - **Deterministic Rust stages** handle file discovery (`list_dir`/`ripgrep_search`), `compute` filtering/math, and `file_batch` staging with full `PathPolicy` + preview/undo guarantees.
     - **A single scoped SLM stage** runs *only* on the exact minimal curated slice (e.g., extract unresolved items with citations from the gathered excerpts), with zero tool-calling churn.
   - Because each SLM call sees only minimal focused context, accuracy jumps dramatically (matching our empirical `87.5%` scoped vs. `71.9%` cluttered gap on `4B`) while wall time drops from ~90 s to ~8–15 s.

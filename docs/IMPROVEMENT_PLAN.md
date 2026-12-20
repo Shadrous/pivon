@@ -4,7 +4,7 @@
 
 ## North Star
 
-Stop adding speculative harness techniques for their own sake. Pivon already has tool routing, argument repair, native thinking budgets, selective $N=2$ verification, stream watchdogs, compaction v2, pointerized `#rN` handles, context folding, and workflow memory.
+Stop adding speculative harness techniques for their own sake. Pivon already has tool routing, argument repair, native thinking budgets, selective $N=2$ verification, stream watchdogs, compaction v2, pointerized `#rN` handles, and context folding.
 
 Phase 2 judges every change against one product bar:
 **Can someone on a modest machine (4–12 GB VRAM or 16 GB Apple Silicon) finish a real everyday chore faster than doing it by hand, trust what changed, and recover cleanly from a mistake?**

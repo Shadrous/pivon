@@ -1,12 +1,12 @@
 # Progressive tools in the production Pivon CLI
 
-12 December 2026 · Colab · follow-up to [the Pi-inspired experiment](PI_HARNESS_INVESTIGATION.md)
+12 December 2026 · Colab · follow-up to [the Pi-inspired experiment](../../PI_HARNESS_INVESTIGATION.md)
 
 **Keep progressive tools opt-in.** The production implementation improved strict accuracy on LFM3 1.7B and tied adapted mini on the combined sample. On Qwen3.5 4B the gain over default Pivon remains uncertain. Both models used more time and more tokens than default Pivon. The next experiment should isolate typed submission from tool exposure.
 
 ## What was tested
 
-The app and CLI use the same Rust Send API. Both Pivon conditions here run the actual [pivon-cli](../rust/crates/cli/src/main.rs) binary, configured through TOML. Its [JSON lines input](../rust/crates/cli/src/jsonl.rs) starts a new session per record, denies approval requests and returns the API answer, model request metrics and operation events. The caller supplies only a prompt. It never supplies a benchmark ID, gold answer, extra system message, tool schema or action handler. The external driver owns fixture preparation, ordering, timing and grading. There is no evaluation version of the Rust inference loop.
+The app and CLI use the same Rust Send API. Both Pivon conditions here run the actual [pivon-cli](https://github.com/Shadrous/pivon/blob/0ad4425/rust/crates/cli/src/main.rs) binary, configured through TOML. Its [JSON lines input](https://github.com/Shadrous/pivon/blob/0ad4425/rust/crates/cli/src/jsonl.rs) starts a new session per record, denies approval requests and returns the API answer, model request metrics and operation events. The caller supplies only a prompt. It never supplies a benchmark ID, gold answer, extra system message, tool schema or action handler. The external driver owns fixture preparation, ordering, timing and grading. There is no evaluation version of the Rust inference loop.
 
 | Condition | Interface |
 |---|---|
