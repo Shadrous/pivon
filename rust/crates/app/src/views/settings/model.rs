@@ -101,7 +101,7 @@ impl SettingsView {
         models = models.child(caption(if gguf {
             "Put .gguf models in the models folder. Vision projectors (mmproj) can go there or in a mmproj subfolder.".to_string()
         } else {
-            format!("Choose the model for {} under Chat engine above.", d.engine.kind.display_name())
+            format!("Choose the {} model under Chat engine above.", d.engine.kind.display_name())
         }, cx));
         out.push(any(models));
 

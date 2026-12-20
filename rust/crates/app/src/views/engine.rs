@@ -554,6 +554,7 @@ impl Render for EngineCard {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .when_some(self.message.clone(), |el, m| el.child(caption(m, cx))),
                 )
                 .child(
