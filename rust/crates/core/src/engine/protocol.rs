@@ -290,6 +290,9 @@ pub(super) struct ChatStreamChunk {
     pub(super) usage: Option<ChatStreamUsage>,
     #[serde(default)]
     pub(super) timings: Option<ChatStreamTimings>,
+    /// Sent in place of a chunk when the engine fails partway through a reply.
+    #[serde(default)]
+    pub(super) error: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

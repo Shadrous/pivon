@@ -4925,3 +4925,78 @@ fn file_reply_reminder_never_targets_old_reads_or_other_messages() {
         assert!(!request[1].content.as_ref().unwrap().contains("value alone"));
     }
 }
+
+/// Answer one request with `body`, then return what the user saw and the result.
+async fn reply_to_hello(status: &str, kind: &str, body: String) -> (String, Result<String>) {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _request = read_json_request(&mut socket).await;
+        socket.write_all(response.as_bytes()).await.unwrap();
+    });
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_port: port,
+            max_tool_turns: 2,
+            ..PivonConfig::default()
+        },
+    };
+    let mut messages = vec![ChatMessage::user("Hello")];
+    let mut shown = String::new();
+    let result = engine
+        .chat_with_tools_async_approval_streaming(
+            &mut messages,
+            &ToolDispatcher::new(),
+            |_, _, _| async { true },
+            |_| Ok(()),
+            |chunk| {
+                if let StreamChunkEvent::Content(text) = chunk {
+                    shown.push_str(&text);
+                }
+            },
+            None,
+        )
+        .await;
+    (shown, result)
+}
+
+#[tokio::test]
+async fn an_engine_out_of_memory_is_an_error_not_part_of_the_answer() {
+    let text = |content: &str| {
+        let chunk = json!({"choices": [{"delta": {"content": content}}]});
+        format!("data: {chunk}\n\n")
+    };
+    let announced = text("\n\n[Error: Request aborted: hard watermark 3.1 GB]");
+    let error = json!({"error": {"code": "prefill_memory_aborted", "message": "hard watermark"}});
+    let sse = "text/event-stream";
+
+    // Stopped partway through a reply.
+    let body = format!(
+        "{}{announced}data: {error}\n\ndata: [DONE]\n\n",
+        text("Hello!")
+    );
+    let (shown, result) = reply_to_hello("200 OK", sse, body).await;
+    assert_eq!(shown, "Hello!");
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("enough free memory"), "{message}");
+    assert!(!message.contains("watermark"), "{message}");
+
+    // Refused before it started.
+    let (_, result) =
+        reply_to_hello("400 Bad Request", "application/json", error.to_string()).await;
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("enough free memory"), "{message}");
+
+    // A model may write the same words; without an error they are its answer.
+    let body = format!("{}{announced}data: [DONE]\n\n", text("It printed:"));
+    let (shown, result) = reply_to_hello("200 OK", sse, body).await;
+    assert!(result.is_ok());
+    assert!(shown.contains("[Error: Request aborted"), "{shown}");
+}

@@ -1,12 +1,12 @@
 use super::client::{is_loopback_host, next_inference_stream_item, send_inference_request};
 use super::helpers::{
     append_to_latest_tool_or_user, append_to_latest_user_message, apply_learned_fixes_to_calls,
-    attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning,
-    ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error, offers_tool,
-    record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
+    attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning, engine_error_message,
+    engine_refusal_message, ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error,
+    offers_tool, record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
     wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
-    CITED_WITHOUT_SEARCH, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS, SEARCH_BEFORE_CITING,
-    STOPPED_ANSWER, UNFINISHED_ANSWER,
+    CITED_WITHOUT_SEARCH, ENGINE_ERROR_TEXT, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS,
+    SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, ChatStreamTimings,
@@ -574,7 +574,7 @@ impl InferenceEngine {
                 Some("stream"),
             )?;
             let err_text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("llama-server error: {}", err_text);
+            anyhow::bail!(engine_refusal_message(&err_text));
         }
 
         let mut stream = resp.bytes_stream().eventsource();
@@ -585,6 +585,9 @@ impl InferenceEngine {
         let mut first_sse_event = false;
         let mut first_delta_ms = None;
         let mut stream_error: Option<String> = None;
+        // Text that may announce an engine error, kept until the next event
+        // shows whether it did.
+        let mut held_text: Option<String> = None;
         let mut thought_watch = crate::stream_watch::RepetitionDetector::new();
         let mut answer_watch = crate::stream_watch::RepetitionDetector::new();
         let stop_code = std::sync::atomic::AtomicU8::new(0);
@@ -664,6 +667,14 @@ impl InferenceEngine {
                     let Ok(chunk) = serde_json::from_str::<ChatStreamChunk>(&event.data) else {
                         continue;
                     };
+                    if let Some(error) = chunk.error {
+                        held_text = None;
+                        stream_error = Some(engine_error_message(&error));
+                        break;
+                    }
+                    if let Some(text) = held_text.take() {
+                        text_parser.process(&text, &mut emit_chunk, &mut full_response);
+                    }
                     if let Some(usage) = chunk.usage {
                         stream_usage = Some(usage);
                     }
@@ -688,7 +699,9 @@ impl InferenceEngine {
                             }
                         }
                         if let Some(content) = delta.content {
-                            if !content.is_empty() {
+                            if content.starts_with(ENGINE_ERROR_TEXT) {
+                                held_text = Some(content);
+                            } else if !content.is_empty() {
                                 text_parser.process(&content, &mut emit_chunk, &mut full_response);
                             }
                         }
@@ -705,12 +718,15 @@ impl InferenceEngine {
                 }
                 Err(e) => {
                     warn!("Error in event stream: {}", e);
-                    stream_error = Some(e.to_string());
+                    stream_error = Some(stream_failure_message(&e.to_string()));
                     break;
                 }
             }
         }
 
+        if let Some(text) = held_text {
+            text_parser.process(&text, &mut emit_chunk, &mut full_response);
+        }
         text_parser.flush(&mut emit_chunk, &mut full_response);
         let stop = decode_stop(stop_code.load(std::sync::atomic::Ordering::Relaxed));
         drop(stream);
@@ -733,7 +749,7 @@ impl InferenceEngine {
             stream_error.as_ref().map(|_| "stream"),
         )?;
         if let Some(error) = stream_error {
-            anyhow::bail!(stream_failure_message(&error));
+            anyhow::bail!(error);
         }
 
         if let Some(reason) = stop {

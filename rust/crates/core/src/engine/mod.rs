@@ -428,7 +428,7 @@ impl InferenceEngine {
                 diagnostic.record_phase(DiagnosticPhase::RequestFailed)?;
             }
             let err_text = resp.text().await.unwrap_or_default();
-            anyhow::bail!("llama-server error: {}", err_text);
+            anyhow::bail!(helpers::engine_refusal_message(&err_text));
         }
 
         let body = match read_inference_response_body(resp, &self.config.server_host).await {

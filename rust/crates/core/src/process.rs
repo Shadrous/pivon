@@ -227,6 +227,11 @@ impl EngineLaunch {
             api_key.into(),
             "--headless".into(),
             "--no-hf-cache".into(),
+            // The default tier keeps 3 GB of a 16 GB Mac free on top of what
+            // other apps use, and stopped a 2B model mid-reply. This one
+            // keeps 1.5 GB.
+            "--memory-guard".into(),
+            "aggressive".into(),
             "--log-level".into(),
             "warning".into(),
         ];
@@ -2294,6 +2299,7 @@ mod tests {
             value_after("--base-path").as_deref(),
             Some("data/engines/omlx")
         );
+        assert_eq!(value_after("--memory-guard").as_deref(), Some("aggressive"));
         assert_eq!(value_after("--host"), Some(config.server_host.clone()));
         assert_eq!(value_after("--api-key").as_deref(), Some("secret-key"));
         assert_eq!(launch.env, vec![("HF_HUB_OFFLINE".into(), "1".into())]);

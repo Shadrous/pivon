@@ -159,6 +159,40 @@ pub(super) const SEARCH_BEFORE_CITING: &str = "[Your previous draft cited source
 
 /// Added to the retry's request only, after a draft that was only a tool
 /// call written as text.
+/// oMLX's memory guard refused a request or stopped it partway.
+const OUT_OF_MEMORY: &str = "There isn't enough free memory for the model to reply. Close some apps and try again, or choose a smaller model.";
+
+/// How oMLX starts the text it adds to a reply just before its error event.
+pub(super) const ENGINE_ERROR_TEXT: &str = "\n\n[Error: ";
+
+fn is_memory_error(error: &serde_json::Value) -> bool {
+    error["code"]
+        .as_str()
+        .is_some_and(|code| code.starts_with("prefill_memory"))
+}
+
+/// What the user sees when the engine refuses a request.
+pub(super) fn engine_refusal_message(body: &str) -> String {
+    let parsed: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    if is_memory_error(&parsed["error"]) {
+        tracing::warn!("The engine refused a request: {body}");
+        return OUT_OF_MEMORY.to_string();
+    }
+    format!("The engine refused the request: {body}")
+}
+
+/// What the user sees when the engine reports an error partway through a reply.
+pub(super) fn engine_error_message(error: &serde_json::Value) -> String {
+    if is_memory_error(error) {
+        tracing::warn!("The engine stopped a reply: {error}");
+        return OUT_OF_MEMORY.to_string();
+    }
+    let detail = error["message"]
+        .as_str()
+        .map_or_else(|| error.to_string(), str::to_owned);
+    format!("The engine stopped the reply: {detail}")
+}
+
 /// What the user sees when the engine's stream broke off.
 pub(super) fn stream_failure_message(error: &str) -> String {
     format!(
