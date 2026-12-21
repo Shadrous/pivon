@@ -38,6 +38,12 @@ pub struct StatusOverview {
     pub storage_error: Option<String>,
 }
 
+impl StatusOverview {
+    pub fn transitioning(&self) -> bool {
+        matches!(self.lifecycle_state.as_str(), "loading" | "unloading")
+    }
+}
+
 /// Read runtime status without triggering process registration or discovery.
 /// Process registration runs explicitly on startup (`preload_model`) and
 /// lifecycle actions (`trigger_sleep` / `trigger_wake`).
@@ -45,7 +51,7 @@ pub async fn status_overview() -> StatusOverview {
     let status = crate::system::get_system_status();
     StatusOverview {
         is_model_loaded: status.is_model_loaded,
-        is_sleeping: crate::system::is_daemon_sleeping(),
+        is_sleeping: status.is_sleeping,
         active_streams: status.active_streams_count,
         vram_allocated_mb: status.vram_allocated_mb,
         context_tokens_used: status.context_tokens_used,
@@ -149,15 +155,11 @@ async fn run_with_onnx_preload<T>(fut: impl std::future::Future<Output = Result<
 /// the user types, then kicks off a cancellable background KV prefix prewarm.
 /// Does nothing when an engine is already up.
 pub async fn preload_model() -> Result<()> {
-    run_with_onnx_preload(async {
-        let _ = crate::system::ensure_server_registered().await;
-        if crate::system::is_daemon_sleeping() {
-            crate::system::trigger_wake().await.map(|_| ())
-        } else {
-            Ok(())
-        }
-    })
-    .await
+    // The registry owns adoption and checks readiness. Registration alone
+    // cannot tell whether the process is serving the selected model.
+    run_with_onnx_preload(crate::system::trigger_wake())
+        .await
+        .map(|_| ())
 }
 
 /// Make `requested` (a quick change of the chat model) the saved config and
@@ -222,10 +224,15 @@ pub async fn load_model() -> Result<()> {
 /// Unload the model when awake, load it when sleeping, then report the
 /// observed state.
 pub async fn toggle_sleep() -> Result<SleepToggle> {
-    let elapsed_ms = if crate::system::is_daemon_sleeping() {
-        run_with_onnx_preload(crate::system::trigger_wake()).await?
-    } else {
-        crate::system::trigger_sleep().await?
+    use pivon_core::process::{LifecycleState, ProcessRegistry};
+    let elapsed_ms = match ProcessRegistry::global().lifecycle_state() {
+        LifecycleState::Ready => crate::system::trigger_sleep().await?,
+        LifecycleState::Failed | LifecycleState::Unloaded => {
+            run_with_onnx_preload(crate::system::trigger_wake()).await?
+        }
+        LifecycleState::Loading | LifecycleState::Unloading => {
+            bail!("A model transition is already in progress")
+        }
     };
     Ok(SleepToggle {
         elapsed_ms,
@@ -559,8 +566,10 @@ pub async fn shutdown_runtime() -> Result<()> {
     Ok(())
 }
 
-static SHUTDOWN_COMPLETED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// How the forced shutdown ended. Every caller waits for the one run, because
+/// the first to return ends the process.
+static SIGNAL_SHUTDOWN: tokio::sync::OnceCell<Result<(), String>> =
+    tokio::sync::OnceCell::const_new();
 
 /// Unload a loaded model (or one still loading), verify it left memory, then
 /// stop all services. On error the app must stay open so the user is not left
@@ -577,7 +586,8 @@ pub async fn shutdown_for_quit() -> Result<()> {
         }
     }
     shutdown_runtime().await?;
-    SHUTDOWN_COMPLETED.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Nothing is left for a later signal. Fails only if one is already at work.
+    let _ = SIGNAL_SHUTDOWN.set(Ok(()));
     Ok(())
 }
 
@@ -586,9 +596,21 @@ pub async fn shutdown_for_quit() -> Result<()> {
 /// cancelled first, and the model server is stopped even if a request will not
 /// let go. No-ops if a graceful `shutdown_for_quit` already completed.
 pub async fn shutdown_for_signal() -> Result<()> {
-    if SHUTDOWN_COMPLETED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return Ok(());
-    }
+    run_once(&SIGNAL_SHUTDOWN, stop_everything()).await
+}
+
+/// Run `work` for the first caller; the others wait for its result.
+async fn run_once(
+    cell: &tokio::sync::OnceCell<Result<(), String>>,
+    work: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
+    cell.get_or_init(|| async { work.await.map_err(|error| format!("{error:#}")) })
+        .await
+        .clone()
+        .map_err(anyhow::Error::msg)
+}
+
+async fn stop_everything() -> Result<()> {
     let services = shutdown_runtime().await;
     let registry = pivon_core::process::ProcessRegistry::global();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -1065,7 +1087,9 @@ pub struct TuningOverview {
 /// and may run `llama-server --help` once, so call it off the UI thread.
 pub fn tuning_overview() -> TuningOverview {
     let config = crate::settings::get_config();
-    let machine = pivon_core::hardware::machine_facts(None);
+    let machine = pivon_core::hardware::machine_facts(
+        pivon_core::process::ProcessRegistry::global().live_server_pid(),
+    );
     TuningOverview {
         plan: launch_plan(&config, &machine),
         model_summary: model_summary(&config),
@@ -1089,6 +1113,25 @@ pub fn save_kv_cache(kind: KvCacheType) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_second_shutdown_waits_for_the_first() {
+        let cell = tokio::sync::OnceCell::new();
+        let finished = std::sync::atomic::AtomicBool::new(false);
+        let first = run_once(&cell, async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            finished.store(true, std::sync::atomic::Ordering::SeqCst);
+            bail!("server would not stop")
+        });
+        let second = async {
+            tokio::task::yield_now().await;
+            let result = run_once(&cell, async { unreachable!("shutdown ran twice") }).await;
+            (finished.load(std::sync::atomic::Ordering::SeqCst), result)
+        };
+        let (first, (waited, second)) = tokio::join!(first, second);
+        assert!(waited);
+        assert!(first.is_err() && second.is_err());
+    }
 
     #[test]
     fn chat_options_apply_thinking_level_and_internet_policy() {

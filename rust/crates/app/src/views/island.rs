@@ -94,7 +94,7 @@ pub fn activity(state: &AppState) -> Option<Activity> {
         approval_stream.or_else(|| state.streams.values().find(|s| s.generating))
     else {
         return state.preloading.then(|| Activity {
-            label: "Loading model".into(),
+            label: "Updating model".into(),
             pip: Pip::Busy,
         });
     };
@@ -347,10 +347,12 @@ impl Root {
         if let Some(activity) = activity(state) {
             return (activity.label, activity.pip);
         }
-        if state.status.is_sleeping {
-            ("Asleep".into(), Pip::Asleep)
-        } else {
+        if state.status.is_model_loaded {
             ("Ready".into(), Pip::Idle)
+        } else if state.status.lifecycle_error.is_some() {
+            ("Engine error".into(), Pip::NeedsYou)
+        } else {
+            ("Asleep".into(), Pip::Asleep)
         }
     }
 

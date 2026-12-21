@@ -228,7 +228,7 @@ async fn packet_b_missing_or_corrupt_index_reports_rebuild_required() {
 }
 
 #[tokio::test]
-async fn partial_rescan_cannot_certify_another_folders_interrupted_update() {
+async fn rescanning_one_folder_repairs_another_folders_interrupted_update() {
     for reopen in [false, true] {
         let root = test_root("partial-dirty-recovery");
         let a = root.join("a");
@@ -268,22 +268,9 @@ async fn partial_rescan_cannot_certify_another_folders_interrupted_update() {
         };
         let observer = open();
         assert!(observer.search("old content", 1, 0.0).await.is_err());
-        let durable_before = fs::read(&vectors).unwrap();
-        let partial = reader.index_directory(&b).await.unwrap();
-        assert!(partial.files_failed > 0);
-        assert_eq!(fs::read(&vectors).unwrap(), durable_before);
-        assert!(
-            reader
-                .metadata_store
-                .get_vector_publication_state()
-                .unwrap()
-                .dirty
-        );
-        assert!(reader
-            .search("OLD apple orchard red fruit", 10, 0.0)
-            .await
-            .is_err());
-        assert_eq!(reader.index_directory(&root).await.unwrap().files_failed, 0);
+        // The changed file sits outside the scanned folder and is reread there.
+        let stats = reader.index_directory(&b).await.unwrap();
+        assert_eq!((stats.files_failed, stats.files_indexed), (0, 2));
         let hits = reader
             .search("NEW spacecraft lunar rocket", 10, 0.9)
             .await
@@ -291,6 +278,11 @@ async fn partial_rescan_cannot_certify_another_folders_interrupted_update() {
         assert!(hits
             .iter()
             .any(|hit| hit.content == "NEW spacecraft lunar rocket"));
+        let old = reader
+            .search("OLD apple orchard red fruit", 10, 0.0)
+            .await
+            .unwrap();
+        assert!(!old.iter().any(|hit| hit.content.contains("OLD")));
         assert!(
             !reader
                 .metadata_store
@@ -616,7 +608,7 @@ async fn packet_d_embedding_identity_requires_rebuild() {
 }
 
 #[tokio::test]
-async fn r07_identity_rebuild_requires_complete_coverage_and_preserves_old_index() {
+async fn r07_identity_rebuild_covers_every_folder_and_preserves_old_index() {
     let root = test_root("complete-rebuild");
     let folder_a = root.join("a");
     let folder_b = root.join("b");
@@ -649,19 +641,13 @@ async fn r07_identity_rebuild_requires_complete_coverage_and_preserves_old_index
         ChunkerConfig::default(),
     )
     .unwrap();
-    let partial_stats = partial.index_directory(&folder_a).await.unwrap();
-    assert!(partial_stats.files_failed > 0);
-    assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
-    assert!(partial.search("alpha rebuild", 3, 0.0).await.is_err());
-
-    let unrelated_stats = partial.index_directory(&unrelated).await.unwrap();
-    assert!(unrelated_stats.files_failed > 0);
-    assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
-
     fs::remove_file(&source_b).unwrap();
-    let missing_stats = partial.index_directory(&root).await.unwrap();
-    assert!(missing_stats.files_failed > 0);
-    assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+    for folder in [&root, &folder_a, &unrelated] {
+        let missing_stats = partial.index_directory(folder).await.unwrap();
+        assert!(missing_stats.files_failed > 0);
+        assert_eq!(fs::read(&vectors).unwrap(), old_artifact);
+    }
+    assert!(partial.search("alpha rebuild", 3, 0.0).await.is_err());
     fs::write(&source_b, "beta rebuild source").unwrap();
 
     let failing = RagPipeline::new(
@@ -682,7 +668,8 @@ async fn r07_identity_rebuild_requires_complete_coverage_and_preserves_old_index
         ChunkerConfig::default(),
     )
     .unwrap();
-    let stats = rebuilt.index_directory(&root).await.unwrap();
+    // Scanning one folder also rebuilds the file indexed from the other.
+    let stats = rebuilt.index_directory(&folder_a).await.unwrap();
     assert_eq!(stats.files_failed, 0);
     assert_eq!(stats.files_indexed, 2);
     assert_ne!(fs::read(&vectors).unwrap(), old_artifact);

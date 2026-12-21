@@ -466,7 +466,9 @@ impl Root {
     /// Sleep or wake, the window, and settings: the summon card's controls.
     fn card_controls(&self, cx: &Context<Self>) -> Div {
         let theme = *cx.theme();
-        let sleeping = self.state.read(cx).status.is_sleeping;
+        let state = self.state.read(cx);
+        let sleeping = !state.status.is_model_loaded;
+        let busy = state.preloading || state.status.transitioning();
         let s_sleep = self.state.clone();
         let s_window = self.state.clone();
         let s_settings = self.state.clone();
@@ -477,6 +479,7 @@ impl Root {
             .text_color(theme.ink_muted)
             .child(
                 Button::icon("card-sleep", if sleeping { Icon::Sun } else { Icon::Moon })
+                    .disabled(busy)
                     .subtle()
                     .small()
                     .on_click(move |_, _, cx| s_sleep.update(cx, |s, cx| s.toggle_sleep(cx))),
@@ -678,6 +681,8 @@ impl Root {
         } else if let Some(error) = &status.lifecycle_error {
             detail.push(error.clone());
             (Tone::Critical, "Engine error")
+        } else if state.preloading || status.transitioning() {
+            (Tone::Caution, "Updating model…")
         } else if waiting && (status.is_sleeping || !status.is_model_loaded) {
             (Tone::Caution, "Starting model…")
         } else if status.is_sleeping {
@@ -693,7 +698,14 @@ impl Root {
         if status.is_summarizing {
             detail.push("summarizing history".into());
         }
-        let sleeping = status.is_sleeping;
+        let sleeping = !status.is_model_loaded;
+        let action = if !sleeping {
+            "Sleep"
+        } else if status.lifecycle_error.is_some() {
+            "Retry"
+        } else {
+            "Wake"
+        };
         let s = self.state.clone();
         div()
             .flex()
@@ -707,7 +719,8 @@ impl Root {
                     .child(caption(detail.join(" · "), cx).truncate()),
             )
             .child(
-                Button::new("sleep", if sleeping { "Wake" } else { "Sleep" })
+                Button::new("sleep", action)
+                    .disabled(state.preloading || status.transitioning())
                     .with_icon(if sleeping { Icon::Sun } else { Icon::Moon })
                     .subtle()
                     .small()

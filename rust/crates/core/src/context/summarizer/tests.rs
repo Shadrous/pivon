@@ -1150,3 +1150,49 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
 
     server.abort();
 }
+
+#[tokio::test]
+async fn forgotten_messages_never_return_through_a_summary() {
+    let store = MetadataStore::open_in_memory().unwrap();
+    let (session_id, messages) = session_fixture(&store);
+    let session = store.get_session(&session_id).unwrap().unwrap();
+    let summarizer = Arc::new(HierarchicalSummarizer::new(
+        TokenCounter::new("127.0.0.1", 9),
+        "127.0.0.1",
+        9,
+        "fixture.gguf",
+    ));
+
+    // Forgotten while the summary is being written.
+    let claim = summarizer.claim(&store, &session_id).unwrap().unwrap();
+    assert!(store.forget_message(&messages[0].id).unwrap());
+    let late = SummaryRecord {
+        id: "late".to_string(),
+        session_id: session_id.clone(),
+        level: 1,
+        start_message_id: Some(messages[0].id.clone()),
+        end_message_id: Some(messages[0].id.clone()),
+        summary_text: "Keep this original message".to_string(),
+        token_count: 1,
+        created_at: 1,
+        method: "llm".to_string(),
+        degraded: false,
+        failure_reason: None,
+    };
+    let updated_at = current_session_updated_at(&store, &session_id);
+    assert!(!store
+        .save_summary_if_current(&late, updated_at, &session.title, 1, claim.attempt_id)
+        .unwrap());
+    drop(claim);
+
+    // Forgotten after the messages were read, before the summary starts.
+    assert!(summarizer
+        .clone()
+        .spawn_background_compaction_for_test(store.clone(), session_id.clone(), messages)
+        .await
+        .unwrap()
+        .is_none());
+
+    // The session can still be summarized later.
+    assert!(summarizer.claim(&store, &session_id).unwrap().is_some());
+}

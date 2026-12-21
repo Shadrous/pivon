@@ -431,7 +431,14 @@ impl HierarchicalSummarizer {
         let Some(claim) = self.claim(&metadata_store, &session_id)? else {
             return Ok(None);
         };
-        let expected_message_count = metadata_store.get_session_messages(&session_id)?.len();
+        let current = metadata_store.get_session_messages(&session_id)?;
+        // Forgotten after these messages were read, before the claim.
+        if messages_to_compact.iter().any(|read| {
+            !read.scrubbed && current.iter().any(|now| now.id == read.id && now.scrubbed)
+        }) {
+            return Ok(None);
+        }
+        let expected_message_count = current.len();
         let expected_updated_at = session.updated_at;
         let expected_title = session.title;
         let runtime = self.runtime.clone();

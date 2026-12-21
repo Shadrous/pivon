@@ -191,6 +191,7 @@ pub fn is_secret_path(path: &Path) -> bool {
                 ".ssh"
                     | ".aws"
                     | ".gnupg"
+                    | ".kube"
                     | "keychains"
                     | ".env"
                     | ".envrc"
@@ -223,6 +224,7 @@ pub fn is_secret_path(path: &Path) -> bool {
                         | "ovpn"
                         | "keychain"
                         | "keychain-db"
+                        | "kdbx"
                 ) {
                     return true;
                 }
@@ -380,6 +382,13 @@ mod tests {
             std::env::temp_dir().join(format!("pivon-path-policy-{label}-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn cluster_logins_and_password_databases_are_secret() {
+        assert!(is_secret_path(Path::new("/home/me/.kube/config")));
+        assert!(is_secret_path(Path::new("/work/Passwords.KDBX")));
+        assert!(!is_secret_path(Path::new("/work/kube/config")));
     }
 
     #[test]

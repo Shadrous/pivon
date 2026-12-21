@@ -216,7 +216,7 @@ pub fn build_sandboxed_command_with_spec(
         }
 
         if let Some(home) = dirs::home_dir() {
-            for secret_dir in [".ssh", ".aws", ".gnupg"] {
+            for secret_dir in [".ssh", ".aws", ".gnupg", ".kube"] {
                 let target = home.join(secret_dir);
                 if target.exists() {
                     command.arg("--tmpfs").arg(target);

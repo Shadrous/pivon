@@ -368,7 +368,9 @@ pub async fn probe_preset_fit(preset_id: &str) -> Result<pivon_core::model_info:
     let preset = preset_by_id(preset_id)
         .ok_or_else(|| anyhow::anyhow!("unknown model preset '{preset_id}'"))?;
     let config = crate::settings::get_config();
-    let machine = pivon_core::hardware::machine_facts(None);
+    let machine = pivon_core::hardware::machine_facts(
+        pivon_core::process::ProcessRegistry::global().live_server_pid(),
+    );
     let model_dir = configured_model_storage_dir(&config);
     let local_path = model_dir.join(preset.filename);
 

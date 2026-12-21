@@ -1193,15 +1193,24 @@ impl RagPipeline {
         let mut staged_documents = Vec::with_capacity(registered_documents.len());
         let mut registered_paths = std::collections::HashSet::new();
 
-        // Every registered source must be present in this complete scan. A
-        // missing or unrelated directory is a recovery failure, not evidence
-        // that the document should be silently removed.
+        // Files indexed from other folders are rebuilt from where they are.
+        let normalized_root = normalize_document_path(scan_root)?;
+        for document in &registered_documents {
+            let path = Path::new(&document.path);
+            if !path.starts_with(&normalized_root) && path.is_file() {
+                scanned_paths.insert(document.path.clone(), path.to_path_buf());
+            }
+        }
+
+        // Every registered source must still be there. A missing file is a
+        // recovery failure, not evidence that the document should be silently
+        // removed.
         for document in &registered_documents {
             registered_paths.insert(document.path.clone());
             let Some(source_path) = scanned_paths.get(&document.path) else {
                 stats.files_failed += 1;
                 stats.failures.push(format!(
-                    "Registered source is outside the complete rebuild scan or unavailable: {}",
+                    "Registered source is unavailable: {}",
                     document.path
                 ));
                 continue;

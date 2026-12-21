@@ -201,11 +201,7 @@ pub fn unified_memory_snapshot(server_pid: Option<u32>) -> Option<VramSnapshot> 
     let total_mb = total_bytes / mib;
     let free_mb = macos_reclaimable_mb(total_bytes)?.min(total_mb);
     let used_mb = total_mb.saturating_sub(free_mb);
-    let llama_server_used_mb = server_pid.and_then(|pid| {
-        let pid = sysinfo::Pid::from_u32(pid);
-        system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
-        system.process(pid).map(|process| process.memory() / mib)
-    });
+    let llama_server_used_mb = server_pid.and_then(|pid| resident_mb(&mut system, pid));
     Some(VramSnapshot {
         total_mb,
         used_mb,
@@ -220,7 +216,22 @@ pub fn unified_memory_snapshot(server_pid: Option<u32>) -> Option<VramSnapshot> 
     })
 }
 
-/// Sample the machine. `server_pid` lets VRAM held by our own running
+/// Memory a process holds. For an engine on shared memory this includes the
+/// model weights, which macOS keeps in place while they are in use.
+fn resident_mb(system: &mut sysinfo::System, pid: u32) -> Option<u64> {
+    let pid = sysinfo::Pid::from_u32(pid);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
+    system
+        .process(pid)
+        .map(|process| process.memory() / (1024 * 1024))
+}
+
+/// Available memory once our own engine gives back what it holds.
+fn available_with_own(available_mb: u64, own_mb: Option<u64>, total_mb: u64) -> u64 {
+    (available_mb + own_mb.unwrap_or(0)).min(total_mb)
+}
+
+/// Sample the machine. `server_pid` lets memory held by our own running
 /// engine count as available to it.
 pub fn machine_facts(server_pid: Option<u32>) -> MachineFacts {
     let mut system = sysinfo::System::new();
@@ -231,8 +242,14 @@ pub fn machine_facts(server_pid: Option<u32>) -> MachineFacts {
     let ram_available_mb = macos_reclaimable_mb(total_bytes)
         .or(Some(system.available_memory() / mib))
         .filter(|mb| *mb > 0);
-    let physical_cores = system.physical_core_count().map(|cores| cores as u32);
     let unified_memory = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+    // On shared memory the loaded model fills the RAM a new plan would reuse.
+    let own_mb = server_pid
+        .filter(|_| unified_memory)
+        .and_then(|pid| resident_mb(&mut system, pid));
+    let ram_available_mb =
+        ram_available_mb.map(|mb| available_with_own(mb, own_mb, ram_total_mb.unwrap_or(u64::MAX)));
+    let physical_cores = system.physical_core_count().map(|cores| cores as u32);
     let gpu = if unified_memory {
         ram_total_mb.map(|total| {
             let total_mb = total * UNIFIED_GPU_SHARE_PERCENT / 100;
@@ -276,7 +293,7 @@ pub fn machine_facts_recent() -> MachineFacts {
             }
         }
     }
-    let facts = machine_facts(None);
+    let facts = machine_facts(crate::process::ProcessRegistry::global().live_server_pid());
     if let Ok(mut guard) = slot.lock() {
         *guard = Some((Instant::now(), facts.clone()));
     }
@@ -286,6 +303,19 @@ pub fn machine_facts_recent() -> MachineFacts {
 #[cfg(test)]
 mod tests {
     use super::macos_reclaimable_mb_from_counts;
+
+    #[test]
+    fn a_running_engine_counts_as_available() {
+        assert_eq!(super::available_with_own(3_000, Some(2_000), 16_384), 5_000);
+        assert_eq!(super::available_with_own(3_000, None, 16_384), 3_000);
+        // Never more than the machine has.
+        assert_eq!(
+            super::available_with_own(15_000, Some(2_000), 16_384),
+            16_384
+        );
+        let mut system = sysinfo::System::new();
+        assert!(super::resident_mb(&mut system, std::process::id()).is_some_and(|mb| mb > 0));
+    }
 
     #[test]
     fn macos_reclaimable_uses_non_overlapping_used_pages() {

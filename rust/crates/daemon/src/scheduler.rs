@@ -875,7 +875,7 @@ impl TaskScheduler {
         // blocks every public-network or unrestricted external effect at the
         // dispatch boundary, including configured MCP tools.
         let mut dispatcher = ToolDispatcher::with_policy(ToolExecutionPolicy::new(false));
-        let native_tools = runtime_lease
+        let mut native_tools = runtime_lease
             .as_ref()
             .map(|runtime| runtime.native_tools())
             .unwrap_or_else(|| {
@@ -884,6 +884,9 @@ impl TaskScheduler {
                     config.effective_path_policy(),
                 )
             });
+        // Both read the conversation a user is in, which a scheduled prompt
+        // does not have, so every call would fail.
+        native_tools.retain(|tool| !matches!(tool.name(), "recall_history" | "read_result"));
         dispatcher.register_all(native_tools);
 
         // Scheduled prompts run under `ToolExecutionPolicy::new(false)`, which

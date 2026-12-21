@@ -157,7 +157,23 @@ impl Dreamer {
     }
 
     /// Core dream cycle runner (also directly testable with deterministic embedders).
+    /// A failed cycle also starts the cooldown, so it is not retried on every poll.
     pub async fn run_cycle_with(
+        &self,
+        embed_fn: DreamEmbedFn,
+        allow_warm_llm: bool,
+        cancel: &CancellationToken,
+    ) -> Result<DreamReport> {
+        let result = self.run_passes(embed_fn, allow_warm_llm, cancel).await;
+        if let Err(error) = &result {
+            warn!("Dream cycle failed: {error:#}");
+            self.last_dream_unix
+                .store(unix_now_secs(), Ordering::Relaxed);
+        }
+        result
+    }
+
+    async fn run_passes(
         &self,
         embed_fn: DreamEmbedFn,
         allow_warm_llm: bool,
@@ -585,6 +601,42 @@ mod tests {
             .search_episodic_history_excluding("s1", Some("t_denied"), "secret_plan", None, 5, None)
             .unwrap();
         assert!(denied_hits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_cycle_starts_the_cooldown() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        store.create_session("s1", None, "Chat", None).unwrap();
+        let journal = Arc::new(AppJournal::new(
+            16,
+            std::env::temp_dir().join("pivon-dream-failed.log"),
+        ));
+        let dreamer = Dreamer::new(store.clone(), journal, PivonConfig::default());
+        assert!(dreamer.cooldown_elapsed(3600));
+        let turn = MessageRecord {
+            id: "u1".to_string(),
+            session_id: "s1".to_string(),
+            parent_message_id: None,
+            role: "user".to_string(),
+            content: Some("My staging server runs on port 6432.".to_string()),
+            name: None,
+            tool_call_id: None,
+            tool_calls_json: None,
+            sources_json: None,
+            attachments_json: None,
+            tool_outcome: None,
+            token_count: 10,
+            created_at: 100,
+            scrubbed: false,
+        };
+        store.add_session_message(&turn).unwrap();
+        store.index_episodic_turn(&turn, None).unwrap();
+        let embed_fn: DreamEmbedFn = Arc::new(|_| panic!("embedder crashed"));
+        assert!(dreamer
+            .run_cycle_with(embed_fn, false, &CancellationToken::new())
+            .await
+            .is_err());
+        assert!(!dreamer.cooldown_elapsed(3600));
     }
 
     #[tokio::test]

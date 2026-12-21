@@ -202,8 +202,13 @@ async fn agent_http_fixture(
                 assert!(count > 0, "inference client closed before request body");
                 bytes.extend_from_slice(&buffer[..count]);
             }
-            let _request: Value =
+            let request: Value =
                 serde_json::from_slice(&bytes[header_end..header_end + content_length]).unwrap();
+            // A scheduled prompt has no conversation for these to read.
+            for tool in request["tools"].as_array().into_iter().flatten() {
+                let name = tool["function"]["name"].as_str().unwrap();
+                assert!(!matches!(name, "recall_history" | "read_result"), "{name}");
+            }
             let body = format!("data: {response_body}\n\ndata: [DONE]\n\n");
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1129,6 +1134,47 @@ async fn production_agent_entrypoint_preserves_overlapping_foreground_lease() {
     registry.unload_server().await.unwrap();
     assert_eq!(registry.lifecycle_state(), LifecycleState::Unloaded);
     assert_eq!(registry.active_lease_count(), 0);
+}
+
+#[tokio::test]
+async fn a_scheduled_prompt_is_not_offered_conversation_tools() {
+    let _lock = s03_test_lock().await;
+    let registry = ProcessRegistry::global();
+    registry.mark_ready_for_test().await;
+    let store = MetadataStore::open_in_memory().unwrap();
+    store
+        .add_scheduled_task(&scheduled_agent_task("runtime-tools"))
+        .unwrap();
+    // The fixture rejects a request that offers them.
+    let (port, fixture) = agent_http_fixture(Vec::new()).await;
+    let journal_root = TestJournalRoot::new("runtime-tools");
+    let mut config = scheduled_config(true);
+    config.server_port = port;
+    config.data_dir = journal_root.0.clone();
+    let services = pivon_core::RuntimeServices::new(
+        &config,
+        store.clone(),
+        pivon_core::RuntimePolicy {
+            trust_weight: config.trust_weight,
+        },
+    )
+    .unwrap();
+    let runtime = Arc::new(pivon_core::RuntimeCoordinator::new(
+        config.clone(),
+        services,
+    ));
+    let controller = Arc::new(SleepWakeController::new(300, journal_root.journal()));
+    let scheduler = Arc::new(
+        TaskScheduler::new_with_config(Some(store), Some(controller), None, None, &config)
+            .unwrap()
+            .with_runtime_services(runtime)
+            .with_http_fixture()
+            .with_mcp_tools(Ok(Vec::new())),
+    );
+
+    assert_eq!(scheduler.evaluate_due_tasks().await.unwrap(), 1);
+    fixture.await.unwrap();
+    registry.unload_server().await.unwrap();
 }
 
 #[tokio::test]

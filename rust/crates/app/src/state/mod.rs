@@ -159,6 +159,8 @@ pub struct AppState {
     pub skill_sources: Vec<pivon_api::skills::SkillSourceStatus>,
     skill_ops: HashSet<String>,
     pub pending_settings_setup: bool,
+    /// Text of a rejected send, on its way back to the composer.
+    pub returned_prompt: Option<String>,
     pub setup_status: Option<SetupStatusDto>,
     pub setup_error: Option<String>,
     pub toasts: Vec<Toast>,
@@ -277,6 +279,7 @@ impl AppState {
             skill_sources: Vec::new(),
             skill_ops: HashSet::new(),
             pending_settings_setup: false,
+            returned_prompt: None,
             setup_status: None,
             setup_error: None,
             toasts: Vec::new(),
@@ -1047,6 +1050,7 @@ impl AppState {
 
     fn restore_inflight_draft(
         &mut self,
+        typed: &str,
         sent_attachments: &[MessageAttachment],
         sent_file_refs: &[pivon_api::projects::DraftFileReference],
         cx: &mut Context<Self>,
@@ -1059,6 +1063,7 @@ impl AppState {
         );
         self.draft_attachments.extend(attachments);
         self.draft_file_refs.extend(file_refs);
+        self.returned_prompt = Some(typed.to_string()).filter(|text| !text.is_empty());
         if !redundant_pins.is_empty() {
             runtime::handle()
                 .spawn_blocking(move || pivon_api::attachments::release_drafts(&redundant_pins));
@@ -1083,6 +1088,7 @@ impl AppState {
             return false;
         }
         let mut prompt = prompt.trim().to_string();
+        let typed = prompt.clone();
         let attachments = self.draft_attachments.clone();
         let file_refs = self.draft_file_refs.clone();
         if prompt.is_empty() && attachments.is_empty() && file_refs.is_empty() {
@@ -1257,7 +1263,12 @@ impl AppState {
                     };
                     if terminal {
                         if !accepted {
-                            state.restore_inflight_draft(&sent_attachments, &sent_file_refs, cx);
+                            state.restore_inflight_draft(
+                                &typed,
+                                &sent_attachments,
+                                &sent_file_refs,
+                                cx,
+                            );
                         }
                         state.commit_stream(&session_id, completed, cx);
                     }
@@ -1277,7 +1288,12 @@ impl AppState {
                     if !accepted {
                         // Channel closed before any outcome: the turn was
                         // never accepted, so hand the draft back once.
-                        state.restore_inflight_draft(&sent_attachments, &sent_file_refs, cx);
+                        state.restore_inflight_draft(
+                            &typed,
+                            &sent_attachments,
+                            &sent_file_refs,
+                            cx,
+                        );
                     }
                     if let Some(stream) = state.streams.get_mut(&session_id) {
                         if stream.stream_id == stream_id && !stream.terminal {
@@ -1863,10 +1879,16 @@ impl AppState {
     }
 
     pub fn toggle_sleep(&mut self, cx: &mut Context<Self>) {
+        if self.preloading || self.status.transitioning() {
+            return;
+        }
+        self.preloading = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = runtime::run(desktop::toggle_sleep()).await;
             let status = runtime::run(desktop::status_overview()).await;
             let _ = this.update(cx, |state, cx| {
+                state.preloading = false;
                 state.status = status;
                 // Success shows in the status pip (Asleep, Ready); only a
                 // failure needs words.
@@ -1891,7 +1913,7 @@ impl AppState {
                 state.status = status;
                 state.refresh_input_modalities(cx);
                 if let Err(error) = result {
-                    state.error(format!("Could not switch models: {error:#}"), cx);
+                    state.error(format!("Could not start model: {error:#}"), cx);
                 }
                 cx.notify();
             });
@@ -1998,11 +2020,9 @@ impl AppState {
         .detach();
     }
 
+    /// Hide to the tray. Settings stay open underneath, with unsaved edits.
     pub fn keep_running(&mut self, cx: &mut Context<Self>) {
         self.modal = None;
-        if self.mode == Mode::Settings {
-            self.close_settings(cx);
-        }
         self.hide(cx);
     }
 

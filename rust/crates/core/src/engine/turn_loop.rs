@@ -1832,6 +1832,8 @@ fn requires_outbound_search_approval_after_tool(name: &str, args: Option<&Value>
             | "knowledge_search"
             | "memory"
             | "read_skills"
+            | "find_skills"
+            | "install_skill"
             | "shell_exec"
     ) {
         return true;
@@ -1881,4 +1883,19 @@ fn has_prior_untrusted_content(messages: &[ChatMessage]) -> bool {
                 .as_deref()
                 .is_some_and(crate::secret_taint::is_untrusted_source_tool)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::requires_outbound_search_approval_after_tool;
+
+    #[test]
+    fn a_web_search_after_reading_downloaded_skills_needs_approval() {
+        for tool in ["find_skills", "install_skill"] {
+            assert!(requires_outbound_search_approval_after_tool(tool, None));
+        }
+        assert!(!requires_outbound_search_approval_after_tool(
+            "compute", None
+        ));
+    }
 }

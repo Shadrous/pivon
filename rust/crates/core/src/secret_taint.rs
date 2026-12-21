@@ -76,6 +76,8 @@ pub fn is_untrusted_source_tool(name: &str) -> bool {
             | "knowledge_search"
             | "recall_history"
             | "read_skills"
+            | "find_skills"
+            | "install_skill"
             | "shell_exec"
     ) || !crate::routing::is_known_native_tool(name)
 }
@@ -248,6 +250,12 @@ fn match_assignment_secret(text: &str, start: usize) -> Option<(&str, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn downloaded_skill_text_is_untrusted() {
+        assert!(is_untrusted_source_tool("find_skills"));
+        assert!(is_untrusted_source_tool("install_skill"));
+    }
     use serde_json::json;
 
     #[test]

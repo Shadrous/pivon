@@ -131,33 +131,52 @@ fn is_hidden(element: &ElementRef) -> bool {
     FURNITURE.iter().any(|word| marks.contains(word))
 }
 
-fn collect(element: ElementRef, blocks: &mut Vec<String>, current: &mut String) {
-    let tag = element.value().name();
-    if SKIPPED_TAGS.contains(&tag) || is_hidden(&element) {
-        return;
+/// Walk the page with a list of steps instead of recursion: a page nested
+/// thousands of levels deep would overflow the stack.
+fn collect(root: ElementRef, blocks: &mut Vec<String>, current: &mut String) {
+    enum Step<'a> {
+        Text(&'a str),
+        Element(ElementRef<'a>),
+        EndBlock,
+        EndCell,
     }
-    let block = BLOCK_TAGS.contains(&tag);
-    if block {
-        flush(blocks, current);
-    }
-    for child in element.children() {
-        match child.value() {
-            Node::Text(text) => {
+    let mut steps = vec![Step::Element(root)];
+    while let Some(step) = steps.pop() {
+        let element = match step {
+            Step::Text(text) => {
                 current.push_str(text);
+                continue;
             }
-            Node::Element(_) => {
-                if let Some(child) = ElementRef::wrap(child) {
-                    collect(child, blocks, current);
-                    if matches!(child.value().name(), "td" | "th") {
-                        current.push_str(" | ");
-                    }
-                }
+            Step::EndBlock => {
+                flush(blocks, current);
+                continue;
             }
-            _ => {}
+            Step::EndCell => {
+                current.push_str(" | ");
+                continue;
+            }
+            Step::Element(element) => element,
+        };
+        let tag = element.value().name();
+        if matches!(tag, "td" | "th") {
+            steps.push(Step::EndCell);
         }
-    }
-    if block {
-        flush(blocks, current);
+        if SKIPPED_TAGS.contains(&tag) || is_hidden(&element) {
+            continue;
+        }
+        if BLOCK_TAGS.contains(&tag) {
+            flush(blocks, current);
+            steps.push(Step::EndBlock);
+        }
+        steps.extend(
+            element
+                .children()
+                .rev()
+                .filter_map(|child| match child.value() {
+                    Node::Text(text) => Some(Step::Text(text)),
+                    _ => ElementRef::wrap(child).map(Step::Element),
+                }),
+        );
     }
 }
 
@@ -489,6 +508,13 @@ mod tests {
                 "Sunday | 11:00–17:00",
             ]
         );
+    }
+
+    #[test]
+    fn a_very_deeply_nested_page_is_read() {
+        let depth = 20_000;
+        let html = format!("<body>{}Opening hours", "<div>".repeat(depth));
+        assert_eq!(page_blocks(&html), vec!["Opening hours"]);
     }
 
     #[test]

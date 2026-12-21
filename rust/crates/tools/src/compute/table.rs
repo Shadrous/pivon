@@ -6,12 +6,15 @@ use crate::read_result::ResultScopeHandle;
 use anyhow::{bail, Context, Result};
 use pivon_memory::MetadataStore;
 use serde_json::{json, Value};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 const MAX_TABLE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 200;
+
+const FILTER_OPS: [&str; 7] = ["eq", "ne", "contains", "gt", "gte", "lt", "lte"];
 
 pub async fn execute_table(
     args: &Value,
@@ -39,6 +42,12 @@ pub async fn execute_table(
         let filter_op = optional_str(args, "filter_op")
             .unwrap_or("eq")
             .to_ascii_lowercase();
+        if !FILTER_OPS.contains(&filter_op.as_str()) {
+            bail!(
+                "unknown filter_op '{filter_op}'; use one of: {}",
+                FILTER_OPS.join(", ")
+            );
+        }
         rows.retain(|row| {
             let cell = row.get(col_idx).map(String::as_str).unwrap_or("");
             matches_filter(cell, &filter_op, &filter_val)
@@ -113,7 +122,10 @@ pub async fn execute_table(
             let bv = b.get(sort_idx).map(String::as_str).unwrap_or("");
             let ord = match (Decimal::parse(av), Decimal::parse(bv)) {
                 (Ok(da), Ok(db)) => da.cmp(&db),
-                _ => av.cmp(bv),
+                // Numbers before text, so mixed columns have one order.
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => av.cmp(bv),
             };
             if desc {
                 ord.reverse()
@@ -341,6 +353,8 @@ fn matches_filter(cell: &str, op: &str, target: &str) -> bool {
                     "lte" => a <= b,
                     _ => unreachable!(),
                 },
+                // Text is neither above nor below a number.
+                (Err(_), Ok(_)) => false,
                 _ => match op {
                     "gt" => cell_trimmed > target_trimmed,
                     "gte" => cell_trimmed >= target_trimmed,

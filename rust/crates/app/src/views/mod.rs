@@ -84,6 +84,15 @@ pub struct Root {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A rejected send goes back above anything typed since.
+fn with_returned_prompt(sent: &str, typed_since: &str) -> String {
+    if typed_since.trim().is_empty() {
+        sent.to_string()
+    } else {
+        format!("{sent}\n{typed_since}")
+    }
+}
+
 impl Root {
     pub fn new(state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| TextInput::new(cx, "Ask anything").multiline(1, 8).bare());
@@ -99,6 +108,14 @@ impl Root {
         bind_keys(&dock_label, cx);
         let subscriptions = vec![
             cx.observe(&state, |root, state, cx| {
+                if state.read(cx).returned_prompt.is_some() {
+                    if let Some(sent) = state.update(cx, |s, _| s.returned_prompt.take()) {
+                        root.composer.update(cx, |input, cx| {
+                            let text = with_returned_prompt(&sent, input.text());
+                            input.set_text(text, cx);
+                        });
+                    }
+                }
                 let s = state.read(cx);
                 let mode = s.mode;
                 let active_session = s.active_session.clone();
@@ -395,5 +412,16 @@ impl Root {
                     .into_iter()
                     .map(|toast| self.toast_card(toast, floating, cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_returned_prompt;
+
+    #[test]
+    fn a_rejected_prompt_never_replaces_newer_typing() {
+        assert_eq!(with_returned_prompt("first", " "), "first");
+        assert_eq!(with_returned_prompt("first", "second"), "first\nsecond");
     }
 }

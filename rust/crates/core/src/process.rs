@@ -1746,7 +1746,7 @@ impl ProcessRegistry {
                     return Ok(started.elapsed().as_millis() as u64);
                 }
                 Err(error) => {
-                    self.set_lifecycle_state(LifecycleState::Failed, Some(error.to_string()))
+                    self.set_lifecycle_state(LifecycleState::Failed, Some(format!("{error:#}")))
                         .await;
                     transition.commit();
                     return Err(error);

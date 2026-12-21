@@ -949,7 +949,8 @@ impl PivonConfig {
     }
 
     /// Load from file, falling back to defaults if the file is missing
-    /// or contains errors.
+    /// or contains errors. A file with errors is first copied beside itself,
+    /// because the next save replaces it.
     pub fn load_or_default(path: &Path) -> Self {
         match Self::load(path) {
             Ok(config) => config,
@@ -959,6 +960,13 @@ impl PivonConfig {
                     path.display(),
                     e
                 );
+                if path.exists() {
+                    let copy = path.with_extension("unreadable.toml");
+                    match std::fs::copy(path, &copy) {
+                        Ok(_) => warn!("Kept the unreadable config as {}", copy.display()),
+                        Err(e) => warn!("Could not keep a copy of the unreadable config: {e}"),
+                    }
+                }
                 Self::default()
             }
         }
@@ -1493,6 +1501,20 @@ mod tests {
         let path = Path::new("non_existent_config_file_12345.toml");
         let config = PivonConfig::load_or_default(path);
         assert_eq!(config.context_length, 16384);
+    }
+
+    #[test]
+    fn an_unreadable_config_is_kept_beside_the_defaults() {
+        let dir = std::env::temp_dir().join(format!("pivon-config-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let broken = "system_prompt = \"mine\"\ncontext_length = \"oops\"\n";
+        std::fs::write(&path, broken).unwrap();
+        let config = PivonConfig::load_or_default(&path);
+        assert_eq!(config.context_length, 16384);
+        let kept = std::fs::read_to_string(dir.join("config.unreadable.toml")).unwrap();
+        assert_eq!(kept, broken);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

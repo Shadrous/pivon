@@ -597,7 +597,7 @@ pub fn plan(
         busy = fits_when_idle;
         if fits_when_idle {
             reasons.push(format!(
-                "Needs ~{needed_mb} MB + {reserve_mb} MB OS reserve ({free_mb} MB free). Close some programs and try again."
+                "Needs ~{needed_mb} MB + {reserve_mb} MB OS reserve ({free_mb} MB free). Close some programs and retry, or choose a smaller model."
             ));
         } else {
             reasons.push(format!(

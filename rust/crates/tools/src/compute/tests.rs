@@ -271,3 +271,37 @@ async fn table_reconciles_filtered_csv_with_path_policy_and_branch_results() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn table_orders_and_filters_a_column_of_numbers_and_text() {
+    let root = std::env::temp_dir().join(format!("pivon-table-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("t.csv"), "v\n10\nn/a\n9\n1a\n100\n").unwrap();
+    let store = MetadataStore::open_in_memory().unwrap();
+    let tool = ComputeTool::with_context(
+        Some(std::sync::Arc::new(PathPolicy::new(root.clone()))),
+        store,
+        None,
+    );
+
+    let sorted = tool
+        .execute(json!({"action": "table", "path": "t.csv", "sort_by": "v"}))
+        .await
+        .unwrap();
+    let places: Vec<_> = ["\"9\"", "\"10\"", "\"100\"", "\"1a\"", "\"n/a\""]
+        .iter()
+        .map(|value| {
+            sorted
+                .find(value)
+                .unwrap_or_else(|| panic!("{value} in {sorted}"))
+        })
+        .collect();
+    assert!(places.is_sorted(), "{sorted}");
+
+    let filter = |op: &str| json!({"action": "table", "path": "t.csv", "filter_column": "v", "filter_op": op, "filter_value": "9"});
+    let above: Value = serde_json::from_str(&tool.execute(filter("gt")).await.unwrap()).unwrap();
+    assert_eq!(above["matched_rows"], 2);
+    let error = tool.execute(filter("starts_with")).await.unwrap_err();
+    assert!(error.to_string().contains("contains"), "{error}");
+    let _ = std::fs::remove_dir_all(root);
+}

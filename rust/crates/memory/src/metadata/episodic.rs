@@ -520,6 +520,12 @@ pub(crate) fn scrub_message_in_tx(
         "DELETE FROM summaries WHERE session_id = ?1",
         params![session_id],
     )?;
+    // A summary being written right now already read the forgotten text.
+    // Taking its claim away keeps it from being saved.
+    tx.execute(
+        "UPDATE sessions SET is_summarizing = 0, summarizing_owner = NULL, summarizing_attempt = NULL WHERE id = ?1",
+        params![session_id],
+    )?;
 
     // 4. Scrub any active/confirmed explicit memories derived from this source message
     //    (preserving already-rejected candidate markers).

@@ -718,6 +718,9 @@ impl SettingsView {
                 cx,
             ))
             .child(body_muted(lifecycle, cx))
+            .when_some(status.lifecycle_error.clone(), |el, e| {
+                el.child(error_text(format!("Engine error: {e}"), cx))
+            })
             .when_some(status.storage_error.clone(), |el, e| {
                 el.child(error_text(
                     format!("Storage unavailable. Correct the data location and retry: {e}"),

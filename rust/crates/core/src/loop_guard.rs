@@ -91,7 +91,7 @@ impl LoopGuard {
         let repeat_earlier = self
             .succeeded
             .iter()
-            .any(|seen| seen.tool == tool && same_request(&seen.arguments, arguments));
+            .any(|seen| seen.tool == tool && same_request(tool, &seen.arguments, arguments));
         if !(repeat_in_turn || repeat_earlier) {
             if tool != "search" {
                 return None;
@@ -273,9 +273,22 @@ fn normalize_url(url: &str) -> String {
     url.trim_end_matches('/').to_lowercase()
 }
 
-fn same_request(earlier: &Value, now: &Value) -> bool {
+/// Tools whose text says what to look up or remember, so a rewording asks for
+/// the same thing. Anywhere else (a command, file content) one changed word is
+/// a different request.
+fn rewording_repeats(tool: &str) -> bool {
+    matches!(
+        tool,
+        "search" | "knowledge_search" | "recall_history" | "memory"
+    )
+}
+
+fn same_request(tool: &str, earlier: &Value, now: &Value) -> bool {
     if earlier == now {
         return true;
+    }
+    if !rewording_repeats(tool) {
+        return false;
     }
     let (Value::Object(a), Value::Object(b)) = (earlier, now) else {
         return false;
@@ -432,6 +445,25 @@ mod tests {
                 &json!({"query": "İstanbul hava durumu 14 Kasım 2026", "language": "tr"})
             )
             .is_some());
+    }
+
+    #[test]
+    fn a_small_change_to_a_command_or_an_edit_runs() {
+        let mut guard = LoopGuard::new();
+        for n in 1..=2 {
+            let command = json!({"command": format!("cat /x/file{n}.txt")});
+            ran(&mut guard, "shell_exec", command);
+        }
+        for day in ["Monday", "Tuesday"] {
+            let write = json!({
+                "path": "/notes/todo.txt",
+                "content": format!("Renew the passport and call the bank on {day}"),
+            });
+            guard.begin_turn();
+            assert_eq!(guard.check("write_file", &write), None);
+            guard.record("write_file", &write, true, true);
+        }
+        assert!(!guard.should_answer_now());
     }
 
     #[test]
