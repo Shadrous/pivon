@@ -1,160 +1,146 @@
 #!/usr/bin/env python3
-"""Generate Pivon's brand app icons (PNG, multi-size ICO) using analytical SDF rendering.
+"""Generate Pivon's brand app icons (PNG, multi-size ICO).
 
-Brand mark ("The Pivoted P"):
-  - Matte charcoal-obsidian macOS squircle with subtle machined rim highlight
-  - Sculptural geometric "P" monogram: confident vertical stem paired with a
-    detached, pivoted D-bowl separated by a precision negative-space hinge gap
-  - Zero generic AI sparkles or neon glow; warm titanium-ivory on obsidian
+Brand mark ("V shadow"): a small ivory pawn on terracotta whose shadow opens
+into a V and ends as a queen's crown.
+
+Geometry is on a 1024 grid. Sizes of 48 px and below use a simpler drawing with
+a larger pawn, larger crown balls, and no pawn shading or faint centre point.
 """
 
-import math
 import os
-from PIL import Image
+
+from PIL import Image, ImageChops, ImageDraw
+
+GRID = 1024
+SUPERSAMPLE = 4
+SMALL_MAX = 48
+MARGIN = 0.095  # transparent margin around the PNG icon (Apple HIG squircle inset)
+
+TERRACOTTA = "#d9482b"
+FAINT = "#b93620"
+SHADOW = "#7c1a17"
+IVORY = "#fff4e2"
+SHADE = "#f0cfa8"
+
+Point = tuple[float, float]
 
 
-def clamp(v: float, lo: float, hi: float) -> float:
-    return lo if v < lo else (hi if v > hi else v)
+def cubic(p0: Point, p1: Point, p2: Point, p3: Point, steps: int = 48) -> list[Point]:
+    """Points along a cubic Bezier, both ends included."""
+    out = []
+    for i in range(steps + 1):
+        t = i / steps
+        k = ((1 - t) ** 3, 3 * t * (1 - t) ** 2, 3 * t * t * (1 - t), t**3)
+        ends = (p0, p1, p2, p3)
+        out.append(
+            (sum(w * p[0] for w, p in zip(k, ends)), sum(w * p[1] for w, p in zip(k, ends)))
+        )
+    return out
 
 
-def smoothstep(edge0: float, edge1: float, x: float) -> float:
-    t = clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
+def mirrored(points: list[Point], axis: float = 0.0) -> list[Point]:
+    """Close a left half (top to bottom) with its mirror image."""
+    return points + [(2 * axis - x, y) for x, y in reversed(points)]
 
 
-def mix(a: float, b: float, t: float) -> float:
-    return a + (b - a) * t
+class Mask:
+    """Antialiased shape mask that takes 1024-grid coordinates."""
+
+    def __init__(self, px: int) -> None:
+        self.k = px / GRID
+        self.image = Image.new("L", (px, px), 0)
+        self.draw = ImageDraw.Draw(self.image)
+
+    def polygon(self, points: list[Point], grow: float = 0.0) -> None:
+        """Filled polygon, optionally grown outward with round joins."""
+        scaled = [(x * self.k, y * self.k) for x, y in points]
+        self.draw.polygon(scaled, fill=255)
+        if grow:
+            for a, b in zip(scaled, scaled[1:] + scaled[:1]):
+                self.draw.line([a, b], fill=255, width=round(2 * grow * self.k))
+            for x, y in points:
+                self.circle(x, y, grow)
+
+    def circle(self, x: float, y: float, r: float) -> None:
+        k = self.k
+        self.draw.ellipse(((x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k), fill=255)
+
+    def box(self, x0: float, y0: float, x1: float, y1: float, r: float) -> None:
+        k = self.k
+        self.draw.rounded_rectangle((x0 * k, y0 * k, x1 * k, y1 * k), r * k, fill=255)
 
 
-def sd_rounded_box(px: float, py: float, bx: float, by: float, r: float) -> float:
-    qx = abs(px) - bx + r
-    qy = abs(py) - by + r
-    return math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - r
+def squircle(px: int) -> Mask:
+    mask = Mask(px)
+    corner = cubic((512, 0), (36, 0), (0, 36), (0, 512))
+    left = corner + [(x, GRID - y) for x, y in reversed(corner)]
+    mask.polygon(mirrored(left, 512))
+    return mask
 
 
-def sd_pivon_p(nx: float, ny: float) -> tuple[float, float]:
-    """Signed distance to the Pivon geometric 'P' mark in normalized [-1, 1] mark space.
+def centre_point(px: int) -> Mask:
+    """Faint fifth crown point between the arms of the V."""
+    mask = Mask(px)
+    mask.polygon([(512, 628), (386, 318), (446, 344), (512, 176), (578, 344), (638, 318)], 5)
+    mask.circle(512, 158, 28)
+    return mask
 
-    Returns (stem_d, bowl_d) so the app icon can subtly shade the two interlocking
-    architectural pieces while the macOS tray template uses min(stem_d, bowl_d).
-    """
-    # 1. Vertical stem (left pillar): x in [-0.46, -0.22], y in [-0.56, 0.56]
-    #    Crisp rounded corners (r = 0.075) for a machined Swiss-grotesk feel.
-    stem_d = sd_rounded_box(nx - (-0.34), ny, 0.12, 0.56, 0.075)
 
-    # 2. Pivoted D-bowl (upper right): detached by a clean vertical hinge gap
-    #    from x = -0.13 out to x = +0.46, y in [-0.56, 0.12].
-    #    Built as a hollow pill/stadium whose left flat edge sits at x = -0.13,
-    #    creating an unmistakable architectural "P" that reads crisply at 18pt.
-    bowl_cy = -0.22
-    bowl_r_outer = 0.34  # y spans [-0.56, +0.12]
-    bowl_r_inner = 0.145
-    bowl_cx = 0.12  # semicircle center; outer right edge reaches 0.12 + 0.34 = +0.46
-    bowl_left = -0.13  # leaves a crisp 0.09 gap from stem right edge (-0.22)
+def shadow(px: int, foot: float, reach: float, ball: float, grow: float) -> Mask:
+    """The V: two arms from the pawn's foot, each ending in two crown points."""
+    mask = Mask(px)
+    left = [(512, 628), (328, 176), (630 - reach, 330), (512 - reach, 258), (512 - foot, 884)]
+    mask.polygon(mirrored(left, 512), grow)
+    for x, y in ((508 - reach, 244), (326, 162)):
+        mask.circle(x, y, ball)
+        mask.circle(GRID - x, y, ball)
+    return mask
 
-    dy = ny - bowl_cy
-    # Outer D-shape: rounded on the right (x >= bowl_cx), flat with small corner radius on the left
-    if nx >= bowl_cx:
-        d_outer = math.hypot(nx - bowl_cx, dy) - bowl_r_outer
+
+def pawn(px: int, floor: float, scale: float) -> Mask:
+    """The pawn, standing on y = floor."""
+    mask = Mask(px)
+    side = cubic((-50, -265), (-54, -172), (-82, -112), (-134, -76))
+    body = mirrored([(-50, -309), *side, (-134, -20)])
+    mask.polygon([(512 + x * scale, floor + y * scale) for x, y in body])
+    mask.circle(512, floor - 388 * scale, 98 * scale)
+    for half, top, bottom, r in ((86, -309, -265, 10), (164, -48, 0, 12)):
+        mask.box(
+            512 - half * scale,
+            floor + top * scale,
+            512 + half * scale,
+            floor + bottom * scale,
+            r * scale,
+        )
+    return mask
+
+
+def pawn_shade(px: int, floor: float) -> Mask:
+    """Everything right of the light edge; intersect it with the pawn."""
+    mask = Mask(px)
+    edge = cubic((0, -486), (62, -430), (52, -336), (8, -309))
+    edge += cubic((8, -265), (4, -164), (74, -62), (44, 0))
+    region = [*edge, (300, 0), (300, -486)]
+    mask.polygon([(512 + x, floor + y) for x, y in region])
+    return mask
+
+
+def render_pivon_icon(size: int) -> Image.Image:
+    """Full-bleed icon at the given pixel size."""
+    px = size * SUPERSAMPLE
+    img = Image.new("RGB", (px, px), TERRACOTTA)
+    if size <= SMALL_MAX:
+        img.paste(SHADOW, mask=shadow(px, foot=80, reach=384, ball=48, grow=15).image)
+        img.paste(IVORY, mask=pawn(px, floor=916, scale=1.16).image)
     else:
-        # Box spanning [bowl_left, bowl_cx], y in [bowl_cy - bowl_r_outer, bowl_cy + bowl_r_outer]
-        half_w = (bowl_cx - bowl_left) * 0.5
-        mid_x = (bowl_cx + bowl_left) * 0.5
-        d_outer = sd_rounded_box(nx - mid_x, dy, half_w + 0.08, bowl_r_outer, 0.065)
-        # Clip cleanly at bowl_left with soft corner
-        d_left_clip = bowl_left - nx
-        d_outer = max(d_outer, d_left_clip)
-
-    # Inner counter cutout (open toward the left hinge gap so the bowl reads as a C-hook pivoting off the stem!)
-    if nx >= bowl_cx:
-        d_inner = math.hypot(nx - bowl_cx, dy) - bowl_r_inner
-    else:
-        # Extend inner cutout cleanly past bowl_left so it opens into the hinge gap
-        d_inner = abs(dy) - bowl_r_inner
-
-    bowl_d = max(d_outer, -d_inner)
-
-    # Round the two left tips of the C-hook slightly for optical polish
-    tip_top_d = sd_rounded_box(nx - (bowl_left + 0.06), ny - (-0.4625), 0.06, 0.0975, 0.055)
-    tip_bot_d = sd_rounded_box(nx - (bowl_left + 0.06), ny - (0.0225), 0.06, 0.0975, 0.055)
-    if nx < bowl_left + 0.06:
-        bowl_d = min(tip_top_d, tip_bot_d)
-
-    return stem_d, bowl_d
-
-
-def render_pivon_icon(size: int = 1024) -> Image.Image:
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    px = img.load()
-
-    half = size / 2.0
-    scale = size * 0.405  # Apple HIG squircle inset (~9.5%)
-    aa = 1.35 / scale
-    mark_scale = 0.68  # lettermark scale inside squircle
-
-    for y in range(size):
-        ny = (y + 0.5 - half) / scale
-        for x in range(size):
-            nx = (x + 0.5 - half) / scale
-
-            # 1. Continuous macOS squircle (superellipse n = 4.5)
-            ax, ay = abs(nx), abs(ny)
-            sq_norm = (ax ** 4.5 + ay ** 4.5) ** (1.0 / 4.5)
-            sq_alpha = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, sq_norm)
-            if sq_alpha <= 0.0:
-                continue
-
-            # Matte warm charcoal-obsidian background (Braun / Leica / Linear restraint)
-            vt = clamp((ny + 1.0) * 0.5, 0.0, 1.0)
-            r = mix(29.0, 11.0, vt)
-            g = mix(29.0, 11.0, vt)
-            b = mix(33.0, 13.0, vt)
-
-            # Subtle machined top-edge specular rim
-            rim = smoothstep(0.955, 0.982, sq_norm) * (1.0 - smoothstep(0.985, 1.002, sq_norm))
-            rim_top = clamp(0.8 - ny * 0.55, 0.12, 1.0)
-            rim_k = rim * 0.15 * rim_top
-            r = mix(r, 255.0, rim_k)
-            g = mix(g, 255.0, rim_k)
-            b = mix(b, 255.0, rim_k)
-
-            # 2. Geometric Pivoted "P" mark
-            mx = nx / mark_scale
-            my = ny / mark_scale
-            stem_d, bowl_d = sd_pivon_p(mx, my)
-            aa_m = aa / mark_scale
-
-            stem_a = 1.0 - smoothstep(-aa_m, aa_m, stem_d)
-            bowl_a = 1.0 - smoothstep(-aa_m, aa_m, bowl_d)
-
-            if stem_a > 0.0:
-                # Warm brushed titanium-ivory on the stem
-                st = clamp((my + 0.6) / 1.2, 0.0, 1.0)
-                sr = mix(248.0, 212.0, st)
-                sg = mix(247.0, 210.0, st)
-                sb = mix(244.0, 205.0, st)
-                r = mix(r, sr, stem_a)
-                g = mix(g, sg, stem_a)
-                b = mix(b, sb, stem_a)
-
-            if bowl_a > 0.0:
-                # Subtle warm-copper / amber-terracotta architectural accent on the pivoted bowl
-                bt = clamp((mx + my + 0.6) / 1.4, 0.0, 1.0)
-                br = mix(242.0, 214.0, bt)
-                bg = mix(142.0, 102.0, bt)
-                bb = mix(74.0, 48.0, bt)
-                r = mix(r, br, bowl_a)
-                g = mix(g, bg, bowl_a)
-                b = mix(b, bb, bowl_a)
-
-            px[x, y] = (
-                int(clamp(r, 0.0, 255.0)),
-                int(clamp(g, 0.0, 255.0)),
-                int(clamp(b, 0.0, 255.0)),
-                int(clamp(sq_alpha * 255.0, 0.0, 255.0)),
-            )
-
-    return img
+        img.paste(FAINT, mask=centre_point(px).image)
+        img.paste(SHADOW, mask=shadow(px, foot=70, reach=360, ball=30, grow=7).image)
+        body = pawn(px, floor=892, scale=1.0).image
+        img.paste(IVORY, mask=body)
+        img.paste(SHADE, mask=ImageChops.darker(body, pawn_shade(px, floor=892).image))
+    img.putalpha(squircle(px).image)
+    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 ASSET_DIR = os.path.join("rust", "crates", "app", "assets")
@@ -162,19 +148,21 @@ ASSET_DIR = os.path.join("rust", "crates", "app", "assets")
 
 def main() -> None:
     os.makedirs(ASSET_DIR, exist_ok=True)
-    icon_1024 = render_pivon_icon(1024)
 
+    inset = round(GRID * MARGIN)
+    app_icon = Image.new("RGBA", (GRID, GRID), (0, 0, 0, 0))
+    app_icon.paste(render_pivon_icon(GRID - 2 * inset), (inset, inset))
     png_path = os.path.join(ASSET_DIR, "app_icon.png")
-    icon_1024.save(png_path, format="PNG", optimize=True)
+    app_icon.save(png_path, format="PNG", optimize=True)
     print(f"Generated 1024x1024 app icon at: {png_path}")
 
-    ico_sizes = [(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (24, 24), (16, 16)]
-    ico_images = [icon_1024.resize(s, Image.Resampling.LANCZOS) for s in ico_sizes]
+    ico_sizes = [256, 128, 64, 48, 32, 24, 16]
+    ico_images = [render_pivon_icon(s) for s in ico_sizes]
     ico_path = os.path.join(ASSET_DIR, "app_icon.ico")
     ico_images[0].save(
         ico_path,
         format="ICO",
-        sizes=ico_sizes,
+        sizes=[(s, s) for s in ico_sizes],
         append_images=ico_images[1:],
     )
     print(f"Generated multi-resolution ICO at: {ico_path}")

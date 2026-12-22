@@ -28,95 +28,112 @@ mod imp {
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
     }
 
-    /// Pivon's "Pivoted P" monogram: vertical stem + detached pivoted D-bowl.
+    /// Signed distance to a closed polygon.
+    fn sd_polygon(px: f32, py: f32, points: &[(f32, f32)]) -> f32 {
+        let mut dist = f32::MAX;
+        let mut inside = false;
+        let mut prev = points[points.len() - 1];
+        for &cur in points {
+            let (ex, ey) = (prev.0 - cur.0, prev.1 - cur.1);
+            let (wx, wy) = (px - cur.0, py - cur.1);
+            let t = ((wx * ex + wy * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
+            dist = dist.min((wx - ex * t).hypot(wy - ey * t));
+            if (cur.1 > py) != (prev.1 > py) && wx < ex * wy / ey {
+                inside = !inside;
+            }
+            prev = cur;
+        }
+        if inside {
+            -dist
+        } else {
+            dist
+        }
+    }
+
+    /// Signed distances to Pivon's "V shadow" mark on a 1024 grid centred on (0, 0):
+    /// the pawn, and the V behind it whose arms end as a queen's crown.
+    fn sd_mark(x: f32, y: f32) -> (f32, f32) {
+        // The mark is symmetric, so only its right half is described.
+        let x = x.abs();
+
+        // Pawn, in units where its base stands on y = 0.
+        const PAWN: f32 = 1.22;
+        let (px, py) = (x / PAWN, (y - 438.0) / PAWN);
+        const BODY: [(f32, f32); 9] = [
+            (-40.0, -309.0),
+            (50.0, -309.0),
+            (50.0, -265.0),
+            (56.6, -202.6),
+            (72.0, -149.0),
+            (97.2, -106.9),
+            (134.0, -76.0),
+            (134.0, -20.0),
+            (-40.0, -20.0),
+        ];
+        let head = px.hypot(py + 388.0) - 98.0;
+        let collar = sd_rounded_box(px, py + 287.0, 86.0, 22.0, 10.0);
+        let foot = sd_rounded_box(px, py + 24.0, 164.0, 24.0, 12.0);
+        let pawn = head.min(collar).min(foot).min(sd_polygon(px, py, &BODY)) * PAWN;
+
+        // Right arm of the V, grown by 17 units for soft corners, plus two crown balls.
+        const ARM: f32 = 1.12;
+        let (ax, ay) = (x / ARM, y / ARM + 11.7);
+        const SIDE: [(f32, f32); 7] = [
+            (-40.0, 138.0),
+            (0.0, 138.0),
+            (184.0, -314.0),
+            (254.0, -160.0),
+            (372.0, -232.0),
+            (80.0, 350.0),
+            (-40.0, 350.0),
+        ];
+        let arm = sd_polygon(ax, ay, &SIDE) - 17.0;
+        let balls = (ax - 376.0)
+            .hypot(ay + 246.0)
+            .min((ax - 186.0).hypot(ay + 328.0))
+            - 46.0;
+        (pawn, arm.min(balls) * ARM)
+    }
+
+    /// Tray image of the "V shadow" mark.
     ///
-    /// On macOS, rendered as a smooth SDF 44x44 (@2x Retina, 22pt) monochrome
-    /// template image so AppKit tints it cleanly for both light and dark menu bars.
-    /// Elsewhere, rendered on a matte obsidian badge with warm ivory stem and
-    /// terracotta-copper pivoted bowl.
+    /// On macOS, a 44x44 (@2x Retina, 22pt) monochrome template image that AppKit
+    /// tints for light and dark menu bars, with a clear gap between the pawn and
+    /// its shadow. Elsewhere, an ivory pawn and dark red shadow on a terracotta badge.
     fn icon() -> tray_icon::Icon {
         let template = cfg!(target_os = "macos");
         let n: u32 = if template { 44 } else { 32 };
         let half = n as f32 / 2.0;
-        let scale = if template {
-            n as f32 * 0.52
-        } else {
-            n as f32 * 0.46
-        };
-        let aa = 1.25 / scale;
-
-        let bowl_cy = -0.22f32;
-        let bowl_r_outer = 0.34f32;
-        let bowl_r_inner = 0.145f32;
-        let bowl_cx = 0.12f32;
-        let bowl_left = -0.13f32;
+        // Grid units per pixel. The badge leaves room for its rounded corners.
+        let unit = if template { 1024.0 } else { 1200.0 } / n as f32;
+        let coverage = |d: f32| 1.0 - smoothstep(-0.6 * unit, 0.6 * unit, d);
 
         let mut rgba = Vec::with_capacity((n * n * 4) as usize);
         for y in 0..n {
-            let ny = (y as f32 + 0.5 - half) / scale;
+            let py = y as f32 + 0.5 - half;
             for x in 0..n {
-                let nx = (x as f32 + 0.5 - half) / scale;
-                let mark_scale = if template { 1.0 } else { 0.72 };
-                let mx = nx / mark_scale;
-                let my = ny / mark_scale;
-                let aa_m = aa / mark_scale;
-
-                let stem_d = sd_rounded_box(mx - (-0.34), my, 0.12, 0.56, 0.075);
-
-                let dy = my - bowl_cy;
-                let d_outer = if mx >= bowl_cx {
-                    (mx - bowl_cx).hypot(dy) - bowl_r_outer
-                } else {
-                    let half_w = (bowl_cx - bowl_left) * 0.5;
-                    let mid_x = (bowl_cx + bowl_left) * 0.5;
-                    sd_rounded_box(mx - mid_x, dy, half_w + 0.08, bowl_r_outer, 0.065)
-                        .max(bowl_left - mx)
-                };
-                let d_inner = if mx >= bowl_cx {
-                    (mx - bowl_cx).hypot(dy) - bowl_r_inner
-                } else {
-                    dy.abs() - bowl_r_inner
-                };
-                let bowl_d = if mx < bowl_left + 0.06 {
-                    let tip_top = sd_rounded_box(
-                        mx - (bowl_left + 0.06),
-                        my - (-0.4625),
-                        0.06,
-                        0.0975,
-                        0.055,
-                    );
-                    let tip_bot =
-                        sd_rounded_box(mx - (bowl_left + 0.06), my - 0.0225, 0.06, 0.0975, 0.055);
-                    tip_top.min(tip_bot)
-                } else {
-                    d_outer.max(-d_inner)
-                };
-
-                let stem_a = 1.0 - smoothstep(-aa_m, aa_m, stem_d);
-                let bowl_a = 1.0 - smoothstep(-aa_m, aa_m, bowl_d);
+                let px = x as f32 + 0.5 - half;
+                let (pawn_d, shadow_d) = sd_mark(px * unit, py * unit);
+                let pawn = coverage(pawn_d);
+                let shadow = coverage(shadow_d);
 
                 let pixel = if template {
-                    let a = stem_a.max(bowl_a);
+                    const GAP: f32 = 45.0;
+                    let a = pawn.max(shadow.min(1.0 - coverage(pawn_d - GAP)));
                     [0, 0, 0, (a * 255.0).round() as u8]
                 } else {
-                    let dist_c = nx.hypot(ny);
-                    let bg_a = 1.0 - smoothstep(1.0 - aa, 1.0 + aa, dist_c);
-                    if bg_a <= 0.0 {
-                        [0, 0, 0, 0]
-                    } else {
-                        let mut r = 18.0f32 + (242.0 - 18.0) * stem_a;
-                        let mut g = 18.0f32 + (240.0 - 18.0) * stem_a;
-                        let mut b = 21.0f32 + (236.0 - 21.0) * stem_a;
-                        r += (234.0 - r) * bowl_a;
-                        g += (128.0 - g) * bowl_a;
-                        b += (64.0 - b) * bowl_a;
-                        [
-                            r.round() as u8,
-                            g.round() as u8,
-                            b.round() as u8,
-                            (bg_a * 255.0).round() as u8,
-                        ]
-                    }
+                    let badge = sd_rounded_box(px, py, half, half, half * 0.5);
+                    let a = 1.0 - smoothstep(-0.6, 0.6, badge);
+                    let mix = |bg: f32, dark: f32, ivory: f32| {
+                        let c = bg + (dark - bg) * shadow;
+                        (c + (ivory - c) * pawn).round() as u8
+                    };
+                    [
+                        mix(217.0, 124.0, 255.0),
+                        mix(72.0, 26.0, 244.0),
+                        mix(43.0, 23.0, 226.0),
+                        (a * 255.0).round() as u8,
+                    ]
                 };
                 rgba.extend_from_slice(&pixel);
             }
