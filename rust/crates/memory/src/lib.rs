@@ -33,8 +33,7 @@ pub use embedder::{
     ONNX_MINILM_DIMENSION, ONNX_MINILM_MODEL_NAME,
 };
 pub use metadata::explicit_memory::{
-    MemoryFilter, MemoryProvenance, MemoryRecord, MemoryScope, MemoryState,
-    MemoryUpdate, NewMemory,
+    MemoryFilter, MemoryProvenance, MemoryRecord, MemoryScope, MemoryState, MemoryUpdate, NewMemory,
 };
 pub use metadata::{
     result_handle_prefix, Chunk, ChunkMetadata, DocumentMetadata, EpisodicHit, FileBatchRunRecord,
@@ -45,7 +44,7 @@ pub use metadata::{
 pub use retriever::{ChunkerConfig, IngestionStats, RagPipeline, SearchResult};
 pub use sources::{is_citable_source_url, source_identity, SourceEvidence};
 pub use trust::{
-    calculate_composite_rank_score, normalize_domain, DomainPreference,
-    TrustRecord, TrustStore, TrustTier,
+    calculate_composite_rank_score, normalize_domain, DomainPreference, TrustRecord, TrustStore,
+    TrustTier,
 };
 pub use vector_store::{QuantizationLevel, QuantizedVector, TurboVecEntry, TurboVecIndex};

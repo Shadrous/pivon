@@ -229,7 +229,9 @@ mod tests {
     #[tokio::test]
     async fn recall_history_enforces_branch_scope_and_emits_provenance() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Branch Test", None).unwrap();
+        store
+            .create_session("s1", None, "Branch Test", None)
+            .unwrap();
         add_msg(
             &store,
             "s1",

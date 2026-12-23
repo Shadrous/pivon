@@ -796,7 +796,11 @@ mod tests {
             )
             .expect("upstream llama.cpp should reject PrismML ternary quant");
             assert!(issue.reason.contains(label), "{}", issue.reason);
-            assert!(issue.reason.contains("Bonsai llama.cpp"), "{}", issue.reason);
+            assert!(
+                issue.reason.contains("Bonsai llama.cpp"),
+                "{}",
+                issue.reason
+            );
             assert_eq!(
                 issue.resolutions,
                 vec![

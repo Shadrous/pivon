@@ -847,7 +847,9 @@ impl ContextManager {
             // The tokenizer returns one total. Attribute the residual to
             // schemas for display while preserving raw estimates in metrics.
             tool_schema_tokens: accounting.assembled_tokens.saturating_sub(
-                accounting.estimated_input_tokens.saturating_sub(accounting.tool_schema_tokens),
+                accounting
+                    .estimated_input_tokens
+                    .saturating_sub(accounting.tool_schema_tokens),
             ),
             skills_tokens: accounting.skills_tokens,
             convo_tokens: accounting.convo_tokens,

@@ -319,7 +319,11 @@ impl Root {
         let theme = *cx.theme();
         let modalities = self.state.read(cx).input_modalities;
         let tip: SharedString = if modalities.any() {
-            format!("Attach {} or reference any document/code file", modalities.describe()).into()
+            format!(
+                "Attach {} or reference any document/code file",
+                modalities.describe()
+            )
+            .into()
         } else {
             "Reference documents or code files (tools read them on demand; outside files get durable read-only access).".into()
         };
@@ -408,59 +412,65 @@ impl Root {
                             .child(icon(Icon::Close, theme.ink_muted, px(10.))),
                     )
             }))
-            .children(state.draft_file_refs.iter().enumerate().map(|(idx, file_ref)| {
-                let remove = {
-                    let state = self.state.clone();
-                    let path = file_ref.path.clone();
-                    move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
-                        state.update(cx, |s, cx| s.remove_draft_file_ref(&path, cx))
-                    }
-                };
-                let tip: SharedString = if file_ref.is_outside_project {
-                    format!("{} (read-only grant)", file_ref.path.display()).into()
-                } else {
-                    file_ref.path.display().to_string().into()
-                };
-                div()
-                    .id(SharedString::from(format!("draft-file-ref-{idx}")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(4.))
-                    .h(CONTROL_SM)
-                    .max_w(px(240.))
-                    .pl(px(8.))
-                    .pr(px(4.))
-                    .rounded_full()
-                    .bg(theme.surface_raised)
-                    .border_1()
-                    .border_color(theme.stroke)
-                    .text_size(TEXT_CAPTION)
-                    .text_color(theme.ink)
-                    .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-                    .child(icon(Icon::File, theme.ink_muted, px(12.)))
-                    .child(
+            .children(
+                state
+                    .draft_file_refs
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, file_ref)| {
+                        let remove = {
+                            let state = self.state.clone();
+                            let path = file_ref.path.clone();
+                            move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                                state.update(cx, |s, cx| s.remove_draft_file_ref(&path, cx))
+                            }
+                        };
+                        let tip: SharedString = if file_ref.is_outside_project {
+                            format!("{} (read-only grant)", file_ref.path.display()).into()
+                        } else {
+                            file_ref.path.display().to_string().into()
+                        };
                         div()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(file_ref.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("remove-file-ref-{idx}")))
+                            .id(SharedString::from(format!("draft-file-ref-{idx}")))
                             .flex()
                             .flex_none()
                             .items_center()
-                            .justify_center()
-                            .size(px(18.))
+                            .gap(px(4.))
+                            .h(CONTROL_SM)
+                            .max_w(px(240.))
+                            .pl(px(8.))
+                            .pr(px(4.))
                             .rounded_full()
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(theme.stroke))
-                            .on_click(remove)
-                            .child(icon(Icon::Close, theme.ink_muted, px(10.))),
-                    )
-            }))
+                            .bg(theme.surface_raised)
+                            .border_1()
+                            .border_color(theme.stroke)
+                            .text_size(TEXT_CAPTION)
+                            .text_color(theme.ink)
+                            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+                            .child(icon(Icon::File, theme.ink_muted, px(12.)))
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(file_ref.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("remove-file-ref-{idx}")))
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(18.))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(theme.stroke))
+                                    .on_click(remove)
+                                    .child(icon(Icon::Close, theme.ink_muted, px(10.))),
+                            )
+                    }),
+            )
     }
 
     /// Sleep or wake, the window, and settings: the summon card's controls.

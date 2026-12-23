@@ -138,9 +138,7 @@ impl PathPolicy {
             let Ok(canonical) = fs::canonicalize(granted) else {
                 return false;
             };
-            canonical.is_file()
-                && !is_secret_path(&canonical)
-                && paths_equal(resolved, &canonical)
+            canonical.is_file() && !is_secret_path(&canonical) && paths_equal(resolved, &canonical)
         })
     }
 }

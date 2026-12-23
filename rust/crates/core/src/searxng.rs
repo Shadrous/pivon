@@ -312,7 +312,11 @@ fn render_private_settings_yaml(
 
         if let Some((key, _)) = trimmed.split_once(':') {
             let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
-            let indent = if indent.is_empty() { "  " } else { indent.as_str() };
+            let indent = if indent.is_empty() {
+                "  "
+            } else {
+                indent.as_str()
+            };
             match (section, key.trim()) {
                 (Section::General, "instance_name") => {
                     saw_instance_name = true;
@@ -377,12 +381,14 @@ fn prepare_private_settings(paths: &RuntimePaths, port: u16) -> Result<PrivateSe
             &Uuid::new_v4().simple().to_string()[..12]
         );
         let template = if paths.settings_template.is_file() {
-            Some(fs::read_to_string(&paths.settings_template).with_context(|| {
-                format!(
-                    "read packaged SearXNG settings template {}",
-                    paths.settings_template.display()
-                )
-            })?)
+            Some(
+                fs::read_to_string(&paths.settings_template).with_context(|| {
+                    format!(
+                        "read packaged SearXNG settings template {}",
+                        paths.settings_template.display()
+                    )
+                })?,
+            )
         } else {
             None
         };
@@ -1383,9 +1389,18 @@ mod tests {
 
         let prepared = prepare_private_settings(&paths, 18888).unwrap();
         let rendered = fs::read_to_string(&prepared.path).unwrap();
-        assert_eq!(yaml_scalar(&rendered, "secret_key").as_deref(), Some(prepared.secret.as_str()));
-        assert_eq!(yaml_scalar(&rendered, "instance_name").as_deref(), Some(prepared.instance_name.as_str()));
-        assert_eq!(yaml_scalar(&rendered, "bind_address").as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            yaml_scalar(&rendered, "secret_key").as_deref(),
+            Some(prepared.secret.as_str())
+        );
+        assert_eq!(
+            yaml_scalar(&rendered, "instance_name").as_deref(),
+            Some(prepared.instance_name.as_str())
+        );
+        assert_eq!(
+            yaml_scalar(&rendered, "bind_address").as_deref(),
+            Some("127.0.0.1")
+        );
         assert_eq!(yaml_scalar(&rendered, "port").as_deref(), Some("18888"));
         assert!(rendered.contains("limiter: false"));
         assert!(rendered.contains("duckduckgo"));

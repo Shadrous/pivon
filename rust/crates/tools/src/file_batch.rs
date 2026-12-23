@@ -950,11 +950,7 @@ impl Tool for FileBatchTool {
         }
         Ok(ToolExecutionResult {
             output: summary,
-            exit_code: if report.failed > 0 {
-                Some(1)
-            } else {
-                Some(0)
-            },
+            exit_code: if report.failed > 0 { Some(1) } else { Some(0) },
             sources: Vec::new(),
         })
     }
@@ -1391,10 +1387,8 @@ mod tests {
 
     #[tokio::test]
     async fn missing_source_mid_batch_records_failed_and_copy_undo_verifies_source() {
-        let root = std::env::temp_dir().join(format!(
-            "pivon_file_batch_safety_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("pivon_file_batch_safety_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("inbox")).unwrap();
         fs::create_dir_all(root.join("archive")).unwrap();
         fs::write(root.join("inbox/a.txt"), "alpha\n").unwrap();

@@ -122,7 +122,9 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
     let parent_message = {
         let manager = get_context_manager().unwrap().lock().unwrap();
         let mut turn = manager.bind_session(None).unwrap();
-        manager.record_user_message_in(&mut turn, "Keep this parent branch").unwrap()
+        manager
+            .record_user_message_in(&mut turn, "Keep this parent branch")
+            .unwrap()
     };
     let branch =
         branch_session(parent_message.id.clone(), Some("Branch to remove".into())).unwrap();
@@ -133,7 +135,9 @@ fn session_rename_delete_reopens_persisted_state_and_preserves_tree_semantics() 
     let branch_message = {
         let manager = get_context_manager().unwrap().lock().unwrap();
         let mut turn = manager.bind_session(None).unwrap();
-        manager.record_user_message_in(&mut turn, "Delete this child branch").unwrap()
+        manager
+            .record_user_message_in(&mut turn, "Delete this child branch")
+            .unwrap()
     };
 
     let store = get_runtime_services().unwrap().metadata_store();
@@ -636,7 +640,11 @@ fn persisted_cleanup_uncertainty_survives_reopen_and_allows_retry_history() {
 fn source_event_and_durable_record_share_the_same_invocation_evidence() {
     let store = MetadataStore::open_in_memory().unwrap();
     let manager = Mutex::new(ContextManager::new(store.clone(), &PivonConfig::default()));
-    let session = manager.lock().unwrap().create_session(None, None, None).unwrap();
+    let session = manager
+        .lock()
+        .unwrap()
+        .create_session(None, None, None)
+        .unwrap();
     let mut context = manager
         .lock()
         .unwrap()
@@ -981,11 +989,7 @@ fn offline_policy_immediately_clears_cached_mcp_tools() {
         .lock()
         .expect("MCP cache lock")
         .replace(CachedMcpTools {
-            key: McpCacheKey::for_workspace(
-                &config,
-                config.resolve_project_folder(),
-                Vec::new(),
-            ),
+            key: McpCacheKey::for_workspace(&config, config.resolve_project_folder(), Vec::new()),
             tools: vec![probe],
         });
 
@@ -1221,7 +1225,8 @@ async fn recall_forget_reopen_export_and_next_model_request_leak_nothing() {
     cm.set_active_leaf("s1", Some("m_asst_reply".to_string()))
         .unwrap();
     let mut turn = cm.bind_session(None).unwrap();
-    cm.record_user_message_in(&mut turn, "What did I say earlier?").unwrap();
+    cm.record_user_message_in(&mut turn, "What did I say earlier?")
+        .unwrap();
     cm.activate_context_if_foreground(&turn);
     let assembled = cm.assemble_context(None).unwrap();
     for msg in &assembled.messages {

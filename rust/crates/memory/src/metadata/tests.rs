@@ -701,8 +701,12 @@ fn session_delete_rechecks_children_atomically_across_store_owners() {
 
     branching_owner.delete_session("child").unwrap();
     deleting_owner.delete_session("parent").unwrap();
-    let late_branch =
-        branching_owner.create_session("late-child", Some("parent"), "Must not outlive its parent", None);
+    let late_branch = branching_owner.create_session(
+        "late-child",
+        Some("parent"),
+        "Must not outlive its parent",
+        None,
+    );
     assert!(late_branch.is_err());
     assert!(branching_owner.get_session("late-child").unwrap().is_none());
     let missing = deleting_owner
@@ -872,7 +876,10 @@ fn deleting_leaf_session_scrubs_pending_candidate_and_preserves_unrelated_memory
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(revisions.iter().map(|r| r.0).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(
+        revisions.iter().map(|r| r.0).collect::<Vec<_>>(),
+        vec![1, 2]
+    );
     assert_eq!(revisions[0].1, "created");
     assert_eq!(revisions[1].1, "updated");
 

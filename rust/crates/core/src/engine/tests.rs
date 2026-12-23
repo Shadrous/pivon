@@ -1035,12 +1035,7 @@ async fn unreadable_tool_arguments_are_recorded_as_json_and_reported_to_the_mode
     dispatcher.register(Arc::new(AccountingFixtureTool));
     let mut messages = vec![ChatMessage::user("Run the fixture.")];
     engine
-        .chat_with_tools(
-            &mut messages,
-            &dispatcher,
-            |_, _| true,
-            |_| Ok(()),
-        )
+        .chat_with_tools(&mut messages, &dispatcher, |_, _| true, |_| Ok(()))
         .await
         .unwrap();
     captured.recv().await.unwrap();

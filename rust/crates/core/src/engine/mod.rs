@@ -390,7 +390,8 @@ impl InferenceEngine {
             tools: None,
             tool_choice: None,
             num_loops,
-            cache_prompt: (background && self.config.engine.kind.is_llama_server()).then_some(false),
+            cache_prompt: (background && self.config.engine.kind.is_llama_server())
+                .then_some(false),
         };
 
         let diagnostic = runtime_diagnostic()?;

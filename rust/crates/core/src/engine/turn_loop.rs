@@ -688,7 +688,10 @@ impl InferenceEngine {
                         let delta = choice.delta;
                         if first_delta_ms.is_none()
                             && (delta.content.as_ref().is_some_and(|v| !v.is_empty())
-                                || delta.reasoning_content.as_ref().is_some_and(|v| !v.is_empty())
+                                || delta
+                                    .reasoning_content
+                                    .as_ref()
+                                    .is_some_and(|v| !v.is_empty())
                                 || delta.tool_calls.as_ref().is_some_and(|v| !v.is_empty()))
                         {
                             first_delta_ms = Some(request_started.elapsed().as_millis() as u64);

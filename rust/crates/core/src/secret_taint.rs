@@ -185,7 +185,11 @@ fn match_provider_token(text: &str, start: usize) -> Option<(&str, usize)> {
     }
     if rest.starts_with("AKIA") {
         let (token, end) = take_while_bytes(text, start, |b| b.is_ascii_alphanumeric());
-        if token.len() == 20 && token[4..].bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) {
+        if token.len() == 20
+            && token[4..]
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        {
             return Some((token, end));
         }
     }
@@ -261,15 +265,23 @@ mod tests {
     #[test]
     fn extracts_prior_user_secrets_and_ignores_latest_turn_or_short_tokens() {
         let messages = vec![
-            ChatMessage::user("My OpenAI key is sk-proj-abc1234567890xyz. Also password=supersecretvalue99."),
+            ChatMessage::user(
+                "My OpenAI key is sk-proj-abc1234567890xyz. Also password=supersecretvalue99.",
+            ),
             ChatMessage::assistant("Noted."),
             ChatMessage::user("Also ignore short sk-123 and explicit bearer=short."),
             ChatMessage::assistant("Ok."),
             ChatMessage::user("Summarize notes/readme.md please."),
         ];
         let secrets = extract_user_secrets(&messages);
-        assert!(secrets.contains(&"sk-proj-abc1234567890xyz".to_string()), "{secrets:?}");
-        assert!(secrets.contains(&"supersecretvalue99".to_string()), "{secrets:?}");
+        assert!(
+            secrets.contains(&"sk-proj-abc1234567890xyz".to_string()),
+            "{secrets:?}"
+        );
+        assert!(
+            secrets.contains(&"supersecretvalue99".to_string()),
+            "{secrets:?}"
+        );
         assert!(!secrets.iter().any(|s| s.contains("sk-123")));
     }
 

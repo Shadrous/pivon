@@ -73,12 +73,14 @@ impl SettingsView {
             grants_card = grants_card.child(divider(cx)).child(detail_row(
                 format!("{file_name} ({scope_label})"),
                 Some(SharedString::from(grant.canonical_path)),
-                Button::new(SharedString::from(format!("settings-revoke-{grant_id}")), "Revoke")
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        let gid = grant_id.clone();
-                        view.app
-                            .update(cx, |s, cx| s.revoke_file_grant(gid, cx));
-                    })),
+                Button::new(
+                    SharedString::from(format!("settings-revoke-{grant_id}")),
+                    "Revoke",
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    let gid = grant_id.clone();
+                    view.app.update(cx, |s, cx| s.revoke_file_grant(gid, cx));
+                })),
                 cx,
             ));
         }

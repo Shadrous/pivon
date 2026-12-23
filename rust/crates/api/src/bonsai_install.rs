@@ -120,7 +120,12 @@ pub(crate) fn find_tar_executable() -> Option<PathBuf> {
 
 pub(crate) fn bonsai_install_summary(asset: BonsaiAsset, target_dir: &Path) -> Vec<String> {
     vec![
-        format!("Download {} ({:.1} MB, {})", asset.url(), asset.expected_bytes as f64 / 1_000_000.0, asset.acceleration),
+        format!(
+            "Download {} ({:.1} MB, {})",
+            asset.url(),
+            asset.expected_bytes as f64 / 1_000_000.0,
+            asset.acceleration
+        ),
         format!("Verify SHA-256: {}", asset.sha256),
         format!(
             "Extract minimal llama-server runtime to {}",
@@ -226,7 +231,8 @@ pub(crate) async fn install_bonsai_engine(
             asset.acceleration
         ),
     );
-    let client = download_client().map_err(|error| BonsaiInstallError::Failed(format!("{error:#}")))?;
+    let client =
+        download_client().map_err(|error| BonsaiInstallError::Failed(format!("{error:#}")))?;
     let mut response = tokio::select! {
         res = client.get(&url).send() => {
             res.map_err(|error| BonsaiInstallError::Failed(format!("download request failed: {error}")))?
@@ -242,7 +248,9 @@ pub(crate) async fn install_bonsai_engine(
 
     let mut file = tokio::fs::File::create(&archive_path)
         .await
-        .map_err(|error| BonsaiInstallError::Failed(format!("could not create archive file: {error}")))?;
+        .map_err(|error| {
+            BonsaiInstallError::Failed(format!("could not create archive file: {error}"))
+        })?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
     let mut next_log_mb: u64 = 5;
@@ -262,9 +270,9 @@ pub(crate) async fn install_bonsai_engine(
             )));
         }
         hasher.update(&chunk);
-        file.write_all(&chunk)
-            .await
-            .map_err(|error| BonsaiInstallError::Failed(format!("could not write archive: {error}")))?;
+        file.write_all(&chunk).await.map_err(|error| {
+            BonsaiInstallError::Failed(format!("could not write archive: {error}"))
+        })?;
         let mb = received / 1_000_000;
         if mb >= next_log_mb {
             push_log(
@@ -299,7 +307,11 @@ pub(crate) async fn install_bonsai_engine(
             asset.filename, asset.sha256
         )));
     }
-    push_log(&mut log, status, format!("SHA-256 verified ({actual_sha})."));
+    push_log(
+        &mut log,
+        status,
+        format!("SHA-256 verified ({actual_sha})."),
+    );
 
     // 3. Extract archive to staging directory.
     set_step(status, "Extracting minimal llama-server runtime");
@@ -429,8 +441,8 @@ pub(crate) fn collect_minimal_server_runtime(
     let mut stack = vec![extracted_root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir)
-            .with_context(|| format!("failed to read {}", dir.display()))?
+        for entry in
+            std::fs::read_dir(&dir).with_context(|| format!("failed to read {}", dir.display()))?
         {
             let entry = entry?;
             let path = entry.path();
@@ -477,8 +489,9 @@ pub(crate) fn collect_minimal_server_runtime(
                     skipped += 1;
                 }
             } else if file_type.is_file() {
-                std::fs::copy(&path, &dest)
-                    .with_context(|| format!("failed to copy {} to {}", path.display(), dest.display()))?;
+                std::fs::copy(&path, &dest).with_context(|| {
+                    format!("failed to copy {} to {}", path.display(), dest.display())
+                })?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
@@ -493,10 +506,8 @@ pub(crate) fn collect_minimal_server_runtime(
 }
 
 fn replace_directory(staging_runtime: &Path, target_dir: &Path) -> Result<()> {
-    let backup = target_dir.with_file_name(format!(
-        ".bonsai-backup-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let backup =
+        target_dir.with_file_name(format!(".bonsai-backup-{}", uuid::Uuid::new_v4().simple()));
     let had_existing = target_dir.exists();
     if had_existing {
         std::fs::rename(target_dir, &backup).with_context(|| {
@@ -544,7 +555,9 @@ mod tests {
                 asset.sha256.chars().all(|c| c.is_ascii_hexdigit()),
                 "{os}/{arch}"
             );
-            assert!(asset.url().starts_with("https://github.com/PrismML-Eng/llama.cpp/releases/download/"));
+            assert!(asset
+                .url()
+                .starts_with("https://github.com/PrismML-Eng/llama.cpp/releases/download/"));
         }
     }
 
@@ -598,13 +611,18 @@ mod tests {
         std::os::unix::fs::symlink("libggml.0.27.0.dylib", extracted.join("libggml.0.dylib"))
             .unwrap();
 
-        let (kept, skipped) = collect_minimal_server_runtime(&root.join("extracted"), &runtime)
-            .unwrap();
+        let (kept, skipped) =
+            collect_minimal_server_runtime(&root.join("extracted"), &runtime).unwrap();
         assert!(runtime.join("llama-server").is_file());
         assert!(runtime.join("libllama-server-impl.dylib").is_file());
         assert!(runtime.join("libggml.0.27.0.dylib").is_file());
         #[cfg(unix)]
-        assert!(runtime.join("libggml.0.dylib").symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(runtime
+            .join("libggml.0.dylib")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert!(!runtime.join("llama-cli").exists());
         assert!(!runtime.join("llama-bench").exists());
         assert!(!runtime.join("libllama-bench-impl.dylib").exists());

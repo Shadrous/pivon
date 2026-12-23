@@ -120,7 +120,9 @@ pub fn sniff(bytes: &[u8], name: &str) -> Option<(MediaKind, &'static str)> {
     } else if at(4, b"ftyp") {
         let brand = bytes.get(8..12).unwrap_or_default();
         match brand {
-            b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" => Some((MediaKind::Image, "image/heic")),
+            b"heic" | b"heix" | b"hevc" | b"mif1" | b"msf1" => {
+                Some((MediaKind::Image, "image/heic"))
+            }
             b"avif" | b"avis" => Some((MediaKind::Image, "image/avif")),
             b"M4A " | b"M4B " => Some((MediaKind::Audio, "audio/mp4")),
             b"qt  " => Some((MediaKind::Video, "video/quicktime")),

@@ -28,7 +28,13 @@ pub async fn configured_mcp_tools(
     workspace: &Path,
     extra_read_files: &[PathBuf],
 ) -> anyhow::Result<Vec<Arc<dyn Tool>>> {
-    mcp_tools_from(config, &configured_mcp_path(config), workspace, extra_read_files).await
+    mcp_tools_from(
+        config,
+        &configured_mcp_path(config),
+        workspace,
+        extra_read_files,
+    )
+    .await
 }
 
 async fn mcp_tools_from(

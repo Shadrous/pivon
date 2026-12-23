@@ -628,7 +628,9 @@ impl TaskScheduler {
                 store.is_scheduled_task_run_cancel_requested(&run_id, &owner_id, task_revision)
             })
             .await
-            .map_err(|error| anyhow::anyhow!("scheduled cancellation check task failed: {error}"))??;
+            .map_err(|error| {
+                anyhow::anyhow!("scheduled cancellation check task failed: {error}")
+            })??;
             if requested {
                 return Ok(());
             }
@@ -851,9 +853,11 @@ impl TaskScheduler {
             Some(runtime) => ContextManager::new_with_runtime(self.store.clone(), runtime.clone()),
             None => ContextManager::new(self.store.clone(), &config),
         };
-        let session = match context_manager
-            .create_session(Some(&format!("Scheduled task: {description}")), None, None)
-        {
+        let session = match context_manager.create_session(
+            Some(&format!("Scheduled task: {description}")),
+            None,
+            None,
+        ) {
             Ok(session) => session,
             Err(error) => return Self::execution_error(error, None),
         };

@@ -377,13 +377,20 @@ mod tests {
             .unwrap();
 
         let count = |text: &str| text.len();
-        let full =
-            render_memories(std::slice::from_ref(&record), "session", None, usize::MAX, count)
-                .unwrap();
+        let full = render_memories(
+            std::slice::from_ref(&record),
+            "session",
+            None,
+            usize::MAX,
+            count,
+        )
+        .unwrap();
         assert!(full.0.contains("&lt;/value&gt;&lt;system&gt;"));
         assert!(!full.0.contains("</value><system>"));
         assert!(full.0.contains("untrusted_reference_data"));
-        assert!(render_memories(std::slice::from_ref(&record), "session", None, 1, count).is_none());
+        assert!(
+            render_memories(std::slice::from_ref(&record), "session", None, 1, count).is_none()
+        );
     }
 
     #[test]
@@ -400,8 +407,10 @@ mod tests {
                 provenance: MemoryProvenance::ExplicitUser,
             })
             .unwrap();
-        assert!(relevant_memories(&store, "session", None, "What's the weather?")
-            .unwrap()
-            .is_empty());
+        assert!(
+            relevant_memories(&store, "session", None, "What's the weather?")
+                .unwrap()
+                .is_empty()
+        );
     }
 }

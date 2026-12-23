@@ -122,7 +122,10 @@ async fn test_rag_pipeline_end_to_end() {
     let stats = pipeline.index_directory(&temp_dir).await.unwrap();
     assert_eq!(stats.files_indexed, 2);
     assert!(stats.chunks_created >= 2);
-    assert_eq!(pipeline.vector_store.lock().unwrap().len(), stats.chunks_created);
+    assert_eq!(
+        pipeline.vector_store.lock().unwrap().len(),
+        stats.chunks_created
+    );
 
     // Search for architectural terms
     let hits = pipeline
@@ -155,8 +158,22 @@ async fn packet_b_uses_path_identity_and_replaces_empty_documents() {
     assert_eq!(pipeline.metadata_store.count_documents().unwrap(), 2);
 
     fs::write(&left, "").unwrap();
-    assert_eq!(pipeline.index_directory(&root).await.unwrap().chunks_created, 0);
-    assert_eq!(pipeline.metadata_store.get_storage_stats().unwrap().chunk_count, 1);
+    assert_eq!(
+        pipeline
+            .index_directory(&root)
+            .await
+            .unwrap()
+            .chunks_created,
+        0
+    );
+    assert_eq!(
+        pipeline
+            .metadata_store
+            .get_storage_stats()
+            .unwrap()
+            .chunk_count,
+        1
+    );
     assert_eq!(pipeline.vector_store.lock().unwrap().len(), 1);
     let _ = fs::remove_dir_all(root);
 }
@@ -1085,14 +1102,18 @@ fn r06_pipeline_child_updates_shared_root() {
         {
             let _lock = runtime.block_on(pipeline.acquire_durable_lock()).unwrap();
             pipeline.prepare_for_mutation_locked().unwrap();
-            runtime.block_on(pipeline.index_file_locked(&source)).unwrap();
+            runtime
+                .block_on(pipeline.index_file_locked(&source))
+                .unwrap();
         }
         std::process::exit(0);
     }
     {
         let _lock = runtime.block_on(pipeline.acquire_durable_lock()).unwrap();
         pipeline.prepare_for_mutation_locked().unwrap();
-        runtime.block_on(pipeline.index_file_locked(&source)).unwrap();
+        runtime
+            .block_on(pipeline.index_file_locked(&source))
+            .unwrap();
         pipeline.persist_at_locked(PersistPoint::None).unwrap();
     }
 }
@@ -1349,7 +1370,11 @@ async fn index_directory_checks_ignored_dirs_relative_to_scan_root() {
     fs::create_dir_all(&ignored_sub).unwrap();
 
     let kept_file = notes_root.join("architecture.md");
-    fs::write(&kept_file, "Notes under a parent build directory remain indexed.").unwrap();
+    fs::write(
+        &kept_file,
+        "Notes under a parent build directory remain indexed.",
+    )
+    .unwrap();
     let ignored_file = ignored_sub.join("artifact.rs");
     fs::write(&ignored_file, "fn ignored() {}").unwrap();
 

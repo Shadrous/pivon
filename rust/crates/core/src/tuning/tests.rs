@@ -592,10 +592,7 @@ fn real_bonsai_27b_ptq1_header_and_plan_if_present_on_disk() {
     }
     let info = crate::model_info::inspect_model(&path).expect("real Bonsai PTQ1_0 header parses");
     assert_eq!(info.quantization.as_deref(), Some("PTQ1_0"));
-    assert_eq!(
-        crate::model_info::gguf_bonsai_quant(&path),
-        Some("PTQ1_0")
-    );
+    assert_eq!(crate::model_info::gguf_bonsai_quant(&path), Some("PTQ1_0"));
     let issue = crate::engines::check_model(
         crate::engines::ModelRole::Chat,
         crate::engines::EngineKind::LlamaCpp,
@@ -603,9 +600,11 @@ fn real_bonsai_27b_ptq1_header_and_plan_if_present_on_disk() {
         &path,
     )
     .expect("upstream llama.cpp rejects real PTQ1_0");
-    assert!(issue.resolutions.contains(&crate::engines::Resolution::SwitchEngine {
-        engine: crate::engines::EngineKind::BonsaiLlama
-    }));
+    assert!(issue
+        .resolutions
+        .contains(&crate::engines::Resolution::SwitchEngine {
+            engine: crate::engines::EngineKind::BonsaiLlama
+        }));
     assert_eq!(
         crate::engines::check_model(
             crate::engines::ModelRole::Chat,

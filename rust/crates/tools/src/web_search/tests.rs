@@ -292,7 +292,10 @@ async fn searxng_accepts_citable_title_when_snippet_is_empty() {
         .expect("title-only citable candidate should succeed");
 
     assert_eq!(result.sources.len(), 1);
-    assert_eq!(result.sources[0].url, "https://doc.rust-lang.org/reference/");
+    assert_eq!(
+        result.sources[0].url,
+        "https://doc.rust-lang.org/reference/"
+    );
     server.await.expect("fixture server");
 }
 

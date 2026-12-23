@@ -229,7 +229,10 @@ impl Dreamer {
         report.duration_ms = started.elapsed().as_millis() as u64;
         let now_ts = unix_now_secs();
         self.last_dream_unix.store(now_ts, Ordering::Relaxed);
-        if let Err(error) = self.store.set_dream_state(LAST_DREAM_KEY, &now_ts.to_string()) {
+        if let Err(error) = self
+            .store
+            .set_dream_state(LAST_DREAM_KEY, &now_ts.to_string())
+        {
             warn!("Failed to persist last dream time: {error:#}");
         }
 
@@ -472,7 +475,9 @@ mod tests {
     #[tokio::test]
     async fn dreamer_backfills_vectors_indexes_verified_tools_and_dedups_candidates() {
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s1", None, "Dream Test", None).unwrap();
+        store
+            .create_session("s1", None, "Dream Test", None)
+            .unwrap();
 
         // 1. Unembedded episodic turn (lazy lexical backfill)
         let u1 = MessageRecord {
@@ -594,7 +599,14 @@ mod tests {
 
         // Verified tool outcome is now searchable via episodic recall; denied one is NOT.
         let hits = store
-            .search_episodic_history_excluding("s1", Some("t_denied"), "release_plan.md", None, 5, None)
+            .search_episodic_history_excluding(
+                "s1",
+                Some("t_denied"),
+                "release_plan.md",
+                None,
+                5,
+                None,
+            )
             .unwrap();
         assert!(hits.iter().any(|h| h.message_id == "t_ok"));
         let denied_hits = store
@@ -668,7 +680,9 @@ mod tests {
         let embedder = pivon_core::minilm::shared_embedder_at(&minilm_dir)
             .expect("local ONNX MiniLM weights required for live dreaming eval");
         let store = MetadataStore::open_in_memory().unwrap();
-        store.create_session("s_eval", None, "Dream Eval", None).unwrap();
+        store
+            .create_session("s_eval", None, "Dream Eval", None)
+            .unwrap();
 
         // 1. Seed 10 unembedded turns including a Turkish fact (zero lexical overlap with English query)
         let m_tr = MessageRecord {
@@ -812,10 +826,24 @@ mod tests {
         let q_xling = "Which city is the annual architecture review meeting held in?";
         let q_xling_vec = embedder.embed_text_sync(q_xling).unwrap();
         let before_xling = store
-            .search_episodic_history_excluding("s_eval", Some(&leaf), q_xling, Some(&q_xling_vec), 5, None)
+            .search_episodic_history_excluding(
+                "s_eval",
+                Some(&leaf),
+                q_xling,
+                Some(&q_xling_vec),
+                5,
+                None,
+            )
             .unwrap();
         let before_tool = store
-            .search_episodic_history_excluding("s_eval", Some(&leaf), "nginx_prod.conf", None, 5, None)
+            .search_episodic_history_excluding(
+                "s_eval",
+                Some(&leaf),
+                "nginx_prod.conf",
+                None,
+                5,
+                None,
+            )
             .unwrap();
         let before_cands = store
             .list_memories(MemoryFilter {
@@ -847,13 +875,34 @@ mod tests {
 
         // Measure AFTER dream
         let after_xling = store
-            .search_episodic_history_excluding("s_eval", Some(&leaf), q_xling, Some(&q_xling_vec), 5, None)
+            .search_episodic_history_excluding(
+                "s_eval",
+                Some(&leaf),
+                q_xling,
+                Some(&q_xling_vec),
+                5,
+                None,
+            )
             .unwrap();
         let after_tool = store
-            .search_episodic_history_excluding("s_eval", Some(&leaf), "nginx_prod.conf", None, 5, None)
+            .search_episodic_history_excluding(
+                "s_eval",
+                Some(&leaf),
+                "nginx_prod.conf",
+                None,
+                5,
+                None,
+            )
             .unwrap();
         let after_denied = store
-            .search_episodic_history_excluding("s_eval", Some(&leaf), "secrets_vault", None, 5, None)
+            .search_episodic_history_excluding(
+                "s_eval",
+                Some(&leaf),
+                "secrets_vault",
+                None,
+                5,
+                None,
+            )
             .unwrap();
         let after_cands = store
             .list_memories(MemoryFilter {

@@ -199,17 +199,34 @@ fn sniff_classifies_iso_bmff_ftyp_brands_accurately() {
         buf
     };
     for brand in [b"heic", b"heix", b"hevc", b"mif1", b"msf1"] {
-        assert_eq!(sniff(&ftyp(brand), "photo.heic"), Some((MediaKind::Image, "image/heic")));
+        assert_eq!(
+            sniff(&ftyp(brand), "photo.heic"),
+            Some((MediaKind::Image, "image/heic"))
+        );
     }
     for brand in [b"avif", b"avis"] {
-        assert_eq!(sniff(&ftyp(brand), "photo.avif"), Some((MediaKind::Image, "image/avif")));
+        assert_eq!(
+            sniff(&ftyp(brand), "photo.avif"),
+            Some((MediaKind::Image, "image/avif"))
+        );
     }
     for brand in [b"M4A ", b"M4B "] {
-        assert_eq!(sniff(&ftyp(brand), "track.bin"), Some((MediaKind::Audio, "audio/mp4")));
+        assert_eq!(
+            sniff(&ftyp(brand), "track.bin"),
+            Some((MediaKind::Audio, "audio/mp4"))
+        );
     }
-    assert_eq!(sniff(&ftyp(b"qt  "), "clip.mov"), Some((MediaKind::Video, "video/quicktime")));
-    for brand in [b"isom", b"iso2", b"mp41", b"mp42", b"avc1", b"dash", b"M4V ", b"3gp4", b"3gp5"] {
-        assert_eq!(sniff(&ftyp(brand), "clip.mp4"), Some((MediaKind::Video, "video/mp4")));
+    assert_eq!(
+        sniff(&ftyp(b"qt  "), "clip.mov"),
+        Some((MediaKind::Video, "video/quicktime"))
+    );
+    for brand in [
+        b"isom", b"iso2", b"mp41", b"mp42", b"avc1", b"dash", b"M4V ", b"3gp4", b"3gp5",
+    ] {
+        assert_eq!(
+            sniff(&ftyp(brand), "clip.mp4"),
+            Some((MediaKind::Video, "video/mp4"))
+        );
     }
     assert_eq!(sniff(&ftyp(b"XXXX"), "unknown.bin"), None);
 }

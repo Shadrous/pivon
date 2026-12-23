@@ -340,7 +340,9 @@ fn tokenize(input: &str) -> Result<Vec<Token>> {
             }
             '0'..='9' | '.' => {
                 let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'.' | b'_')) {
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'.' | b'_'))
+                {
                     i += 1;
                 }
                 tokens.push(Token::Number(Decimal::parse(&input[start..i])?));

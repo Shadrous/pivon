@@ -42,7 +42,10 @@ fn eval_exact_decimal_avoids_float_drift_and_supports_functions() {
         eval_expression("round(avg(10, 20, 25), 2)", None).unwrap(),
         "18.33"
     );
-    assert_eq!(eval_expression("abs(-42.5) + min(3, 1, 2)", None).unwrap(), "43.5");
+    assert_eq!(
+        eval_expression("abs(-42.5) + min(3, 1, 2)", None).unwrap(),
+        "43.5"
+    );
     assert!(eval_expression("10 / 0", None).is_err());
     assert!(eval_expression("2 + * 3", None).is_err());
 }
@@ -144,11 +147,31 @@ fn date_handles_next_weekday_business_days_timezones_and_omitted_op_inference() 
     assert!(execute_date_at(&json!({"weekday": "friday", "to_tz": "UTC"}), wed).is_err());
     assert!(execute_date_at(&json!({"op": "today", "date": "2026-12-14"}), wed).is_err());
     assert!(execute_date_at(&json!({"op": "weekday", "days": 2}), wed).is_err());
-    assert!(execute_date_at(&json!({"op": "add_days", "days": 2, "weekday": "friday"}), wed).is_err());
-    assert!(execute_date_at(&json!({"op": "add_business_days", "days": 2, "to_tz": "UTC"}), wed).is_err());
-    assert!(execute_date_at(&json!({"op": "diff_days", "date2": "2026-12-14", "days": 1}), wed).is_err());
-    assert!(execute_date_at(&json!({"op": "next_weekday", "weekday": "friday", "days": 1}), wed).is_err());
-    assert!(execute_date_at(&json!({"op": "convert_tz", "date": "2026-12-09 12:00:00", "to_tz": "UTC", "days": 1}), wed).is_err());
+    assert!(execute_date_at(
+        &json!({"op": "add_days", "days": 2, "weekday": "friday"}),
+        wed
+    )
+    .is_err());
+    assert!(execute_date_at(
+        &json!({"op": "add_business_days", "days": 2, "to_tz": "UTC"}),
+        wed
+    )
+    .is_err());
+    assert!(execute_date_at(
+        &json!({"op": "diff_days", "date2": "2026-12-14", "days": 1}),
+        wed
+    )
+    .is_err());
+    assert!(execute_date_at(
+        &json!({"op": "next_weekday", "weekday": "friday", "days": 1}),
+        wed
+    )
+    .is_err());
+    assert!(execute_date_at(
+        &json!({"op": "convert_tz", "date": "2026-12-09 12:00:00", "to_tz": "UTC", "days": 1}),
+        wed
+    )
+    .is_err());
 
     // RFC3339 timestamp with explicit offset must reject conflicting from_tz, while succeeding without from_tz.
     let rfc_err = execute_date_at(
@@ -162,7 +185,10 @@ fn date_handles_next_weekday_business_days_timezones_and_omitted_op_inference() 
     )
     .unwrap_err()
     .to_string();
-    assert!(rfc_err.contains("already carries an explicit timezone offset"), "{rfc_err}");
+    assert!(
+        rfc_err.contains("already carries an explicit timezone offset"),
+        "{rfc_err}"
+    );
 
     let rfc_ok: Value = serde_json::from_str(
         &execute_date_at(

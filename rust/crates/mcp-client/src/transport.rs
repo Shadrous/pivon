@@ -551,7 +551,11 @@ mod tests {
         .unwrap();
 
         let err = transport
-            .request_with_timeout("tools/call", Some(json!({"name": "slow"})), Duration::from_millis(40))
+            .request_with_timeout(
+                "tools/call",
+                Some(json!({"name": "slow"})),
+                Duration::from_millis(40),
+            )
             .await
             .expect_err("request must time out");
         assert!(err.to_string().contains("timed out"));

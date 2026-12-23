@@ -235,11 +235,7 @@ fn parse_json_table(raw: &str) -> Result<(Vec<String>, Vec<Vec<String>>)> {
         let obj = item.as_object().unwrap();
         let row = headers
             .iter()
-            .map(|h| {
-                obj.get(h)
-                    .and_then(value_to_string)
-                    .unwrap_or_default()
-            })
+            .map(|h| obj.get(h).and_then(value_to_string).unwrap_or_default())
             .collect();
         rows.push(row);
     }
@@ -329,7 +325,12 @@ fn find_column(headers: &[String], wanted: &str) -> Result<usize> {
         .iter()
         .position(|h| h == wanted)
         .or_else(|| headers.iter().position(|h| h.eq_ignore_ascii_case(wanted)))
-        .with_context(|| format!("column '{wanted}' not found; available: {}", headers.join(", ")))
+        .with_context(|| {
+            format!(
+                "column '{wanted}' not found; available: {}",
+                headers.join(", ")
+            )
+        })
 }
 
 fn matches_filter(cell: &str, op: &str, target: &str) -> bool {

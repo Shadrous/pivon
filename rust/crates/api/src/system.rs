@@ -495,9 +495,7 @@ mod tests {
             "private cancellation fixture",
         )
         .expect("schedule private child fixture");
-        let scheduler = get_global_daemon()
-            .expect("global daemon")
-            .task_scheduler();
+        let scheduler = get_global_daemon().expect("global daemon").task_scheduler();
         let task = scheduler
             .store()
             .get_scheduled_task(&task_id)

@@ -30,7 +30,9 @@ fn source_evidence_survives_reopen_and_branch_without_crossing_invocations() {
     let (session_id, branch_id) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = ContextManager::new(store.clone(), &config);
-        let session = manager.create_session(Some("Evidence"), None, None).unwrap();
+        let session = manager
+            .create_session(Some("Evidence"), None, None)
+            .unwrap();
         let mut context = manager.bind_session(Some(&session.id)).unwrap();
         manager
             .record_user_message_in(&mut context, "Find two sources")
@@ -117,7 +119,9 @@ fn test_context_manager_full_lifecycle() {
 
     // 2. Record turns
     let mut turn = manager.bind_session(None).unwrap();
-    manager.record_user_message_in(&mut turn, "Hello, assistant!").unwrap();
+    manager
+        .record_user_message_in(&mut turn, "Hello, assistant!")
+        .unwrap();
     manager
         .record_assistant_message_in(&mut turn, Some("Hello! How can I help?"), None)
         .unwrap();
@@ -425,7 +429,9 @@ fn test_switch_session_restores_latest_leaf_for_follow_up() {
         .create_session(Some("Follow-up Test"), None, None)
         .unwrap();
     let mut turn = manager.bind_session(None).unwrap();
-    manager.record_user_message_in(&mut turn, "My name is Ada.").unwrap();
+    manager
+        .record_user_message_in(&mut turn, "My name is Ada.")
+        .unwrap();
     let assistant = manager
         .record_assistant_message_in(&mut turn, Some("Nice to meet you, Ada."), None)
         .unwrap();
@@ -433,7 +439,9 @@ fn test_switch_session_restores_latest_leaf_for_follow_up() {
 
     manager.switch_session(&session.id).unwrap();
     let mut turn = manager.bind_session(None).unwrap();
-    let follow_up = manager.record_user_message_in(&mut turn, "What is my name?").unwrap();
+    let follow_up = manager
+        .record_user_message_in(&mut turn, "What is my name?")
+        .unwrap();
     manager.activate_context_if_foreground(&turn);
 
     assert_eq!(follow_up.parent_message_id, Some(assistant.id));
@@ -460,16 +468,22 @@ fn stream_context_survives_switch_and_branch_then_reloads_from_sqlite() {
     let (session_a, session_b, assistant_a) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = ContextManager::new(store.clone(), &PivonConfig::default());
-        let session_a = manager.create_session(Some("Stream A"), None, None).unwrap();
+        let session_a = manager
+            .create_session(Some("Stream A"), None, None)
+            .unwrap();
         let mut stream_a = manager.bind_session(Some(&session_a.id)).unwrap();
         let user_a = manager
             .record_user_message_in(&mut stream_a, "belongs to A")
             .unwrap();
         manager.assemble_context_in(&stream_a, None).unwrap();
 
-        let session_b = manager.create_session(Some("Stream B"), None, None).unwrap();
+        let session_b = manager
+            .create_session(Some("Stream B"), None, None)
+            .unwrap();
         let mut turn = manager.bind_session(None).unwrap();
-        let user_b = manager.record_user_message_in(&mut turn, "belongs to B").unwrap();
+        let user_b = manager
+            .record_user_message_in(&mut turn, "belongs to B")
+            .unwrap();
         manager.activate_context_if_foreground(&turn);
         let _branch_b = manager
             .branch_from_message(&user_b.id, Some("B branch"))
@@ -518,7 +532,9 @@ fn persisted_tool_turn_keeps_grouped_calls_and_optional_continuation() {
     let (session_id, final_leaf) = {
         let store = MetadataStore::open(&database).unwrap();
         let manager = ContextManager::new(store.clone(), &PivonConfig::default());
-        let session = manager.create_session(Some("Tool group"), None, None).unwrap();
+        let session = manager
+            .create_session(Some("Tool group"), None, None)
+            .unwrap();
         let mut context = manager.bind_session(None).unwrap();
         manager
             .record_user_message_in(&mut context, "run two tools")
@@ -602,9 +618,13 @@ fn test_context_manager_system_prompt_is_grounded_with_tools() {
     let config = PivonConfig::default();
     let manager = ContextManager::new(store, &config);
 
-    manager.create_session(Some("Grounded Test"), None, None).unwrap();
+    manager
+        .create_session(Some("Grounded Test"), None, None)
+        .unwrap();
     let mut turn = manager.bind_session(None).unwrap();
-    manager.record_user_message_in(&mut turn, "Check schedule").unwrap();
+    manager
+        .record_user_message_in(&mut turn, "Check schedule")
+        .unwrap();
     manager.activate_context_if_foreground(&turn);
 
     let ctx = manager.assemble_context(None).unwrap();
@@ -627,7 +647,9 @@ fn direct_answer_is_one_submission_and_keeps_custom_instructions_and_history() {
     let manager = ContextManager::new(MetadataStore::open_in_memory().unwrap(), &config);
     manager.create_session(Some("Direct"), None, None).unwrap();
     let mut turn = manager.bind_session(None).unwrap();
-    manager.record_user_message_in(&mut turn, "Önceki mesaj").unwrap();
+    manager
+        .record_user_message_in(&mut turn, "Önceki mesaj")
+        .unwrap();
     manager
         .record_assistant_message_in(&mut turn, Some("Tamam."), None)
         .unwrap();
@@ -658,7 +680,9 @@ fn transient_environment_refreshes_each_assembly_without_persisting_or_misaccoun
     let store = MetadataStore::open_in_memory().unwrap();
     let config = PivonConfig::default();
     let mut manager = ContextManager::new(store.clone(), &config);
-    let session = manager.create_session(Some("Environment"), None, None).unwrap();
+    let session = manager
+        .create_session(Some("Environment"), None, None)
+        .unwrap();
     let mut turn = manager.bind_session(None).unwrap();
     manager
         .record_user_message_in(&mut turn, "Keep the original prompt")
@@ -733,9 +757,15 @@ fn test_context_stats_partitions_sum_to_assembled_tokens() {
         .create_session(Some("Partition Sum Test"), None, None)
         .unwrap();
     let mut turn = manager.bind_session(None).unwrap();
-    manager.record_user_message_in(&mut turn, "Hello, how are you?").unwrap();
     manager
-        .record_assistant_message_in(&mut turn, Some("I am doing great! Let's write some code."), None)
+        .record_user_message_in(&mut turn, "Hello, how are you?")
+        .unwrap();
+    manager
+        .record_assistant_message_in(
+            &mut turn,
+            Some("I am doing great! Let's write some code."),
+            None,
+        )
         .unwrap();
     manager.activate_context_if_foreground(&turn);
 
@@ -779,7 +809,12 @@ fn test_context_stats_separates_tools_and_skills_overhead() {
         .record_assistant_message_in(&mut turn, None, Some(&skill_call))
         .unwrap();
     manager
-        .record_tool_message_in(&mut turn, "Loaded skill instructions", "call_1", "read_skills")
+        .record_tool_message_in(
+            &mut turn,
+            "Loaded skill instructions",
+            "call_1",
+            "read_skills",
+        )
         .unwrap();
     manager.activate_context_if_foreground(&turn);
     manager.assemble_context(None).unwrap();
@@ -828,10 +863,14 @@ async fn request_accounting_uses_exact_schema_and_sent_history_window() {
     let mut turn = manager.bind_session(None).unwrap();
     for index in 0..24 {
         manager
-            .record_user_message_in(&mut turn, &format!("user turn {index}: {}", "context ".repeat(24)))
+            .record_user_message_in(
+                &mut turn,
+                &format!("user turn {index}: {}", "context ".repeat(24)),
+            )
             .unwrap();
         manager
-            .record_assistant_message_in(&mut turn, 
+            .record_assistant_message_in(
+                &mut turn,
                 Some(&format!(
                     "assistant turn {index}: {}",
                     "response ".repeat(24)

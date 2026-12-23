@@ -609,8 +609,14 @@ impl Tool for ShellExecTool {
             .spawn()
             .map_err(|e| anyhow::anyhow!("Failed to execute command: {}", e))?;
 
-        let stdout = child.stdout.take().map(|pipe| tokio::spawn(read_bounded_pipe(pipe)));
-        let stderr = child.stderr.take().map(|pipe| tokio::spawn(read_bounded_pipe(pipe)));
+        let stdout = child
+            .stdout
+            .take()
+            .map(|pipe| tokio::spawn(read_bounded_pipe(pipe)));
+        let stderr = child
+            .stderr
+            .take()
+            .map(|pipe| tokio::spawn(read_bounded_pipe(pipe)));
 
         #[cfg(windows)]
         if let Err(error) = containment.assign_and_resume(&child) {

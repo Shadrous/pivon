@@ -417,7 +417,8 @@ impl Tool for SkillFinderTool {
                             Err(error) => {
                                 online_error = Some(error.to_string());
                             }
-                            Ok(body) => match serde_json::from_slice::<GitHubSearchResponse>(&body) {
+                            Ok(body) => match serde_json::from_slice::<GitHubSearchResponse>(&body)
+                            {
                                 Ok(search_data) => {
                                     for item in search_data.items {
                                         if !seen_repos
@@ -425,9 +426,10 @@ impl Tool for SkillFinderTool {
                                             .any(|r| r.eq_ignore_ascii_case(&item.full_name))
                                         {
                                             seen_repos.push(item.full_name.clone());
-                                            let description = item.description.unwrap_or_else(|| {
-                                                "No description provided.".to_string()
-                                            });
+                                            let description =
+                                                item.description.unwrap_or_else(|| {
+                                                    "No description provided.".to_string()
+                                                });
                                             let stars_str =
                                                 format!(" (⭐ {})", item.stargazers_count);
                                             online_markdown.push_str(&format!(

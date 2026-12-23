@@ -637,8 +637,7 @@ mod tests {
         let mut tool1 = mk_tool_result("c1", "search", Some(ToolOutcomeStatus::VerifiedSuccess));
         tool1.id = id1.to_string();
         tool1.content = Some("finding 1".to_string());
-        let mut tool2 =
-            mk_tool_result("c2", "read_file", Some(ToolOutcomeStatus::VerifiedSuccess));
+        let mut tool2 = mk_tool_result("c2", "read_file", Some(ToolOutcomeStatus::VerifiedSuccess));
         tool2.id = id2.to_string();
         tool2.content = Some("file content".to_string());
         let mut tool3 = mk_tool_result(

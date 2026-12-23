@@ -662,9 +662,8 @@ impl Root {
                             .subtle()
                             .small()
                             .on_click(move |_, _, cx| {
-                                revoke_state.update(cx, |s, cx| {
-                                    s.revoke_file_grant(grant_id.clone(), cx)
-                                });
+                                revoke_state
+                                    .update(cx, |s, cx| s.revoke_file_grant(grant_id.clone(), cx));
                             }),
                         ),
                 );
@@ -706,16 +705,14 @@ impl Root {
                                 .detach();
                             }),
                     )
-                    .child(
-                        Button::new("grants-close", "Done")
-                            .accent()
-                            .on_click(move |_, _, cx| {
-                                close_state.update(cx, |s, cx| {
-                                    s.modal = None;
-                                    cx.notify();
-                                });
-                            }),
-                    ),
+                    .child(Button::new("grants-close", "Done").accent().on_click(
+                        move |_, _, cx| {
+                            close_state.update(cx, |s, cx| {
+                                s.modal = None;
+                                cx.notify();
+                            });
+                        },
+                    )),
             )
     }
 

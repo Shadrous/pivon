@@ -198,21 +198,20 @@ fn grounding_is_reserved_before_filling_history() {
             created_at: i,
         })
         .collect();
-    let assembled =
-        SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
-            system_prompt: "system",
-            injected_memory: &injected,
-            summaries: &[],
-            branch_messages: &history,
-            budget: &budget,
-            token_counter: &counter,
-            tools_schema: None,
-            session_id: "",
-            project_root: None,
-            explicit_memories: &[],
-            model_input: &ModelInput::default(),
-        })
-            .unwrap();
+    let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &injected,
+        summaries: &[],
+        branch_messages: &history,
+        budget: &budget,
+        token_counter: &counter,
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+    })
+    .unwrap();
     assert!(assembled.accounting.injected_tokens > 0);
     assert!(assembled.accounting.included_history_messages > 0);
     assert!(
@@ -511,19 +510,18 @@ fn format_summary_block_selects_latest_l2_and_appends_trailing_l1() {
 fn format_summary_block_truncation_keeps_newest_tail_at_newline_boundary() {
     let old_line = format!("Old detail {}\n", "x".repeat(600));
     let newest_line = "Newest decision: ship the fix.";
-    let summaries = vec![
-        summary(
-            "l1-1",
-            1,
-            Some("m1"),
-            Some("m2"),
-            &format!("{}{newest_line}", old_line.repeat(5)),
-            10,
-        ),
-    ];
+    let summaries = vec![summary(
+        "l1-1",
+        1,
+        Some("m1"),
+        Some("m2"),
+        &format!("{}{newest_line}", old_line.repeat(5)),
+        10,
+    )];
 
     let formatted = SlidingWindow::format_summary_block(&summaries).unwrap();
-    assert!(formatted.starts_with("[Earlier summary truncated; use recall_history for older details.]\n"));
+    assert!(formatted
+        .starts_with("[Earlier summary truncated; use recall_history for older details.]\n"));
     assert!(formatted.ends_with(newest_line), "{formatted}");
 }
 

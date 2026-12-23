@@ -90,8 +90,7 @@ pub fn activity(state: &AppState) -> Option<Activity> {
     // An approval anywhere outranks mere activity elsewhere, so the pill
     // says "Needs you" for the session actually waiting on the user.
     let approval_stream = state.streams.values().find(|s| s.approval.is_some());
-    let Some(stream) =
-        approval_stream.or_else(|| state.streams.values().find(|s| s.generating))
+    let Some(stream) = approval_stream.or_else(|| state.streams.values().find(|s| s.generating))
     else {
         return state.preloading.then(|| Activity {
             label: "Updating model".into(),
@@ -216,7 +215,12 @@ pub(crate) fn model_variant(path: &std::path::Path) -> Option<String> {
                     .strip_prefix(p)
                     .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
             };
-            quant("PTQ") || quant("PQ") || quant("TQ") || quant("Q") || quant("IQ") || upper.ends_with("BIT")
+            quant("PTQ")
+                || quant("PQ")
+                || quant("TQ")
+                || quant("Q")
+                || quant("IQ")
+                || upper.ends_with("BIT")
         })
         .map(str::to_string)
 }

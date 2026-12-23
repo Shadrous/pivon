@@ -33,7 +33,7 @@ pub fn shell_sandbox_status() -> ShellSandboxStatus {
             }
         }
     }
-#[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
     {
         if find_in_path("bwrap").is_some() {
             ShellSandboxStatus {
@@ -160,7 +160,7 @@ pub fn build_sandboxed_command_with_spec(
         };
         Ok(Some((command, guard)))
     }
-#[cfg(target_os = "linux")]
+    #[cfg(target_os = "linux")]
     {
         let Some(bwrap) = find_in_path("bwrap") else {
             return Ok(None);
@@ -255,8 +255,7 @@ fn collect_workspace_secret_masks(canonical_root: &Path) -> (Vec<PathBuf>, Vec<P
                 return true;
             }
             let name = e.file_name().to_string_lossy();
-            !(e.file_type().is_dir()
-                && matches!(name.as_ref(), ".git" | "target" | "node_modules"))
+            !(e.file_type().is_dir() && matches!(name.as_ref(), ".git" | "target" | "node_modules"))
         })
         .filter_map(|e| e.ok())
     {

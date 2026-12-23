@@ -658,10 +658,8 @@ mod tests {
 
     #[test]
     fn test_turbovec_load_rejects_corrupted_payload_lengths() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "pivon_test_tvec_corrupt_{}",
-            std::process::id()
-        ));
+        let temp_dir =
+            std::env::temp_dir().join(format!("pivon_test_tvec_corrupt_{}", std::process::id()));
         let _ = fs::remove_dir_all(&temp_dir);
         fs::create_dir_all(&temp_dir).unwrap();
 

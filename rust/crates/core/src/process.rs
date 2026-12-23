@@ -103,9 +103,8 @@ impl EngineLaunch {
                         program.display()
                     );
                 }
-                let plan = plan.ok_or_else(|| {
-                    anyhow::anyhow!("{} needs a launch plan", config.engine.kind)
-                })?;
+                let plan = plan
+                    .ok_or_else(|| anyhow::anyhow!("{} needs a launch plan", config.engine.kind))?;
                 // Like every other flag, only when this build lists it.
                 let caps = crate::engine_caps::probe(&program);
                 let api_key = caps
@@ -1598,7 +1597,10 @@ impl ProcessRegistry {
         if process.is_none() {
             *process = Some(LlamaServerProcess::mock(Some(1)));
         }
-        let pid = process.as_ref().and_then(LlamaServerProcess::pid).unwrap_or(0);
+        let pid = process
+            .as_ref()
+            .and_then(LlamaServerProcess::pid)
+            .unwrap_or(0);
         self.live_pid.store(pid, Ordering::SeqCst);
         drop(process);
         self.set_lifecycle_state(LifecycleState::Ready, None).await;
@@ -1919,11 +1921,7 @@ impl ProcessRegistry {
             Some(process) => {
                 let alive = process.refresh_alive().await;
                 self.live_pid.store(
-                    if alive {
-                        process.pid().unwrap_or(0)
-                    } else {
-                        0
-                    },
+                    if alive { process.pid().unwrap_or(0) } else { 0 },
                     Ordering::SeqCst,
                 );
                 alive
@@ -2799,14 +2797,14 @@ mod tests {
         let pidfile = server_pidfile_path(&config);
         write_server_pidfile(&pidfile, pid, &config).unwrap();
 
-        assert_eq!(find_configured_server_pid(&config).await.unwrap(), Some(pid));
+        assert_eq!(
+            find_configured_server_pid(&config).await.unwrap(),
+            Some(pid)
+        );
 
         let mut wrong_port = config.clone();
         wrong_port.server_port = 18090;
-        assert_eq!(
-            find_configured_server_pid(&wrong_port).await.unwrap(),
-            None
-        );
+        assert_eq!(find_configured_server_pid(&wrong_port).await.unwrap(), None);
 
         let mut record: ServerPidfile =
             serde_json::from_slice(&std::fs::read(&pidfile).unwrap()).unwrap();
