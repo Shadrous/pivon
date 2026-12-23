@@ -131,9 +131,11 @@ fn verify_loop_head_in_dir_rejects_config_mismatch() {
 
 #[test]
 fn verify_real_lfm3_loophead_preview_if_present_on_disk() {
-    let real_dir = PathBuf::from(
-        "/Users/huseyinkuygun/Projects/local-model-storage/LFM3-1.7B-LoopHead-Preview",
-    );
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let real_dir =
+        PathBuf::from(home).join("Projects/local-model-storage/LFM3-1.7B-LoopHead-Preview");
     if !real_dir.is_dir() {
         return;
     }
