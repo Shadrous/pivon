@@ -1,0 +1,3 @@
+# Hashed into the bundled Windows search runtime: same bytes on every system.
+scripts/searxng_run_server.py text eol=lf
+scripts/searxng_settings_template.yml text eol=lf

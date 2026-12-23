@@ -114,6 +114,25 @@ jobs:
         timeout-minutes: 10
         run: cargo test --manifest-path rust/Cargo.toml -p pivon-xtask --locked --no-fail-fast
 
+      - uses: actions/setup-python@v5
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        with:
+          python-version: "3.14.4"
+
+      # The same build inputs as docs/BUILD.md; their digest is pinned.
+      - name: Windows search runtime inputs
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --quiet uv
+          git clone --quiet --config core.autocrlf=false https://github.com/Shadrous/searxng-windows.git bin/searxng
+          git -C bin/searxng checkout --quiet --detach 2664e5018252a114cb6f0717e974b57ec1f9408d
+          uv venv --quiet --python (Get-Command python).Source bin/searxng/.venv
+          uv pip install --quiet --python bin/searxng/.venv/Scripts/python.exe --requirement scripts/searxng_runtime_requirements.txt
+
       - name: Windows packaging fixture tests
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh

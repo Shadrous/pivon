@@ -89,6 +89,13 @@ function Copy-FilteredTree {
         $destination = Join-Path $DestinationRoot $relativeDestination
         $parent = Split-Path -Parent $destination
         if ($destinationParents.Add($parent)) { [void][IO.Directory]::CreateDirectory($parent) }
+        if ($entry.Name -ceq 'RECORD' -and $entry.Directory.Name -like '*.dist-info') {
+            # The launchers in Scripts are not shipped, and their hashes contain
+            # the build folder's path.
+            $lines = [IO.File]::ReadAllLines($entry.FullName) | Where-Object { $_ -notlike '../../Scripts/*' }
+            [IO.File]::WriteAllText($destination, (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+            continue
+        }
         [IO.File]::Copy($entry.FullName, $destination, $true)
     }
 }
@@ -218,7 +225,7 @@ if (-not $sourceVersionMatch.Success -or $sourceVersionMatch.Groups[1].Value -cn
 
 $sitePackages = Join-Path $VenvRoot 'Lib\site-packages'
 Assert-Directory -Path $sitePackages -Label 'locked build virtual-environment site-packages'
-Assert-NoReparsePoints -Path $sitePackages -Label 'SearXNG build dependencies'
+Assert-NoReparsePoints -DirectoryPath $sitePackages -Label 'SearXNG build dependencies'
 $ignoredVenvEntries = @('_virtualenv.pth', '_virtualenv.py', '__pycache__')
 $actualSiteEntries = @(Get-ChildItem -LiteralPath $sitePackages -Force | Where-Object { $_.Name -notin $ignoredVenvEntries } | Select-Object -ExpandProperty Name | Sort-Object)
 $expectedSiteEntries = @($lock.sitePackagesEntries | Sort-Object)
@@ -240,8 +247,8 @@ $libRoot = Join-Path $pythonRoot 'Lib'
 $dllRoot = Join-Path $pythonRoot 'DLLs'
 Assert-Directory -Path $libRoot -Label 'CPython standard library'
 Assert-Directory -Path $dllRoot -Label 'CPython extension modules and runtime DLLs'
-Assert-NoReparsePoints -Path $libRoot -Label 'CPython standard library'
-Assert-NoReparsePoints -Path $dllRoot -Label 'CPython DLL directory'
+Assert-NoReparsePoints -DirectoryPath $libRoot -Label 'CPython standard library'
+Assert-NoReparsePoints -DirectoryPath $dllRoot -Label 'CPython DLL directory'
 foreach ($name in @('python.exe', 'python3.dll', 'python314.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'LICENSE.txt')) {
     Assert-File -Path (Join-Path $pythonRoot $name) -Label "CPython runtime file $name"
 }

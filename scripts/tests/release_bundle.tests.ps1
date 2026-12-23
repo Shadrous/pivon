@@ -54,25 +54,6 @@ function Write-FixtureChecksumManifest {
     Set-Content -LiteralPath $manifestPath -Value $lines -Encoding UTF8
 }
 
-function Get-FixtureRuntimeInventorySha256 {
-    param([object[]]$Files)
-    $canonicalLines = [System.Collections.Generic.List[string]]::new()
-    foreach ($record in $Files) {
-        $path = [string]$record.path
-        $hash = ([string]$record.sha256).ToLowerInvariant()
-        $canonicalLines.Add("$path`t$hash`n")
-    }
-    $canonicalLines.Sort([StringComparer]::Ordinal)
-    $canonicalContent = [string]::Concat($canonicalLines.ToArray())
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $bytes = $sha.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($canonicalContent))
-        return [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-    }
-}
-
 function Write-FixtureFile {
     param([string]$Path, [string]$Contents = 'fixture binary')
     $parent = Split-Path -Parent $Path
@@ -283,7 +264,7 @@ $global:LASTEXITCODE = 19
         $nestedRecord = @($mutatedManifest.files | Where-Object { $_.path -ceq 'app/site-packages/waitress/__init__.py' })
         Assert-Equal '1' "$($nestedRecord.Count)" 'Fixture must select exactly one nested SearXNG dependency file'
         $nestedRecord[0].sha256 = (Get-FileHash -LiteralPath $runtimeContentPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        $mutatedManifest.runtimeInventorySha256 = Get-FixtureRuntimeInventorySha256 -Files @($mutatedManifest.files)
+        # The manifest keeps the pinned digest, so only recomputing it finds the change.
         [IO.File]::WriteAllText($runtimeManifestPath, (ConvertTo-Json -InputObject $mutatedManifest -Depth 16) + "`n", [Text.UTF8Encoding]::new($false))
         Write-FixtureChecksumManifest -DirectoryPath $bundle
         Assert-BundleHashManifest -DirectoryPath $bundle
@@ -394,8 +375,9 @@ $global:LASTEXITCODE = 19
             Assert-True (-not (Test-Path -LiteralPath $packEvidence)) "$($case.RelativePath) must be rejected before MakeAppx is invoked."
             Assert-True (-not (Test-Path -LiteralPath $caseOutput)) "$($case.RelativePath) must be rejected before MSIX output creation."
             Remove-Item -LiteralPath $injectedPath -Force
-            if ($injectedParent -cne $bundle -and @(Get-ChildItem -LiteralPath $injectedParent -Force).Count -eq 0) {
+            while ($injectedParent -cne $bundle -and @(Get-ChildItem -LiteralPath $injectedParent -Force).Count -eq 0) {
                 Remove-Item -LiteralPath $injectedParent -Force
+                $injectedParent = Split-Path -Parent $injectedParent
             }
             Write-FixtureChecksumManifest -DirectoryPath $bundle
         }
@@ -434,6 +416,8 @@ $global:LASTEXITCODE = 19
     }
 
     Write-Host 'P02 release bundle fixtures passed (skip-build preflight, path/reparse containment, exact asset/runtime allowlists, rechecksummed forbidden-file rejection, exact SHA-256 coverage, publisher matching, and signing failure propagation).'
+    # The fake signer's exit code would otherwise become this script's.
+    $global:LASTEXITCODE = 0
 } finally {
     if ($junctionCreated -and (Test-Path -LiteralPath $junctionPath)) {
         $linkItem = Get-Item -LiteralPath $junctionPath -Force

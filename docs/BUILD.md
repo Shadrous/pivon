@@ -31,15 +31,15 @@ Clone the repository, prepare the pinned SearXNG build inputs, and build the Win
 ```powershell
 git clone https://github.com/Shadrous/pivon.git
 Set-Location pivon
-git clone https://github.com/Shadrous/searxng-windows.git bin\searxng
+git clone --config core.autocrlf=false https://github.com/Shadrous/searxng-windows.git bin\searxng
 git -C bin\searxng checkout --detach 2664e5018252a114cb6f0717e974b57ec1f9408d
-& C:\Python314\python.exe -m venv bin\searxng\.venv
-& bin\searxng\.venv\Scripts\python.exe -m pip install --requirement scripts\searxng_runtime_requirements.txt
+uv venv --python C:\Python314\python.exe bin\searxng\.venv
+uv pip install --python bin\searxng\.venv\Scripts\python.exe --requirement scripts\searxng_runtime_requirements.txt
 cargo xtask prepare-runtimes
 powershell -ExecutionPolicy Bypass -File .\scripts\build_release.ps1 -Version "0.5.0" -OutputDir "dist/release-0.5.0"
 ```
 
-The pinned Windows commit (`2664e5018252a114cb6f0717e974b57ec1f9408d`) comes from [searxng-windows](https://github.com/Shadrous/searxng-windows), a native Windows port of SearXNG; it is not in upstream `searxng/searxng`. The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; `scripts/prepare_searxng_runtime.ps1` (also invoked by `cargo xtask prepare-runtimes`) validates them and bundles a relocatable runtime that does not need a system Python installation. The release bundle also depends on the Rust toolchain. Launch `pivon.exe` from its assembled bundle and keep `bin/llama` and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
+The pinned Windows commit (`2664e5018252a114cb6f0717e974b57ec1f9408d`) comes from [searxng-windows](https://github.com/Shadrous/searxng-windows), a native Windows port of SearXNG; it is not in upstream `searxng/searxng`. The SearXNG source checkout, x64 CPython 3.14.4 at `C:\Python314`, and its pinned virtual environment are build inputs only; `scripts/prepare_searxng_runtime.ps1` (also invoked by `cargo xtask prepare-runtimes`) validates them and bundles a relocatable runtime that does not need a system Python installation. The result must match the digest in `scripts/searxng_runtime.lock.json`, which needs [uv](https://docs.astral.sh/uv/) and unconverted line endings as shown above. The release bundle also depends on the Rust toolchain. Launch `pivon.exe` from its assembled bundle and keep `bin/llama` and `bin/searxng` with it. The release script reports missing artifacts and refuses to overwrite an output folder that is not marked as its own bundle; choose a fresh `-OutputDir` to retain an older package. Model weights are not implied by a successful code build.
 
 For a GUI development build without repackaging, run `cargo xtask prepare-runtimes` (or `scripts/prepare_searxng_runtime.ps1 -StageDebug`) from the repository root, then start the app from `rust/`:
 
