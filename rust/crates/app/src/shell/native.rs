@@ -14,6 +14,7 @@ pub enum Curve {
     Retract,
 }
 
+#[cfg(target_os = "macos")]
 impl Curve {
     pub fn seconds(self) -> f64 {
         match self {

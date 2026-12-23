@@ -1,5 +1,7 @@
 //! Notification-area icon with Show and Quit.
 
+// Linux has no tray icon yet, so nothing sends these there.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub enum TrayAction {
     Show,
     Quit,
