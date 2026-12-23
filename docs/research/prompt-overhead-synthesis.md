@@ -5,8 +5,7 @@
 > (4) an external survey of how production harnesses feed tool definitions.
 >
 > Companion documents: [tool-schema-overhead.md](tool-schema-overhead.md) (external harness
-> survey, 3.4k words), [archive/phase1-plans-and-research-2026-11.zip](../archive/phase1-plans-and-research-2026-11.zip)
-> (the Nov-2026 internal literature review).
+> survey, 3.4k words).
 
 ---
 
@@ -104,7 +103,7 @@ The trial deferred important native tools, offered a names-only catalog, and use
 substring matching for discovery. Missed spreadsheet calls, especially in French, German, and
 Japanese, point to a problem with that design.
 
-The [tool exposure evaluation plan](../archive/TOOL_EXPOSURE_EVAL_PLAN.md) includes a rescore of these
+The tool exposure evaluation plan includes a rescore of these
 archives and compares alternatives with a multilingual fixture suite. The [final decision and corrected results](../TOOL_EXPOSURE_RESULTS.md) retain Direct and use local tokenization for tool-heavy requests.
 
 ---
@@ -324,6 +323,6 @@ least compressible part of the surface.
 The cold turn is about 6,000 estimated tokens, including about 5,000 for 18 tool schemas
 and 900 for the system prompt. The December 10 names-only discovery design increased tool
 round trips and missed spreadsheet calls. Its evaluated prefill cost moved in opposite
-directions for LFM and Qwen. The [tool exposure evaluation plan](../archive/TOOL_EXPOSURE_EVAL_PLAN.md)
+directions for LFM and Qwen. The tool exposure evaluation plan
 compares smaller native sets and external catalogs using evaluated prompt tokens per successful
 task, with separate checks for each model, category, and language.

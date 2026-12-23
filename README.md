@@ -120,14 +120,14 @@ On December 11, the Apple Silicon desktop and the command-line client of that ti
 
 On macOS, all four Extras installed and activated from Settings. The shared runtime then used the downloaded weekday pack in an offline LFM3 1.7B turn and returned `weekday_tr: Salı` for `SALI`. The eval flags support controlled measurements of the rule packs.
 
-The project targets Apple Silicon and consumer GPUs with roughly 4–12 GB VRAM. Context recommendations use observed hardware, model size and architecture. On discrete GPUs, the automatic budget reserves the larger of about 1 GiB or 15% before rounding down. Live Windows/NVIDIA acceptance is still pending, including the 4 GB floor. [Hardware budget implementation](rust/crates/core/src/tuning.rs) · [Open measurement gates](docs/IMPROVEMENT_PLAN.md)
+The project targets Apple Silicon and consumer GPUs with roughly 4–12 GB VRAM. Context recommendations use observed hardware, model size and architecture. On discrete GPUs, the automatic budget reserves the larger of about 1 GiB or 15% before rounding down. Live Windows/NVIDIA acceptance is still pending, including the 4 GB floor. [Hardware budget implementation](rust/crates/core/src/tuning.rs) · [Acceptance checks](docs/USER_ACCEPTANCE.md)
 
 ```sh
 cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets -- -D warnings
 cargo test --manifest-path rust/Cargo.toml --workspace
 ```
 
-[Source and agent guide](AGENTS.md) · [Active improvement plan](docs/IMPROVEMENT_PLAN.md) · [Future concepts](docs/Planned/SLM_HARNESS_NEXT_CONCEPTS_PLAN.md) · [Archive](docs/archive/)
+[Source and agent guide](AGENTS.md) · [Acceptance checks](docs/USER_ACCEPTANCE.md) · [Build guide](docs/BUILD.md)
 
 ## License
 

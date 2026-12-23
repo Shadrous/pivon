@@ -4,7 +4,7 @@
 
 ## What the old results can establish
 
-[The previous comparison](archive/removed/PROGRESSIVE_TOOLS_CLI_COMPARISON.md) measured entire systems. Its strict answer contract rewards clean submission. Bash submission, typed submission and ordinary text give the model different ways to separate reasoning from its final answer. Keep strict exact match as the primary metric. Record format failures separately. An exact answer somewhere in contradictory prose is insufficient evidence of success.
+The previous comparison measured entire systems. Its strict answer contract rewards clean submission. Bash submission, typed submission and ordinary text give the model different ways to separate reasoning from its final answer. Keep strict exact match as the primary metric. Record format failures separately. An exact answer somewhere in contradictory prose is insufficient evidence of success.
 
 The raw first-request median cache count was zero in all four previous Pivon cells. For Qwen direct the median wall time was 5,031 ms, first prefill 1,256 ms, total server decode 50 ms, and time **outside** measured foreground HTTP requests 3,286 ms. These medians need not sum. The residual includes work between requests, setup, finalization and waiting. Attributing the entire delay to prefill would be incorrect.
 

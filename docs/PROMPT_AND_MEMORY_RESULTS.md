@@ -1,6 +1,6 @@
 # Choosing what Pivon sends to small models
 
-12 December 2026 · [Experiment plan](PROMPT_AND_MEMORY_PLAN.md) · [Previous comparison](AGENT_COMPARISON.md)
+12 December 2026 · [Previous comparison](AGENT_COMPARISON.md)
 
 **Advance the memory rebuild first. Keep the full tool set as the default.** For an explicit answer-only request, the experimental Lean path cut Qwen's deficit against adapted mini from 230 answers to five. That result does not carry over automatically to tool use or to LFM. For general chat, the strongest next candidate is a less intrusive way to supply host information while retaining tool descriptions and policy.
 

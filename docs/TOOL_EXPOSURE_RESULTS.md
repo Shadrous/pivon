@@ -23,7 +23,7 @@ The same Rust grader rescored 1,872 Qwen outcomes from the December 11 screening
 
 One D12 request lacked token telemetry. Ratios use the sum of evaluated prompt tokens across all attempts divided by correct runs. The original D18 score was 289/480. Path equivalence recovered 25 successes and number formatting recovered 32 more.
 
-The [predefined language and category checks](archive/TOOL_EXPOSURE_EVAL_PLAN.md) still rule out both reductions. D12 fell from 9/9 to 6/9 on German implicit MCP tasks. D8 fell from 45/48 to 39/48 on Japanese single-tool tasks and from 42/48 to 38/48 on French ones. D8's entire aggregate advantage disappears outside the 100-tool fixtures, where the old admission check blocked D18 before inference. On the remaining tasks D18 scored 346/444 and D8 scored 343/444.
+The predefined language and category checks still rule out both reductions. D12 fell from 9/9 to 6/9 on German implicit MCP tasks. D8 fell from 45/48 to 39/48 on Japanese single-tool tasks and from 42/48 to 38/48 on French ones. D8's entire aggregate advantage disappears outside the 100-tool fixtures, where the old admission check blocked D18 before inference. On the remaining tasks D18 scored 346/444 and D8 scored 343/444.
 
 On the shared scaled MCP subset, D18 scored 51/108. The catalog variants with zero and 16 eager external tools scored 0/108 and 26/108. Adding MiniLM search gave 0/108 and 29/108. These results apply to the tested implementations and synthetic schemas. The previous LFM screen stopped early and is excluded from the comparison.
 

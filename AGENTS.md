@@ -22,7 +22,7 @@
 |---|---|---|
 | `rust/crates/{core,memory,tools,daemon,mcp-client,api,app,xtask}` | Workspace source | Rust owns all logic; `app` holds view state only (no inference, storage, policy, or process logic). |
 | `rust/config/` | Embedded config | Default app/prompt configuration. Evals, benchmarks, and harnesses live in the sibling `../pivon-evals` repo. |
-| `docs/` | Active & planned docs | [Improvement plan](docs/IMPROVEMENT_PLAN.md), [Dreaming plan](docs/DREAMING_PLAN.md) and [acceptance checks](docs/USER_ACCEPTANCE.md). Future experiments live in [Planned](docs/Planned/). Completed plans and historical research live in [archive](docs/archive/). |
+| `docs/` | Public docs & evidence | [Build guide](docs/BUILD.md), [acceptance checks](docs/USER_ACCEPTANCE.md) and test results. Plans, handoffs and archived plans (`docs/*PLAN*.md`, `docs/Planned/`, `docs/archive/`) stay on the development Mac; git ignores them. Never link to them from tracked files. |
 | `bin/llama/` | Vendored `llama-server` binaries | Update only via `scripts/update_llama.ps1` (pinned tag + SHA-256). macOS dev builds live in `bin/llama-macos-arm64-<build>/`. |
 | `data/` | User runtime data & weights | Never commit or wipe in tests. Local test models live in `~/Projects/local-model-storage`. |
 

@@ -32,5 +32,14 @@ out.log
 Thumbs.db
 desktop.ini
 
+# Development plans, handoffs and archived plans (kept locally)
+docs/archive/
+docs/Planned/
+docs/*PLAN*.md
+docs/*HANDOFF*.md
+
+# Python caches
+__pycache__/
+
 # Model files
 *.gguf
