@@ -102,6 +102,8 @@ fn test_api_session_lifecycle() {
 
     let stats = get_context_stats().unwrap();
     assert_eq!(stats.session_id, session.id);
+    // Nothing was sent yet: the prompt and the tools still take up room.
+    assert!(stats.system_tokens > 0 && stats.tool_schema_tokens > 0);
 }
 
 #[test]

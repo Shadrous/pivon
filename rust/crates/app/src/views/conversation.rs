@@ -249,8 +249,26 @@ impl Root {
                     }
                     el = el.child(self.sources_panel(&key, sources, cx));
                 }
-                el = el.child(self.message_actions(&key, id, content, docked, cx));
-                any(el)
+                if docked {
+                    return any(div()
+                        .group(message_group(&key))
+                        .relative()
+                        .pr(px(36.))
+                        .child(el)
+                        .child(self.message_menu(&key, id, content, cx)));
+                }
+                let copied = content.clone();
+                any(el.child(
+                    div().flex().child(
+                        Button::new(SharedString::from(format!("copy-{key}")), "Copy")
+                            .with_icon(Icon::Copy)
+                            .subtle()
+                            .small()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()))
+                            }),
+                    ),
+                ))
             }
             TranscriptItem::ToolRequest { id, calls } => {
                 let key = format!("req-{id}-{index}");
@@ -267,47 +285,106 @@ impl Root {
         }
     }
 
-    fn message_actions(
-        &self,
-        key: &str,
-        id: &str,
-        content: &str,
-        docked: bool,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let generating = {
-            let state = self.state.read(cx);
-            state
-                .streams
-                .get(&state.active_session)
-                .is_some_and(|s| s.generating)
-        };
-        let content = content.to_string();
-        let mut row = div().flex().gap(SPACE_1).child(
-            Button::new(SharedString::from(format!("copy-{key}")), "Copy")
-                .with_icon(Icon::Copy)
-                .subtle()
-                .small()
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(content.clone()))
-                }),
-        );
-        if docked && !id.is_empty() {
-            let state = self.state.clone();
-            let id = id.to_string();
-            row = row.child(
-                Button::new(
-                    SharedString::from(format!("branch-{key}")),
-                    "Branch from here",
+    /// The three-dot menu to the right of an answer in the window.
+    fn message_menu(&self, key: &str, id: &str, content: &str, cx: &mut Context<Self>) -> Div {
+        let theme = *cx.theme();
+        let open = self.message_menu.as_deref() == Some(key);
+        let toggle_key = key.to_string();
+        let toggle = cx.listener(move |root, _: &gpui::ClickEvent, _, cx| {
+            // A click on the button while its menu is open first closes the
+            // menu (outside it); don't reopen it straight away.
+            let just_closed = root.message_menu_closed.take().is_some_and(|(key, at)| {
+                key == toggle_key && at.elapsed() < std::time::Duration::from_millis(400)
+            });
+            root.message_menu = (!just_closed).then(|| toggle_key.clone());
+            cx.notify();
+        });
+        div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .child(
+                div()
+                    .when(!open, |el| {
+                        el.opacity(0.45)
+                            .group_hover(message_group(key), |s| s.opacity(1.))
+                    })
+                    .child(
+                        Button::icon(SharedString::from(format!("more-{key}")), Icon::More)
+                            .small()
+                            .on_click(toggle),
+                    ),
+            )
+            .when(open, |el| {
+                let generating = self
+                    .state
+                    .read(cx)
+                    .active_stream()
+                    .is_some_and(|stream| stream.generating);
+                let content = content.to_string();
+                let copy = cx.listener(move |root, _: &gpui::ClickEvent, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
+                    root.message_menu = None;
+                    cx.notify();
+                });
+                let branch_id = id.to_string();
+                let branch = cx.listener(move |root, _: &gpui::ClickEvent, _, cx| {
+                    root.message_menu = None;
+                    root.state
+                        .update(cx, |s, cx| s.branch_from(branch_id.clone(), cx));
+                    cx.notify();
+                });
+                let closed_key = key.to_string();
+                let menu = div()
+                    .id(SharedString::from(format!("message-menu-{key}")))
+                    .p(SPACE_1)
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .rounded(RADIUS_MD)
+                    .bg(theme.surface_raised)
+                    .border_1()
+                    .border_color(theme.stroke)
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(move |root, _, _, cx| {
+                        root.message_menu = None;
+                        root.message_menu_closed =
+                            Some((closed_key.clone(), std::time::Instant::now()));
+                        cx.notify();
+                    }))
+                    .child(
+                        Button::new(SharedString::from(format!("copy-{key}")), "Copy")
+                            .with_icon(Icon::Copy)
+                            .subtle()
+                            .small()
+                            .on_click(copy),
+                    )
+                    .when(!id.is_empty(), |el| {
+                        el.child(
+                            Button::new(
+                                SharedString::from(format!("branch-{key}")),
+                                "Branch from here",
+                            )
+                            .with_icon(Icon::Branch)
+                            .subtle()
+                            .small()
+                            .disabled(generating)
+                            .on_click(branch),
+                        )
+                    });
+                el.child(
+                    div().absolute().top(px(28.)).right_0().child(
+                        gpui::deferred(
+                            gpui::anchored()
+                                .anchor(gpui::Corner::TopRight)
+                                .snap_to_window_with_margin(px(8.))
+                                .child(menu),
+                        )
+                        .with_priority(1),
+                    ),
                 )
-                .with_icon(Icon::Branch)
-                .subtle()
-                .small()
-                .disabled(generating)
-                .on_click(move |_, _, cx| state.update(cx, |s, cx| s.branch_from(id.clone(), cx))),
-            );
-        }
-        row
+            })
     }
 
     fn disclosure_with_tone(
@@ -697,7 +774,8 @@ impl Root {
             .flex_col()
             .gap(SPACE_3)
             .child(user_bubble(&stream.prompt, cx));
-        if !stream.thought.trim().is_empty() {
+        let has_thought = !stream.thought.trim().is_empty();
+        if has_thought {
             el = el.child(self.thought_disclosure(&key, &stream.thought, stream.thinking, cx));
         }
         for (index, tool) in stream.tools.iter().enumerate() {
@@ -707,21 +785,16 @@ impl Root {
             el = el.child(card);
         }
         if stream.response.trim().is_empty() {
-            if stream.generating {
+            // "Thinking…" always opens the thinking so far. Until the model
+            // writes some, or when it writes none, it is only working.
+            if stream.generating && !(stream.thinking && has_thought) {
                 el = el.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(SPACE_2)
                         .child(icon(Icon::Thinking, theme.accent, px(14.)))
-                        .child(body_muted(
-                            if stream.thinking {
-                                "Thinking…"
-                            } else {
-                                "Working…"
-                            },
-                            cx,
-                        )),
+                        .child(body_muted("Working…", cx)),
                 );
             }
         } else {
@@ -990,6 +1063,11 @@ impl Root {
             ))
         })
     }
+}
+
+/// Hovering any part of an answer brings up its menu button.
+fn message_group(key: &str) -> SharedString {
+    SharedString::from(format!("message-{key}"))
 }
 
 fn user_bubble(content: &str, cx: &mut Context<Root>) -> Div {

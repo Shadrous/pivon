@@ -136,6 +136,26 @@ fn cache_mcp_tools(key: McpCacheKey, tools: McpToolList) -> McpToolList {
     tools
 }
 
+/// The MCP tools already started for this workspace. Reading them never stops
+/// another workspace's tools, as `cached_mcp_tools` does.
+fn started_mcp_tools(
+    config: &PivonConfig,
+    workspace: &std::path::Path,
+    extra_read_files: &[std::path::PathBuf],
+) -> McpToolList {
+    let key =
+        McpCacheKey::for_workspace(config, workspace.to_path_buf(), extra_read_files.to_vec());
+    crate::state::api_state()
+        .mcp_tools
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            let entry = guard.as_ref().filter(|entry| entry.key == key)?;
+            Some(entry.tools.clone())
+        })
+        .unwrap_or_default()
+}
+
 /// Return cached MCP tools when the effective MCP config, catalog state,
 /// workspace, granted files, confinement, and network policy match the cached key.
 /// A key mismatch revokes and disconnects obsolete transports.
@@ -615,10 +635,36 @@ pub fn get_session_messages(session_id: String) -> Result<Vec<pivon_memory::Mess
 }
 
 /// Get context stats (budget, tokens, consolidating state) via API.
+///
+/// A conversation without a request on record gets an estimate of its next one.
 pub fn get_context_stats() -> Result<ContextStats> {
-    let _runtime = get_runtime_services()?;
+    let runtime = get_runtime_services()?;
+    let (context, stats) = {
+        let mgr = get_context_manager()?.lock().unwrap();
+        let context = mgr.bind_session(None)?;
+        let stats = mgr.get_context_stats_in(&context)?;
+        (context, stats)
+    };
+    if stats.request_accounted {
+        return Ok(stats);
+    }
+    let config = crate::settings::get_config();
+    let (_, workspace_root, granted_files) = crate::projects::resolve_session_workspace(
+        &runtime.metadata_store(),
+        &config,
+        context.session_id(),
+    );
+    let mcp_tools = started_mcp_tools(&config, &workspace_root, &granted_files);
+    let tools_schema = crate::desktop::offered_tools_schema(&config, &runtime, mcp_tools);
     let mgr = get_context_manager()?.lock().unwrap();
-    mgr.get_context_stats()
+    mgr.estimate_context_stats_in(&context, tools_schema.as_ref())
+}
+
+/// Whether the active conversation is being summarized in the background.
+pub(crate) fn is_summarizing() -> bool {
+    get_context_manager()
+        .and_then(|mgr| mgr.lock().unwrap().get_context_stats())
+        .is_ok_and(|stats| stats.is_summarizing)
 }
 
 /// Approve or deny a suspended tool execution request.

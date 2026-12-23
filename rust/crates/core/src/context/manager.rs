@@ -667,6 +667,35 @@ impl ContextManager {
         token_counter: &TokenCounter,
         answer_only: bool,
     ) -> Result<AssembledContext> {
+        let assembled = self.build_submission(context, tools_schema, token_counter, answer_only)?;
+
+        self.last_request_accounting
+            .lock()
+            .unwrap()
+            .insert(context.session_id.clone(), assembled.accounting.clone());
+
+        // If compaction is needed and messages are outside the window, spawn background consolidation
+        if assembled.needs_compaction && !assembled.messages_to_compact.is_empty() {
+            if let Err(error) = self.summarizer.clone().spawn_background_compaction(
+                self.metadata_store.clone(),
+                context.session_id.clone(),
+                assembled.messages_to_compact.clone(),
+            ) {
+                warn!("Failed to start background compaction: {}", error);
+            }
+        }
+
+        Ok(assembled)
+    }
+
+    /// Build a request without recording it or starting background work.
+    fn build_submission(
+        &self,
+        context: &SessionContext,
+        tools_schema: Option<&Value>,
+        token_counter: &TokenCounter,
+        answer_only: bool,
+    ) -> Result<AssembledContext> {
         let session = self.require_session(context)?;
         let leaf_id = context.leaf_id.as_deref();
 
@@ -708,7 +737,7 @@ impl ContextManager {
         if let Some(measured) = token_counter.measurement(tools_schema) {
             budget.generation_reserve = measured.reserve;
         }
-        let assembled = SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
             system_prompt: &system_prompt,
             injected_memory: &injected_mem,
             summaries: &summaries,
@@ -720,25 +749,7 @@ impl ContextManager {
             project_root: project_root.as_deref(),
             explicit_memories: &explicit_memories,
             model_input: &crate::attachments::model_input(&self.model_config),
-        })?;
-
-        self.last_request_accounting
-            .lock()
-            .unwrap()
-            .insert(context.session_id.clone(), assembled.accounting.clone());
-
-        // If compaction is needed and messages are outside the window, spawn background consolidation
-        if assembled.needs_compaction && !assembled.messages_to_compact.is_empty() {
-            if let Err(error) = self.summarizer.clone().spawn_background_compaction(
-                self.metadata_store.clone(),
-                session.id.clone(),
-                assembled.messages_to_compact.clone(),
-            ) {
-                warn!("Failed to start background compaction: {}", error);
-            }
-        }
-
-        Ok(assembled)
+        })
     }
 
     /// Retrieve the full message tree for the active session.
@@ -779,6 +790,33 @@ impl ContextManager {
     /// Return stats for a stream-owned session context rather than whichever
     /// session the user selected most recently.
     pub fn get_context_stats_in(&self, context: &SessionContext) -> Result<ContextStats> {
+        let accounting = self
+            .last_request_accounting
+            .lock()
+            .unwrap()
+            .get(&context.session_id)
+            .cloned();
+        self.context_stats(context, accounting)
+    }
+
+    /// Stats for a conversation with no request on record (just opened,
+    /// branched or new): what its next request would send with these tools.
+    pub fn estimate_context_stats_in(
+        &self,
+        context: &SessionContext,
+        tools_schema: Option<&Value>,
+    ) -> Result<ContextStats> {
+        let assembled = self.build_submission(context, tools_schema, &self.token_counter, false)?;
+        let mut stats = self.context_stats(context, Some(assembled.accounting))?;
+        stats.request_accounted = false;
+        Ok(stats)
+    }
+
+    fn context_stats(
+        &self,
+        context: &SessionContext,
+        accounting: Option<ContextAccounting>,
+    ) -> Result<ContextStats> {
         let session = self.require_session(context)?;
         let leaf_id = context.leaf_id.as_deref();
         let branch = self
@@ -789,13 +827,7 @@ impl ContextManager {
         let injected_guard = self.injected_memory.lock().unwrap();
         let injected_count = injected_guard.len();
 
-        let accounting = self
-            .last_request_accounting
-            .lock()
-            .unwrap()
-            .get(&session.id)
-            .cloned()
-            .unwrap_or_default();
+        let accounting = accounting.unwrap_or_default();
 
         Ok(ContextStats {
             session_id: session.id,

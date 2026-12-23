@@ -18,6 +18,7 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List
+from unittest import mock
 
 SERVER_DIR = Path(__file__).resolve().parent
 if str(SERVER_DIR) not in sys.path:
@@ -572,6 +573,21 @@ class TestLoopServerContract(unittest.TestCase):
                 [call["function"] for call in calls],
                 [{"name": "read_file", "arguments": '{"path": "a.txt"}'}],
             )
+
+    def test_thinking_opened_by_the_prompt_is_marked_in_the_reply(self) -> None:
+        for prompt, expected in (("solve <think>\n", "<think>loops=1"), ("solve <think></think>", "loops=1")):
+            for stream in (False, True):
+                body = {"messages": [{"role": "user", "content": prompt}], "stream": stream}
+                with mock.patch.object(
+                    LoadedLoopRuntime, "format_chat_prompt", lambda *_a, **_k: [ord(c) for c in prompt]
+                ), self._request("/v1/chat/completions", method="POST", body=body, token=self.api_key) as resp:
+                    raw = resp.read().decode("utf-8")
+                if stream:
+                    chunks = [json.loads(line[6:]) for line in raw.splitlines() if line.startswith("data: {")]
+                    parts = [c["choices"][0]["delta"] for c in chunks]
+                else:
+                    parts = [json.loads(raw)["choices"][0]["message"]]
+                self.assertEqual("".join(p.get("content", "") for p in parts), expected)
 
     def test_history_tool_arguments_reach_the_template_as_a_mapping(self) -> None:
         call = {"id": "c", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.txt"}'}}

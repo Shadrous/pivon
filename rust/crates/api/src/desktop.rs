@@ -29,7 +29,6 @@ pub struct StatusOverview {
     pub is_sleeping: bool,
     pub active_streams: usize,
     pub vram_allocated_mb: Option<usize>,
-    pub context_tokens_used: usize,
     pub safe_limit_tokens: usize,
     pub is_summarizing: bool,
     pub lifecycle_state: String,
@@ -54,7 +53,6 @@ pub async fn status_overview() -> StatusOverview {
         is_sleeping: status.is_sleeping,
         active_streams: status.active_streams_count,
         vram_allocated_mb: status.vram_allocated_mb,
-        context_tokens_used: status.context_tokens_used,
         safe_limit_tokens: status.safe_limit_tokens,
         is_summarizing: status.is_summarizing,
         lifecycle_state: status.lifecycle_state,
@@ -114,14 +112,23 @@ fn prewarm_tools_schema(config: &PivonConfig) -> Option<Value> {
         return None;
     }
     let coordinator = crate::chat::get_runtime_coordinator().ok()?;
-    let runtime = coordinator.services();
+    offered_tools_schema(config, &coordinator.services(), Vec::new())
+}
+
+/// The tool definitions a new request offers: Pivon's own and `mcp_tools`.
+pub(crate) fn offered_tools_schema(
+    config: &PivonConfig,
+    runtime: &pivon_core::runtime::RuntimeLease,
+    mcp_tools: chat::McpToolList,
+) -> Option<Value> {
     let mut dispatcher =
         pivon_core::tool_dispatch::ToolDispatcher::with_policy(ToolExecutionPolicy::current());
     dispatcher.register_all(runtime.native_tools_for_scope(None, None, None));
+    dispatcher.register_external(mcp_tools);
     if dispatcher.is_empty() {
         return None;
     }
-    let defs = if config.tool_routing {
+    let defs = if config.routes_tools() {
         let route = pivon_core::routing::route_tools(&[], &dispatcher.list_tools());
         dispatcher.openai_tools_definitions_in_order(&route.ordered_tools)
     } else {

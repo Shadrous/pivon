@@ -101,7 +101,6 @@ pub struct SystemStatus {
     pub is_model_loaded: bool,
     pub active_streams_count: usize,
     pub vram_allocated_mb: Option<usize>,
-    pub context_tokens_used: usize,
     pub is_summarizing: bool,
     pub safe_limit_tokens: usize,
     pub is_sleeping: bool,
@@ -126,23 +125,13 @@ pub fn get_system_status() -> SystemStatus {
         .ok()
         .and_then(|snapshot| snapshot.llama_server_used_mb.map(|value| value as usize));
     let safe_limit_tokens = crate::settings::get_hardware_profile().safe_limit;
-    let context_stats = storage_error
-        .is_none()
-        .then(|| crate::chat::get_context_stats().ok())
-        .flatten();
+    let is_summarizing = storage_error.is_none() && crate::chat::is_summarizing();
 
     SystemStatus {
         is_model_loaded,
         active_streams_count: crate::chat::active_stream_count(),
         vram_allocated_mb: vram_mb,
-        context_tokens_used: context_stats
-            .as_ref()
-            .map(|stats| stats.assembled_tokens)
-            .unwrap_or(0),
-        is_summarizing: context_stats
-            .as_ref()
-            .map(|stats| stats.is_summarizing)
-            .unwrap_or(false),
+        is_summarizing,
         safe_limit_tokens,
         is_sleeping,
         lifecycle_state: lifecycle_state.as_str().to_string(),

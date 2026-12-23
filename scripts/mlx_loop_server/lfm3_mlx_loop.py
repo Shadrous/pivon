@@ -697,8 +697,14 @@ class LoadedLoopRuntime:
         state = stats if stats is not None else {}
         state["completion_tokens"] = 0
         state["hit_max_tokens"] = False
+        # Some templates open the thinking block in the prompt, so the reply
+        # only closes it. Start the text with the tag, or a reader cannot tell
+        # the thinking from the answer.
+        prompt_end = self.tokenizer.decode(prompt_ids[-8:], skip_special_tokens=False)
+        opening = "<think>" if prompt_end.rstrip().endswith("<think>") else ""
 
         def _gen() -> Iterator[str]:
+            pending = opening
             prev_text = ""
             generated_ids: List[int] = []
             for tok_id in self._stream_fn(
@@ -720,7 +726,8 @@ class LoadedLoopRuntime:
                 delta = full_text[len(prev_text):]
                 prev_text = full_text
                 if delta:
-                    yield delta
+                    yield pending + delta
+                    pending = ""
             if len(generated_ids) >= max_tokens:
                 state["hit_max_tokens"] = True
 

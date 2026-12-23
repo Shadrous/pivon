@@ -648,6 +648,7 @@ impl Root {
     }
 
     fn chat_pane(&mut self, cx: &mut Context<Self>) -> Div {
+        self.follow_transcript(cx);
         let theme = *cx.theme();
         let state = self.state.read(cx);
         let title = state.active_title();
@@ -669,6 +670,9 @@ impl Root {
             .flex_col()
             .flex_1()
             .min_w_0()
+            // Without this the pane grows with a long conversation and pushes
+            // the composer out of the window.
+            .min_h_0()
             .child(
                 div()
                     .flex()
@@ -731,17 +735,22 @@ impl Root {
                     .child(self.context_meter(cx)),
             )
             .child(
-                scroll_column("docked-scroll").flex_1().child(
-                    div().flex().justify_center().child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(760.))
-                            .px(SPACE_6)
-                            .py(SPACE_5)
-                            .child(self.render_transcript(true, cx)),
+                scroll_column("docked-scroll")
+                    .flex_1()
+                    .track_scroll(&self.transcript_scroll)
+                    .child(
+                        // Block layout: it wraps text at the capped width when
+                        // it measures the height. A flex row or column does
+                        // not, and the scroll range comes out wrong.
+                        div().flex_none().child(
+                            div()
+                                .mx_auto()
+                                .max_w(px(760.))
+                                .px(SPACE_6)
+                                .py(SPACE_5)
+                                .child(self.render_transcript(true, cx)),
+                        ),
                     ),
-                ),
             )
             .child(
                 div()

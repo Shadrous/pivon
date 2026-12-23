@@ -19,8 +19,8 @@ use crate::shell::hotkey::Binding;
 use crate::state::{AppState, Mode, Section};
 use crate::theme::*;
 use gpui::{
-    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, KeyBinding, Subscription,
-    Window,
+    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, KeyBinding, ScrollHandle,
+    Subscription, Window,
 };
 use std::collections::HashSet;
 
@@ -71,6 +71,14 @@ pub struct Root {
     pub(crate) show_model_menu: bool,
     /// When an outside click last closed the model list.
     pub(crate) model_menu_closed: Option<std::time::Instant>,
+    /// The message whose actions menu is open.
+    pub(crate) message_menu: Option<String>,
+    /// The message menu an outside click last closed, and when.
+    pub(crate) message_menu_closed: Option<(String, std::time::Instant)>,
+    /// Scroll position of the window's conversation.
+    pub(crate) transcript_scroll: ScrollHandle,
+    /// What the window's conversation showed when last drawn.
+    transcript_shown: TranscriptShown,
     /// Model files found when the list was last opened.
     pub(crate) models: Vec<String>,
     /// The island's edge and shape, set by the shell.
@@ -82,6 +90,25 @@ pub struct Root {
     dock_label: String,
     last_session: String,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The parts of a conversation that decide whether its view moves.
+#[derive(Clone, Default, PartialEq)]
+struct TranscriptShown {
+    session: String,
+    messages: usize,
+    stream: Option<u64>,
+}
+
+impl TranscriptShown {
+    /// Go to the end for another conversation or a new prompt. Otherwise stay
+    /// with new text only while the reader is already at the end.
+    fn moves_to_end(&self, now: &Self, at_end: bool) -> bool {
+        let new_prompt = now.stream.is_some() && now.stream != self.stream;
+        now.session != self.session
+            || new_prompt
+            || (at_end && (now != self || now.stream.is_some()))
+    }
 }
 
 /// A rejected send goes back above anything typed since.
@@ -134,6 +161,7 @@ impl Root {
                 if active_session != root.last_session {
                     root.last_session = active_session;
                     root.expanded.clear();
+                    root.message_menu = None;
                 }
                 if dock != root.dock_label {
                     root.dock_label = dock.clone();
@@ -215,6 +243,10 @@ impl Root {
             thinking_menu_closed: None,
             show_model_menu: false,
             model_menu_closed: None,
+            message_menu: None,
+            message_menu_closed: None,
+            transcript_scroll: ScrollHandle::new(),
+            transcript_shown: TranscriptShown::default(),
             models: Vec::new(),
             island: Island::default(),
             card_content_height: Default::default(),
@@ -266,6 +298,21 @@ impl Root {
             self.expanded.insert(id);
         }
         cx.notify();
+    }
+
+    /// Keep the end of the window's conversation in view.
+    fn follow_transcript(&mut self, cx: &Context<Self>) {
+        let state = self.state.read(cx);
+        let now = TranscriptShown {
+            session: state.active_session.clone(),
+            messages: state.transcript.len(),
+            stream: state.active_stream().map(|stream| stream.stream_id),
+        };
+        let below = self.transcript_scroll.max_offset().height + self.transcript_scroll.offset().y;
+        if self.transcript_shown.moves_to_end(&now, below < px(32.)) {
+            self.transcript_scroll.scroll_to_bottom();
+        }
+        self.transcript_shown = now;
     }
 
     fn ensure_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -417,11 +464,28 @@ impl Root {
 
 #[cfg(test)]
 mod tests {
-    use super::with_returned_prompt;
+    use super::{with_returned_prompt, TranscriptShown};
 
     #[test]
     fn a_rejected_prompt_never_replaces_newer_typing() {
         assert_eq!(with_returned_prompt("first", " "), "first");
         assert_eq!(with_returned_prompt("first", "second"), "first\nsecond");
+    }
+
+    #[test]
+    fn the_window_follows_the_end_unless_the_reader_scrolled_up() {
+        let shown = |session: &str, messages, stream| TranscriptShown {
+            session: session.into(),
+            messages,
+            stream,
+        };
+        let idle = shown("a", 4, None);
+        assert!(idle.moves_to_end(&shown("b", 0, None), false));
+        assert!(idle.moves_to_end(&shown("a", 4, Some(1)), false));
+        let live = shown("a", 4, Some(1));
+        assert!(live.moves_to_end(&live, true));
+        assert!(!live.moves_to_end(&live, false));
+        // Expanding something in a finished conversation leaves it in place.
+        assert!(!idle.moves_to_end(&idle, true));
     }
 }

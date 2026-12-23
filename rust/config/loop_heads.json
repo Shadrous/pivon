@@ -4,7 +4,7 @@
     {
       "id": "lfm3-1.7b-loophead-preview",
       "name": "LFM3 1.7B Loop Head (Preview)",
-      "description": "Latent reasoning loop-core adapter for LFM3-1.7B (layers 8..16, up to 4x).",
+      "description": "Reruns layers 8..16 of LFM3-1.7B up to 4x before each word. Answers without written thinking, even with Thinking on.",
       "repo": "Shadrous/LFM3-1.7B-LoopHead-Preview",
       "modelFamily": "lfm3",
       "architecture": "lfm3",

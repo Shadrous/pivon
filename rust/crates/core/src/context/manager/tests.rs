@@ -929,3 +929,38 @@ fn branch_from_message_is_collision_free_and_indexes_episodic() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn an_opened_conversation_reports_what_its_next_request_would_send() {
+    let store = MetadataStore::open_in_memory().unwrap();
+    let manager = ContextManager::new(store, &PivonConfig::default());
+    let session = manager
+        .create_session(Some("Reopened"), None, None)
+        .unwrap();
+    let mut turn = manager.bind_session(None).unwrap();
+    manager
+        .record_user_message_in(&mut turn, "How far is the moon?")
+        .unwrap();
+    manager
+        .record_assistant_message_in(&mut turn, Some("About 384,000 km."), None)
+        .unwrap();
+    manager.switch_session(&session.id).unwrap();
+    let context = manager.bind_session(None).unwrap();
+    let tools = serde_json::json!([{"type": "function", "function": {"name": "search"}}]);
+
+    let estimate = manager
+        .estimate_context_stats_in(&context, Some(&tools))
+        .unwrap();
+    assert!(estimate.convo_tokens > 0 && estimate.tool_schema_tokens > 0);
+    assert!(
+        !estimate.request_accounted,
+        "an estimate is not a sent request"
+    );
+    assert!(!manager.get_context_stats().unwrap().request_accounted);
+
+    // The estimate is the figure the request itself then records.
+    manager.assemble_context_in(&context, Some(&tools)).unwrap();
+    let sent = manager.get_context_stats().unwrap();
+    assert!(sent.request_accounted);
+    assert_eq!(estimate.assembled_tokens, sent.assembled_tokens);
+}
