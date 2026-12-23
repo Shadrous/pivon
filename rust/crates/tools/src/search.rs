@@ -28,32 +28,29 @@ impl Tool for RipgrepTool {
     }
 
     fn description(&self) -> &str {
-        "Search for a pattern or regular expression across text files in a directory. Skips dot-prefixed hidden entries, 'target', 'node_modules', 'bin', and protected secret paths."
+        "Search for text or a regular expression inside the files of a folder. Skips hidden, build and protected files."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "pattern": {
-                    "type": "string",
-                    "description": "Text substring or regular expression to search for."
-                },
+                "pattern": { "type": "string" },
                 "path": {
                     "type": "string",
-                    "description": "Root directory to search within (default: current directory)."
+                    "description": "Folder to search. Default: current folder."
                 },
                 "is_regex": {
                     "type": "boolean",
-                    "description": "Whether to treat the pattern as a regular expression (default: false)."
+                    "description": "Default false."
                 },
                 "case_sensitive": {
                     "type": "boolean",
-                    "description": "Whether the search is case-sensitive (default: false)."
+                    "description": "Default false."
                 },
                 "max_results": {
                     "type": "integer",
-                    "description": "Maximum number of matching lines to return (default: 50)."
+                    "description": "Default 50."
                 }
             },
             "required": ["pattern"]

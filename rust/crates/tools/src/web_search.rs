@@ -245,15 +245,15 @@ impl Tool for SearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web via SearXNG. If results are thin, call again with a refined query. Optionally set language to an ISO 639 code or locale such as 'tr' or 'tr-TR'; when omitted, SearXNG chooses automatically."
+        "Search the web. If results are thin, search again with a refined query."
     }
 
     fn parameters_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Question or search terms."},
-                "language": {"type": "string", "description": "Optional language code or locale (for example 'tr', 'en', or 'tr-TR'). When omitted, SearXNG chooses automatically. The query text is always sent unchanged."}
+                "query": {"type": "string"},
+                "language": {"type": "string", "description": "Optional ISO code such as 'tr' or 'tr-TR'."}
             },
             "required": ["query"],
             "additionalProperties": false

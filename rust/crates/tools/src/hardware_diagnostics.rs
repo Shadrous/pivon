@@ -58,7 +58,7 @@ impl Tool for HardwareDiagnosticsTool {
     }
 
     fn description(&self) -> &str {
-        "Read current GPU VRAM and utilization telemetry when available. This read-only check never starts a model or service."
+        "Read current GPU memory and utilization."
     }
 
     fn parameters_schema(&self) -> Value {

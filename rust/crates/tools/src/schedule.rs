@@ -256,7 +256,7 @@ impl Tool for ScheduleTaskTool {
     }
 
     fn description(&self) -> &str {
-        "Schedule an autonomous OS system command, periodic AI agent task, or reminder to run at a specific date/time or recurring schedule. Use 'system_command' for OS actions like system shutdown, reboot, or script execution (runs with 0 MB VRAM, without waking the LLM). Use 'agent_prompt' for complex autonomous AI tasks (e.g. daily searches, generating notes on Desktop, summarizing news) where the background daemon wakes the model on schedule to complete the prompt and write files. Use 'reminder' for alerts."
+        "Schedule a reminder, a shell command, or an AI task to run later, once or repeatedly."
     }
 
     fn is_mutating(&self) -> bool {
@@ -270,29 +270,23 @@ impl Tool for ScheduleTaskTool {
                 "task_type": {
                     "type": "string",
                     "enum": ["system_command", "agent_prompt", "reminder"],
-                    "description": "Type of scheduled task: 'system_command' (direct OS execution with 0 MB VRAM), 'agent_prompt' (wakes LLM on schedule to execute autonomous multi-turn prompt & tool loop), or 'reminder' (system alert)."
+                    "description": "agent_prompt: the AI does the work each time, such as searching the news and writing a summary. system_command: runs a shell command, such as shutdown. reminder: only shows a message."
                 },
                 "schedule_type": {
                     "type": "string",
-                    "enum": ["once", "daily", "cron", "interval"],
-                    "description": "Schedule pattern: 'once' (one-shot execution), 'daily' (runs everyday at specified time e.g. '15:00'), 'cron' (5-field cron string e.g. '0 15 * * *'), or 'interval' (every N seconds)."
+                    "enum": ["once", "daily", "cron", "interval"]
                 },
                 "schedule_expr": {
                     "type": "string",
-                    "description": "The schedule expression. Examples: '14:00' (for 2 PM), '2026-08-26T15:00:00', '0 15 * * *', or '3600' (every hour)."
+                    "description": "'15:00' for daily, '15:00' or '2026-08-26T15:00:00' for once, '0 15 * * *' for cron, seconds such as '3600' for interval."
                 },
                 "payload": {
                     "type": "string",
-                    "description": "The exact shell command to run (e.g. 'shutdown /s /t 0' on Windows) if task_type is 'system_command', OR the detailed agent instructions (e.g. 'Search for healthy dinner recipes, pick 2, and write formatted recipe note to ~/Desktop/dinner.md') if task_type is 'agent_prompt', OR the reminder message shown to the user (e.g. 'Drink water') if task_type is 'reminder'."
+                    "description": "The reminder message, the exact shell command, or the full instructions for the AI."
                 },
                 "description": {
                     "type": "string",
-                    "description": "Human-readable summary of what this scheduled task accomplishes."
-                },
-                "permission_policy": {
-                    "type": "string",
-                    "enum": ["exact_system_command", "bounded_local_reads", "notify_only"],
-                    "description": "Persisted unattended permission snapshot. System commands use exact_system_command, agent prompts use bounded_local_reads, and reminders use notify_only."
+                    "description": "Short summary of the task."
                 }
             },
             "required": ["task_type", "schedule_type", "schedule_expr", "payload", "description"]
@@ -325,8 +319,6 @@ impl Tool for ScheduleTaskTool {
             .and_then(|v| v.as_str())
             .unwrap_or("Scheduled Task");
 
-        let permission_policy = args.get("permission_policy").and_then(Value::as_str);
-
         let store = match &self.store {
             Some(s) => s,
             None => bail!("Scheduled-task storage is not configured for this runtime"),
@@ -340,7 +332,7 @@ impl Tool for ScheduleTaskTool {
                 schedule_expr,
                 payload,
                 description,
-                permission_policy,
+                permission_policy: None,
             },
         )?;
 
@@ -389,7 +381,7 @@ impl Tool for ListScheduledTasksTool {
     }
 
     fn description(&self) -> &str {
-        "List all active, upcoming, and past scheduled tasks, including their next execution times, task types (system_command vs agent_prompt), schedules, and statuses."
+        "List scheduled tasks with their IDs, types, schedules, next run times and statuses."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -398,7 +390,7 @@ impl Tool for ListScheduledTasksTool {
             "properties": {
                 "enabled_only": {
                     "type": "boolean",
-                    "description": "If true, only returns currently enabled active tasks. Defaults to true."
+                    "description": "Default true. false also lists past and disabled tasks."
                 }
             }
         })
@@ -469,7 +461,7 @@ impl Tool for CancelScheduledTaskTool {
     }
 
     fn description(&self) -> &str {
-        "Cancel or delete an active scheduled task by its unique task ID."
+        "Cancel a scheduled task."
     }
 
     fn is_mutating(&self) -> bool {
@@ -482,7 +474,7 @@ impl Tool for CancelScheduledTaskTool {
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "The unique ID of the scheduled task to cancel (e.g. 'task_1724678123456')."
+                    "description": "Exact ID from list_scheduled_tasks."
                 }
             },
             "required": ["task_id"]

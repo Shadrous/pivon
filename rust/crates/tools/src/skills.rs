@@ -314,7 +314,7 @@ impl Tool for SkillFinderTool {
     }
 
     fn description(&self) -> &str {
-        "Search for new agent skills both locally in ~/.agents/skills/ and online across the global Agent Skills ecosystem (e.g. searching for 'dart', 'rust', 'flutter', 'sqlite', 'testing'). Returns descriptions, URLs, and install instructions. Use when asked to find or discover skills for specific technologies."
+        "Find new agent skills for a technology or task, on this computer and online. Returns descriptions, URLs and install instructions."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -323,11 +323,11 @@ impl Tool for SkillFinderTool {
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "The topic, programming language, or task to find skills for (e.g. 'dart', 'rust', 'flutter', 'unit-testing')."
+                    "description": "Topic, such as 'rust' or 'unit-testing'."
                 },
                 "search_online": {
                     "type": "boolean",
-                    "description": "Whether to search online repositories and the Agent Skills market (default: true)."
+                    "description": "Default true."
                 }
             },
             "required": ["query"]
@@ -484,17 +484,14 @@ impl Tool for SkillsReaderTool {
     }
 
     fn description(&self) -> &str {
-        "Query the app-managed Skill Storage and read one relevant SKILL.md. When skill_name is provided, returns the complete guide for that skill. When omitted, returns stored skill titles, descriptions, and locations so the relevant skill can be selected."
+        "Read a stored skill's full guide by name. Without a name, list the stored skills."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "skill_name": {
-                    "type": "string",
-                    "description": "The exact or subject-matching skill title to load. If omitted, query the app-managed Skill Storage for titles and descriptions."
-                }
+                "skill_name": { "type": "string" }
             }
         })
     }
@@ -1134,7 +1131,7 @@ impl Tool for SkillInstallTool {
     }
 
     fn description(&self) -> &str {
-        "Download and install a new agent skill into the local agent skills directory (~/.agents/skills/) from a GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL. Provide either 'repo_or_url' or 'source'."
+        "Download and install an agent skill."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -1143,21 +1140,14 @@ impl Tool for SkillInstallTool {
             "properties": {
                 "repo_or_url": {
                     "type": "string",
-                    "description": "GitHub repository (e.g. 'dart-lang/skills', 'leonardomso/rust-skills') or direct raw SKILL.md URL."
+                    "description": "GitHub repository such as 'dart-lang/skills', URL of a SKILL.md, or local path."
                 },
                 "skill_name": {
                     "type": "string",
-                    "description": "Optional name for the installed skill directory."
-                },
-                "source": {
-                    "type": "object",
-                    "description": "Typed source identity: repository, URL, or local path."
-                },
-                "display_name": {
-                    "type": "string",
-                    "description": "One-component destination/display name for the installed skill."
+                    "description": "Optional name to install it under."
                 }
-            }
+            },
+            "required": ["repo_or_url"]
         })
     }
 

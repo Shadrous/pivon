@@ -661,12 +661,29 @@ fn discover_skills_skips_dot_directories_and_non_removable_custom_roots() {
     assert!(!stored[0].can_remove);
 }
 
-#[test]
-fn install_skill_schema_allows_either_repo_or_url_or_source() {
-    let installer = SkillInstallTool::default();
-    let schema = installer.parameters_schema();
-    assert!(schema.get("required").is_none());
-    assert!(installer
-        .description()
-        .contains("Provide either 'repo_or_url' or 'source'"));
+#[tokio::test]
+async fn the_one_offered_install_input_takes_a_local_path() {
+    let root = unique_test_root("offered-input");
+    let source = root.path.join("source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: offered\ndescription: Offered\n---\n\n# Offered\n",
+    )
+    .unwrap();
+    let installer = SkillInstallTool {
+        target_dir: Some(root.path.join("installed")),
+        client: None,
+    };
+    assert_eq!(
+        installer.parameters_schema()["required"],
+        json!(["repo_or_url"])
+    );
+    let args = json!({ "repo_or_url": source.to_string_lossy() });
+    assert_eq!(
+        installer.capability(&args),
+        crate::ToolCapability::LocalOnly
+    );
+    installer.execute(args).await.unwrap();
+    assert!(root.path.join("installed/source/SKILL.md").exists());
 }

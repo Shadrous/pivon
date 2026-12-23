@@ -65,15 +65,15 @@ fn read_result_parameters_schema() -> Value {
             },
             "query": {
                 "type": "string",
-                "description": "Optional case-insensitive substring to filter matching lines."
+                "description": "Only lines containing this text."
             },
             "start_line": {
                 "type": "integer",
-                "description": "Optional 1-based starting line number (default: 1)."
+                "description": "Default 1."
             },
             "max_lines": {
                 "type": "integer",
-                "description": "Optional maximum lines to return (default: 60, max: 120)."
+                "description": "Default 60, max 120."
             }
         },
         "required": ["id"]

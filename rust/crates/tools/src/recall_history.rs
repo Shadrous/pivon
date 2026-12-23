@@ -17,17 +17,16 @@ use std::sync::Arc;
 /// embedder when available; lexical FTS5 still works when `None`).
 pub type QueryEmbedderFn = Arc<dyn Fn(&str) -> Option<Vec<f32>> + Send + Sync>;
 
+const RECALL_HISTORY_DESCRIPTION: &str = "Search earlier turns of this conversation, including compacted ones, by keyword, exact ID or meaning. Returns excerpts with turn numbers; higher turns are newer and supersede earlier ones.";
+
 fn recall_history_parameters_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "query": {
-                "type": "string",
-                "description": "What to search for in earlier turns of this conversation (keywords, exact IDs, codes, filenames, or a natural-language question)."
-            },
+            "query": { "type": "string" },
             "limit": {
                 "type": "integer",
-                "description": "Maximum number of matching turns to return (default 6, max 12)."
+                "description": "Default 6, max 12."
             }
         },
         "required": ["query"],
@@ -38,7 +37,7 @@ fn recall_history_parameters_schema() -> Value {
 pub fn recall_history_tool_schema() -> Value {
     crate::tool_schema_json(
         "recall_history",
-        "Search earlier turns of the current conversation branch (including compacted history) by keywords, exact identifiers, or meaning. Returns source-backed excerpts with turn numbers and message IDs; higher turn numbers are newer and supersede earlier statements.",
+        RECALL_HISTORY_DESCRIPTION,
         recall_history_parameters_schema(),
     )
 }
@@ -83,7 +82,7 @@ impl Tool for RecallHistoryTool {
     }
 
     fn description(&self) -> &str {
-        "Search earlier turns of the current conversation branch (including compacted history) by keywords, exact identifiers, or meaning. Returns source-backed excerpts with turn numbers and message IDs; higher turn numbers are newer and supersede earlier statements."
+        RECALL_HISTORY_DESCRIPTION
     }
 
     fn parameters_schema(&self) -> Value {

@@ -620,6 +620,14 @@ mod tests {
         );
     }
 
+    /// Every request carries these definitions, so their size is a cost the
+    /// user pays in context and waiting time on each message.
+    #[test]
+    fn native_tool_definitions_stay_small() {
+        let size = default_native_tools_schemas().to_string().len();
+        assert!(size < 10_000, "tool definitions take {size} bytes");
+    }
+
     #[test]
     fn model_schema_exposes_consolidated_concepts_only() {
         let definitions = default_native_tools_schemas();

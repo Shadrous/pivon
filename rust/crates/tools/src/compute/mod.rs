@@ -63,7 +63,7 @@ impl Tool for ComputeTool {
     }
 
     fn description(&self) -> &str {
-        "Deterministic read-only calculator for exact decimal math (action='eval'), calendar/weekday/timezone math (action='date'), and filtering/summing CSV or JSON tables from workspace files or #rN handles (action='table')."
+        "Exact calculator for decimal math (eval), calendar and timezone math (date), and filtering or summing CSV or JSON tables (table)."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -73,94 +73,82 @@ impl Tool for ComputeTool {
                 "action": {
                     "type": "string",
                     "enum": ["eval", "date", "table"],
-                    "description": "Operation family: eval (arithmetic), date (calendar/tz), or table (CSV/JSON)."
+                    "description": "eval uses expression, precision. date uses op, date, date2, days, weekday, from_tz, to_tz. table uses path or result_id, and the filter, group, aggregate, sort and limit fields."
                 },
                 "expression": {
                     "type": "string",
-                    "description": "eval: arithmetic expression (e.g. '1250.40 * 1.20', 'sum(10, 20.5)')."
+                    "description": "Such as '1250.40 * 1.20' or 'sum(10, 20.5)'."
                 },
                 "precision": {
                     "type": "integer",
-                    "description": "eval: optional decimal places to round/format (0-9)."
+                    "description": "Decimal places, 0-9."
                 },
                 "op": {
                     "type": "string",
                     "enum": ["today", "weekday", "next_weekday", "add_days", "add_business_days", "diff_days", "convert_tz"],
-                    "description": "date: calendar operation."
+                    "description": "Required for date."
                 },
                 "date": {
                     "type": "string",
-                    "description": "date: YYYY-MM-DD or RFC3339 timestamp (defaults to today)."
+                    "description": "Start date, YYYY-MM-DD or RFC3339. Default today."
                 },
                 "date2": {
                     "type": "string",
-                    "description": "date(diff_days): second YYYY-MM-DD date."
+                    "description": "Only for diff_days: the second date."
                 },
                 "days": {
                     "type": "integer",
-                    "description": "date(add_days/add_business_days): signed day offset."
+                    "description": "Signed offset for add_days and add_business_days."
                 },
                 "weekday": {
                     "type": "string",
                     "description": if let Some(rules) = &self.weekday_rules {
-                        format!("date(next_weekday): monday..sunday or {}.", rules.labels.join(", "))
+                        format!("For next_weekday: monday..sunday or {}.", rules.labels.join(", "))
                     } else {
-                        "date(next_weekday): monday..sunday.".to_string()
+                        "For next_weekday: monday..sunday.".to_string()
                     }
                 },
-                "from_tz": {
-                    "type": "string",
-                    "description": "date(convert_tz): optional source IANA timezone."
-                },
+                "from_tz": { "type": "string" },
                 "to_tz": {
                     "type": "string",
-                    "description": "date(convert_tz): target IANA timezone (e.g. 'Europe/Istanbul')."
+                    "description": "IANA timezone such as 'Europe/Istanbul'."
                 },
                 "path": {
                     "type": "string",
-                    "description": "table: workspace CSV or JSON file path."
+                    "description": "CSV or JSON file."
                 },
                 "result_id": {
                     "type": "string",
-                    "description": "table: stored tool output handle (e.g. '#r3f2a1c8b')."
+                    "description": "Stored tool output, such as '#r3f2a1c8b'."
                 },
-                "filter_column": {
-                    "type": "string",
-                    "description": "table: optional column name to filter on."
-                },
+                "filter_column": { "type": "string" },
                 "filter_op": {
                     "type": "string",
                     "enum": ["eq", "ne", "contains", "gt", "gte", "lt", "lte"],
-                    "description": "table: filter operator (default eq)."
+                    "description": "Default eq."
                 },
-                "filter_value": {
-                    "type": "string",
-                    "description": "table: comparison value for filter_column."
-                },
+                "filter_value": { "type": "string" },
                 "aggregate_op": {
                     "type": "string",
                     "enum": ["sum", "avg", "min", "max", "count"],
-                    "description": "table: optional aggregation."
+                    "description": "Required to total or average aggregate_column."
                 },
-                "aggregate_column": {
-                    "type": "string",
-                    "description": "table: numeric column for sum/avg/min/max."
-                },
+                "aggregate_column": { "type": "string" },
                 "group_by": {
                     "type": "string",
-                    "description": "table: optional column to group rows by."
+                    "description": "Column."
                 },
                 "sort_by": {
                     "type": "string",
-                    "description": "table: optional column to sort rows by."
+                    "description": "Column."
                 },
                 "desc": {
                     "type": "boolean",
-                    "description": "table: sort descending when true."
+                    "description": "Sort descending."
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "table: max rows/groups to return (default 50, max 200)."
+                    "description": "Default 50, max 200."
                 }
             },
             "required": ["action"]

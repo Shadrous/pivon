@@ -29,24 +29,21 @@ impl Tool for KnowledgeSearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search locally indexed project knowledge, code and documentation. If the index is missing or empty, ask the user to index the intended folder in the app."
+        "Search the user's indexed project knowledge, code and documentation. If the index is missing or empty, ask the user to index the folder in the app."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "query": {
-                    "type": "string",
-                    "description": "Natural language or keyword search query."
-                },
+                "query": { "type": "string" },
                 "top_k": {
                     "type": "integer",
-                    "description": "Maximum number of matched snippets to return (default: 5, range: 1..=20)."
+                    "description": "Default 5, max 20."
                 },
                 "min_score": {
                     "type": "number",
-                    "description": "Minimum similarity score between 0.0 and 1.0 (default: 0.15)."
+                    "description": "0.0 to 1.0, default 0.15."
                 }
             },
             "required": ["query"]

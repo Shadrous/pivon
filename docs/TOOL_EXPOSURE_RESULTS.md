@@ -72,6 +72,20 @@ The control kept Pivon's existing prompt. In a separate Colab build, the candida
 
 The small, deliberately difficult selection cannot establish an overall success rate or the effect of each sentence. The candidate was tested after the control, with no independent holdout. The previous shorter-prompt experiment also lost ground on its holdout. Keep the new wording as a candidate for a broader test.
 
+## Shorter tool definitions, 22 December 2026
+
+All 18 offered tools stay available with shorter descriptions. On LFM3 1.7B an empty chat's request fell from 4,103 to 2,971 tokens. Removed: explanations of self-evident arguments, repeated defaults, `schedule_task`'s `permission_policy` (the task type decides it) and `install_skill`'s `source` and `display_name` (`repo_or_url` already takes a repository, URL or local path). Kept: anything that tells a small model which value to send. Stripping all descriptions lost answers in the [prompt and memory tests](PROMPT_AND_MEMORY_RESULTS.md).
+
+| Thinking off, Mac, llama.cpp | Before | After |
+|---|---:|---:|
+| LFM3 1.7B, 10 extra tool calls × 2 (text tuned on these) | 12/20 | 20/20 |
+| LFM3 1.7B, 13 everyday cases × 2 | 17/26 | 18/26 |
+| LFM3 1.7B, 40 other cases × 1 | 23/40 | 23/40 |
+| Qwen3.5 4B, the same 10 calls × 1 | 9/10 | 10/10 |
+| Qwen3.5 4B, 13 cases × 1 | 10/13 | 11/13 |
+
+These runs are small. They show no loss, not a general gain. `native_tool_definitions_stay_small` keeps the size in check.
+
 ## Recommended route
 
 Prefer Qwen3.5 4B for tool-heavy work when the hardware budget permits. Retain LFM3 1.7B for lower-memory setups. The current evidence supports neither a model-specific tool list nor a new discovery layer.

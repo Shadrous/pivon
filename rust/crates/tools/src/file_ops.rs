@@ -32,7 +32,7 @@ impl Tool for ListDirTool {
     }
 
     fn description(&self) -> &str {
-        "List files and subdirectories inside a folder (read-only). Defaults to the project folder root."
+        "List the files and subfolders of a folder."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
@@ -41,11 +41,11 @@ impl Tool for ListDirTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Directory path to list (defaults to '.' for the project folder root)."
+                    "description": "Default: the project folder."
                 },
                 "max_entries": {
                     "type": "integer",
-                    "description": "Optional maximum entries to return (default 100, max 200)."
+                    "description": "Default 100, max 200."
                 }
             }
         })
@@ -158,24 +158,21 @@ impl Tool for FileReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read contents of a file on disk. Supports optional line offset and limit."
+        "Read a file on disk."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path to the file to read."
-                },
+                "path": { "type": "string" },
                 "offset": {
                     "type": "integer",
-                    "description": "Optional 1-based starting line number (inclusive)."
+                    "description": "First line to read, from 1."
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Optional maximum number of lines to read."
+                    "description": "Maximum lines to read."
                 }
             },
             "required": ["path"]
@@ -301,24 +298,18 @@ impl Tool for FileWriteTool {
     }
 
     fn description(&self) -> &str {
-        "Write text content to a file on disk. Creates parent directories if needed. Refuses to overwrite an existing file unless overwrite=true is explicitly passed."
+        "Write text to a file, creating parent folders. Refuses to replace an existing file unless overwrite is true."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "path": {
-                    "type": "string",
-                    "description": "Path to the target file."
-                },
-                "content": {
-                    "type": "string",
-                    "description": "Text content to write to the file."
-                },
+                "path": { "type": "string" },
+                "content": { "type": "string" },
                 "overwrite": {
                     "type": "boolean",
-                    "description": "Set true only when explicitly replacing an existing file. Defaults to false to prevent accidental overwrites."
+                    "description": "true only to replace an existing file."
                 }
             },
             "required": ["path", "content"]

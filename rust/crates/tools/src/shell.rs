@@ -464,24 +464,21 @@ impl Tool for ShellExecTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command on the host system. Returns stdout, stderr, and exit status."
+        "Run a shell command on this computer. Returns stdout, stderr and exit status."
     }
 
     fn parameters_schema(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "command": {
-                    "type": "string",
-                    "description": "The shell command string to execute."
-                },
+                "command": { "type": "string" },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional working directory in which to execute the command."
+                    "description": "Working directory."
                 },
                 "timeout_secs": {
                     "type": "integer",
-                    "description": "Optional maximum execution time in seconds (default: 30, range: 1..=600)."
+                    "description": "Default 30, max 600."
                 }
             },
             "required": ["command"]

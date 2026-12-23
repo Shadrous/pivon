@@ -788,7 +788,7 @@ pub fn file_batch_tool_schema() -> Value {
     )
 }
 
-const FILE_BATCH_DESCRIPTION: &str = "Copy, move, or rename one or more files safely with collision detection and a reversible undo receipt. Use on_collision='rename' to preserve existing files without overwriting.";
+const FILE_BATCH_DESCRIPTION: &str = "Copy, move, or rename one or more files, with undo.";
 
 fn file_batch_parameters_schema() -> Value {
     json!({
@@ -796,13 +796,12 @@ fn file_batch_parameters_schema() -> Value {
         "properties": {
             "operations": {
                 "type": "array",
-                "description": "List of file operations to perform.",
                 "items": {
                     "type": "object",
                     "properties": {
                         "op": { "type": "string", "enum": ["copy", "move", "rename"] },
-                        "src": { "type": "string", "description": "Source file path." },
-                        "dst": { "type": "string", "description": "Destination file or directory path." }
+                        "src": { "type": "string" },
+                        "dst": { "type": "string", "description": "Destination file or folder." }
                     },
                     "required": ["op", "src", "dst"]
                 }
@@ -810,7 +809,7 @@ fn file_batch_parameters_schema() -> Value {
             "on_collision": {
                 "type": "string",
                 "enum": ["fail", "rename", "skip"],
-                "description": "How to handle an existing destination file. Default 'fail' preserves existing files; 'rename' keeps both by adding a numeric suffix."
+                "description": "When the destination exists: fail (default), rename to keep both, or skip."
             }
         },
         "required": ["operations"]
