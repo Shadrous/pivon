@@ -2282,8 +2282,8 @@ mod tests {
         assert!(args.contains(&"--headless".to_string()));
         assert!(args.contains(&"--no-hf-cache".to_string()));
         assert_eq!(
-            value_after("--paged-ssd-cache-dir").as_deref(),
-            Some("data/engines/omlx/paged-ssd-cache")
+            value_after("--paged-ssd-cache-dir").map(PathBuf::from),
+            Some(std::path::Path::new("data/engines/omlx").join("paged-ssd-cache"))
         );
         assert_eq!(
             value_after("--paged-ssd-cache-max-size").as_deref(),

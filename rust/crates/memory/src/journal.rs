@@ -245,6 +245,8 @@ mod tests {
         );
         journal.clear().unwrap();
         assert!(journal.records().unwrap().is_empty());
+        // Windows cannot delete a database that is still open.
+        drop(journal);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

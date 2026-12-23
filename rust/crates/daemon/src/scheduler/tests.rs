@@ -1495,13 +1495,19 @@ async fn recurring_task_keeps_next_run_on_transient_failure_and_all_three_types_
             .status,
         "failed"
     );
+    // Internet is off here, so a command may only run inside an OS sandbox.
+    let offline_command_status = if pivon_tools::sandbox::shell_sandbox_status().available {
+        "success"
+    } else {
+        "needs-attention"
+    };
     assert_eq!(
         reopened
             .get_latest_scheduled_task_run("once_cmd")
             .unwrap()
             .unwrap()
             .status,
-        "success"
+        offline_command_status
     );
     assert_eq!(
         reopened

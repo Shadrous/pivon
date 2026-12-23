@@ -97,7 +97,7 @@ try {
     New-Item -ItemType Directory -Path $scriptsDirectory,$windowsPackagingDirectory | Out-Null
     Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\build_release.ps1') -Destination $scriptsDirectory
     Copy-Item -LiteralPath (Join-Path $repoRoot 'scripts\package_msix.ps1') -Destination $scriptsDirectory
-    foreach ($name in @('prepare_searxng_runtime.ps1', 'searxng_runtime.lock.json', 'searxng_runtime_requirements.txt', 'searxng_run_server.py', 'searxng_settings_template.yml', 'tests\searxng_runtime_fixture.tests.ps1')) {
+    foreach ($name in @('packaging_helpers.ps1', 'prepare_searxng_runtime.ps1', 'searxng_runtime.lock.json', 'searxng_runtime_requirements.txt', 'searxng_run_server.py', 'searxng_settings_template.yml', 'tests\searxng_runtime_fixture.tests.ps1')) {
         $destination = Join-Path $scriptsDirectory $name
         $destinationParent = Split-Path -Parent $destination
         if (-not (Test-Path -LiteralPath $destinationParent -PathType Container)) { New-Item -ItemType Directory -Path $destinationParent -Force | Out-Null }
