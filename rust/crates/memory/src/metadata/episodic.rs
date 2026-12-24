@@ -192,9 +192,9 @@ fn is_fts_stopword(lower: &str) -> bool {
     )
 }
 
-/// Extract clean FTS5 query tokens while preserving exact identifiers (codes,
-/// filenames, config keys) and Turkish/Unicode words.
-fn build_fts5_query(query: &str) -> Option<String> {
+/// The query's words, without filler words and repeats, preserving exact
+/// identifiers (codes, filenames, config keys) and Turkish/Unicode words.
+fn query_terms(query: &str) -> Vec<String> {
     let mut terms = Vec::new();
     let mut seen = HashSet::new();
     for raw in query.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
@@ -206,16 +206,15 @@ fn build_fts5_query(query: &str) -> Option<String> {
         if is_fts_stopword(&lower) || !seen.insert(lower) {
             continue;
         }
-        // Quote each token so FTS5 operators (AND/OR/NOT/NEAR) or punctuation
-        // never cause syntax errors.
-        let escaped = trimmed.replace('"', "\"\"");
-        terms.push(format!("\"{escaped}\""));
+        terms.push(trimmed.to_string());
     }
-    if terms.is_empty() {
-        None
-    } else {
-        Some(terms.join(" OR "))
-    }
+    terms
+}
+
+/// Quote each term so FTS5 operators (AND/OR/NOT/NEAR) never cause syntax errors.
+fn build_fts5_query(terms: &[String]) -> Option<String> {
+    let quoted: Vec<String> = terms.iter().map(|term| format!("\"{term}\"")).collect();
+    (!quoted.is_empty()).then(|| quoted.join(" OR "))
 }
 
 /// Extract high-signal exact tokens (identifiers containing digits, underscores,
@@ -244,6 +243,52 @@ fn make_excerpt(content: &str, max_chars: usize) -> String {
     let mut out: String = trimmed.chars().take(max_chars).collect();
     out.push('…');
     out
+}
+
+/// The `max_chars` of a message that hold the most of the query's words, so the
+/// reader sees why a long message matched. Without any, the start of it.
+fn matching_excerpt(content: &str, terms: &[String], max_chars: usize) -> String {
+    /// Context kept before the first matching word.
+    const LEAD_IN: usize = 80;
+    let chars: Vec<char> = content.trim().chars().collect();
+    if chars.len() <= max_chars {
+        return chars.into_iter().collect();
+    }
+    let terms: Vec<String> = terms.iter().map(|term| term.to_lowercase()).collect();
+    let mut matches: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    for word in chars.split(|c| !(c.is_alphanumeric() || *c == '_')) {
+        let lower = word.iter().collect::<String>().to_lowercase();
+        if let Some(term) = terms.iter().position(|term| *term == lower) {
+            matches.push((start, term));
+        }
+        start += word.len() + 1;
+    }
+    let room = max_chars.saturating_sub(LEAD_IN);
+    let mut best = (0, 0);
+    for (index, &(at, _)) in matches.iter().enumerate() {
+        let found: HashSet<usize> = matches[index..]
+            .iter()
+            .take_while(|(later, _)| later - at < room)
+            .map(|(_, term)| *term)
+            .collect();
+        if found.len() > best.0 {
+            best = (found.len(), at);
+        }
+    }
+    let mut from = best.1.saturating_sub(LEAD_IN).min(chars.len() - max_chars);
+    // Begin at a whole word.
+    while from > 0 && from < best.1 && !chars[from - 1].is_whitespace() {
+        from += 1;
+    }
+    let to = (from + max_chars).min(chars.len());
+    let text: String = chars[from..to].iter().collect();
+    format!(
+        "{}{}{}",
+        if from > 0 { "…" } else { "" },
+        text.trim(),
+        if to < chars.len() { "…" } else { "" }
+    )
 }
 
 /// Extract tool-call IDs from a serialized `tool_calls_json` array so child
@@ -968,10 +1013,11 @@ impl MetadataStore {
         // 3. FTS5 lexical search + exact identifier scan, filtered strictly to `lineage_index`.
         let mut lexical_ranked: Vec<(String, f64)> = Vec::new();
         let exact_tokens = exact_identifier_tokens(query);
+        let terms = query_terms(query);
         {
             let conn = self.conn()?;
 
-            if let Some(fts_query) = build_fts5_query(query) {
+            if let Some(fts_query) = build_fts5_query(&terms) {
                 let mut stmt = conn.prepare(
                     "SELECT message_id, bm25(episodic_turns_fts) AS rank
                      FROM episodic_turns_fts
@@ -1138,7 +1184,8 @@ impl MetadataStore {
                 }
                 let msg = msg_lookup.get(mid.as_str())?;
                 let turn_index = *lineage_index.get(mid.as_str())?;
-                let excerpt = make_excerpt(msg.content.as_deref().unwrap_or_default(), 320);
+                let content = msg.content.as_deref().unwrap_or_default();
+                let excerpt = matching_excerpt(content, &terms, 320);
                 Some(EpisodicHit {
                     message_id: mid,
                     session_id: session_id.to_owned(),
@@ -2401,5 +2448,32 @@ mod tests {
             .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message_id, "active_target");
+    }
+
+    #[test]
+    fn a_long_turn_is_quoted_where_it_matches() {
+        let filler = "We talked about the garden and the weather for a while. ".repeat(20);
+        let content = format!("{filler}The Kestrel invoice was 482 euros, due Friday. {filler}");
+        let terms = query_terms("How much was the Kestrel invoice?");
+        let excerpt = matching_excerpt(&content, &terms, 320);
+        assert!(
+            excerpt.contains("The Kestrel invoice was 482 euros"),
+            "{excerpt}"
+        );
+        assert!(excerpt.starts_with('…') && excerpt.ends_with('…'));
+        assert!(excerpt.chars().count() <= 322);
+
+        // Turkish text, and a match in the last words.
+        let content = format!(
+            "{}Kira ödemesi 14.500 lira",
+            "Bugün hava çok güzeldi. ".repeat(40)
+        );
+        let excerpt = matching_excerpt(&content, &query_terms("kira ödemesi ne kadardı"), 320);
+        assert!(excerpt.ends_with("Kira ödemesi 14.500 lira"), "{excerpt}");
+
+        // Nothing to centre on: the start, as before.
+        let excerpt = matching_excerpt(&filler, &query_terms("bisiklet"), 320);
+        assert!(excerpt.starts_with("We talked"));
+        assert_eq!(matching_excerpt(" short ", &[], 320), "short");
     }
 }
