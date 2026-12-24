@@ -202,7 +202,7 @@ impl Root {
                             .rounded(RADIUS_SM)
                             .bg(theme.surface_sunken)
                             .child(div().text_size(TEXT_BODY).child(if task.description.is_empty() { task.payload.clone() } else { task.description.clone() }))
-                            .child(caption(format!("{} · {}", task.schedule_type, task.schedule_expr), cx))
+                            .child(caption(pivon_tools::schedule::schedule_in_words(&task.schedule_type, &task.schedule_expr), cx))
                     })),
             )
             .when_some(error, |el, error| el.child(div().text_size(TEXT_CAPTION).text_color(theme.critical).child(error)))

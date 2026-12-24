@@ -741,16 +741,8 @@ impl ScheduledTaskView {
         }
     }
 
-    /// Schedule text with a `TZ=<zone>;` prefix moved to the end.
     pub fn schedule_label(&self) -> String {
-        let expr = &self.task.schedule_expr;
-        match expr
-            .strip_prefix("TZ=")
-            .and_then(|rest| rest.split_once(';'))
-        {
-            Some((zone, schedule)) => format!("{} {schedule} · {zone}", self.task.schedule_type),
-            None => format!("{} {expr}", self.task.schedule_type),
-        }
+        pivon_tools::schedule::schedule_in_words(&self.task.schedule_type, &self.task.schedule_expr)
     }
 }
 
@@ -1250,7 +1242,7 @@ mod tests {
         );
         assert_eq!(
             task(None, true, 0, None).schedule_label(),
-            "daily 09:00 · Europe/Amsterdam"
+            "every day at 09:00 (Europe/Amsterdam time)"
         );
         assert_eq!(task(None, true, 0, None).kind_label(), "Agent task");
         let enabled = task(None, true, 0, None);

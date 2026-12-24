@@ -33,6 +33,43 @@ fn split_cron_timezone(expression: &str) -> Result<(&str, Tz)> {
     Ok((cron_expression, timezone))
 }
 
+/// When a task runs, in words a small model can repeat: "every day at 09:00",
+/// "At 09:00, on Monday" for cron, "every 3600 seconds". The stored expression
+/// is kept where it has no plain reading.
+pub fn schedule_in_words(schedule_type: &str, schedule_expr: &str) -> String {
+    let (expression, zone) = match schedule_expr
+        .strip_prefix("TZ=")
+        .and_then(|rest| rest.split_once(';'))
+    {
+        Some((zone, expression)) => (expression.trim(), Some(zone)),
+        None => (schedule_expr.trim(), None),
+    };
+    let words = match schedule_type {
+        _ if expression.split_whitespace().count() == 5 => match Cron::from_str(expression) {
+            Ok(cron) => cron.describe().trim_end_matches('.').to_string(),
+            Err(_) => return format!("{schedule_type} ({schedule_expr})"),
+        },
+        "daily" => format!("every day at {expression}"),
+        "interval" => format!("every {expression} seconds"),
+        // The next run already says when.
+        "once" => return "once".to_string(),
+        _ => return format!("{schedule_type} ({schedule_expr})"),
+    };
+    match zone {
+        Some(zone) if zone != default_timezone_name() => format!("{words} ({zone} time)"),
+        _ => words,
+    }
+}
+
+/// A run time with its weekday, which models get wrong when left to count it.
+fn run_time(timestamp: u64) -> String {
+    Local
+        .timestamp_opt(timestamp as i64, 0)
+        .single()
+        .map(|time| time.format("%A %Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| format!("timestamp {timestamp}"))
+}
+
 /// Calculate a schedule against an injected UTC clock. Croner owns the POSIX
 /// five-field parsing and its timezone resolution handles DST gaps/overlaps.
 pub fn compute_next_run_at_at(
@@ -336,12 +373,6 @@ impl Tool for ScheduleTaskTool {
             },
         )?;
 
-        let run_dt = Local
-            .timestamp_opt(record.next_run_at as i64, 0)
-            .single()
-            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S (Local Time)").to_string())
-            .unwrap_or_else(|| format!("timestamp {}", record.next_run_at));
-
         let exec_note = match record.task_type.as_str() {
             "system_command" => "Direct OS execution (0 MB VRAM, no LLM wake needed)",
             "agent_prompt" => "Autonomous AI task (Daemon will wake LLM, execute tool loop & save output, then sleep)",
@@ -349,14 +380,13 @@ impl Tool for ScheduleTaskTool {
         };
 
         Ok(format!(
-            "Successfully scheduled task [{}]\n- Description: {}\n- Type: {} ({})\n- Schedule: {} ({})\n- Next Run: {}\n- Payload: {}",
+            "Successfully scheduled task [{}]\n- Description: {}\n- Type: {} ({})\n- Schedule: {}\n- Next Run: {} (local time)\n- Payload: {}",
             record.id,
             record.description,
             record.task_type,
             exec_note,
-            record.schedule_type,
-            record.schedule_expr,
-            run_dt,
+            schedule_in_words(&record.schedule_type, &record.schedule_expr),
+            run_time(record.next_run_at),
             record.payload
         ))
     }
@@ -413,24 +443,17 @@ impl Tool for ListScheduledTasksTool {
 
         let mut output = format!("Scheduled Tasks ({} total):\n\n", tasks.len());
         for (i, t) in tasks.iter().enumerate() {
-            let next_dt = Local
-                .timestamp_opt(t.next_run_at as i64, 0)
-                .single()
-                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
-                .unwrap_or_else(|| format!("{}", t.next_run_at));
-
             let status_str = if t.enabled { "ENABLED" } else { "DISABLED" };
             let last_status = t.last_status.as_deref().unwrap_or("Never Run");
 
             output.push_str(&format!(
-                "{}. [{}] {}\n   - Type: {} | Schedule: {} ({})\n   - Next Run: {}\n   - Status: {} (Runs: {}, Last: {})\n   - Payload: {}\n\n",
+                "{}. [{}] {}\n   - Type: {} | Schedule: {}\n   - Next Run: {}\n   - Status: {} (Runs: {}, Last: {})\n   - Payload: {}\n\n",
                 i + 1,
                 t.id,
                 t.description,
                 t.task_type,
-                t.schedule_type,
-                t.schedule_expr,
-                next_dt,
+                schedule_in_words(&t.schedule_type, &t.schedule_expr),
+                run_time(t.next_run_at),
                 status_str,
                 t.run_count,
                 last_status,
@@ -453,17 +476,6 @@ pub fn listed_tasks(output: &str) -> Vec<ListedItem> {
         rest.split_once("] ")
     }
 
-    /// Every daily or cron task stores one, so it says nothing about which.
-    fn without_timezone(schedule: &str) -> String {
-        match schedule.split_once("(TZ=") {
-            Some((kind, rest)) => {
-                let time = rest.split_once(';').map_or(rest, |(_, time)| time);
-                format!("{kind}({time}")
-            }
-            None => schedule.to_string(),
-        }
-    }
-
     let mut tasks = Vec::new();
     let mut lines = output.lines().peekable();
     while let Some(line) = lines.next() {
@@ -483,7 +495,7 @@ pub fn listed_tasks(output: &str) -> Vec<ListedItem> {
                 next_run = run;
                 run.to_string()
             } else if let Some(kind) = line.strip_prefix("- Type: ") {
-                without_timezone(&kind.replacen("| Schedule: ", "", 1))
+                kind.replacen("| Schedule: ", "", 1)
             } else {
                 line.strip_prefix("- Payload: ").unwrap_or(line).to_string()
             };
@@ -749,6 +761,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn schedules_read_as_words() {
+        for (kind, expression, words) in [
+            ("daily", "07:30", "every day at 07:30"),
+            ("cron", "0 9 * * 1", "At 09:00, on Monday"),
+            (
+                "cron",
+                "0 13 * * 1-5",
+                "At 13:00, on Monday, Tuesday, Wednesday, Thursday, and Friday",
+            ),
+            ("interval", "3600", "every 3600 seconds"),
+            ("once", "2026-08-26T15:00:00", "once"),
+        ] {
+            let stored = persisted_schedule_expression(kind, expression);
+            assert_eq!(schedule_in_words(kind, &stored), words);
+        }
+        assert!(schedule_in_words("daily", "TZ=Asia/Tokyo;07:30").ends_with("(Asia/Tokyo time)"));
+    }
+
     #[tokio::test]
     async fn listed_tasks_reads_the_enabled_tasks_back_from_the_list_result() {
         let store = MetadataStore::open_in_memory().unwrap();
@@ -776,9 +807,9 @@ mod tests {
         let mut listed = listed_tasks(&output);
         listed.sort_by(|a, b| a.label.cmp(&b.label));
         assert_eq!(listed.len(), 2, "{output}");
-        assert!(listed[0].label.starts_with("Backup [weekly] (next run 2"));
+        assert!(listed[0].label.starts_with("Backup [weekly] (next run "));
         assert!(listed[0].text.contains("backup Documents"));
-        assert!(listed[0].text.contains("reminder daily (03:00)"));
+        assert!(listed[0].text.contains("reminder every day at 03:00"));
         for word in ["Payload", "Schedule", "Status", "ENABLED"] {
             assert!(!listed[0].text.contains(word), "{}", listed[0].text);
         }

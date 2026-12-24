@@ -74,7 +74,9 @@ pub(super) fn execute_date_localized_at(
             Ok(serde_json::to_string(&json!({
                 "op": "diff_days",
                 "date": anchor_date.format("%Y-%m-%d").to_string(),
+                "weekday": weekday_english(anchor_date.weekday()),
                 "date2": date2.format("%Y-%m-%d").to_string(),
+                "weekday2": weekday_english(date2.weekday()),
                 "calendar_days": calendar_days,
                 "business_days": business_days,
             }))?)
