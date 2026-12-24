@@ -245,7 +245,7 @@ impl Tool for SearchTool {
     }
 
     fn description(&self) -> &str {
-        "Search the web. If results are thin, search again with a refined query."
+        "Search the web, or read a web page: put its link in the query. If results are thin, search again with a refined query."
     }
 
     fn parameters_schema(&self) -> Value {
@@ -274,6 +274,9 @@ impl Tool for SearchTool {
 
     async fn execute_result(&self, args: Value) -> Result<ToolExecutionResult> {
         let (query, language) = Self::parse(&args)?;
+        if let Some(link) = crate::page_reader::links(&query).first() {
+            return crate::page_reader::open_page(link, &query).await;
+        }
         let mut result = self
             .execute_result_with_language(json!({"query": query}), language.as_deref())
             .await?;

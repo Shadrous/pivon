@@ -9,6 +9,7 @@ pub mod engines;
 pub mod hardware;
 pub mod journal;
 pub mod learned_fixes;
+pub mod linked_page;
 pub mod loop_guard;
 pub mod loop_heads;
 pub(crate) mod loopback_child;

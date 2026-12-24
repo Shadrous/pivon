@@ -49,6 +49,7 @@ struct TurnLoopState {
     environment: HostEnvironment,
     attachment_store: PathBuf,
     latest_user_has_attachments: bool,
+    latest_user_has_link: bool,
     request_note: Option<&'static str>,
     selective_retry_used: bool,
     failed_tool_attempts: Vec<(String, Vec<String>, bool)>,
@@ -261,6 +262,13 @@ impl InferenceEngine {
             .find(|message| message.role == MessageRole::User)
             .is_some_and(|message| !message.media.attachments.is_empty());
 
+        let latest_user_has_link = messages
+            .iter()
+            .rev()
+            .find(|message| message.role == MessageRole::User)
+            .and_then(|message| message.content.as_deref())
+            .is_some_and(|text| !pivon_tools::page_reader::links(text).is_empty());
+
         Ok(TurnLoopState {
             url: format!(
                 "http://{}/v1/chat/completions",
@@ -278,6 +286,7 @@ impl InferenceEngine {
             environment: self.config.host_environment(),
             attachment_store: crate::attachments::store_dir(&self.config),
             latest_user_has_attachments,
+            latest_user_has_link,
             request_note: None,
             selective_retry_used: false,
             failed_tool_attempts: Vec::new(),
@@ -342,6 +351,9 @@ impl InferenceEngine {
         };
         if state.latest_user_has_attachments {
             append_to_latest_user_message(&mut prepared_messages, ATTACHED_FILES_NOTE);
+        }
+        if state.latest_user_has_link && state.offers_search && !state.rescue_turn {
+            append_to_latest_user_message(&mut prepared_messages, crate::linked_page::LINK_NOTE);
         }
         if let Some(note) = state.request_note {
             append_to_latest_user_message(&mut prepared_messages, note);
@@ -842,6 +854,7 @@ impl InferenceEngine {
             );
             apply_learned_fixes_to_calls(calls, dispatcher, &self.config);
             repair_tool_call_arguments(calls, dispatcher);
+            crate::linked_page::restore_links(calls, messages);
         }
 
         let Some(tool_calls) = detected_tool_calls.filter(|calls| !calls.is_empty()) else {
@@ -997,6 +1010,25 @@ impl InferenceEngine {
                     call_id: call.id,
                     tool_name,
                     output: question,
+                    success: false,
+                    outcome: pivon_memory::ToolOutcomeStatus::Denied,
+                    sources: Vec::new(),
+                    cleanup: Some(CleanupStatus::Observed),
+                });
+                continue;
+            }
+            if let Some(refusal) =
+                crate::linked_page::refuse_unknown_link(&tool_name, &args_val, messages)
+            {
+                info!("Skipped opening a link nobody gave");
+                on_event(ToolEngineEvent::Decision {
+                    code: "blocked_unknown_link",
+                })?;
+                skipped_calls.push(ToolExecutionRecord {
+                    index: idx,
+                    call_id: call.id,
+                    tool_name,
+                    output: refusal,
                     success: false,
                     outcome: pivon_memory::ToolOutcomeStatus::Denied,
                     sources: Vec::new(),

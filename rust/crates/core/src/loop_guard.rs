@@ -26,6 +26,7 @@
 //! searches in all, further searches are skipped with a note to answer from
 //! the findings. A multi-part question whose searches keep finding new pages
 //! can therefore search more than a lookup that keeps coming back empty.
+//! Opening a link that was not tried yet is always worth a try below the ceiling.
 //!
 //! Failing calls are tracked too. A model that gets an error and repeats the
 //! same mistake gets one note on the second identical failure, naming the
@@ -57,6 +58,7 @@ pub struct LoopGuard {
     searches: usize,
     unproductive_searches: usize,
     seen_urls: BTreeSet<String>,
+    tried_links: BTreeSet<String>,
     /// Identical failures so far, by tool and normalized error.
     failures: BTreeMap<(String, String), usize>,
     /// The tool the harness stopped retrying, with its last error line.
@@ -88,15 +90,17 @@ impl LoopGuard {
             .iter()
             .any(|(name, args)| name == tool && args == arguments);
         self.this_turn.push((tool.to_string(), arguments.clone()));
-        let repeat_earlier = self
-            .succeeded
-            .iter()
-            .any(|seen| seen.tool == tool && same_request(tool, &seen.arguments, arguments));
+        let repeat_earlier = self.succeeded.iter().any(|seen| {
+            seen.tool == tool
+                && same_request(tool, &seen.arguments, arguments)
+                && (tool != "search" || opened_link(&seen.arguments) == opened_link(arguments))
+        });
         if !(repeat_in_turn || repeat_earlier) {
             if tool != "search" {
                 return None;
             }
-            if self.unproductive_searches >= UNPRODUCTIVE_SEARCHES {
+            let new_link = opened_link(arguments).is_some_and(|link| self.tried_links.insert(link));
+            if self.unproductive_searches >= UNPRODUCTIVE_SEARCHES && !new_link {
                 self.skipped += 1;
                 return Some(
                     "Not run: the last searches for this message found nothing new. Answer now from the findings above, and say plainly what they did not show."
@@ -188,6 +192,14 @@ impl LoopGuard {
             )
         })
     }
+}
+
+/// The page a search opens instead of searching, if its query holds a link.
+fn opened_link(arguments: &Value) -> Option<String> {
+    let query = arguments.get("query")?.as_str()?;
+    pivon_tools::page_reader::links(query)
+        .first()
+        .map(|link| normalize_url(link))
 }
 
 /// Identical failures after which the model is told it is repeating itself.
@@ -402,6 +414,30 @@ mod tests {
         guard.begin_turn();
         assert_eq!(guard.check(tool, &args), None, "{tool} {args}");
         guard.record(tool, &args, true, false);
+    }
+
+    #[test]
+    fn an_untried_link_opens_after_empty_searches() {
+        let mut guard = LoopGuard::new();
+        let mut run = |query: &str, urls: &[&str]| {
+            guard.begin_turn();
+            let arguments = json!({ "query": query });
+            let skipped = guard.check("search", &arguments).is_some();
+            if !skipped {
+                guard.record("search", &arguments, true, false);
+                guard.record_search(true, urls.iter().copied());
+            }
+            skipped
+        };
+        assert!(!run("museum tickets", &[]));
+        assert!(!run("student admission", &[]));
+        assert!(run("cheap entry", &[]));
+        let (a, b) = ("https://example.org/a", "https://example.org/b");
+        assert!(!run(&format!("{a} student ticket price"), &[a]));
+        assert!(!run(&format!("{b} student ticket price"), &[b]));
+        let dead = "https://example.org/dead";
+        assert!(!run(dead, &[]));
+        assert!(run(&format!("{dead} once more please"), &[]));
     }
 
     #[test]

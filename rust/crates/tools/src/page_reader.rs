@@ -18,6 +18,8 @@ use std::time::Duration;
 pub const QUICK_PAGES: usize = 2;
 /// Characters of page text kept per page (about 300 tokens).
 pub const EXCERPT_CHARS: usize = 1_200;
+/// Characters kept of a page the user asked to read (about 1,500 tokens).
+const OPENED_PAGE_CHARS: usize = 6_000;
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(6);
 const TOOL_NAME: &str = "search";
@@ -288,6 +290,98 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// The web links in a text, without the punctuation around them.
+pub fn links(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(start) = [rest.find("https://"), rest.find("http://")]
+        .into_iter()
+        .flatten()
+        .min()
+    {
+        let from = &rest[start..];
+        let end = from
+            .find(|c: char| c.is_whitespace() || "<>\"'`{}[]|".contains(c))
+            .unwrap_or(from.len());
+        let mut link = &from[..end];
+        loop {
+            let trimmed = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '…']);
+            // A closing bracket belongs to the link only if it opened there.
+            let unopened = trimmed.matches(')').count() > trimmed.matches('(').count();
+            let next = trimmed
+                .strip_suffix(')')
+                .filter(|_| unopened)
+                .unwrap_or(trimmed);
+            if next == link {
+                break;
+            }
+            link = next;
+        }
+        found.push(link);
+        rest = &from[end..];
+    }
+    found
+}
+
+/// Read one page the user pointed to, instead of searching.
+pub async fn open_page(url: &str, query: &str) -> Result<crate::ToolExecutionResult> {
+    let policy = crate::ToolExecutionPolicy::current();
+    if !policy.allows(crate::ToolCapability::PublicNetwork) {
+        return Err(policy.blocked_error(TOOL_NAME, crate::ToolCapability::PublicNetwork));
+    }
+    match fetch_html(url).await {
+        Ok(html) => Ok(opened_page(url, &html, query)),
+        Err(error) if crate::is_policy_revoked(&error) => Err(error),
+        Err(error) => bail!("The page {url} could not be read: {error:#}"),
+    }
+}
+
+/// The result for an opened page: its title and the text that fits the query.
+pub fn opened_page(url: &str, html: &str, query: &str) -> crate::ToolExecutionResult {
+    let words = query.replace(url, " ");
+    let Some(text) = read_page_text(html, &words, OPENED_PAGE_CHARS) else {
+        return crate::ToolExecutionResult::text(format!(
+            "The page {url} opened but holds no readable text. It may need a browser or a sign-in."
+        ));
+    };
+    let title = scraper::Selector::parse("title")
+        .ok()
+        .and_then(|selector| {
+            let page = Html::parse_document(html);
+            let title = page.select(&selector).next()?.text().collect::<String>();
+            Some(title.split_whitespace().collect::<Vec<_>>().join(" "))
+        })
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| url.to_string());
+    let shortened = page_blocks(html).join("\n").chars().count() > text.chars().count();
+    let note = if shortened {
+        "\n\n(Only part of a longer page. To read another part, open the link again with words for what you need.)"
+    } else {
+        ""
+    };
+    let domain = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_default();
+    crate::ToolExecutionResult {
+        output: format!("• **{title}**\n  URL: {url}\n\nPage text:\n{text}{note}"),
+        exit_code: None,
+        sources: vec![pivon_memory::SourceEvidence {
+            source_id: pivon_memory::source_identity(url),
+            url: url.to_string(),
+            title,
+            snippet: truncate_chars(&text, 300),
+            domain,
+            provider: "Page".to_string(),
+            relevance_score: 1.0,
+            rank_score: 1.0,
+            domain_prior_score: 5.0,
+            domain_preference: None,
+            preference_available: false,
+        }],
+    }
 }
 
 /// Page HTML to the excerpt shown under its finding.
@@ -591,5 +685,47 @@ mod tests {
             .expect_err("IPv4-mapped IPv6 loopback must be rejected");
         assert!(mapped_err.to_string().contains("not a public web page"));
         crate::ToolExecutionPolicy::current().set_internet_enabled(prev);
+    }
+
+    #[test]
+    fn finds_links_without_the_text_around_them() {
+        for (text, expected) in [
+            (
+                "Summarise https://example.com/a?b=1, please.",
+                "https://example.com/a?b=1",
+            ),
+            ("(see https://example.com/a)", "https://example.com/a"),
+            ("[docs](https://example.com/a).", "https://example.com/a"),
+            (
+                "https://en.example.org/Kestrel_(bird)!",
+                "https://en.example.org/Kestrel_(bird)",
+            ),
+            ("https://example.com/a'yı özetle", "https://example.com/a"),
+        ] {
+            assert_eq!(links(text), [expected], "{text}");
+        }
+        assert!(links("example.com and http in words").is_empty());
+        assert_eq!(links("http://a.example/ https://b.example/").len(), 2);
+    }
+
+    #[test]
+    fn an_opened_page_gives_its_title_text_and_source() {
+        let url = "https://example.com/hours";
+        let html = "<html><head><title>Opening\n hours</title></head><body><main><p>Open daily from 9 to 18.</p></main></body></html>";
+        let page = opened_page(url, html, "https://example.com/hours");
+        assert!(page
+            .output
+            .starts_with("• **Opening hours**\n  URL: https://example.com/hours"));
+        assert!(page.output.ends_with("Open daily from 9 to 18."));
+        assert_eq!(page.sources[0].domain, "example.com");
+
+        let filler = "<p>We like birds and the sea and long walks.</p>".repeat(400);
+        let html = format!("<main>{filler}<p>Returns are accepted for 45 days.</p>{filler}</main>");
+        let page = opened_page(url, &html, "https://example.com/hours returns policy");
+        assert!(page.output.contains("Returns are accepted for 45 days."));
+        assert!(page.output.contains("Only part of a longer page"));
+
+        let empty = opened_page(url, "<script>app()</script>", url);
+        assert!(empty.output.contains("no readable text") && empty.sources.is_empty());
     }
 }
