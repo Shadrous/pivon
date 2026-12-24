@@ -201,7 +201,7 @@ pub(super) fn stream_failure_message(error: &str) -> String {
     )
 }
 
-pub(super) const ANSWER_FROM_FINDINGS: &str = "[No tools are available for the rest of this message. Your previous draft was a tool call written as text, which cannot run. Answer the user now in plain text from the results above, and say plainly what you could not find.]";
+pub(super) const ANSWER_FROM_FINDINGS: &str = "[No tools are available for the rest of this message. Answer the user now in plain text from the results above, and say plainly what you could not find.]";
 pub(super) const FORCED_ANSWER_NOTE: &str = "[No further tool calls are allowed for this request. Answer from what you found above, and say plainly what is missing.]";
 pub(super) const ANSWER_IN_TEXT: &str = "[Your previous draft was a tool call written as text, which cannot run. Answer the user directly in plain text now.]";
 pub(super) const ATTACHED_FILES_NOTE: &str =
@@ -225,6 +225,34 @@ pub(super) fn wrap_untrusted_tool_outputs(messages: &mut [ChatMessage]) {
             "<tool_output tool=\"{tool}\" trust=\"untrusted_data\">\n{content}\n</tool_output>"
         );
     }
+}
+
+/// Turn this request's tool calls and results into plain text under the user's
+/// question. A small model that keeps calling tools copies the calls it sees
+/// above; with none left to copy it reads the findings and answers.
+pub(super) fn ask_with_findings(messages: &mut Vec<ChatMessage>, note: &str) {
+    let Some(question) = messages.iter().rposition(|message| {
+        message.role == MessageRole::User
+            && message.name.as_deref() != Some(crate::context::EXPLICIT_MEMORY_MESSAGE_NAME)
+    }) else {
+        return;
+    };
+    let mut findings = String::new();
+    for message in messages.drain(question + 1..) {
+        let content = message.content.unwrap_or_default();
+        if message.role == MessageRole::Tool {
+            findings.push_str("\n\n");
+            findings.push_str(&content);
+        }
+    }
+    if !findings.is_empty() {
+        findings.insert_str(0, "\n\nWhat the tools returned for this message:");
+    }
+    let user = &mut messages[question];
+    let text = user.content.get_or_insert_with(String::new);
+    text.push_str(&findings);
+    text.push_str("\n\n");
+    text.push_str(note);
 }
 
 /// Keep the reminder outside untrusted file data and out of persisted history.

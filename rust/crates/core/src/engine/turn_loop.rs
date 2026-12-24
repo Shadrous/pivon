@@ -1,12 +1,13 @@
 use super::client::{is_loopback_host, next_inference_stream_item, send_inference_request};
 use super::helpers::{
     append_to_latest_tool_or_user, append_to_latest_user_message, apply_learned_fixes_to_calls,
-    attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning, engine_error_message,
-    engine_refusal_message, ensure_unique_tool_call_ids, is_deterministic_retryable_tool_error,
-    offers_tool, record_learned_recovery, repair_tool_call_arguments, stream_failure_message,
-    wrap_untrusted_tool_outputs, ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE,
-    CITED_WITHOUT_SEARCH, ENGINE_ERROR_TEXT, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS,
-    SEARCH_BEFORE_CITING, STOPPED_ANSWER, UNFINISHED_ANSWER,
+    ask_with_findings, attach_failure_notes, attach_media_parts, attach_tool_turn_reasoning,
+    engine_error_message, engine_refusal_message, ensure_unique_tool_call_ids,
+    is_deterministic_retryable_tool_error, offers_tool, record_learned_recovery,
+    repair_tool_call_arguments, stream_failure_message, wrap_untrusted_tool_outputs,
+    ANSWER_FROM_FINDINGS, ANSWER_IN_TEXT, ATTACHED_FILES_NOTE, CITED_WITHOUT_SEARCH,
+    ENGINE_ERROR_TEXT, FORCED_ANSWER_NOTE, INVALID_ARGUMENTS, SEARCH_BEFORE_CITING, STOPPED_ANSWER,
+    UNFINISHED_ANSWER,
 };
 use super::protocol::{
     record_request_built, ChatCompletionRequest, ChatMessage, ChatStreamChunk, ChatStreamTimings,
@@ -366,6 +367,9 @@ impl InferenceEngine {
             super::helpers::remind_file_reply_format(&mut prepared_messages);
         }
         attach_failure_notes(&mut prepared_messages, &state.failure_notes);
+        if state.rescue_turn {
+            ask_with_findings(&mut prepared_messages, ANSWER_FROM_FINDINGS);
+        }
         if answer_now && !state.rescue_turn {
             append_to_latest_tool_or_user(&mut prepared_messages, FORCED_ANSWER_NOTE);
         } else if turn > 0 && !answer_now {
@@ -1474,7 +1478,6 @@ impl InferenceEngine {
                     })?;
                     state.rescue_turn = true;
                     state.thinking_off_now = true;
-                    state.request_note = Some(ANSWER_FROM_FINDINGS);
                 } else {
                     info!("Answer was only tool-call markup; asking for a plain answer");
                     on_event(ToolEngineEvent::Decision {
@@ -1575,9 +1578,6 @@ impl InferenceEngine {
                 })?;
                 state.rescue_turn = true;
                 state.thinking_off_now = true;
-                if state.request_note.is_none() {
-                    state.request_note = Some(FORCED_ANSWER_NOTE);
-                }
                 return Ok(None);
             }
             final_content = UNFINISHED_ANSWER.to_string();

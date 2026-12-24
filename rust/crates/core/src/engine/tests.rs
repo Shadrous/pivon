@@ -4577,6 +4577,75 @@ async fn empty_final_answer_triggers_one_rescue_turn_then_falls_back() {
     assert_eq!(reply, UNFINISHED_ANSWER);
 }
 
+/// A forced answer that is only a tool call is asked for again with the
+/// findings as plain text: no call is left in the request to copy.
+#[tokio::test]
+async fn rescue_request_carries_the_findings_without_any_tool_call() {
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let call = json!({"choices": [{"delta": {"tool_calls": [{
+        "index": 0, "id": "call_1", "type": "function",
+        "function": {"name": "page_reader", "arguments": "{}"}
+    }]}}]});
+    let markup = json!({"choices": [{"delta": {
+        "content": "<tool_call>{\"name\":\"page_reader\"}</tool_call>"
+    }}]});
+    let answer = json!({"choices": [{"delta": {"content": "Here is what I found."}}]});
+    let requests = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for reply in [call, markup, answer] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            requests.push(read_json_request(&mut socket).await);
+            let sse = format!("data: {reply}\n\ndata: [DONE]\n\n");
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                sse.len()
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        }
+        requests
+    });
+
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            max_tool_turns: 2,
+            ..PivonConfig::default()
+        },
+    };
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(ReadOnlyNamedTool("page_reader", "Read a page")));
+    let mut messages = vec![ChatMessage::user("What does the page say?")];
+    let reply = engine
+        .execute_turn(
+            TurnRequest::new(&mut messages, &dispatcher),
+            TurnHooks::new(|_, _, _| async { true }, |_| Ok(())),
+        )
+        .await
+        .unwrap();
+    assert!(reply.starts_with("Here is what I found."), "{reply}");
+
+    let requests = requests.await.unwrap();
+    let rescue = &requests[2];
+    assert!(rescue.get("tools").is_none());
+    let sent = rescue["messages"].as_array().unwrap();
+    assert!(sent
+        .iter()
+        .all(|message| message["role"] != "tool" && message.get("tool_calls").is_none()));
+    let question = sent.last().unwrap()["content"].as_str().unwrap();
+    assert!(question.starts_with("What does the page say?"));
+    assert!(question.contains("trust=\"untrusted_data\">\noutput from page_reader"));
+    assert!(question.ends_with(ANSWER_FROM_FINDINGS));
+    // The stored conversation keeps the real calls and results.
+    assert!(messages
+        .iter()
+        .any(|message| message.role == MessageRole::Tool));
+}
+
 struct PanickingTool;
 
 #[async_trait]
