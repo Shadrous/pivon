@@ -232,7 +232,7 @@ pub(super) fn remind_file_reply_format(messages: &mut [ChatMessage]) {
     if let Some(last) = messages.last_mut() {
         if last.role == MessageRole::Tool && last.name.as_deref() == Some("read_file") {
             if let Some(content) = last.content.as_mut() {
-                content.push_str("\n\nFollow the user's requested format. If they asked for only a value and you found it, reply with that value alone, without a label, Markdown or explanation.");
+                content.push_str("\n\nReply in the language of the user's message and answer every part of it, in sentences unless they asked for another format. If they asked for only a value and you found it, reply with that value alone, without a label, Markdown or explanation.");
             }
         }
     }

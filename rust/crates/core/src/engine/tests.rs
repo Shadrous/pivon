@@ -4905,7 +4905,7 @@ fn file_reply_reminder_keeps_the_result_and_user_request_intact() {
     assert_eq!(request[0].content, original[0].content);
     assert_eq!(original[1].content.as_deref(), Some("id,ref\n1,009"));
     let output = request[1].content.as_deref().unwrap();
-    assert!(output.contains("1,009\n</tool_output>\n\nFollow the user"));
+    assert!(output.contains("1,009\n</tool_output>\n\nReply in the language"));
 }
 
 #[test]
