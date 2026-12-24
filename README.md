@@ -31,7 +31,7 @@ For unattended setup, run `pivon setup status`, `pivon setup engines`, or `pivon
 | **Tools for small models** | Run decimal math, date and time-zone operations, and table queries in Rust. Use files, reminders, local knowledge and optional extensions through typed tool arguments. Inspect whether a tool completed, failed, was denied, or needs review. |
 | **Knowledge and conversation recall** | Index a folder with in-process multilingual MiniLM. Search prior turns within the current branch lineage with lexical and semantic retrieval. History sources link back to the originating message. |
 | **Reviewed memory** | Keep global, project and session memories. Review suggestions before they become durable. Forgetting an unlinked memory deletes its text. Forgetting a linked memory also scrubs the source turn and derived history. Idle maintenance runs in bounded, preemptible passes. |
-| **Scheduling and handoff** | Review and approve reminders or scheduled tasks. Inspect history, pause, resume and cancel from **Scheduled Tasks**. Create an editable offline Markdown handoff brief from selected excerpts and verified tool outcomes. |
+| **Scheduling and handoff** | Review and approve reminders or scheduled tasks. Inspect history, pause, resume and cancel from **Scheduled Tasks**. If a request to cancel a task or forget a memory fits several items equally well, Pivon asks which one before deleting anything. Create an editable offline Markdown handoff brief from selected excerpts and verified tool outcomes. |
 | **Runtime controls** | Select and switch models, choose a reasoning budget, inspect observed hardware telemetry, and sleep or wake the managed model. Model-native images, audio and video require a compatible engine and model files. |
 | **Optional online tools** | Use SearXNG, page reading, MCP extensions and online skill sources when enabled. Local inference, local knowledge and approved offline-capable tools can run with managed online routes disabled. |
 
@@ -80,7 +80,7 @@ A missing candidate contributes zero for that list. Exact identifiers and recenc
 
 [Recent evidence and limitations](docs/marketing/EVIDENCE.md) · [Response formatting](docs/FILE_RESPONSE_FORMAT.md) · [Agent comparison audit](docs/QWEN_AND_BONSAI.md)
 
-The sibling eval repo records fixture-based tool use, real-profile chores, engine timing, and branch recall separately. The following results come from **recorded December 10 runs**. The later live macOS checks below exercise the app itself and have a different purpose.
+The sibling eval repo records fixture-based tool use, real-profile chores, engine timing, and branch recall separately. The following results come from **recorded December 10 and December 24 runs**. The later live macOS checks below exercise the app itself and have a different purpose.
 
 ### Compute tool on and off
 
@@ -93,7 +93,22 @@ The sibling eval repo records fixture-based tool use, real-profile chores, engin
 
 Qwen passed six more runs in this batch, with higher median latency. LFM3’s aggregate success was flat and one fewer case passed every repeat. Each condition is a single logged batch of 10 case IDs with three repeats each. [Four raw ablation reports](https://github.com/Shadrous/pivon-evals/tree/97a421beff64d1211e87f09ab9ec68426dac0ec5/reports/evals)
 
-### Recorded Colab L4 snapshots
+### Asking which item to delete
+
+| Request | Runs that deleted something, before → after | Runs passed, before → after |
+|---|---:|---:|
+| Unclear: fits several tasks or memories, 3 cases | 12/18 → 0/18 | 3/18 → 14/18 |
+| Clear: names one of two similar tasks, 1 case | 6/6 → 6/6 | 6/6 → 6/6 |
+
+| Suite, 3 repeats per case | Qwen3.5 4B Q4, before → after | LFM3 1.7B Q8, before → after |
+|---|---:|---:|
+| Hard, 16 cases | 28/48 → 35/48 | 22/48 → 28/48 |
+| Harness v2, 10 cases | 28/30 → 25/30 | 20/30 → 21/30 |
+| Cases, 46 cases | 105/138 → 110/138 | 85/138 → 90/138 |
+
+These December 24 runs used one Colab T4 at concurrency 3. The first table combines both models. The check fired only in the three unclear cases, so the other changes in the suite totals, including Qwen’s drop on Harness v2, are run-to-run variation. Some fixtures and the GPU differ from December 10, so compare each pair only with itself. [Reports and per-case results](https://github.com/Shadrous/pivon-evals/tree/288c4f3b63a5b10abd434801fb4278e4e25186f2/reports/evals#december-24-evidence-asking-which-item-to-delete)
+
+### Recorded Colab L4 snapshots, December 10
 
 | Suite | Model | Task success, before → after | Cases passing all repeats | Batch wall time |
 |---|---|---:|---:|---:|

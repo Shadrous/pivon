@@ -28,6 +28,7 @@ pub mod stream_watch;
 pub mod thinking;
 pub mod tool_dispatch;
 pub mod tuning;
+pub mod unclear_target;
 pub mod windows;
 
 pub use context::{

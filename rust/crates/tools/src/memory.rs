@@ -1,4 +1,4 @@
-use crate::Tool;
+use crate::{ListedItem, Tool};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use pivon_memory::metadata::explicit_memory::{
@@ -43,6 +43,50 @@ pub fn memory_tool_schemas() -> Vec<Value> {
             }
         }
     })]
+}
+
+/// Starts the memories named in the error for a call without its `memory_id`.
+const SAVED_MEMORIES: &str = "Saved memories:\n";
+
+/// The memories in a `memory` list result, or in the error that names them;
+/// empty for any other result.
+pub fn listed_memories(output: &str) -> Vec<ListedItem> {
+    if let Some((_, listed)) = output.split_once(SAVED_MEMORIES) {
+        return listed
+            .lines()
+            .map_while(|line| line.strip_prefix("- ")?.split_once(": "))
+            .map(|(id, text)| ListedItem {
+                id: id.to_string(),
+                key: None,
+                label: text.to_string(),
+                text: text.to_string(),
+            })
+            .collect();
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Listed {
+        id: String,
+        key: Option<String>,
+        text: Option<String>,
+    }
+    serde_json::from_str::<Vec<Listed>>(output)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|memory| {
+            let label = memory.text.clone().or_else(|| memory.key.clone())?;
+            Some(ListedItem {
+                id: memory.id,
+                text: format!(
+                    "{}\n{}",
+                    memory.key.as_deref().unwrap_or_default(),
+                    memory.text.as_deref().unwrap_or_default()
+                ),
+                key: memory.key,
+                label,
+            })
+        })
+        .collect()
 }
 
 pub fn memory_tools_with_default_project(
@@ -244,7 +288,7 @@ impl MemoryTool {
             })
             .collect();
         anyhow::anyhow!(
-            "{error}. `{action}` needs the memory_id of the memory to change. Saved memories:\n{}\nCall memory again with action \"{action}\" and the matching memory_id.",
+            "{error}. `{action}` needs the memory_id of the memory to change. {SAVED_MEMORIES}{}\nCall memory again with action \"{action}\" and the matching memory_id.",
             listed.join("\n")
         )
     }
@@ -630,6 +674,34 @@ mod tests {
             !text.contains("oneOf"),
             "nested alternatives defeat small models"
         );
+    }
+
+    #[tokio::test]
+    async fn listed_memories_reads_the_list_and_the_missing_id_error() {
+        let tool = MemoryTool::new(MetadataStore::open_in_memory().unwrap());
+        for text in ["My home address is Moda.", "My work address is Levent."] {
+            tool.execute(json!({"action": "remember", "text": text}))
+                .await
+                .unwrap();
+        }
+        let from_list = listed_memories(&tool.execute(json!({"action": "list"})).await.unwrap());
+        let error = tool.execute(json!({"action": "forget"})).await.unwrap_err();
+        let from_error = listed_memories(&format!("Error: {error:#}"));
+        for listed in [&from_list, &from_error] {
+            let mut labels: Vec<_> = listed.iter().map(|item| item.label.as_str()).collect();
+            labels.sort();
+            assert_eq!(
+                labels,
+                ["My home address is Moda.", "My work address is Levent."]
+            );
+        }
+        let ids = |items: &[ListedItem]| {
+            let mut ids: Vec<_> = items.iter().map(|item| item.id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(ids(&from_list), ids(&from_error));
+        assert!(listed_memories("Forgot memory mem_1.").is_empty());
     }
 
     #[tokio::test]

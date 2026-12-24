@@ -61,6 +61,8 @@ struct TurnLoopState {
     failure_notes: HashMap<String, String>,
     tool_turn_reasoning: HashMap<String, String>,
     user_denied_mutation: bool,
+    /// Turns in which a cancel or forget was stopped to ask the user which.
+    unclear_target_turns: usize,
     local_content_read: bool,
     untrusted_content_read: bool,
     prior_user_secrets: Vec<String>,
@@ -288,6 +290,7 @@ impl InferenceEngine {
             failure_notes: HashMap::new(),
             tool_turn_reasoning: HashMap::new(),
             user_denied_mutation: false,
+            unclear_target_turns: 0,
             local_content_read: has_prior_local_content(messages),
             untrusted_content_read: has_prior_untrusted_content(messages),
             prior_user_secrets: crate::secret_taint::extract_user_secrets(messages),
@@ -314,6 +317,7 @@ impl InferenceEngine {
         let answer_now = turn > 0
             && (state.rescue_turn
                 || state.user_denied_mutation
+                || state.unclear_target_turns >= 2
                 || state.loop_guard.should_answer_now()
                 || turn + 1 >= self.config.max_tool_turns);
         if answer_now {
@@ -897,6 +901,7 @@ impl InferenceEngine {
         let mut skipped_calls = Vec::new();
         let mut call_arguments: HashMap<String, Value> = HashMap::new();
         let mut cancellation_observed = false;
+        let mut unclear_target = false;
         state.loop_guard.begin_turn();
 
         for (idx, call) in tool_calls.into_iter().enumerate() {
@@ -979,6 +984,26 @@ impl InferenceEngine {
                 });
                 continue;
             }
+            if let Some(question) =
+                crate::unclear_target::ask_which(&tool_name, &args_val, messages)
+            {
+                info!("Stopped '{}': the request fits several items", tool_name);
+                on_event(ToolEngineEvent::Decision {
+                    code: "asked_which_target",
+                })?;
+                unclear_target = true;
+                skipped_calls.push(ToolExecutionRecord {
+                    index: idx,
+                    call_id: call.id,
+                    tool_name,
+                    output: question,
+                    success: false,
+                    outcome: pivon_memory::ToolOutcomeStatus::Denied,
+                    sources: Vec::new(),
+                    cleanup: Some(CleanupStatus::Observed),
+                });
+                continue;
+            }
             let search_after_local_read =
                 is_outbound_search_tool(&tool_name, &args_val) && state.local_content_read;
             let requires_approval = is_mutating || search_after_local_read;
@@ -1030,6 +1055,7 @@ impl InferenceEngine {
 
             runnable_calls.push((idx, call.id, tool_name, args_val, is_safe_mode, rejected));
         }
+        state.unclear_target_turns += usize::from(unclear_target);
 
         Ok(Some(AdmittedToolCalls {
             msg_len_before_turn,

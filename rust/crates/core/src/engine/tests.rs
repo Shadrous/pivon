@@ -4995,3 +4995,129 @@ async fn an_engine_out_of_memory_is_an_error_not_part_of_the_answer() {
     assert!(result.is_ok());
     assert!(shown.contains("[Error: Request aborted"), "{shown}");
 }
+
+/// The user asks to cancel one backup, two fit, and the model tries both.
+#[tokio::test]
+async fn cancelling_an_unclear_task_asks_instead_and_the_reply_goes_through() {
+    use pivon_tools::schedule::{create_scheduled_task, CreateScheduledTaskRequest};
+    let _test_lock = INFERENCE_POLICY_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    ProcessRegistry::global().mark_ready_for_test().await;
+
+    let store = pivon_memory::MetadataStore::open_in_memory().unwrap();
+    let ids: Vec<String> = ["Documents", "Photos"]
+        .iter()
+        .map(|folder| {
+            let description = format!("Weekly backup of {folder}");
+            create_scheduled_task(
+                &store,
+                CreateScheduledTaskRequest {
+                    task_type: "reminder",
+                    schedule_type: "daily",
+                    schedule_expr: "03:00",
+                    payload: &description,
+                    description: &description,
+                    permission_policy: None,
+                },
+            )
+            .unwrap()
+            .id
+        })
+        .collect();
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(pivon_tools::ListScheduledTasksTool::new(
+        store.clone(),
+    )));
+    dispatcher.register(Arc::new(pivon_tools::CancelScheduledTaskTool::new(
+        store.clone(),
+    )));
+
+    let call = |id: &str, name: &str, args: serde_json::Value| {
+        let delta = json!({"choices": [{"delta": {"tool_calls": [{
+            "index": 0, "id": id, "type": "function",
+            "function": {"name": name, "arguments": args.to_string()}
+        }]}}]});
+        format!("data: {delta}\n\ndata: [DONE]\n\n")
+    };
+    let answer = |text: &str| {
+        let delta = json!({"choices": [{"delta": {"content": text}}]});
+        format!("data: {delta}\n\ndata: [DONE]\n\n")
+    };
+    let replies = vec![
+        call("c1", "list_scheduled_tasks", json!({})),
+        call("c2", "cancel_scheduled_task", json!({"task_id": ids[0]})),
+        call("c3", "cancel_scheduled_task", json!({"task_id": ids[1]})),
+        answer("Which one: Documents or Photos?"),
+        call("c4", "cancel_scheduled_task", json!({"task_id": ids[1]})),
+        answer("Cancelled the Photos backup."),
+    ];
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        for sse in replies {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 65536];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, resp.as_bytes()).await;
+        }
+    });
+
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            disable_thinking: true,
+            ..PivonConfig::default()
+        },
+    };
+    let mut messages = vec![ChatMessage::user("Cancel my weekly backup task.")];
+    for (reply, expected_decisions, enabled) in [
+        (
+            None,
+            vec!["asked_which_target", "asked_which_target", "answer_now"],
+            2,
+        ),
+        (Some("The second."), vec![], 1),
+    ] {
+        if let Some(reply) = reply {
+            messages.push(ChatMessage::user(reply));
+        }
+        let mut decisions = Vec::new();
+        let answer = engine
+            .chat_with_tools_async_approval_streaming_with_accounting(
+                &mut messages,
+                &dispatcher,
+                |_id, _name, _args| async move { true },
+                |event| {
+                    if let ToolEngineEvent::Decision { code } = event {
+                        if !code.starts_with("route_") {
+                            decisions.push(code);
+                        }
+                    }
+                    Ok(())
+                },
+                |_| {},
+                |_| {},
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        if !matches!(messages.last(), Some(m) if m.role == MessageRole::Assistant) {
+            messages.push(ChatMessage::assistant(&answer));
+        }
+        assert_eq!(decisions, expected_decisions);
+        assert_eq!(store.list_scheduled_tasks(true).unwrap().len(), enabled);
+    }
+    assert!(store.get_scheduled_task(&ids[0]).unwrap().unwrap().enabled);
+}

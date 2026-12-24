@@ -42,6 +42,17 @@ pub use shell::ShellExecTool;
 pub use skills::{SkillFinderTool, SkillInstallTool, SkillsReaderTool};
 pub use web_search::SearchTool;
 
+/// One entry of a list tool's output, as the model saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedItem {
+    pub id: String,
+    pub key: Option<String>,
+    /// How to name the entry to the user.
+    pub label: String,
+    /// Everything about the entry a request could refer to.
+    pub text: String,
+}
+
 /// Shared redirect policy for tools that perform public HTTP requests: blocks
 /// loopback-to-public and public-to-non-public redirects, and enforces the
 /// live `PublicNetwork` policy.

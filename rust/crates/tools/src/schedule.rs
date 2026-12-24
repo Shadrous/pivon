@@ -1,4 +1,4 @@
-use crate::Tool;
+use crate::{ListedItem, Tool};
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Local, NaiveTime, TimeZone, Timelike, Utc};
@@ -442,6 +442,66 @@ impl Tool for ListScheduledTasksTool {
     }
 }
 
+/// The enabled tasks in a `list_scheduled_tasks` result. Tasks that are over
+/// or paused are left out: a request to cancel one names an active task.
+pub fn listed_tasks(output: &str) -> Vec<ListedItem> {
+    fn heading(line: &str) -> Option<(&str, &str)> {
+        let (number, rest) = line.split_once(". [")?;
+        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        rest.split_once("] ")
+    }
+
+    /// Every daily or cron task stores one, so it says nothing about which.
+    fn without_timezone(schedule: &str) -> String {
+        match schedule.split_once("(TZ=") {
+            Some((kind, rest)) => {
+                let time = rest.split_once(';').map_or(rest, |(_, time)| time);
+                format!("{kind}({time}")
+            }
+            None => schedule.to_string(),
+        }
+    }
+
+    let mut tasks = Vec::new();
+    let mut lines = output.lines().peekable();
+    while let Some(line) = lines.next() {
+        let Some((id, description)) = heading(line) else {
+            continue;
+        };
+        let mut text = description.to_string();
+        let mut next_run = "";
+        let mut enabled = false;
+        while let Some(line) = lines.next_if(|line| heading(line).is_none()) {
+            let line = line.trim_start();
+            if let Some(status) = line.strip_prefix("- Status: ") {
+                enabled = status.starts_with("ENABLED");
+                continue;
+            }
+            let value = if let Some(run) = line.strip_prefix("- Next Run: ") {
+                next_run = run;
+                run.to_string()
+            } else if let Some(kind) = line.strip_prefix("- Type: ") {
+                without_timezone(&kind.replacen("| Schedule: ", "", 1))
+            } else {
+                line.strip_prefix("- Payload: ").unwrap_or(line).to_string()
+            };
+            text.push('\n');
+            text.push_str(&value);
+        }
+        if enabled {
+            tasks.push(ListedItem {
+                id: id.to_string(),
+                key: None,
+                label: format!("{description} (next run {next_run})"),
+                text,
+            });
+        }
+    }
+    tasks
+}
+
 /// Tool for canceling or deleting a scheduled task.
 #[derive(Default)]
 pub struct CancelScheduledTaskTool {
@@ -687,6 +747,46 @@ mod tests {
             (next.month(), next.day(), next.hour(), next.minute()),
             (2, 29, 0, 0)
         );
+    }
+
+    #[tokio::test]
+    async fn listed_tasks_reads_the_enabled_tasks_back_from_the_list_result() {
+        let store = MetadataStore::open_in_memory().unwrap();
+        for (description, payload) in [
+            ("Backup [weekly]", "backup Documents\n2. not a heading"),
+            ("Backup photos", "backup Photos"),
+        ] {
+            create_scheduled_task(
+                &store,
+                CreateScheduledTaskRequest {
+                    task_type: "reminder",
+                    schedule_type: "daily",
+                    schedule_expr: "03:00",
+                    payload,
+                    description,
+                    permission_policy: None,
+                },
+            )
+            .unwrap();
+        }
+        let output = ListScheduledTasksTool::new(store.clone())
+            .execute(json!({}))
+            .await
+            .unwrap();
+        let mut listed = listed_tasks(&output);
+        listed.sort_by(|a, b| a.label.cmp(&b.label));
+        assert_eq!(listed.len(), 2, "{output}");
+        assert!(listed[0].label.starts_with("Backup [weekly] (next run 2"));
+        assert!(listed[0].text.contains("backup Documents"));
+        assert!(listed[0].text.contains("reminder daily (03:00)"));
+        for word in ["Payload", "Schedule", "Status", "ENABLED"] {
+            assert!(!listed[0].text.contains(word), "{}", listed[0].text);
+        }
+        assert!(store.get_scheduled_task(&listed[0].id).unwrap().is_some());
+
+        let paused = output.replacen("Status: ENABLED", "Status: DISABLED", 1);
+        assert_eq!(listed_tasks(&paused).len(), 1);
+        assert!(listed_tasks("No scheduled tasks found.").is_empty());
     }
 
     #[tokio::test]
