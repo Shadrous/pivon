@@ -101,7 +101,7 @@ mod imp {
     ///
     /// On macOS, a 44x44 (@2x Retina, 22pt) monochrome template image that AppKit
     /// tints for light and dark menu bars, with a clear gap between the pawn and
-    /// its shadow. Elsewhere, an ivory pawn and dark red shadow on a terracotta badge.
+    /// its shadow. Elsewhere, a silver-white pawn and navy shadow on a blue badge.
     fn icon() -> tray_icon::Icon {
         let template = cfg!(target_os = "macos");
         let n: u32 = if template { 44 } else { 32 };
@@ -126,14 +126,14 @@ mod imp {
                 } else {
                     let badge = sd_rounded_box(px, py, half, half, half * 0.5);
                     let a = 1.0 - smoothstep(-0.6, 0.6, badge);
-                    let mix = |bg: f32, dark: f32, ivory: f32| {
+                    let mix = |bg: f32, dark: f32, silver: f32| {
                         let c = bg + (dark - bg) * shadow;
-                        (c + (ivory - c) * pawn).round() as u8
+                        (c + (silver - c) * pawn).round() as u8
                     };
                     [
-                        mix(217.0, 124.0, 255.0),
-                        mix(72.0, 26.0, 244.0),
-                        mix(43.0, 23.0, 226.0),
+                        mix(43.0, 11.0, 243.0),
+                        mix(85.0, 26.0, 244.0),
+                        mix(230.0, 82.0, 246.0),
                         (a * 255.0).round() as u8,
                     ]
                 };

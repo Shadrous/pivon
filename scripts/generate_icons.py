@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate Pivon's brand app icons (PNG, multi-size ICO).
 
-Brand mark ("V shadow"): a small ivory pawn on terracotta whose shadow opens
-into a V and ends as a queen's crown.
+Brand mark ("V shadow"): a small silver-white pawn on the shadrous.com blue
+whose shadow opens into a V and ends as a queen's crown.
 
 Geometry is on a 1024 grid. Sizes of 48 px and below use a simpler drawing with
 a larger pawn, larger crown balls, and no pawn shading or faint centre point.
@@ -17,11 +17,11 @@ SUPERSAMPLE = 4
 SMALL_MAX = 48
 MARGIN = 0.095  # transparent margin around the PNG icon (Apple HIG squircle inset)
 
-TERRACOTTA = "#d9482b"
-FAINT = "#b93620"
-SHADOW = "#7c1a17"
-IVORY = "#fff4e2"
-SHADE = "#f0cfa8"
+BLUE = "#2b55e6"  # --blue-3 on shadrous.com
+FAINT = "#2145c4"
+SHADOW = "#0b1a52"
+SILVER = "#f3f4f6"
+SHADE = "#b8c6ee"
 
 Point = tuple[float, float]
 
@@ -129,15 +129,15 @@ def pawn_shade(px: int, floor: float) -> Mask:
 def render_pivon_icon(size: int) -> Image.Image:
     """Full-bleed icon at the given pixel size."""
     px = size * SUPERSAMPLE
-    img = Image.new("RGB", (px, px), TERRACOTTA)
+    img = Image.new("RGB", (px, px), BLUE)
     if size <= SMALL_MAX:
         img.paste(SHADOW, mask=shadow(px, foot=80, reach=384, ball=48, grow=15).image)
-        img.paste(IVORY, mask=pawn(px, floor=916, scale=1.16).image)
+        img.paste(SILVER, mask=pawn(px, floor=916, scale=1.16).image)
     else:
         img.paste(FAINT, mask=centre_point(px).image)
         img.paste(SHADOW, mask=shadow(px, foot=70, reach=360, ball=30, grow=7).image)
         body = pawn(px, floor=892, scale=1.0).image
-        img.paste(IVORY, mask=body)
+        img.paste(SILVER, mask=body)
         img.paste(SHADE, mask=ImageChops.darker(body, pawn_shade(px, floor=892).image))
     img.putalpha(squircle(px).image)
     return img.resize((size, size), Image.Resampling.LANCZOS)
