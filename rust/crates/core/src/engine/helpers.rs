@@ -201,7 +201,7 @@ pub(super) fn stream_failure_message(error: &str) -> String {
     )
 }
 
-pub(super) const ANSWER_FROM_FINDINGS: &str = "[No tools are available for the rest of this message. Answer the user now in plain text from the results above, and say plainly what you could not find.]";
+pub(super) const ANSWER_FROM_FINDINGS: &str = "[No tools are available for the rest of this message. Answer the user now in plain text from the results above, and say plainly what you could not find or do. An action happened only if a result above confirms it; otherwise say it was not done.]";
 pub(super) const FORCED_ANSWER_NOTE: &str = "[No further tool calls are allowed for this request. Answer from what you found above, and say plainly what is missing.]";
 pub(super) const ANSWER_IN_TEXT: &str = "[Your previous draft was a tool call written as text, which cannot run. Answer the user directly in plain text now.]";
 pub(super) const ATTACHED_FILES_NOTE: &str =
