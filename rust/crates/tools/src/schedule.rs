@@ -34,8 +34,8 @@ fn split_cron_timezone(expression: &str) -> Result<(&str, Tz)> {
 }
 
 /// When a task runs, in words a small model can repeat: "every day at 09:00",
-/// "At 09:00, on Monday" for cron, "every 3600 seconds". The stored expression
-/// is kept where it has no plain reading.
+/// "At 09:00, on Monday" for cron, "every 2 hours", "once on Thursday 2026-08-27
+/// at 15:00". The stored expression is kept where it has no plain reading.
 pub fn schedule_in_words(schedule_type: &str, schedule_expr: &str) -> String {
     let (expression, zone) = match schedule_expr
         .strip_prefix("TZ=")
@@ -50,15 +50,41 @@ pub fn schedule_in_words(schedule_type: &str, schedule_expr: &str) -> String {
             Err(_) => return format!("{schedule_type} ({schedule_expr})"),
         },
         "daily" => format!("every day at {expression}"),
-        "interval" => format!("every {expression} seconds"),
-        // The next run already says when.
-        "once" => return "once".to_string(),
+        "interval" => match expression.parse() {
+            Ok(seconds) => interval_in_words(seconds),
+            Err(_) => return format!("{schedule_type} ({schedule_expr})"),
+        },
+        "once" => match once_time(expression) {
+            Some(time) => return format!("once on {}", time.format("%A %Y-%m-%d at %H:%M")),
+            None => return format!("{schedule_type} ({schedule_expr})"),
+        },
         _ => return format!("{schedule_type} ({schedule_expr})"),
     };
     match zone {
         Some(zone) if zone != default_timezone_name() => format!("{words} ({zone} time)"),
         _ => words,
     }
+}
+
+/// The largest unit that divides the interval evenly: 5400 is "every 90 minutes".
+fn interval_in_words(seconds: u64) -> String {
+    let (count, unit) = [(86_400, "day"), (3_600, "hour"), (60, "minute")]
+        .into_iter()
+        .find(|(size, _)| seconds >= *size && seconds.is_multiple_of(*size))
+        .map_or((seconds, "second"), |(size, unit)| (seconds / size, unit));
+    if count == 1 {
+        format!("every {unit}")
+    } else {
+        format!("every {count} {unit}s")
+    }
+}
+
+/// The local date and time of a one-time schedule.
+fn once_time(expression: &str) -> Option<chrono::NaiveDateTime> {
+    DateTime::parse_from_rfc3339(expression)
+        .map(|time| time.with_timezone(&Local).naive_local())
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(expression, "%Y-%m-%dT%H:%M:%S"))
+        .ok()
 }
 
 /// A run time with its weekday, which models get wrong when left to count it.
@@ -771,8 +797,16 @@ mod tests {
                 "0 13 * * 1-5",
                 "At 13:00, on Monday, Tuesday, Wednesday, Thursday, and Friday",
             ),
-            ("interval", "3600", "every 3600 seconds"),
-            ("once", "2026-08-26T15:00:00", "once"),
+            ("interval", "3600", "every hour"),
+            ("interval", "5400", "every 90 minutes"),
+            ("interval", "172800", "every 2 days"),
+            ("interval", "45", "every 45 seconds"),
+            (
+                "once",
+                "2026-08-26T15:00:00",
+                "once on Wednesday 2026-08-26 at 15:00",
+            ),
+            ("once", "someday", "once (someday)"),
         ] {
             let stored = persisted_schedule_expression(kind, expression);
             assert_eq!(schedule_in_words(kind, &stored), words);
