@@ -3,10 +3,11 @@
 //! `search` reads a page when its query holds a link. A page or a file can
 //! carry text that tells the model to open an address with private data in it,
 //! so a link is opened only if it already stands, whole, in one of the user's
-//! messages or in a search result. The model cannot make one up.
+//! messages or in a search result. The model may write such a link a little
+//! differently; the address that was given is the one opened.
 
 use crate::engine::{ChatMessage, MessageRole, ToolCall};
-use pivon_tools::page_reader::links;
+use pivon_tools::page_reader::{bare_links, links};
 use serde_json::Value;
 
 /// Added to a request whose latest user message holds a link.
@@ -25,13 +26,45 @@ fn given_links(messages: &[ChatMessage]) -> impl Iterator<Item = &str> {
         .flat_map(links)
 }
 
-/// Models often drop the `https://` of a link they were given. Put it back when
-/// a word of the query is exactly such a link, so the page is opened.
+/// What makes two spellings of a link the same page. The scheme, `www.`, the
+/// case of the host, a closing slash and the `#section` do not matter; anything
+/// else could carry data and does.
+fn page(link: &str) -> Option<String> {
+    let url = reqwest::Url::parse(link).ok()?;
+    let host = url.host_str()?;
+    Some(format!(
+        "{}:{}@{}:{:?}{}?{}",
+        url.username(),
+        url.password().unwrap_or_default(),
+        host.strip_prefix("www.").unwrap_or(host),
+        url.port(),
+        url.path().trim_end_matches('/'),
+        url.query().unwrap_or_default(),
+    ))
+}
+
+/// The given link for the page `link` names, as it was given. The user may have
+/// typed it without `https://`.
+fn given_link(link: &str, messages: &[ChatMessage]) -> Option<String> {
+    let wanted = page(link)?;
+    let same = |given: &str| page(given).as_ref() == Some(&wanted);
+    given_links(messages)
+        .find(|given| same(given))
+        .map(str::to_string)
+        .or_else(|| {
+            messages
+                .iter()
+                .filter(|message| message.role == MessageRole::User)
+                .filter_map(|message| message.content.as_deref())
+                .flat_map(bare_links)
+                .map(|typed| format!("https://{typed}"))
+                .find(|given| same(given))
+        })
+}
+
+/// Write the links of a search as they were given. Models often drop the
+/// `https://`, so a word that is exactly a given link without it counts too.
 pub fn restore_links(calls: &mut [ToolCall], messages: &[ChatMessage]) {
-    let bare = |link: &str| {
-        let rest = link.split_once("://").map_or(link, |(_, rest)| rest);
-        rest.trim_end_matches('/').to_string()
-    };
     for call in calls.iter_mut().filter(|c| c.function.name == "search") {
         let Ok(mut args) = serde_json::from_str::<Value>(&call.function.arguments) else {
             continue;
@@ -39,21 +72,27 @@ pub fn restore_links(calls: &mut [ToolCall], messages: &[ChatMessage]) {
         let Some(query) = args.get("query").and_then(Value::as_str) else {
             continue;
         };
-        if !links(query).is_empty() {
+        let asked = links(query);
+        let (written, given) = if asked.is_empty() {
+            let Some(found) = bare_links(query).find_map(|word| {
+                let wanted = page(&format!("https://{word}"))?;
+                let given = given_links(messages).find(|link| page(link).as_ref() == Some(&wanted));
+                Some((word, given?.to_string()))
+            }) else {
+                continue;
+            };
+            found
+        } else {
+            // Only the first link of a query is opened.
+            let Some(given) = given_link(asked[0], messages) else {
+                continue;
+            };
+            (asked[0], given)
+        };
+        if written == given {
             continue;
         }
-        let words: Vec<&str> = query.split_whitespace().collect();
-        let Some((at, link)) = words.iter().enumerate().find_map(|(at, word)| {
-            let word = bare(word.trim_matches(['"', '\'', '`', '<', '>']));
-            given_links(messages)
-                .find(|link| bare(link) == word)
-                .map(|link| (at, link))
-        }) else {
-            continue;
-        };
-        let mut words = words;
-        words[at] = link;
-        args["query"] = words.join(" ").into();
+        args["query"] = query.replacen(written, &given, 1).into();
         call.function.arguments = args.to_string();
     }
 }
@@ -63,10 +102,9 @@ pub fn refuse_unknown_link(tool: &str, args: &Value, messages: &[ChatMessage]) -
     if tool != "search" {
         return None;
     }
-    let asked = links(args.get("query")?.as_str()?);
-    let same = |a: &str, b: &str| a.trim_end_matches('/') == b.trim_end_matches('/');
-    let known = |link: &str| given_links(messages).any(|given| same(given, link));
-    let unknown = asked.into_iter().find(|link| !known(link))?;
+    let unknown = links(args.get("query")?.as_str()?)
+        .into_iter()
+        .find(|link| given_link(link, messages).is_none())?;
     Some(format!(
         "Not run: {unknown} is not a link the user gave or a search found, so it was not opened. Search with words instead."
     ))
@@ -95,10 +133,42 @@ mod tests {
         };
         assert_eq!(
             restored("\"example.com/a\" monthly price"),
-            "https://example.com/a/ monthly price"
+            "\"https://example.com/a/\" monthly price"
+        );
+        assert_eq!(
+            restored("http://www.Example.com/a#plans price"),
+            "https://example.com/a/ price"
         );
         for unchanged in ["example.com price", "example.com/a?k=1", "monthly price"] {
             assert_eq!(restored(unchanged), unchanged);
+        }
+    }
+
+    #[test]
+    fn a_given_link_opens_however_it_is_written() {
+        let refused = |user: &str, link: &str| {
+            let messages = [ChatMessage::user(user)];
+            refuse_unknown_link("search", &json!({ "query": link }), &messages).is_some()
+        };
+        for (user, link) in [
+            ("Read example.com/pricing.", "https://example.com/pricing"),
+            ("(www.example.com)", "https://www.example.com/"),
+            ("example.com/a’yı özetle", "https://example.com/a"),
+            ("http://example.com/a", "https://example.com/a"),
+            ("https://example.com/a", "https://www.example.com/a"),
+            ("https://Example.com/a#part", "https://example.com/a"),
+        ] {
+            assert!(!refused(user, link), "{user} {link}");
+        }
+        for (user, link) in [
+            ("example.com/pricing", "https://example.com/pricing?d=1"),
+            ("example.com/pricing", "https://example.com/Pricing"),
+            ("example.com/pricing", "https://example.com"),
+            ("example.com/pricing", "https://data.example.com/pricing"),
+            ("example.com/pricing", "https://data@example.com/pricing"),
+            ("example.com/pricing", "https://example.com:81/pricing"),
+        ] {
+            assert!(refused(user, link), "{user} {link}");
         }
     }
 

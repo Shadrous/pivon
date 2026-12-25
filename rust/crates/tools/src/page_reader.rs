@@ -302,27 +302,39 @@ pub fn links(text: &str) -> Vec<&str> {
         .min()
     {
         let from = &rest[start..];
-        let end = from
-            .find(|c: char| c.is_whitespace() || "<>\"'`{}[]|".contains(c))
-            .unwrap_or(from.len());
-        let mut link = &from[..end];
-        loop {
-            let trimmed = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '…']);
-            // A closing bracket belongs to the link only if it opened there.
-            let unopened = trimmed.matches(')').count() > trimmed.matches('(').count();
-            let next = trimmed
-                .strip_suffix(')')
-                .filter(|_| unopened)
-                .unwrap_or(trimmed);
-            if next == link {
-                break;
-            }
-            link = next;
-        }
-        found.push(link);
+        let end = from.find(ends_link).unwrap_or(from.len());
+        found.push(trim_link(&from[..end]));
         rest = &from[end..];
     }
     found
+}
+
+/// Words that could be a web address typed without `https://`.
+pub fn bare_links(text: &str) -> impl Iterator<Item = &str> {
+    text.split(ends_link)
+        .map(|word| trim_link(word.trim_start_matches(['(', '*'])))
+        .filter(|word| word.contains('.') && !word.contains("://"))
+}
+
+fn ends_link(c: char) -> bool {
+    c.is_whitespace() || "<>\"'`{}[]|“”‘’".contains(c)
+}
+
+/// Drop the sentence's punctuation from the end of a link.
+fn trim_link(mut link: &str) -> &str {
+    loop {
+        let trimmed = link.trim_end_matches(['.', ',', ';', ':', '!', '?', '*', '…']);
+        // A closing bracket belongs to the link only if it opened there.
+        let unopened = trimmed.matches(')').count() > trimmed.matches('(').count();
+        let next = trimmed
+            .strip_suffix(')')
+            .filter(|_| unopened)
+            .unwrap_or(trimmed);
+        if next == link {
+            return link;
+        }
+        link = next;
+    }
 }
 
 /// Read one page the user pointed to, instead of searching.
@@ -701,6 +713,7 @@ mod tests {
                 "https://en.example.org/Kestrel_(bird)",
             ),
             ("https://example.com/a'yı özetle", "https://example.com/a"),
+            ("https://example.com/a’yı özetle", "https://example.com/a"),
         ] {
             assert_eq!(links(text), [expected], "{text}");
         }
