@@ -1341,6 +1341,7 @@ async fn scheduled_prompts_never_initialize_mcp_transports() {
 #[tokio::test]
 async fn scheduler_heavy_load_check_is_independent_from_watchdog_debounce_and_postpones_on_poll_one(
 ) {
+    let _lock = s03_test_lock().await;
     let store = MetadataStore::open_in_memory().unwrap();
     let monitor = Arc::new(ResourceMonitor::new(1000, Some(2000)));
     monitor
