@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
   "repository": "ggml-org/llama.cpp",
-  "tag": "b12387",
-  "build": 12387,
+  "tag": "b13713",
+  "build": 13713,
   "platforms": {
     "windows-x64": {
       "installDir": "bin/llama",
       "executable": "llama-server.exe",
       "assets": [
         {
-          "name": "llama-b12387-bin-win-cuda-13.5-x64.zip",
-          "sha256": "451b353723c8ef9788ed0b6757010500f01d89ffac6f9d7dc910997847f0361d"
+          "name": "llama-b13713-bin-win-cuda-13.5-x64.zip",
+          "sha256": "745073a5c3c9154cbde17673eb99de03d4b0320df3c3311ebf6948b2b27b16ba"
         },
         {
           "name": "cudart-llama-bin-win-cuda-13.5-x64.zip",
@@ -36,12 +36,12 @@
       ]
     },
     "macos-arm64": {
-      "installDir": "bin/llama-macos-arm64-b12387",
+      "installDir": "bin/llama-macos-arm64-b13713",
       "executable": "llama-server",
       "assets": [
         {
-          "name": "llama-b12387-bin-macos-arm64.tar.gz",
-          "sha256": "a654e6020f85d71274f1cf29460caec6537db31decc95a1a9e2f91ce05e648d7"
+          "name": "llama-b13713-bin-macos-arm64.tar.gz",
+          "sha256": "aa03e74b5edf1056511735e59e3949223cb1dcffe56fccda3e187f42f326c927"
         }
       ],
       "requiredFiles": [
@@ -61,14 +61,14 @@
       "executable": "llama-server",
       "assets": [
         {
-          "name": "llama-b12387-bin-ubuntu-vulkan-x64.tar.gz",
-          "sha256": "e75a1996f918e94515c6e2f156693c310dd7b0666f635252e8a32d8bb8b9a382"
+          "name": "llama-b13713-bin-ubuntu-vulkan-x64.tar.gz",
+          "sha256": "6568423ebafc6a455ff6cf168b99aacd955f56afccb071f61bcee36f3a3ee082"
         }
       ],
       "cpuFallbackAssets": [
         {
-          "name": "llama-b12387-bin-ubuntu-x64.tar.gz",
-          "sha256": "9c58ebcd5a704e879cfadf2bbcb1fb1ec8ad4a5bec761fc58b3515864dd5e37a"
+          "name": "llama-b13713-bin-ubuntu-x64.tar.gz",
+          "sha256": "03c8435cd8469164c1feb99c62566ee771592f4f534a9fc809d33f0585af5fe9"
         }
       ],
       "requiredFiles": [
@@ -80,8 +80,8 @@
       "executable": "llama-server",
       "assets": [
         {
-          "name": "llama-b12387-bin-ubuntu-vulkan-arm64.tar.gz",
-          "sha256": "a30d146ce6178481f66d40f2e9f87cf3ef47d254fcbd5e4d9f330f2f8ae40711"
+          "name": "llama-b13713-bin-ubuntu-vulkan-arm64.tar.gz",
+          "sha256": "e3bba7444088d615ec24cec73ed20a1bb3b53be1ab24af7f6daab1f1433e0043"
         }
       ],
       "requiredFiles": [

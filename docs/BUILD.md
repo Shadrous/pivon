@@ -1,6 +1,6 @@
 # Build and package Pivon
 
-Build with Cargo. To stage the pinned `llama.cpp` b12387 runtime and optional relocatable SearXNG from this checkout, use `cargo xtask prepare-runtimes`. This step downloads runtime artifacts. Model weights are separate.
+Build with Cargo. To stage the pinned `llama.cpp` b13713 runtime and optional relocatable SearXNG from this checkout, use `cargo xtask prepare-runtimes`. This step downloads runtime artifacts. Model weights are separate.
 
 ### macOS (Apple Silicon)
 
@@ -11,7 +11,7 @@ cargo xtask prepare-runtimes
 cargo run --manifest-path rust/Cargo.toml -p pivon-app
 ```
 
-`cargo xtask prepare-runtimes` downloads and SHA-256 verifies the pinned `llama.cpp` Metal build (`b12387`) into `bin/llama-macos-arm64-b12387/` and assembles a relocatable upstream `searxng/searxng` runtime (bundled with `python-build-standalone`) into `rust/target/debug/bin/searxng/` (pass `--release` to stage beside release binaries).
+`cargo xtask prepare-runtimes` downloads and SHA-256 verifies the pinned `llama.cpp` Metal build (`b13713`) into `bin/llama-macos-arm64-b13713/` and assembles a relocatable upstream `searxng/searxng` runtime (bundled with `python-build-standalone`) into `rust/target/debug/bin/searxng/` (pass `--release` to stage beside release binaries).
 
 ### Linux (x86_64 / aarch64)
 
@@ -22,7 +22,7 @@ cargo xtask prepare-runtimes            # pass --cpu-fallback on x86_64 without 
 cargo run --manifest-path rust/Cargo.toml -p pivon-app
 ```
 
-This downloads and verifies the pinned `llama.cpp` Vulkan build (`b12387`, or CPU fallback on `linux-x64`) into `bin/llama/` and stages the relocatable upstream `searxng/searxng` runtime into `rust/target/debug/bin/searxng/`.
+This downloads and verifies the pinned `llama.cpp` Vulkan build (`b13713`, or CPU fallback on `linux-x64`) into `bin/llama/` and stages the relocatable upstream `searxng/searxng` runtime into `rust/target/debug/bin/searxng/`.
 
 ### Windows (x64)
 

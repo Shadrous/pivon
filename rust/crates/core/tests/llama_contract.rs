@@ -3,7 +3,7 @@
 //! Opt-in via environment variables so `cargo test --workspace` stays fast and
 //! model-free in CI:
 //! ```sh
-//! PIVON_CONTRACT_LLAMA_SERVER=bin/llama-macos-arm64-b12387/llama-server \
+//! PIVON_CONTRACT_LLAMA_SERVER=bin/llama-macos-arm64-b13713/llama-server \
 //! PIVON_CONTRACT_MODEL=/path/to/LFM3-1.7B-Q8_0.gguf \
 //! cargo test --manifest-path rust/Cargo.toml -p pivon-core --test llama_contract -- --nocapture
 //! ```

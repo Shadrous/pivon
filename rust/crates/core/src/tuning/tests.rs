@@ -360,6 +360,21 @@ fn parallel_slots_each_get_the_full_context_and_count_in_memory() {
 }
 
 #[test]
+fn server_prompt_hints_are_turned_off_where_the_build_has_them() {
+    let without = plan(
+        &dense(26, 45, 1300),
+        &rtx3060(),
+        Some(&caps(true)),
+        &prefs(),
+    );
+    assert_eq!(arg_after(&without, "--prompt-hints"), None);
+    let mut newer = caps(true);
+    newer.flags.insert("--prompt-hints".into());
+    let with = plan(&dense(26, 45, 1300), &rtx3060(), Some(&newer), &prefs());
+    assert_eq!(arg_after(&with, "--prompt-hints"), Some("off"));
+}
+
+#[test]
 fn unknown_binary_gets_only_historical_arguments() {
     let plan = plan(&dense(26, 45, 1300), &rtx3060(), None, &prefs());
     assert_eq!(plan.kv_cache, KvCacheType::F16);

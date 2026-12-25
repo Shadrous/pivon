@@ -8,8 +8,8 @@ use std::fs;
 fn checked_in_llama_lock_is_valid_for_all_platforms() {
     let root = find_repo_root().expect("repo root");
     let lock = load_llama_lock(&root).expect("load llama_runtime.lock.json");
-    assert_eq!(lock.tag, "b12387");
-    assert_eq!(lock.build, 12387);
+    assert_eq!(lock.tag, "b13713");
+    assert_eq!(lock.build, 13713);
     for platform in ["windows-x64", "macos-arm64", "linux-x64", "linux-arm64"] {
         let entry = lock
             .platforms

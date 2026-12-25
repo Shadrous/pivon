@@ -513,7 +513,7 @@ fn default_dream_cooldown_secs() -> u64 {
 
 /// llama.cpp release pinned by `scripts/update_llama.ps1`. macOS dev builds
 /// live in `bin/llama-macos-arm64-<tag>/`.
-pub const PINNED_LLAMA_TAG: &str = "b12387";
+pub const PINNED_LLAMA_TAG: &str = "b13713";
 
 /// The Windows default, which configs written before per-platform defaults
 /// carry on every OS.

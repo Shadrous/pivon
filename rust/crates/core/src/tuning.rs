@@ -712,6 +712,12 @@ pub fn plan(
             args.push("--no-mmproj-offload".into());
         }
     }
+    if has("--prompt-hints") {
+        // On by default, llama-server adds its own instruction to the last user
+        // message when tools are off for a turn. That competes with Pivon's
+        // wording and re-reads the cached conversation.
+        args.extend(["--prompt-hints".into(), "off".into()]);
+    }
     args.push("--no-warmup".into());
 
     LaunchPlan {
