@@ -6,7 +6,7 @@ use crate::engine::{ChatMessage, MessageMedia, MessageRole, ToolCall};
 use anyhow::Result;
 use pivon_memory::{MemoryRecord, MessageRecord, SummaryRecord};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const EXPLICIT_MEMORY_MESSAGE_NAME: &str = "confirmed_memory_reference";
 
@@ -188,6 +188,8 @@ pub struct AssembledContext {
     pub messages_to_compact: Vec<MessageRecord>,
     /// Partitioned estimate for exactly this assembled request.
     pub accounting: ContextAccounting,
+    /// What was shortened or left out, for the next plan of the same request.
+    pub plan: HistoryPlan,
 }
 
 /// Dynamic sliding window context assembler.
@@ -206,6 +208,19 @@ pub(crate) struct AssemblyInput<'a> {
     pub(crate) explicit_memories: &'a [MemoryRecord],
     /// What the loaded model reads besides text and what it costs.
     pub(crate) model_input: &'a ModelInput,
+    /// The previous plan of the same request, or an empty one.
+    pub(crate) earlier_plan: &'a HistoryPlan,
+}
+
+/// How the calls of one request were shown last. Each plan of a request starts
+/// from the one before it, so a result that was shortened or left out stays
+/// that way, also when the room for the history gets smaller in between.
+#[derive(Debug, Clone, Default)]
+pub struct HistoryPlan {
+    /// By the ID of the message that holds the calls.
+    views: HashMap<String, UnitView>,
+    /// Single results shown as pointers in a step that is otherwise in full.
+    held_back: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -239,6 +254,7 @@ impl SlidingWindow {
             project_root,
             explicit_memories,
             model_input,
+            earlier_plan,
         } = input;
 
         budget.validate_explicit_memory_token_cap()?;
@@ -363,11 +379,29 @@ impl SlidingWindow {
         // before old text.
         let mut selected_units = vec![false; history_units.len()];
         let mut keep_media = vec![false; history_units.len()];
-        let held_back = Self::held_back_results(
+        let first_current = mandatory_unit.map_or(history_units.len(), |index| index + 1);
+        let mut views = Self::earlier_views(
             &history_units,
-            mandatory_unit,
+            first_current,
+            latest_user_index.unwrap_or(working_messages.len()),
+        );
+        let earlier_tokens: usize = (0..first_current)
+            .filter(|index| history_units[*index].complete && Some(*index) != mandatory_unit)
+            .map(|index| {
+                let unit = history_units[index];
+                (unit.start..unit.end)
+                    .map(|at| message_tokens(at, false, views[index] == UnitView::Shortened))
+                    .sum::<usize>()
+            })
+            .sum();
+        // Earlier exchanges keep their place, up to half of the room.
+        let room = working_budget.saturating_sub(mandatory_tokens);
+        let room = room.saturating_sub(earlier_tokens).max(room / 2);
+        let held_back = Self::held_back_results(
+            &history_units[first_current..],
             working_messages,
-            working_budget.saturating_sub(mandatory_tokens),
+            room,
+            earlier_plan,
             |index, shorten| message_tokens(index, false, shorten),
         );
         let size_of = |unit: HistoryUnit, keep_media: bool, shorten: bool| -> usize {
@@ -375,17 +409,14 @@ impl SlidingWindow {
                 .map(|index| message_tokens(index, keep_media, shorten || held_back[index]))
                 .sum()
         };
-        let views = Self::unit_views(
-            &history_units,
-            mandatory_unit,
-            latest_user_index.unwrap_or(working_messages.len()),
-            working_budget.saturating_sub(mandatory_tokens),
+        let unit_id = |unit: HistoryUnit| working_messages[unit.start].id.as_str();
+        Self::plan_current(
+            &history_units[first_current..],
+            &mut views[first_current..],
+            room,
+            |unit| earlier_plan.views.get(unit_id(unit)).copied(),
             |unit, shorten| size_of(unit, false, shorten),
         );
-        let mut shortened: Vec<bool> = views
-            .iter()
-            .map(|view| *view == UnitView::Shortened)
-            .collect();
         let mut accumulated_tokens = 0;
 
         // Reserve the latest user prompt before considering optional history.
@@ -413,22 +444,11 @@ impl SlidingWindow {
                 continue;
             }
 
-            let unit_tokens = size_of(unit, false, shortened[unit_index]);
-            let is_after_mandatory = mandatory_unit.is_some_and(|mandatory| unit_index > mandatory);
+            let unit_tokens = size_of(unit, false, views[unit_index] == UnitView::Shortened);
             if accumulated_tokens + unit_tokens <= working_budget {
                 selected_units[unit_index] = true;
                 accumulated_tokens += unit_tokens;
-            } else if is_after_mandatory {
-                // A tool result too large for the room left becomes a pointer
-                // the model can read in parts. Dropping the call would make
-                // the model repeat it.
-                let pointer_tokens = size_of(unit, false, true);
-                if accumulated_tokens + pointer_tokens <= working_budget {
-                    selected_units[unit_index] = true;
-                    shortened[unit_index] = true;
-                    accumulated_tokens += pointer_tokens;
-                }
-            } else {
+            } else if unit_index < first_current {
                 // Older history is a suffix selection: once the next complete
                 // unit cannot fit, still older units are not useful without it.
                 break;
@@ -440,7 +460,7 @@ impl SlidingWindow {
                 continue;
             }
             let unit = history_units[unit_index];
-            let shorten = shortened[unit_index];
+            let shorten = views[unit_index] == UnitView::Shortened;
             let extra = size_of(unit, true, shorten).saturating_sub(size_of(unit, false, shorten));
             if extra > 0 && accumulated_tokens + extra <= working_budget {
                 keep_media[unit_index] = true;
@@ -455,7 +475,7 @@ impl SlidingWindow {
             for index in unit.start..unit.end {
                 final_messages.push(Self::convert_record_to_chat_message(
                     &working_messages[index],
-                    shortened[unit_index] || held_back[index],
+                    views[unit_index] == UnitView::Shortened || held_back[index],
                     model_input,
                     keep_media[unit_index],
                 ));
@@ -526,42 +546,63 @@ impl SlidingWindow {
             );
         }
 
+        let plan = HistoryPlan {
+            views: history_units[first_current..]
+                .iter()
+                .zip(&views[first_current..])
+                .filter(|(unit, _)| unit.complete)
+                .map(|(unit, view)| (unit_id(*unit).to_owned(), *view))
+                .collect(),
+            held_back: working_messages
+                .iter()
+                .zip(&held_back)
+                .filter(|(_, held_back)| **held_back)
+                .map(|(message, _)| message.id.clone())
+                .collect(),
+        };
         Ok(AssembledContext {
             messages: final_messages,
             total_tokens: accounting.assembled_tokens,
             needs_compaction,
             messages_to_compact,
             accounting,
+            plan,
         })
     }
 
     /// Results to show as pointers because the calls made in one step return
     /// more than fits. The others stay in full: were all of them shortened, the
-    /// model would ask for all of them again and never see any.
+    /// model would ask for all of them again and never see any. A result that
+    /// is too large on its own is a pointer the model can read in parts.
     fn held_back_results(
-        units: &[HistoryUnit],
-        latest_unit: Option<usize>,
+        current: &[HistoryUnit],
         messages: &[MessageRecord],
         room: usize,
+        earlier_plan: &HistoryPlan,
         size: impl Fn(usize, bool) -> usize,
     ) -> Vec<bool> {
-        let limit = room - room / 4;
-        let mut held_back = vec![false; messages.len()];
-        let first_current = latest_unit.map_or(units.len(), |index| index + 1);
-        for unit in units[first_current..].iter().filter(|unit| unit.complete) {
-            // The first message holds the calls; one result alone is handled
-            // when the units are chosen.
+        let mut held_back: Vec<bool> = messages
+            .iter()
+            .map(|message| earlier_plan.held_back.contains(&message.id))
+            .collect();
+        for unit in current.iter().filter(|unit| unit.complete) {
+            // The first message holds the calls.
             let results = unit.start + 1..unit.end;
-            if results.len() < 2
-                || (unit.start..unit.end)
-                    .map(|index| size(index, false))
-                    .sum::<usize>()
-                    <= limit
-            {
+            let limit = if results.len() < 2 {
+                room
+            } else {
+                room - room / 4
+            };
+            let shown: usize = (unit.start..unit.end)
+                .map(|index| size(index, held_back[index]))
+                .sum();
+            if shown <= limit {
                 continue;
             }
             let mut used: usize = (unit.start..unit.end).map(|index| size(index, true)).sum();
-            for index in results {
+            for index in
+                results.filter(|index| !earlier_plan.held_back.contains(&messages[*index].id))
+            {
                 let extra = size(index, false).saturating_sub(size(index, true));
                 if used + extra <= limit {
                     used += extra;
@@ -573,26 +614,16 @@ impl SlidingWindow {
         held_back
     }
 
-    /// How each unit is shown.
-    ///
-    /// Before the latest user message (`latest_user`), long results become
-    /// pointers in all but the last few messages. After it, results stay in
-    /// full while there is room; then the oldest are shortened together, and
-    /// when even that is too much, the oldest calls are left out together. The
-    /// steps in between only add to the end of the prompt, so the engine does
-    /// not read all of it again. A part of the room is kept for the thinking
-    /// and notes the engine adds. The answer depends only on the history, so
-    /// each step repeats the choices of the steps before it.
-    fn unit_views(
+    /// How the units before the current request are shown: long results become
+    /// pointers in all but the last few messages before the latest user
+    /// message (`latest_user`). Units of the current request start in full.
+    fn earlier_views(
         units: &[HistoryUnit],
-        latest_unit: Option<usize>,
+        first_current: usize,
         latest_user: usize,
-        room: usize,
-        size: impl Fn(HistoryUnit, bool) -> usize,
     ) -> Vec<UnitView> {
         const RECENT_MESSAGES: usize = 3;
-        let first_current = latest_unit.map_or(units.len(), |index| index + 1);
-        let mut views: Vec<UnitView> = units
+        units
             .iter()
             .enumerate()
             .map(|(index, unit)| {
@@ -602,29 +633,44 @@ impl SlidingWindow {
                     UnitView::Full
                 }
             })
-            .collect();
-        let earlier: usize = units[..first_current]
-            .iter()
-            .enumerate()
-            .filter(|(index, unit)| unit.complete && Some(*index) != latest_unit)
-            .map(|(index, unit)| size(*unit, views[index] == UnitView::Shortened))
-            .sum();
-        // Earlier exchanges keep their place, up to half of the room.
-        let room = room.saturating_sub(earlier).max(room / 2);
+            .collect()
+    }
+
+    /// How each step of the current request is shown.
+    ///
+    /// Results stay in full while there is room; then the oldest are shortened
+    /// together, and when even that is too much, the oldest calls are left out
+    /// together. The steps in between only add to the end of the prompt, so the
+    /// engine does not read all of it again. A part of the room is kept for the
+    /// thinking and notes the engine adds. Steps the request already planned
+    /// (`known`) are never shown larger than before.
+    fn plan_current(
+        units: &[HistoryUnit],
+        views: &mut [UnitView],
+        room: usize,
+        known: impl Fn(HistoryUnit) -> Option<UnitView>,
+        size: impl Fn(HistoryUnit, bool) -> usize,
+    ) {
+        let last_known = units.iter().rposition(|unit| known(*unit).is_some());
         let full = room - room / 4;
         let mut used = 0;
-        let mut oldest_full = first_current;
-        let mut oldest_kept = first_current;
-        for newest in first_current..units.len() {
+        let mut oldest_full = 0;
+        let mut oldest_kept = 0;
+        for newest in 0..units.len() {
             if !units[newest].complete {
                 continue;
             }
-            used += size(units[newest], false);
-            if used <= full {
+            views[newest] = known(units[newest]).unwrap_or(UnitView::Full);
+            used += match views[newest] {
+                UnitView::Full => size(units[newest], false),
+                UnitView::Shortened => size(units[newest], true),
+                UnitView::LeftOut => 0,
+            };
+            if used <= full || last_known.is_some_and(|last| newest < last) {
                 continue;
             }
             while oldest_full < newest && used > full / 2 {
-                if units[oldest_full].complete {
+                if units[oldest_full].complete && views[oldest_full] == UnitView::Full {
                     views[oldest_full] = UnitView::Shortened;
                     used = used.saturating_sub(size(units[oldest_full], false))
                         + size(units[oldest_full], true);
@@ -636,14 +682,13 @@ impl SlidingWindow {
                 continue;
             }
             while oldest_kept < newest && used > full {
-                if units[oldest_kept].complete {
+                if units[oldest_kept].complete && views[oldest_kept] == UnitView::Shortened {
                     views[oldest_kept] = UnitView::LeftOut;
                     used = used.saturating_sub(size(units[oldest_kept], true));
                 }
                 oldest_kept += 1;
             }
         }
-        views
     }
 
     fn history_units(branch_messages: &[MessageRecord]) -> Vec<HistoryUnit> {

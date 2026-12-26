@@ -1113,6 +1113,7 @@ async fn compaction_produces_latest_l2_and_skips_recompaction_of_identical_histo
             project_root: None,
             explicit_memories: &[],
             model_input: &crate::attachments::ModelInput::default(),
+            earlier_plan: &crate::context::HistoryPlan::default(),
         },
     )
     .unwrap();

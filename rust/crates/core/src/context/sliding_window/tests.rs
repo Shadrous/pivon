@@ -131,6 +131,7 @@ fn old_attachments_go_before_old_text() {
             project_root: None,
             explicit_memories: &[],
             model_input: input,
+            earlier_plan: &HistoryPlan::default(),
         })
         .unwrap()
         .messages
@@ -210,6 +211,7 @@ fn grounding_is_reserved_before_filling_history() {
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
     assert!(assembled.accounting.injected_tokens > 0);
@@ -274,6 +276,7 @@ fn test_sliding_window_assembly_and_budget_respect() {
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
 
@@ -336,6 +339,7 @@ fn large_tool_group_is_omitted_as_a_whole_and_latest_prompt_is_retained() {
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
 
@@ -391,6 +395,7 @@ fn fitting_multi_call_group_keeps_envelope_and_all_results() {
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
     let messages = &assembled.messages;
@@ -433,6 +438,7 @@ fn oversized_latest_prompt_returns_capacity_error_instead_of_system_only_request
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .expect_err("latest prompt overflow must be explicit");
     assert!(error.to_string().contains("current user prompt"));
@@ -563,6 +569,7 @@ fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
     assert!(first.needs_compaction);
@@ -588,6 +595,7 @@ fn incremental_compaction_skips_covered_prefix_and_clears_needs_compaction() {
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
     assert!(!second.needs_compaction);
@@ -647,6 +655,7 @@ fn branch_isolation_l1_summary_on_branch_a_does_not_suppress_branch_b_compaction
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
     assert!(assembled.needs_compaction);
@@ -695,6 +704,7 @@ fn a_result_too_large_for_the_window_becomes_a_pointer_not_a_missing_call() {
         project_root: None,
         explicit_memories: &[],
         model_input: &ModelInput::default(),
+        earlier_plan: &HistoryPlan::default(),
     })
     .unwrap();
 
@@ -767,6 +777,7 @@ fn results_after_each_step(steps: usize, lines: usize) -> Vec<Vec<String>> {
                 project_root: None,
                 explicit_memories: &[],
                 model_input: &ModelInput::default(),
+                earlier_plan: &HistoryPlan::default(),
             })
             .unwrap();
             assert!(assembled.accounting.fits_context);
@@ -879,6 +890,7 @@ fn a_batch_too_large_for_the_window_shows_the_results_that_fit() {
             project_root: None,
             explicit_memories: &[],
             model_input: &ModelInput::default(),
+            earlier_plan: &HistoryPlan::default(),
         })
         .unwrap();
         assert!(assembled.accounting.fits_context);
@@ -901,4 +913,153 @@ fn a_batch_too_large_for_the_window_shows_the_results_that_fit() {
     history[1].tool_calls_json = Some(serde_json::to_string(&few).unwrap());
     history.truncate(4);
     assert_eq!(shown(&history), [true, true]);
+}
+
+/// The latest user message and `steps` calls with one result each.
+fn request_history(steps: usize, lines: usize) -> Vec<MessageRecord> {
+    let mut history = vec![record("latest", "user", "fix it", None, None, None)];
+    for step in 0..steps {
+        let id = format!("call{step}");
+        let calls = serde_json::to_string(&vec![ToolCall {
+            id: id.clone(),
+            call_type: "function".to_string(),
+            function: crate::engine::FunctionCall {
+                name: "read_file".to_string(),
+                arguments: "{}".to_string(),
+            },
+        }])
+        .unwrap();
+        history.push(record(&id, "assistant", "", None, Some(calls), None));
+        history.push(record(
+            &format!("{step:08}-result"),
+            "tool",
+            &format!("line {step}\n").repeat(lines),
+            Some(&id),
+            None,
+            Some("read_file"),
+        ));
+    }
+    history
+}
+
+fn plan_step(
+    history: &[MessageRecord],
+    headroom: usize,
+    earlier_plan: &HistoryPlan,
+) -> AssembledContext {
+    let mut budget = ContextBudget::new(8192, 2048);
+    budget.total_context -= headroom;
+    SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
+        system_prompt: "system",
+        injected_memory: &InjectedMemory::new(),
+        summaries: &[],
+        branch_messages: history,
+        budget: &budget,
+        token_counter: &TokenCounter::new("127.0.0.1", 9),
+        tools_schema: None,
+        session_id: "",
+        project_root: None,
+        explicit_memories: &[],
+        model_input: &ModelInput::default(),
+        earlier_plan,
+    })
+    .unwrap()
+}
+
+/// Text shown for each result, by its first line.
+fn shown_in_full(assembled: &AssembledContext) -> Vec<String> {
+    assembled
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Tool)
+        .filter_map(|message| message.content.as_deref()?.lines().next())
+        .filter(|line| line.starts_with("line "))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn planning_again_with_less_room_never_brings_a_result_back() {
+    for steps in 4..30 {
+        let history = request_history(steps, 200);
+        let first = plan_step(&history, 0, &HistoryPlan::default());
+        let mut before = shown_in_full(&first);
+        let (mut tokens, mut plan) = (first.total_tokens, first.plan);
+        for headroom in [256, 512, 768, 1024, 0] {
+            let again = plan_step(&history, headroom, &plan);
+            let now = shown_in_full(&again);
+            assert!(
+                now.iter().all(|line| before.contains(line)),
+                "{steps} steps, headroom {headroom}: {before:?} became {now:?}"
+            );
+            assert!(again.total_tokens <= tokens);
+            (before, tokens, plan) = (now, again.total_tokens, again.plan);
+        }
+    }
+}
+
+#[test]
+fn a_large_step_does_not_push_out_the_earlier_conversation() {
+    let mut history = vec![
+        record(
+            "q",
+            "user",
+            &"earlier question ".repeat(300),
+            None,
+            None,
+            None,
+        ),
+        record(
+            "a",
+            "assistant",
+            &"earlier answer ".repeat(500),
+            None,
+            None,
+            None,
+        ),
+    ];
+    let calls: Vec<ToolCall> = (0..8)
+        .map(|file| ToolCall {
+            id: format!("call{file}"),
+            call_type: "function".to_string(),
+            function: crate::engine::FunctionCall {
+                name: "read_file".to_string(),
+                arguments: "{}".to_string(),
+            },
+        })
+        .collect();
+    let calls = serde_json::to_string(&calls).unwrap();
+    history.push(record("latest", "user", "read all", None, None, None));
+    history.push(record("calls", "assistant", "", None, Some(calls), None));
+    for file in 0..8 {
+        history.push(record(
+            &format!("{file:08}-result"),
+            "tool",
+            &format!("line {file}\n").repeat(300),
+            Some(&format!("call{file}")),
+            None,
+            Some("read_file"),
+        ));
+    }
+    let assembled = plan_step(&history, 0, &HistoryPlan::default());
+    assert!(assembled.messages.iter().any(|message| message
+        .content
+        .as_deref()
+        .is_some_and(|text| text.starts_with("earlier question"))));
+    assert!(!shown_in_full(&assembled).is_empty());
+}
+
+#[test]
+fn one_result_larger_than_the_window_keeps_the_calls_before_it() {
+    let mut history = request_history(3, 20);
+    let huge = history.last_mut().unwrap();
+    huge.content = Some("huge\n".repeat(20_000));
+    let assembled = plan_step(&history, 0, &HistoryPlan::default());
+    assert_eq!(shown_in_full(&assembled), ["line 0", "line 1"]);
+    let calls = assembled
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Tool)
+        .count();
+    assert_eq!(calls, 3, "the large one is a pointer");
 }

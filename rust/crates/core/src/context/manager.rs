@@ -3,7 +3,7 @@ use crate::context::budget::ContextBudget;
 use crate::context::explicit_memory::relevant_memories;
 use crate::context::injected_memory::{InjectedChunk, InjectedMemory};
 use crate::context::sliding_window::{
-    AssembledContext, AssemblyInput, ContextAccounting, SlidingWindow,
+    AssembledContext, AssemblyInput, ContextAccounting, HistoryPlan, SlidingWindow,
 };
 use crate::context::summarizer::HierarchicalSummarizer;
 use crate::context::token_counter::TokenCounter;
@@ -76,7 +76,6 @@ impl SessionContext {
 pub struct ContextManager {
     metadata_store: MetadataStore,
     token_counter: TokenCounter,
-    budget: ContextBudget,
     summarizer: Arc<HierarchicalSummarizer>,
     injected_memory: Mutex<InjectedMemory>,
     active_session_id: Mutex<Option<String>>,
@@ -136,13 +135,11 @@ impl ContextManager {
         // The harness owns skill discovery and keeps only metadata in its
         // registry. Full skill documents are loaded by read_skills on demand.
         pivon_tools::skills::refresh_skill_storage(None);
-        let budget = ContextBudget::from_config(config);
 
         let env_config = config.clone();
         Self {
             metadata_store,
             token_counter,
-            budget,
             summarizer,
             injected_memory: Mutex::new(InjectedMemory::new()),
             active_session_id: Mutex::new(None),
@@ -281,10 +278,15 @@ impl ContextManager {
     /// Replace the user-editable system prompt without rebuilding persistence.
     pub fn update_system_prompt(&mut self, config: &PivonConfig) {
         self.system_prompt = config.build_grounded_system_prompt();
-        self.budget = ContextBudget::from_config(config);
         let env_config = config.clone();
         self.environment_provider = Arc::new(move || env_config.host_environment());
         self.model_config = config.clone();
+    }
+
+    /// Worked out each time: Strata reports the context it really serves only
+    /// once it runs.
+    fn budget(&self) -> ContextBudget {
+        ContextBudget::from_config(&self.model_config)
     }
 
     /// Retrieve active session ID.
@@ -656,10 +658,12 @@ impl ContextManager {
         tools_schema: Option<&Value>,
         token_counter: &TokenCounter,
     ) -> Result<AssembledContext> {
-        self.assemble_submission(context, tools_schema, token_counter, false, 0)
+        let start = HistoryPlan::default();
+        self.assemble_submission(context, tools_schema, token_counter, false, 0, &start)
     }
 
     /// Budget the chosen prompt before selecting history and recalled memories.
+    /// `earlier_plan` is the plan the same request was last assembled with.
     pub fn assemble_submission(
         &self,
         context: &SessionContext,
@@ -667,9 +671,16 @@ impl ContextManager {
         token_counter: &TokenCounter,
         answer_only: bool,
         headroom: usize,
+        earlier_plan: &HistoryPlan,
     ) -> Result<AssembledContext> {
-        let assembled =
-            self.build_submission(context, tools_schema, token_counter, answer_only, headroom)?;
+        let assembled = self.build_submission(
+            context,
+            tools_schema,
+            token_counter,
+            answer_only,
+            headroom,
+            earlier_plan,
+        )?;
 
         self.last_request_accounting
             .lock()
@@ -698,6 +709,7 @@ impl ContextManager {
         token_counter: &TokenCounter,
         answer_only: bool,
         headroom: usize,
+        earlier_plan: &HistoryPlan,
     ) -> Result<AssembledContext> {
         let session = self.require_session(context)?;
         let leaf_id = context.leaf_id.as_deref();
@@ -736,7 +748,7 @@ impl ContextManager {
         // A measured window belongs to a single submission with a fixed
         // thinking level. Keep its full active reserve instead of reserving
         // another preset's ceiling. The engine rechecks each final payload.
-        let mut budget = self.budget.clone();
+        let mut budget = self.budget();
         if let Some(measured) = token_counter.measurement(tools_schema) {
             budget.generation_reserve = measured.reserve;
         }
@@ -754,6 +766,7 @@ impl ContextManager {
             project_root: project_root.as_deref(),
             explicit_memories: &explicit_memories,
             model_input: &crate::attachments::model_input(&self.model_config),
+            earlier_plan,
         })
     }
 
@@ -811,8 +824,9 @@ impl ContextManager {
         context: &SessionContext,
         tools_schema: Option<&Value>,
     ) -> Result<ContextStats> {
+        let start = HistoryPlan::default();
         let assembled =
-            self.build_submission(context, tools_schema, &self.token_counter, false, 0)?;
+            self.build_submission(context, tools_schema, &self.token_counter, false, 0, &start)?;
         let mut stats = self.context_stats(context, Some(assembled.accounting))?;
         stats.request_accounted = false;
         Ok(stats)
@@ -834,13 +848,14 @@ impl ContextManager {
         let injected_count = injected_guard.len();
 
         let accounting = accounting.unwrap_or_default();
+        let budget = self.budget();
 
         Ok(ContextStats {
             session_id: session.id,
             session_title: session.title,
             is_summarizing: session.is_summarizing,
-            total_context: self.budget.total_context,
-            generation_reserve: self.budget.generation_reserve,
+            total_context: budget.total_context,
+            generation_reserve: budget.generation_reserve,
             total_branch_messages: branch.len(),
             included_history_messages: accounting.included_history_messages,
             request_accounted: accounting.assembled_tokens > 0,

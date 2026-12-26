@@ -150,19 +150,8 @@ impl InferenceEngine {
             if let Some(refreshed) = (hooks.prepare_request)(state.plan_headroom, messages)? {
                 state.semantic_accounting = refreshed;
             }
-            // Context preparation can introduce a stored-result handle mid-request.
-            if turn == 0
-                || (self.config.routes_tools()
-                    && !offers_tool(state.tools_schema.as_ref(), "read_result")
-                    && crate::routing::needs_read_result(messages))
-            {
-                state.tools_schema = resolve_routed_tools_schema(
-                    &self.config,
-                    messages,
-                    dispatcher,
-                    &mut hooks.on_event,
-                )?;
-                state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
+            if turn == 0 || self.lacks_read_result(&state, messages) {
+                self.offer_tools(&mut state, messages, dispatcher, &mut hooks.on_event)?;
             }
             let one_time = (state.retry_note.clone(), state.thinking_off_now);
             let mut prepared = self.prepare_turn_request(
@@ -176,28 +165,40 @@ impl InferenceEngine {
                 .await?;
             // The history was planned without the wrappers, notes and extra
             // tools of the final request. If those do not fit, plan again
-            // with that much kept free, now and for the later turns.
-            let over = prepared
-                .accounting
-                .request_total_tokens
-                .saturating_sub(prepared.accounting.total_context);
-            if over > 0 {
+            // with that much kept free, now and for the later turns. A second
+            // time only for `read_result`, when the new plan calls for it.
+            for _ in 0..2 {
+                let over = prepared
+                    .accounting
+                    .request_total_tokens
+                    .saturating_sub(prepared.accounting.total_context);
+                if over == 0 {
+                    break;
+                }
                 // In coarse steps: every change of plan moves the prompt.
                 let step = (prepared.accounting.total_context / 32).max(1);
                 let headroom = (state.plan_headroom + over).next_multiple_of(step);
-                if let Some(refreshed) = (hooks.prepare_request)(headroom, messages)? {
-                    state.plan_headroom = headroom;
-                    state.semantic_accounting = refreshed;
-                    (state.retry_note, state.thinking_off_now) = one_time;
-                    prepared = self.prepare_turn_request(
-                        turn,
-                        messages,
-                        dispatcher.is_empty(),
-                        &mut state,
-                        &mut |_| Ok(()),
-                    )?;
-                    self.measure_capacity(&mut prepared, &state, cancel_token.as_ref())
-                        .await?;
+                let Some(refreshed) = (hooks.prepare_request)(headroom, messages)? else {
+                    break;
+                };
+                state.plan_headroom = headroom;
+                state.semantic_accounting = refreshed;
+                let offer_read_result = self.lacks_read_result(&state, messages);
+                if offer_read_result {
+                    self.offer_tools(&mut state, messages, dispatcher, &mut hooks.on_event)?;
+                }
+                (state.retry_note, state.thinking_off_now) = one_time.clone();
+                prepared = self.prepare_turn_request(
+                    turn,
+                    messages,
+                    dispatcher.is_empty(),
+                    &mut state,
+                    &mut |_| Ok(()),
+                )?;
+                self.measure_capacity(&mut prepared, &state, cancel_token.as_ref())
+                    .await?;
+                if !offer_read_result {
+                    break;
                 }
             }
             check_capacity(turn, &prepared.accounting, &mut hooks.on_request)?;
@@ -279,6 +280,30 @@ impl InferenceEngine {
             "Tool loop reached maximum allowed turns ({}) without concluding.",
             self.config.max_tool_turns
         )
+    }
+
+    /// Planning the history can turn a result into a pointer, which the model
+    /// can only read with `read_result`.
+    fn lacks_read_result(&self, state: &TurnLoopState, messages: &[ChatMessage]) -> bool {
+        self.config.routes_tools()
+            && !offers_tool(state.tools_schema.as_ref(), "read_result")
+            && crate::routing::needs_read_result(messages)
+    }
+
+    fn offer_tools<E>(
+        &self,
+        state: &mut TurnLoopState,
+        messages: &[ChatMessage],
+        dispatcher: &ToolDispatcher,
+        on_event: &mut E,
+    ) -> Result<()>
+    where
+        E: FnMut(ToolEngineEvent<'_>) -> Result<()>,
+    {
+        state.tools_schema =
+            resolve_routed_tools_schema(&self.config, messages, dispatcher, on_event)?;
+        state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
+        Ok(())
     }
 
     fn init_turn_loop_state(

@@ -11,8 +11,8 @@ pub use budget::ContextBudget;
 pub use injected_memory::{InjectedChunk, InjectedMemory};
 pub use manager::{ContextManager, ContextStats, SessionContext};
 pub use sliding_window::{
-    replace_explicit_memory_message, AssembledContext, ContextAccounting, SlidingWindow,
-    EXPLICIT_MEMORY_MESSAGE_NAME,
+    replace_explicit_memory_message, AssembledContext, ContextAccounting, HistoryPlan,
+    SlidingWindow, EXPLICIT_MEMORY_MESSAGE_NAME,
 };
 pub use summarizer::HierarchicalSummarizer;
 pub use token_counter::TokenCounter;

@@ -3303,9 +3303,7 @@ async fn policy_revocation_interrupts_stalled_inference_stream() {
         .get_or_init(|| AsyncMutex::new(()))
         .lock()
         .await;
-    let policy = pivon_tools::ToolExecutionPolicy::current();
-    let previous_policy = policy.internet_enabled();
-    policy.set_internet_enabled(true);
+    let _internet = crate::internet_test::internet(true).await;
     ProcessRegistry::global().mark_ready_for_test().await;
 
     let (port, ready, release) = stalled_inference_fixture().await;
@@ -3327,7 +3325,7 @@ async fn policy_revocation_interrupts_stalled_inference_stream() {
     });
 
     ready.await.expect("fixture should send an initial event");
-    policy.set_internet_enabled(false);
+    pivon_tools::ToolExecutionPolicy::set_current_internet_enabled(false);
 
     let result = tokio::time::timeout(Duration::from_secs(2), task)
         .await
@@ -3339,7 +3337,6 @@ async fn policy_revocation_interrupts_stalled_inference_stream() {
         "unexpected stream error: {error:#}"
     );
     let _ = release.send(());
-    policy.set_internet_enabled(previous_policy);
 }
 
 #[tokio::test]
@@ -3466,9 +3463,7 @@ async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
         .get_or_init(|| AsyncMutex::new(()))
         .lock()
         .await;
-    let policy = pivon_tools::ToolExecutionPolicy::current();
-    let previous_policy = policy.internet_enabled();
-    policy.set_internet_enabled(false);
+    let _internet = crate::internet_test::internet(false).await;
     ProcessRegistry::global().mark_ready_for_test().await;
 
     let source_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -3537,8 +3532,6 @@ async fn inference_redirect_policy_blocks_loopback_to_public_forwarding() {
             .await
             .is_err()
     );
-
-    policy.set_internet_enabled(previous_policy);
 }
 
 #[test]
@@ -5352,4 +5345,73 @@ async fn a_request_that_overruns_its_plan_is_planned_again_with_room() {
     let planned = planned.into_inner().unwrap();
     assert_eq!(planned[0], 0);
     assert!(planned[1] > 1_000, "{planned:?}");
+}
+
+#[tokio::test]
+async fn a_new_plan_that_shows_a_pointer_also_offers_read_result() {
+    struct ReadResult;
+    #[async_trait]
+    impl Tool for ReadResult {
+        fn name(&self) -> &str {
+            "read_result"
+        }
+        fn description(&self) -> &str {
+            "Read a stored result."
+        }
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        async fn execute(&self, _args: Value) -> Result<String> {
+            Ok(String::new())
+        }
+    }
+    let _test_lock = INFERENCE_POLICY_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let (port, mut captured) = single_response_transport().await;
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            context_length: 4096,
+            max_tokens: 256,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("pivon-replan-tools-model-root"),
+            model_file: "replan-tools-fixture.gguf".to_string(),
+            ..PivonConfig::default()
+        },
+    };
+    let mut dispatcher = ToolDispatcher::new();
+    dispatcher.register(Arc::new(ReadResult));
+    let mut messages = vec![ChatMessage::user("question")];
+    engine
+        .chat_with_tools_async_approval_streaming_with_request_preparation(
+            &mut messages,
+            &dispatcher,
+            |_, _, _| async { true },
+            |_| Ok(()),
+            |_| {},
+            |accounting| assert!(accounting.fits_context),
+            None,
+            |headroom, messages: &mut Vec<ChatMessage>| {
+                let earlier = if headroom == 0 {
+                    "old ".repeat(6_000)
+                } else {
+                    "[#r0123456789abcdef: stored result]".to_string()
+                };
+                *messages = vec![
+                    ChatMessage::user(earlier),
+                    ChatMessage::assistant("ok"),
+                    ChatMessage::user("question"),
+                ];
+                Ok(Some(ContextAccounting::default()))
+            },
+            None,
+        )
+        .await
+        .expect("the second plan fits");
+    let request = captured.recv().await.unwrap();
+    assert_eq!(request["tools"][0]["function"]["name"], "read_result");
 }
