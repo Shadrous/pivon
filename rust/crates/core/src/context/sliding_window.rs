@@ -215,6 +215,14 @@ struct HistoryUnit {
     complete: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnitView {
+    Full,
+    /// Long tool results are shown as pointers.
+    Shortened,
+    LeftOut,
+}
+
 impl SlidingWindow {
     pub(crate) fn assemble_with_explicit_memories(
         input: AssemblyInput<'_>,
@@ -351,13 +359,17 @@ impl SlidingWindow {
         // before old text.
         let mut selected_units = vec![false; history_units.len()];
         let mut keep_media = vec![false; history_units.len()];
-        let mut shortened = Self::units_to_shorten(
+        let views = Self::unit_views(
             &history_units,
             mandatory_unit,
             latest_user_index.unwrap_or(working_messages.len()),
             working_budget.saturating_sub(mandatory_tokens),
             |unit, shorten| size_of(unit, false, shorten),
         );
+        let mut shortened: Vec<bool> = views
+            .iter()
+            .map(|view| *view == UnitView::Shortened)
+            .collect();
         let mut accumulated_tokens = 0;
 
         // Reserve the latest user prompt before considering optional history.
@@ -381,7 +393,7 @@ impl SlidingWindow {
             }
 
             let unit = history_units[unit_index];
-            if !unit.complete {
+            if !unit.complete || views[unit_index] == UnitView::LeftOut {
                 continue;
             }
 
@@ -507,56 +519,77 @@ impl SlidingWindow {
         })
     }
 
-    /// Which units show their long tool results as pointers.
+    /// How each unit is shown.
     ///
-    /// Before the latest user message (`latest_user`), all but the last few
-    /// messages. After it, results stay in full while there is room; then the
-    /// oldest are shortened together until the rest fills half of it. The
+    /// Before the latest user message (`latest_user`), long results become
+    /// pointers in all but the last few messages. After it, results stay in
+    /// full while there is room; then the oldest are shortened together, and
+    /// when even that is too much, the oldest calls are left out together. The
     /// steps in between only add to the end of the prompt, so the engine does
-    /// not read all of it again. The answer depends only on the history, so
-    /// every step finds the same one.
-    fn units_to_shorten(
+    /// not read all of it again. A part of the room is kept for the thinking
+    /// and notes the engine adds. The answer depends only on the history, so
+    /// each step repeats the choices of the steps before it.
+    fn unit_views(
         units: &[HistoryUnit],
         latest_unit: Option<usize>,
         latest_user: usize,
         room: usize,
         size: impl Fn(HistoryUnit, bool) -> usize,
-    ) -> Vec<bool> {
+    ) -> Vec<UnitView> {
         const RECENT_MESSAGES: usize = 3;
         let first_current = latest_unit.map_or(units.len(), |index| index + 1);
-        let mut shorten: Vec<bool> = units
+        let mut views: Vec<UnitView> = units
             .iter()
             .enumerate()
-            .map(|(index, unit)| index < first_current && unit.end + RECENT_MESSAGES <= latest_user)
+            .map(|(index, unit)| {
+                if index < first_current && unit.end + RECENT_MESSAGES <= latest_user {
+                    UnitView::Shortened
+                } else {
+                    UnitView::Full
+                }
+            })
             .collect();
         let earlier: usize = units[..first_current]
             .iter()
             .enumerate()
             .filter(|(index, unit)| unit.complete && Some(*index) != latest_unit)
-            .map(|(index, unit)| size(*unit, shorten[index]))
+            .map(|(index, unit)| size(*unit, views[index] == UnitView::Shortened))
             .sum();
         // Earlier exchanges keep their place, up to half of the room.
         let room = room.saturating_sub(earlier).max(room / 2);
+        let full = room - room / 4;
         let mut used = 0;
         let mut oldest_full = first_current;
+        let mut oldest_kept = first_current;
         for newest in first_current..units.len() {
             if !units[newest].complete {
                 continue;
             }
             used += size(units[newest], false);
-            if used <= room {
+            if used <= full {
                 continue;
             }
-            while oldest_full < newest && used > room / 2 {
+            while oldest_full < newest && used > full / 2 {
                 if units[oldest_full].complete {
-                    shorten[oldest_full] = true;
+                    views[oldest_full] = UnitView::Shortened;
                     used = used.saturating_sub(size(units[oldest_full], false))
                         + size(units[oldest_full], true);
                 }
                 oldest_full += 1;
             }
+            // Calls may use the kept part too before the oldest go.
+            if used <= room {
+                continue;
+            }
+            while oldest_kept < newest && used > full {
+                if units[oldest_kept].complete {
+                    views[oldest_kept] = UnitView::LeftOut;
+                    used = used.saturating_sub(size(units[oldest_kept], true));
+                }
+                oldest_kept += 1;
+            }
         }
-        shorten
+        views
     }
 
     fn history_units(branch_messages: &[MessageRecord]) -> Vec<HistoryUnit> {

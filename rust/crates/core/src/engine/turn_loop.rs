@@ -182,7 +182,9 @@ impl InferenceEngine {
                 .request_total_tokens
                 .saturating_sub(prepared.accounting.total_context);
             if over > 0 {
-                let headroom = state.plan_headroom + over;
+                // In coarse steps: every change of plan moves the prompt.
+                let step = (prepared.accounting.total_context / 32).max(1);
+                let headroom = (state.plan_headroom + over).next_multiple_of(step);
                 if let Some(refreshed) = (hooks.prepare_request)(headroom, messages)? {
                     state.plan_headroom = headroom;
                     state.semantic_accounting = refreshed;
@@ -432,18 +434,21 @@ impl InferenceEngine {
             )
         };
         // The history was planned without the carried thinking; when it does
-        // not fit, the oldest thinking goes first. It goes for good and with
-        // some room to spare, so the next steps do not change the prompt again.
+        // not fit, the older thinking goes. It goes together and for good, so
+        // the next steps do not change the prompt again.
         let mut accounting = account(&prepared_messages);
         let mut dropped = Vec::new();
         if !accounting.fits_context {
-            let target = accounting.total_context - accounting.total_context / 8;
-            while accounting.request_total_tokens > target {
-                let Some(call_id) = drop_oldest_reasoning(&mut prepared_messages) else {
-                    break;
-                };
-                dropped.push(call_id);
+            let carried = prepared_messages
+                .iter()
+                .filter(|message| message.reasoning_content.is_some())
+                .count();
+            for left in (0..carried).rev() {
+                dropped.extend(drop_oldest_reasoning(&mut prepared_messages));
                 accounting = account(&prepared_messages);
+                if left <= 1 && accounting.fits_context {
+                    break;
+                }
             }
         }
         for call_id in dropped {

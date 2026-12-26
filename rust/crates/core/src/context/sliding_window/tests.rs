@@ -776,7 +776,6 @@ fn results_after_each_step(steps: usize, lines: usize) -> Vec<Vec<String>> {
                 .filter(|message| message.role == MessageRole::Tool)
                 .map(|message| message.content.unwrap())
                 .collect();
-            assert_eq!(results.len(), step + 1, "no call is dropped");
             results
         })
         .collect()
@@ -803,4 +802,31 @@ fn most_steps_only_add_to_the_end_of_the_prompt() {
     for results in &steps {
         assert!(!super::super::ledger::is_pointer(results.last().unwrap()));
     }
+}
+
+#[test]
+fn a_shortened_or_left_out_result_never_comes_back() {
+    let steps = results_after_each_step(90, 300);
+    let shown = |results: &[String], step: usize| {
+        let (full, handle) = (format!("line {step}\n"), format!("#r{step:08}"));
+        results.iter().find_map(|result| {
+            if result.starts_with(&full) {
+                Some(2)
+            } else {
+                result.contains(&handle).then_some(1)
+            }
+        })
+    };
+    for step in 0..steps.len() {
+        let views: Vec<i32> = steps[step..]
+            .iter()
+            .map(|results| shown(results, step).unwrap_or(0))
+            .collect();
+        assert_eq!(views[0], 2, "the newest result is in full");
+        assert!(views.windows(2).all(|pair| pair[1] <= pair[0]), "{views:?}");
+    }
+    assert!(
+        steps.last().unwrap().len() < 90,
+        "the oldest calls are left out"
+    );
 }
