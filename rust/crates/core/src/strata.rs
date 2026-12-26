@@ -230,6 +230,7 @@ pub fn write_run_config(
     model_id: &str,
     context: usize,
     draft: bool,
+    options: &[String],
 ) -> Result<PathBuf> {
     let state = install.state_dir();
     // One converted tokenizer per pack: another model's must not be reused.
@@ -252,6 +253,9 @@ pub fn write_run_config(
         "parallel": 1,
         "drafting": if draft { "dflash2" } else { "off" },
     });
+    if let Some(args) = config["args"].as_array_mut() {
+        args.extend(options.iter().map(|option| option.as_str().into()));
+    }
     if cfg!(target_os = "macos") {
         config["backend"] = "metal".into();
     }

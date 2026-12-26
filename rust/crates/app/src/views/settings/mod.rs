@@ -3,6 +3,7 @@
 //! hands it to `api::desktop::save_settings`.
 
 mod advanced;
+mod engine_options;
 mod extensions;
 mod general;
 mod model;
@@ -25,6 +26,7 @@ use gpui::{
 };
 use pivon_api::desktop::{self, AppFolder, ThinkingMode, ThinkingTier};
 use pivon_core::config::PivonConfig;
+use pivon_core::engine_options::EngineOption;
 use pivon_core::hardware::VramSnapshot;
 use pivon_core::runtime::RuntimeConfigStatus;
 use pivon_core::sampling::SamplingSettings;
@@ -98,6 +100,8 @@ pub struct SettingsView {
     confirm: Option<Confirm>,
     /// The selected model's own sampling, keyed by its path.
     recommended_sampling: Option<(std::path::PathBuf, SamplingSettings)>,
+    /// What the active engine offers, once asked.
+    engine_options: Option<Vec<&'static EngineOption>>,
     /// Active per-model learned tool & argument aliases (`2.3` / `2.4`).
     learned_fixes: Vec<pivon_core::learned_fixes::LearnedFix>,
     loop_heads_overview: Option<pivon_api::loop_heads::LoopHeadsOverview>,
@@ -215,6 +219,7 @@ impl SettingsView {
             trust_error: None,
             confirm: None,
             recommended_sampling: None,
+            engine_options: None,
             learned_fixes: Vec::new(),
             loop_heads_overview: None,
             loop_head_busy_id: None,
@@ -263,7 +268,10 @@ impl SettingsView {
                 self.load_file_batches(cx);
             }
             Section::General => self.refresh_runtime(cx),
-            Section::Advanced => self.load_recommended_sampling(cx),
+            Section::Advanced => {
+                self.load_recommended_sampling(cx);
+                self.load_engine_options(cx);
+            }
             _ => {}
         }
         cx.notify();

@@ -28,7 +28,7 @@ struct ServerConfigIdentity {
     omlx_executable: Option<std::path::PathBuf>,
     omlx_paged_ssd_cache: bool,
     omlx_paged_ssd_cache_max_gb: u32,
-    omlx_speculative_mode: crate::engines::OmlxSpeculativeMode,
+    engine_options: crate::engine_options::OptionValues,
     strata_drafting: bool,
     server_host: String,
     server_port: u16,
@@ -52,7 +52,7 @@ impl ServerConfigIdentity {
             omlx_executable: config.engine.omlx_executable.clone(),
             omlx_paged_ssd_cache: config.engine.omlx_paged_ssd_cache,
             omlx_paged_ssd_cache_max_gb: config.engine.omlx_paged_ssd_cache_max_gb,
-            omlx_speculative_mode: config.engine.omlx_speculative_mode,
+            engine_options: config.engine_option_values().clone(),
             strata_drafting: config.engine.strata_drafting,
             server_host: config.server_host.clone(),
             server_port: config.server_port,
@@ -118,7 +118,9 @@ impl EngineLaunch {
                     .is_some_and(|caps| caps.has("--slot-save-path"))
                     .then(|| config.resolve_data_dir().join("cache").join("slots"))
                     .filter(|dir| std::fs::create_dir_all(dir).is_ok());
-                let mut launch = Self::llama_cpp(config, program, model_path, &plan.args, api_key);
+                let mut plan_args = plan.args.clone();
+                crate::engine_options::apply_args(&mut plan_args, config, caps.as_ref());
+                let mut launch = Self::llama_cpp(config, program, model_path, &plan_args, api_key);
                 if let Some(slot_dir) = slot_save_path {
                     launch.args.push("--slot-save-path".into());
                     launch.args.push(slot_dir.into_os_string());
@@ -154,11 +156,7 @@ impl EngineLaunch {
                     let _ = std::fs::create_dir_all(&cache_dir);
                 }
                 if let Some(model_id) = model_path.file_name().and_then(|n| n.to_str()) {
-                    sync_omlx_model_settings(
-                        &base_path,
-                        model_id,
-                        config.engine.omlx_speculative_mode,
-                    )?;
+                    crate::engine_options::save_omlx_settings(config, &base_path, model_id)?;
                 }
                 Ok(Self::omlx(
                     config,
@@ -176,6 +174,8 @@ impl EngineLaunch {
                     );
                 }
                 let pack = crate::strata::open_supported(model_path)?;
+                let mut options = Vec::new();
+                crate::engine_options::apply_args(&mut options, config, None);
                 let run_config = crate::strata::write_run_config(
                     &install,
                     &pack,
@@ -183,6 +183,7 @@ impl EngineLaunch {
                     config.context_length,
                     config.engine.strata_drafting
                         && crate::strata::find_drafter(model_path).is_some(),
+                    &options,
                 )?;
                 Ok(Self::strata(
                     config,
@@ -274,7 +275,10 @@ impl EngineLaunch {
             program,
             args,
             // Model downloads happen through Pivon's own consented flow.
-            env: vec![("HF_HUB_OFFLINE".to_string(), "1".to_string())],
+            env: [("HF_HUB_OFFLINE".to_string(), "1".to_string())]
+                .into_iter()
+                .chain(crate::engine_options::environment(config))
+                .collect(),
             secret_values: vec![api_key.to_string()],
         }
     }
@@ -410,55 +414,6 @@ fn read_python_shebang(script: &std::path::Path) -> Option<std::path::PathBuf> {
     } else {
         None
     }
-}
-
-/// Write or merge `mtp_enabled` / `dflash_enabled` for `model_id` inside
-/// `<base_path>/model_settings.json` (oMLX's per-model settings file),
-/// preserving any unrelated model entries and enforcing mutual exclusion.
-pub(crate) fn sync_omlx_model_settings(
-    base_path: &std::path::Path,
-    model_id: &str,
-    mode: crate::engines::OmlxSpeculativeMode,
-) -> Result<()> {
-    use crate::engines::OmlxSpeculativeMode;
-
-    let path = base_path.join("model_settings.json");
-    let mut root: serde_json::Map<String, serde_json::Value> = if path.is_file() {
-        std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    } else {
-        serde_json::Map::new()
-    };
-
-    let entry = root
-        .entry(model_id.to_string())
-        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-    if !entry.is_object() {
-        *entry = serde_json::Value::Object(serde_json::Map::new());
-    }
-    if let Some(obj) = entry.as_object_mut() {
-        match mode {
-            OmlxSpeculativeMode::Off => {
-                obj.insert("mtp_enabled".to_string(), serde_json::Value::Bool(false));
-                obj.insert("dflash_enabled".to_string(), serde_json::Value::Bool(false));
-            }
-            OmlxSpeculativeMode::Mtp => {
-                obj.insert("mtp_enabled".to_string(), serde_json::Value::Bool(true));
-                obj.insert("dflash_enabled".to_string(), serde_json::Value::Bool(false));
-            }
-            OmlxSpeculativeMode::Dflash => {
-                obj.insert("mtp_enabled".to_string(), serde_json::Value::Bool(false));
-                obj.insert("dflash_enabled".to_string(), serde_json::Value::Bool(true));
-            }
-        }
-    }
-
-    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(root))?;
-    std::fs::write(&path, serialized)
-        .with_context(|| format!("failed to write oMLX model settings at {}", path.display()))?;
-    Ok(())
 }
 
 impl EngineLaunch {
@@ -2401,45 +2356,6 @@ mod tests {
             .collect();
         assert!(no_cache_args.contains(&"--no-cache".to_string()));
         assert!(!no_cache_args.contains(&"--paged-ssd-cache-dir".to_string()));
-    }
-
-    #[test]
-    fn omlx_model_settings_writes_mutually_exclusive_mtp_and_dflash() {
-        let dir = std::env::temp_dir().join(format!(
-            "pivon-omlx-settings-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("model_settings.json"),
-            r#"{"other-model":{"temperature":0.5}}"#,
-        )
-        .unwrap();
-
-        sync_omlx_model_settings(
-            &dir,
-            "qwen3.5-4b",
-            crate::engines::OmlxSpeculativeMode::Dflash,
-        )
-        .unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("model_settings.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(parsed["other-model"]["temperature"], 0.5);
-        assert_eq!(parsed["qwen3.5-4b"]["dflash_enabled"], true);
-        assert_eq!(parsed["qwen3.5-4b"]["mtp_enabled"], false);
-
-        sync_omlx_model_settings(&dir, "qwen3.5-4b", crate::engines::OmlxSpeculativeMode::Mtp)
-            .unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(
-            &std::fs::read_to_string(dir.join("model_settings.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(parsed["qwen3.5-4b"]["mtp_enabled"], true);
-        assert_eq!(parsed["qwen3.5-4b"]["dflash_enabled"], false);
-
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

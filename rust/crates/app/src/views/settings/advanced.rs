@@ -182,6 +182,7 @@ impl SettingsView {
                     |c, v| c.allow_experimental_override = v,
                     cx,
                 ))),
+            any(self.engine_options_card(cx)),
             any(self.sampling_card(cx)),
             any(card(cx)
                 .child(strong("System prompt"))

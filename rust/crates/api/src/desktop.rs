@@ -380,6 +380,19 @@ pub fn recommended_sampling(config: &PivonConfig) -> pivon_core::sampling::Sampl
         .unwrap_or_default()
 }
 
+/// The expert options the configured engine offers. For llama.cpp and Bonsai
+/// this asks the installed build once, so call it off the UI thread.
+pub fn engine_options(
+    config: &PivonConfig,
+) -> Vec<&'static pivon_core::engine_options::EngineOption> {
+    let kind = config.engine.kind;
+    let caps = kind
+        .is_llama_server()
+        .then(|| pivon_core::engine_caps::probe(&config.resolve_active_llama_server_path()))
+        .flatten();
+    pivon_core::engine_options::options_for(kind, caps.as_ref()).collect()
+}
+
 /// Merge a quick-setting change made from `baseline` onto the latest saved
 /// configuration, so concurrent edits to other fields are not overwritten.
 pub fn merge_config_changes(

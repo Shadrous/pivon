@@ -88,11 +88,13 @@ fn the_run_config_names_the_pack_and_the_drafter_choice() {
     let install = StrataInstall {
         root: dir.join("engines").join("strata"),
     };
+    let options = ["--kv".to_owned(), "fp8".to_owned()];
     let read = |draft| -> Value {
-        let path = write_run_config(&install, &pack, "Inkling", 16_384, draft).unwrap();
+        let path = write_run_config(&install, &pack, "Inkling", 16_384, draft, &options).unwrap();
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     };
     let config = read(true);
+    assert_eq!(config["args"][4], "--kv");
     assert_eq!(config["args"][1], json!(pack.path));
     assert_eq!(config["args"][3], "16384");
     assert_eq!(config["model_name"], "Inkling");

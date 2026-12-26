@@ -130,20 +130,6 @@ impl fmt::Display for EngineKind {
     }
 }
 
-/// Speculative decoding mode for managed `oMLX` models (`model_settings.json`).
-///
-/// oMLX enforces that `mtp_enabled` and `dflash_enabled` are mutually exclusive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OmlxSpeculativeMode {
-    #[default]
-    Off,
-    /// Native multi-token prediction (`mtp_enabled = true`).
-    Mtp,
-    /// DFlash speculative decoding (`dflash_enabled = true`, e.g. Qwen3.5 MLX).
-    Dflash,
-}
-
 fn default_omlx_paged_ssd_cache() -> bool {
     true
 }
@@ -171,9 +157,6 @@ pub struct EngineSettings {
     /// Cap for oMLX paged SSD KV cache in GB (`--paged-ssd-cache-max-size`).
     #[serde(default = "default_omlx_paged_ssd_cache_max_gb")]
     pub omlx_paged_ssd_cache_max_gb: u32,
-    /// Speculative decoding mode written to `<base_path>/model_settings.json`.
-    #[serde(default)]
-    pub omlx_speculative_mode: OmlxSpeculativeMode,
     /// Use the DFlash 2 drafter beside a Strata pack.
     pub strata_drafting: bool,
     /// How llama.cpp stores conversation memory (KV cache).
@@ -210,7 +193,6 @@ impl Default for EngineSettings {
             omlx_executable: None,
             omlx_paged_ssd_cache: default_omlx_paged_ssd_cache(),
             omlx_paged_ssd_cache_max_gb: default_omlx_paged_ssd_cache_max_gb(),
-            omlx_speculative_mode: OmlxSpeculativeMode::Off,
             strata_drafting: true,
             kv_cache: crate::tuning::KvCacheType::default(),
             speculative: false,

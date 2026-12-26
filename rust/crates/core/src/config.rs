@@ -292,6 +292,11 @@ pub struct PivonConfig {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sampling: std::collections::BTreeMap<String, crate::sampling::SamplingSettings>,
 
+    /// Per-model expert options of the engine, keyed by `model_file` (see
+    /// `engine_options`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub engine_options: std::collections::BTreeMap<String, crate::engine_options::OptionValues>,
+
     /// Per-model curated Loop Head selection and depth, keyed by `model_file`.
     /// Defaults to no selection and `LoopDepth::Off`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -587,6 +592,7 @@ impl Default for PivonConfig {
             context_length: 16384,
             model_memory_budget_mb: None,
             sampling: std::collections::BTreeMap::new(),
+            engine_options: std::collections::BTreeMap::new(),
             loop_heads: std::collections::BTreeMap::new(),
             system_prompt: DEFAULT_ASSISTANT_PROMPT.into(),
             data_dir: PathBuf::from("data"),
@@ -731,6 +737,27 @@ impl PivonConfig {
             .get(&self.model_file)
             .copied()
             .unwrap_or_default()
+    }
+
+    /// The engine options chosen for the selected model.
+    pub fn engine_option_values(&self) -> &crate::engine_options::OptionValues {
+        static NONE: crate::engine_options::OptionValues = std::collections::BTreeMap::new();
+        self.engine_options.get(&self.model_file).unwrap_or(&NONE)
+    }
+
+    /// Choose an engine option for the selected model; `None` is its default.
+    pub fn set_engine_option(&mut self, id: &str, value: Option<String>) {
+        let values = self
+            .engine_options
+            .entry(self.model_file.clone())
+            .or_default();
+        match value {
+            Some(value) => values.insert(id.to_owned(), value),
+            None => values.remove(id),
+        };
+        if values.is_empty() {
+            self.engine_options.remove(&self.model_file);
+        }
     }
 
     /// Sampling fields to send with a chat request for the selected model.
