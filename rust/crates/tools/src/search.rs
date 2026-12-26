@@ -180,6 +180,11 @@ impl Tool for RipgrepTool {
                 "No matches found for pattern '{}' in '{}'",
                 pattern, search_path_str
             );
+            if !is_regex && regex_pattern != pattern && RegexBuilder::new(pattern).build().is_ok() {
+                msg.push_str(
+                    " (searched as plain text; set is_regex to true if this is a regular expression)",
+                );
+            }
             if skipped_dirs {
                 msg.push_str(
                     " (note: skipped hidden, 'target', 'node_modules', 'bin', or protected directories)",
@@ -241,6 +246,24 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("Invalid regular expression"));
+    }
+
+    #[tokio::test]
+    async fn an_empty_plain_search_for_a_regex_says_how_to_search_it() {
+        let root = std::env::temp_dir().join(format!("pivon_rg_hint_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.py"), "beta").unwrap();
+        let tool = RipgrepTool::with_policy(Some(Arc::new(PathPolicy::new(root.clone()))));
+        let search = |args| tool.execute(args);
+        let plain = search(json!({"pattern": "alpha|beta"})).await.unwrap();
+        assert!(plain.contains("is_regex"), "{plain}");
+        let regex = search(json!({"pattern": "alpha|beta", "is_regex": true}))
+            .await
+            .unwrap();
+        assert!(regex.contains("a.py:1"), "{regex}");
+        let word = search(json!({"pattern": "alpha"})).await.unwrap();
+        assert!(!word.contains("is_regex"), "{word}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[tokio::test]

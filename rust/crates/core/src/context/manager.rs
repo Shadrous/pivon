@@ -656,7 +656,7 @@ impl ContextManager {
         tools_schema: Option<&Value>,
         token_counter: &TokenCounter,
     ) -> Result<AssembledContext> {
-        self.assemble_submission(context, tools_schema, token_counter, false)
+        self.assemble_submission(context, tools_schema, token_counter, false, 0)
     }
 
     /// Budget the chosen prompt before selecting history and recalled memories.
@@ -666,8 +666,10 @@ impl ContextManager {
         tools_schema: Option<&Value>,
         token_counter: &TokenCounter,
         answer_only: bool,
+        headroom: usize,
     ) -> Result<AssembledContext> {
-        let assembled = self.build_submission(context, tools_schema, token_counter, answer_only)?;
+        let assembled =
+            self.build_submission(context, tools_schema, token_counter, answer_only, headroom)?;
 
         self.last_request_accounting
             .lock()
@@ -695,6 +697,7 @@ impl ContextManager {
         tools_schema: Option<&Value>,
         token_counter: &TokenCounter,
         answer_only: bool,
+        headroom: usize,
     ) -> Result<AssembledContext> {
         let session = self.require_session(context)?;
         let leaf_id = context.leaf_id.as_deref();
@@ -737,6 +740,8 @@ impl ContextManager {
         if let Some(measured) = token_counter.measurement(tools_schema) {
             budget.generation_reserve = measured.reserve;
         }
+        // Kept free for what the engine adds to the request afterwards.
+        budget.total_context = budget.total_context.saturating_sub(headroom);
         SlidingWindow::assemble_with_explicit_memories(AssemblyInput {
             system_prompt: &system_prompt,
             injected_memory: &injected_mem,
@@ -806,7 +811,8 @@ impl ContextManager {
         context: &SessionContext,
         tools_schema: Option<&Value>,
     ) -> Result<ContextStats> {
-        let assembled = self.build_submission(context, tools_schema, &self.token_counter, false)?;
+        let assembled =
+            self.build_submission(context, tools_schema, &self.token_counter, false, 0)?;
         let mut stats = self.context_stats(context, Some(assembled.accounting))?;
         stats.request_accounted = false;
         Ok(stats)

@@ -62,6 +62,8 @@ struct TurnLoopState {
     thinking_off_now: bool,
     failure_notes: HashMap<String, String>,
     tool_turn_reasoning: HashMap<String, String>,
+    /// Tokens the history plan keeps free for what the request adds.
+    plan_headroom: usize,
     user_denied_mutation: bool,
     /// Turns in which a cancel or forget was stopped to ask the user which.
     unclear_target_turns: usize,
@@ -140,7 +142,7 @@ impl InferenceEngine {
                 anyhow::bail!("Inference cancelled by user.");
             }
 
-            if let Some(refreshed) = (hooks.prepare_request)(turn, messages)? {
+            if let Some(refreshed) = (hooks.prepare_request)(state.plan_headroom, messages)? {
                 state.semantic_accounting = refreshed;
             }
             // Context preparation can introduce a stored-result handle mid-request.
@@ -157,6 +159,11 @@ impl InferenceEngine {
                 )?;
                 state.offers_search = offers_tool(state.tools_schema.as_ref(), "search");
             }
+            let one_time = (
+                state.selective_retry_note.clone(),
+                state.fresh_file_read,
+                state.thinking_off_now,
+            );
             let mut prepared = self.prepare_turn_request(
                 turn,
                 messages,
@@ -164,14 +171,37 @@ impl InferenceEngine {
                 &mut state,
                 &mut hooks.on_event,
             )?;
-            self.check_capacity(
-                turn,
-                &mut prepared,
-                &state,
-                cancel_token.as_ref(),
-                &mut hooks.on_request,
-            )
-            .await?;
+            self.measure_capacity(&mut prepared, &state, cancel_token.as_ref())
+                .await?;
+            // The history was planned without the wrappers, notes and extra
+            // tools of the final request. If those do not fit, plan again
+            // with that much kept free, now and for the later turns.
+            let over = prepared
+                .accounting
+                .request_total_tokens
+                .saturating_sub(prepared.accounting.total_context);
+            if over > 0 {
+                let headroom = state.plan_headroom + over;
+                if let Some(refreshed) = (hooks.prepare_request)(headroom, messages)? {
+                    state.plan_headroom = headroom;
+                    state.semantic_accounting = refreshed;
+                    (
+                        state.selective_retry_note,
+                        state.fresh_file_read,
+                        state.thinking_off_now,
+                    ) = one_time;
+                    prepared = self.prepare_turn_request(
+                        turn,
+                        messages,
+                        dispatcher.is_empty(),
+                        &mut state,
+                        &mut |_| Ok(()),
+                    )?;
+                    self.measure_capacity(&mut prepared, &state, cancel_token.as_ref())
+                        .await?;
+                }
+            }
+            check_capacity(turn, &prepared.accounting, &mut hooks.on_request)?;
 
             let mut streamed = self
                 .stream_model_completion(
@@ -299,6 +329,7 @@ impl InferenceEngine {
             thinking_off_now: false,
             failure_notes: HashMap::new(),
             tool_turn_reasoning: HashMap::new(),
+            plan_headroom: 0,
             user_denied_mutation: false,
             unclear_target_turns: 0,
             local_content_read: has_prior_local_content(messages),
@@ -456,13 +487,13 @@ impl InferenceEngine {
         }
     }
 
-    async fn check_capacity(
+    /// Settle whether the final request fits: count it exactly where that can
+    /// help, and absorb a tiny overflow.
+    async fn measure_capacity(
         &self,
-        turn: usize,
         prepared: &mut PreparedTurnRequest,
         state: &TurnLoopState,
         cancel: Option<&CancellationToken>,
-        on_request: &mut impl FnMut(ContextAccounting),
     ) -> Result<()> {
         let estimate = &prepared.accounting;
         let text_only = prepared.prepared_messages.iter().all(|m| {
@@ -492,19 +523,6 @@ impl InferenceEngine {
             }
         }
         prepared.accounting.absorb_small_overflow();
-        let accounting = &prepared.accounting;
-        on_request(accounting.clone());
-        if !accounting.fits_context {
-            anyhow::bail!(
-                "Context capacity exceeded at inference turn {}: request input {} + response reserve {} = {} > {} tokens",
-                turn + 1,
-                accounting.assembled_tokens,
-                accounting.generation_reserve,
-                accounting.request_total_tokens,
-                accounting.total_context,
-            );
-        }
-
         Ok(())
     }
 
@@ -1597,6 +1615,26 @@ impl InferenceEngine {
         messages.push(ChatMessage::assistant(&final_content));
         Ok(Some(final_content))
     }
+}
+
+/// Publish the final accounting and refuse a request that cannot fit.
+fn check_capacity(
+    turn: usize,
+    accounting: &ContextAccounting,
+    on_request: &mut impl FnMut(ContextAccounting),
+) -> Result<()> {
+    on_request(accounting.clone());
+    if !accounting.fits_context {
+        anyhow::bail!(
+            "Context capacity exceeded at inference turn {}: request input {} + response reserve {} = {} > {} tokens",
+            turn + 1,
+            accounting.assembled_tokens,
+            accounting.generation_reserve,
+            accounting.request_total_tokens,
+            accounting.total_context,
+        );
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

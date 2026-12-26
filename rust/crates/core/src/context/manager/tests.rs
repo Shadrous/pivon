@@ -657,7 +657,7 @@ fn direct_answer_is_one_submission_and_keeps_custom_instructions_and_history() {
     manager.activate_context_if_foreground(&turn);
     let session = manager.bind_session(None).unwrap();
     let direct = manager
-        .assemble_submission(&session, None, &manager.token_counter, true)
+        .assemble_submission(&session, None, &manager.token_counter, true, 0)
         .unwrap();
     let system = direct.messages[0].content.as_deref().unwrap();
     assert!(system.starts_with("Yanıtı kısa tut."));

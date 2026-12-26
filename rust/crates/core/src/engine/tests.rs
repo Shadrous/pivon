@@ -2180,10 +2180,9 @@ async fn request_boundary_accounting_matches_two_captured_tool_turns() {
             |_| {},
             move |accounting| snapshot_sink.lock().unwrap().push(accounting),
             Some(initial_accounting),
-            |turn, messages| {
-                if turn == 1 {
-                    let tool = messages.last_mut().unwrap();
-                    assert_eq!(tool.role, MessageRole::Tool);
+            |_, messages| {
+                let tool = messages.last_mut().unwrap();
+                if tool.name.as_deref() == Some("accounting_tool") {
                     tool.content = Some(crate::context::ledger::pointerize_tool_output(
                         "abc01234",
                         "accounting_tool",
@@ -5203,4 +5202,54 @@ fn the_oldest_thinking_is_dropped_first() {
     assert_eq!(messages[2].reasoning_content.as_deref(), Some("new"));
     assert!(helpers::drop_oldest_reasoning(&mut messages));
     assert!(!helpers::drop_oldest_reasoning(&mut messages));
+}
+
+#[tokio::test]
+async fn a_request_that_overruns_its_plan_is_planned_again_with_room() {
+    let _test_lock = INFERENCE_POLICY_TEST_LOCK
+        .get_or_init(|| AsyncMutex::new(()))
+        .lock()
+        .await;
+    ProcessRegistry::global().mark_ready_for_test().await;
+    let (port, _captured) = single_response_transport().await;
+    let engine = InferenceEngine {
+        client: reqwest::Client::new(),
+        config: PivonConfig {
+            context_length: 4096,
+            max_tokens: 256,
+            server_host: "127.0.0.1".to_string(),
+            server_port: port,
+            model_path: std::env::temp_dir().join("pivon-replan-model-root"),
+            model_file: "replan-fixture.gguf".to_string(),
+            ..PivonConfig::default()
+        },
+    };
+    let planned = std::sync::Mutex::new(Vec::new());
+    let mut messages = vec![ChatMessage::user("question")];
+    engine
+        .chat_with_tools_async_approval_streaming_with_request_preparation(
+            &mut messages,
+            &ToolDispatcher::new(),
+            |_, _, _| async { true },
+            |_| Ok(()),
+            |_| {},
+            |accounting| assert!(accounting.fits_context),
+            None,
+            |headroom, messages: &mut Vec<ChatMessage>| {
+                planned.lock().unwrap().push(headroom);
+                let history = if headroom == 0 { 6_000 } else { 10 };
+                *messages = vec![
+                    ChatMessage::user("old ".repeat(history)),
+                    ChatMessage::assistant("ok"),
+                    ChatMessage::user("question"),
+                ];
+                Ok(Some(ContextAccounting::default()))
+            },
+            None,
+        )
+        .await
+        .expect("the second plan fits");
+    let planned = planned.into_inner().unwrap();
+    assert_eq!(planned[0], 0);
+    assert!(planned[1] > 1_000, "{planned:?}");
 }

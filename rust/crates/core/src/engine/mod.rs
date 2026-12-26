@@ -62,6 +62,8 @@ pub struct TurnHooks<F, E, C, A, P> {
     pub on_event: E,
     pub on_chunk: C,
     pub on_request: A,
+    /// Plans the history for the next request, keeping the given number of
+    /// tokens free for what the engine adds to it. `None` keeps the messages.
     pub prepare_request: P,
 }
 

@@ -1142,6 +1142,7 @@ pub(crate) async fn send_message_stream_to_emitter(
             tools_schema.as_ref(),
             &planning_counter,
             answer_only,
+            0,
         )?
     };
 
@@ -1323,7 +1324,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                 prepare_request: {
                     let stream_context = stream_context.clone();
                     let referenced_files_block = referenced_files_block.clone();
-                    move |_: usize,
+                    move |headroom: usize,
                           messages: &mut Vec<pivon_core::engine::ChatMessage>|
                           -> Result<Option<pivon_core::context::ContextAccounting>> {
                         let context = stream_context
@@ -1334,7 +1335,7 @@ pub(crate) async fn send_message_stream_to_emitter(
                             .lock()
                             .map_err(|_| anyhow::anyhow!("context manager lock poisoned"))?;
                         let mut assembled =
-                            guard.assemble_submission(&context, tools_schema.as_ref(), &planning_counter, answer_only)?;
+                            guard.assemble_submission(&context, tools_schema.as_ref(), &planning_counter, answer_only, headroom)?;
                         if let Some(ref block) = referenced_files_block {
                             if let Some(user_idx) = assembled
                                 .messages
