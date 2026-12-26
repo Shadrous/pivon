@@ -8,6 +8,8 @@ use anyhow::{anyhow, bail, Context, Result};
 use reqwest::{header, Client, Response, StatusCode};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
@@ -18,6 +20,37 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 /// A connection that delivers nothing for this long is dropped and retried.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const POLICY_POLL: Duration = Duration::from_millis(250);
+
+/// Stops one download or installation. Quitting only pauses it, so the next
+/// start continues the partial files; the user's own Cancel discards them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StopSignal {
+    token: CancellationToken,
+    discard: Arc<AtomicBool>,
+}
+
+impl StopSignal {
+    pub(crate) fn cancel(&self) {
+        self.discard.store(true, Ordering::Release);
+        self.token.cancel();
+    }
+
+    pub(crate) fn pause(&self) {
+        self.token.cancel();
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.token.is_cancelled()
+    }
+
+    pub(crate) fn discards_partial_files(&self) -> bool {
+        self.discard.load(Ordering::Acquire)
+    }
+
+    pub(crate) async fn stopped(&self) {
+        self.token.cancelled().await;
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PinnedFile<'a> {
@@ -38,7 +71,7 @@ pub(crate) async fn fetch(
     client: &Client,
     file: PinnedFile<'_>,
     partial: &Path,
-    cancel: &CancellationToken,
+    stop: &StopSignal,
     network_allowed: &impl Fn() -> Result<()>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<()> {
@@ -50,7 +83,7 @@ pub(crate) async fn fetch(
         .await
         .with_context(|| format!("cannot open partial file {}", partial.display()))?;
     let mut hasher = Sha256::new();
-    let mut received = hash_existing(&mut output, &mut hasher, cancel, &mut on_progress).await?;
+    let mut received = hash_existing(&mut output, &mut hasher, stop, &mut on_progress).await?;
     if received > file.bytes {
         restart(&output, &mut hasher, &mut received).await?;
     }
@@ -64,7 +97,7 @@ pub(crate) async fn fetch(
             &mut output,
             &mut hasher,
             &mut received,
-            cancel,
+            stop,
             network_allowed,
             &mut on_progress,
         )
@@ -88,7 +121,7 @@ pub(crate) async fn fetch(
         let resume_at = tokio::time::Instant::now() + wait;
         while tokio::time::Instant::now() < resume_at {
             tokio::select! {
-                _ = cancel.cancelled() => bail!("download canceled"),
+                _ = stop.stopped() => bail!("download canceled"),
                 _ = tokio::time::sleep(POLICY_POLL) => network_allowed()?,
             }
         }
@@ -110,13 +143,13 @@ pub(crate) async fn fetch(
 async fn hash_existing(
     output: &mut tokio::fs::File,
     hasher: &mut Sha256,
-    cancel: &CancellationToken,
+    stop: &StopSignal,
     on_progress: &mut impl FnMut(u64),
 ) -> Result<u64> {
     let mut received = 0;
     let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
-        if cancel.is_cancelled() {
+        if stop.is_stopped() {
             bail!("download canceled");
         }
         let count = output
@@ -149,7 +182,7 @@ async fn transfer(
     output: &mut tokio::fs::File,
     hasher: &mut Sha256,
     received: &mut u64,
-    cancel: &CancellationToken,
+    stop: &StopSignal,
     network_allowed: &impl Fn() -> Result<()>,
     on_progress: &mut impl FnMut(u64),
 ) -> Result<(), Failure> {
@@ -157,30 +190,31 @@ async fn transfer(
     if *received > 0 {
         request = request.header(header::RANGE, format!("bytes={received}-"));
     }
-    let mut response = guarded(cancel, network_allowed, async move {
+    let mut response = guarded(stop, network_allowed, async move {
         request
             .send()
             .await
             .map_err(|_| anyhow!("could not connect to the download server"))
     })
     .await?;
-    check_status(&response)?;
-    if *received > 0 && response.status() != StatusCode::PARTIAL_CONTENT {
-        // This server cannot continue a file; take it from the beginning.
-        restart(output, hasher, received)
-            .await
-            .map_err(Failure::Stop)?;
-    }
+    // Check the whole answer before touching the bytes already on disk.
+    let start = offered_start(&response, *received, file.bytes)?;
     if response
         .content_length()
-        .is_some_and(|length| length != file.bytes - *received)
+        .is_some_and(|length| length != file.bytes - start)
     {
         return Err(Failure::Stop(anyhow!(
             "The download server advertised an unexpected file size."
         )));
     }
+    if start < *received {
+        // This server cannot continue a file; take it from the beginning.
+        restart(output, hasher, received)
+            .await
+            .map_err(Failure::Stop)?;
+    }
     while *received < file.bytes {
-        let chunk = guarded(cancel, network_allowed, async {
+        let chunk = guarded(stop, network_allowed, async {
             response
                 .chunk()
                 .await
@@ -206,14 +240,29 @@ async fn transfer(
     Ok(())
 }
 
-fn check_status(response: &Response) -> Result<(), Failure> {
+/// Where in the file the server's answer begins: at `received`, or at 0 when
+/// it sends the whole file.
+fn offered_start(response: &Response, received: u64, total: u64) -> Result<u64, Failure> {
     let status = response.status();
-    if status.is_success() {
-        return Ok(());
+    if status == StatusCode::OK {
+        return Ok(0);
+    }
+    if status == StatusCode::PARTIAL_CONTENT {
+        let range = response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if range == format!("bytes {received}-{}/{total}", total - 1) {
+            return Ok(received);
+        }
+        return Err(Failure::Stop(anyhow!(
+            "The download server sent a different part of the file than requested."
+        )));
     }
     if status.is_redirection() {
         return Err(Failure::Stop(anyhow!(
-            "The download redirected outside the trusted HTTPS hosts."
+            "The download redirected too often or outside the trusted HTTPS hosts."
         )));
     }
     let error = anyhow!("The download server returned HTTP {}.", status.as_u16());
@@ -232,7 +281,7 @@ fn check_status(response: &Response) -> Result<(), Failure> {
 /// Run one network step, ending it on cancellation, on a revoked network
 /// policy, or when nothing arrives for [`STALL_TIMEOUT`].
 async fn guarded<T>(
-    cancel: &CancellationToken,
+    stop: &StopSignal,
     network_allowed: &impl Fn() -> Result<()>,
     step: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T, Failure> {
@@ -241,7 +290,7 @@ async fn guarded<T>(
     loop {
         network_allowed().map_err(Failure::Stop)?;
         tokio::select! {
-            _ = cancel.cancelled() => return Err(Failure::Stop(anyhow!("download canceled"))),
+            _ = stop.stopped() => return Err(Failure::Stop(anyhow!("download canceled"))),
             result = &mut step => return result.map_err(Failure::Retry),
             _ = &mut stalled => return Err(Failure::Retry(anyhow!("the download stalled"))),
             _ = tokio::time::sleep(POLICY_POLL) => {}
@@ -284,8 +333,11 @@ mod tests {
                 };
                 let rest = &body[from..];
                 let head = format!(
-                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-                    rest.len()
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\
+                     Content-Range: bytes {from}-{}/{}\r\n\r\n",
+                    rest.len(),
+                    body.len() - 1,
+                    body.len()
                 );
                 stream.write_all(head.as_bytes()).await.unwrap();
                 stream
@@ -314,7 +366,7 @@ mod tests {
             &Client::new(),
             file,
             partial,
-            &CancellationToken::new(),
+            &StopSignal::default(),
             &|| Ok(()),
             |_| {},
         )
@@ -356,5 +408,39 @@ mod tests {
         assert!(error.to_string().contains("SHA-256"), "{error}");
         assert!(!partial.exists());
         server.await.unwrap();
+    }
+
+    /// Answers one request with `head` and `body`.
+    async fn answer_once(head: &str, body: &[u8]) -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let answer = [head.as_bytes(), b"Connection: close\r\n\r\n", body].concat();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0_u8; 4096]).await;
+            let _ = stream.write_all(&answer).await;
+            let _ = stream.shutdown().await;
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_wrong_answer_leaves_the_partial_file_alone() {
+        let body: Vec<u8> = (0..=255).collect();
+        for head in [
+            // A captive portal's page, an empty success, and another range.
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n",
+            "HTTP/1.1 204 No Content\r\n",
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 216\r\nContent-Range: bytes 0-215/256\r\n",
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: 216\r\n",
+            "HTTP/1.1 302 Found\r\nContent-Length: 0\r\n",
+        ] {
+            let partial = partial_path();
+            std::fs::write(&partial, &body[..40]).unwrap();
+            let url = answer_once(head, b"login").await;
+            run(&url, &body, &partial).await.unwrap_err();
+            assert_eq!(std::fs::read(&partial).unwrap(), &body[..40], "{head}");
+            std::fs::remove_file(partial).unwrap();
+        }
     }
 }

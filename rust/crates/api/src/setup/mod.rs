@@ -5,7 +5,7 @@ mod recommend;
 
 pub use catalog::{list_model_presets, probe_preset_fit, ModelPresetDto, ModelPurpose, ModelTier};
 pub use download::{
-    cancel_active_model_downloads, cancel_model_download, get_model_download_status,
+    cancel_model_download, get_model_download_status, pause_active_model_downloads,
     start_model_download, ModelDownloadPhase, ModelDownloadStatusDto,
 };
 pub(crate) use probe::gguf_status;

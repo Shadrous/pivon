@@ -102,6 +102,11 @@ impl EngineCard {
         Some(selection)
     }
 
+    /// The engine picked in the card, saved or not.
+    pub fn chosen_engine(&self) -> Option<EngineKind> {
+        self.draft.as_ref().map(|draft| draft.kind)
+    }
+
     fn option(&self, kind: EngineKind) -> Option<&EngineOptionDto> {
         self.setup.as_ref()?.options.iter().find(|o| o.kind == kind)
     }

@@ -371,6 +371,20 @@ pub async fn save_config_reconciling(config: PivonConfig) -> Result<()> {
     Ok(())
 }
 
+/// Load the saved model where another one is running. Nothing starts when no
+/// engine runs; the next message loads the model then.
+pub(crate) async fn replace_running_engine(previous: &PivonConfig) {
+    let running = pivon_core::process::ProcessRegistry::global()
+        .live_server_pid()
+        .is_some();
+    if !running || pivon_core::process::same_server(previous, &crate::settings::get_config()) {
+        return;
+    }
+    if let Err(error) = load_model().await {
+        tracing::warn!("the new model did not load: {error:#}");
+    }
+}
+
 /// The sampling the selected model's maker ships with the weights, shown as
 /// "Model default" in advanced settings. Empty when the model is missing or
 /// carries no recommendation (the server's own defaults then apply).
@@ -577,8 +591,10 @@ pub async fn start_managed_search() {
 
 /// Stop every Rust-owned service: downloads, search, daemon, runtime.
 pub async fn shutdown_runtime() -> Result<()> {
-    crate::setup::cancel_active_model_downloads().await;
-    crate::engine_setup::cancel_active_installs();
+    tokio::join!(
+        crate::setup::pause_active_model_downloads(),
+        crate::engine_setup::pause_active_installs(),
+    );
     let searxng_shutdown = pivon_core::searxng::stop_managed_searxng().await;
     // Awaits the daemon's watchdog/scheduler handles (bounded) via stop_async_shared.
     crate::system::stop_daemon_async().await?;

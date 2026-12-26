@@ -4,6 +4,7 @@ use super::catalog::*;
 use super::download::*;
 #[allow(unused_imports)]
 use super::probe::*;
+use crate::pinned_download::StopSignal;
 use anyhow::{anyhow, bail};
 use pivon_core::config::PivonConfig;
 use pivon_core::engines::EngineKind;
@@ -14,7 +15,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio_util::sync::CancellationToken;
 
 fn test_root(label: &str) -> PathBuf {
     env::temp_dir().join(format!(
@@ -231,18 +231,11 @@ async fn curated_model_download_verifies_atomically_and_selects_model_path() {
         .build()
         .unwrap();
     let status = download_status(&preset);
-    let cancellation = CancellationToken::new();
-    let installed = download_or_verify_with_client(
-        &preset,
-        &url,
-        &root,
-        &client,
-        &status,
-        &cancellation,
-        || Ok(()),
-    )
-    .await
-    .unwrap();
+    let stop = StopSignal::default();
+    let installed =
+        download_or_verify_with_client(&preset, &url, &root, &client, &status, &stop, || Ok(()))
+            .await
+            .unwrap();
     server.await.unwrap();
     assert_eq!(fs::read(&installed).unwrap(), body);
     assert_eq!(
@@ -271,7 +264,7 @@ async fn curated_model_download_verifies_atomically_and_selects_model_path() {
         &root,
         &client,
         &second_status,
-        &cancellation,
+        &stop,
         || Ok(()),
     )
     .await
@@ -306,7 +299,7 @@ async fn offline_allows_verified_existing_preset_but_blocks_a_missing_preset() {
         .build()
         .unwrap();
     fs::write(root.join(preset.filename), &body).unwrap();
-    let cancellation = CancellationToken::new();
+    let stop = StopSignal::default();
     let existing_status = download_status(&preset);
     let verified = download_or_verify_with_client(
         &preset,
@@ -314,7 +307,7 @@ async fn offline_allows_verified_existing_preset_but_blocks_a_missing_preset() {
         &root,
         &client,
         &existing_status,
-        &cancellation,
+        &stop,
         || {
             Err(anyhow!(
                 "Model download is unavailable while internet is disabled"
@@ -338,7 +331,7 @@ async fn offline_allows_verified_existing_preset_but_blocks_a_missing_preset() {
         &missing_root,
         &client,
         &missing_status,
-        &cancellation,
+        &stop,
         || {
             Err(anyhow!(
                 "Model download is unavailable while internet is disabled"
@@ -385,18 +378,12 @@ async fn checksum_failure_removes_only_the_partial_and_existing_destination_is_p
         .build()
         .unwrap();
     let status = download_status(&preset);
-    let cancellation = CancellationToken::new();
-    assert!(download_or_verify_with_client(
-        &preset,
-        &url,
-        &root,
-        &client,
-        &status,
-        &cancellation,
-        || Ok(()),
-    )
-    .await
-    .is_err());
+    let stop = StopSignal::default();
+    assert!(
+        download_or_verify_with_client(&preset, &url, &root, &client, &status, &stop, || Ok(()),)
+            .await
+            .is_err()
+    );
     server.await.unwrap();
     assert!(!root.join(preset.filename).exists());
     assert!(fs::read_dir(&root).unwrap().all(|entry| !entry
@@ -414,7 +401,7 @@ async fn checksum_failure_removes_only_the_partial_and_existing_destination_is_p
         &root,
         &client,
         &retry_status,
-        &cancellation,
+        &stop,
         || Ok(()),
     )
     .await
@@ -426,9 +413,15 @@ async fn checksum_failure_removes_only_the_partial_and_existing_destination_is_p
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The user's Cancel deletes the partial file; quitting the app keeps it.
 #[tokio::test]
-async fn canceling_a_private_http_transfer_closes_and_removes_its_partial_file() {
-    let root = test_root("curated-cancel");
+async fn canceling_removes_the_partial_file_and_quitting_keeps_it() {
+    stop_a_running_transfer("curated-cancel", StopSignal::cancel, false).await;
+    stop_a_running_transfer("curated-quit", StopSignal::pause, true).await;
+}
+
+async fn stop_a_running_transfer(name: &str, stop_with: fn(&StopSignal), keeps_partial: bool) {
+    let root = test_root(name);
     let expected_size = 128;
     let initial_body = b"GGUF partial bytes".to_vec();
     let preset = ModelPreset {
@@ -452,22 +445,14 @@ async fn canceling_a_private_http_transfer_closes_and_removes_its_partial_file()
         .build()
         .unwrap();
     let status = download_status(&preset);
-    let cancellation = CancellationToken::new();
+    let stop = StopSignal::default();
     let download = tokio::spawn({
         let root = root.clone();
         let status = Arc::clone(&status);
-        let cancellation = cancellation.clone();
+        let stop = stop.clone();
         async move {
-            download_or_verify_with_client(
-                &preset,
-                &url,
-                &root,
-                &client,
-                &status,
-                &cancellation,
-                || Ok(()),
-            )
-            .await
+            download_or_verify_with_client(&preset, &url, &root, &client, &status, &stop, || Ok(()))
+                .await
         }
     });
     started.await.unwrap();
@@ -481,15 +466,18 @@ async fn canceling_a_private_http_transfer_closes_and_removes_its_partial_file()
     })
     .await
     .expect("the private fixture bytes should reach the staging file");
-    cancellation.cancel();
+    stop_with(&stop);
     assert!(download.await.unwrap().is_err());
     let _ = release.send(());
     server.await.unwrap();
-    assert!(fs::read_dir(&root).unwrap().all(|entry| !entry
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .ends_with(".part")));
+    let kept = fs::read_dir(&root).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".part")
+    });
+    assert_eq!(kept, keeps_partial);
     assert!(!root.join(preset.filename).exists());
     fs::remove_dir_all(root).unwrap();
 }
@@ -522,12 +510,12 @@ async fn revoking_network_policy_stops_a_stalled_transfer_and_keeps_the_partial(
         .build()
         .unwrap();
     let status = download_status(&preset);
-    let cancellation = CancellationToken::new();
+    let stop = StopSignal::default();
     let allowed = Arc::new(AtomicBool::new(true));
     let download = tokio::spawn({
         let root = root.clone();
         let status = Arc::clone(&status);
-        let cancellation = cancellation.clone();
+        let stop = stop.clone();
         let allowed = Arc::clone(&allowed);
         async move {
             download_or_verify_with_client(
@@ -536,7 +524,7 @@ async fn revoking_network_policy_stops_a_stalled_transfer_and_keeps_the_partial(
                 &root,
                 &client,
                 &status,
-                &cancellation,
+                &stop,
                 move || {
                     if allowed.load(Ordering::Acquire) {
                         Ok(())
@@ -891,11 +879,10 @@ async fn folder_preset_resumes_from_verified_files_and_selects_after_the_last() 
         .build()
         .unwrap();
     let status = download_status(&preset);
-    let cancellation = CancellationToken::new();
-    let installed =
-        download_or_verify_folder(&preset, &root, &client, &status, &cancellation, || Ok(()))
-            .await
-            .unwrap();
+    let stop = StopSignal::default();
+    let installed = download_or_verify_folder(&preset, &root, &client, &status, &stop, || Ok(()))
+        .await
+        .unwrap();
     server.await.unwrap();
     assert_eq!(installed, folder);
     assert_eq!(fs::read(folder.join("fixture.gguf")).unwrap(), weights);
@@ -905,7 +892,7 @@ async fn folder_preset_resumes_from_verified_files_and_selects_after_the_last() 
 
     // Fully present: verified again without any network access.
     let again = download_status(&preset);
-    download_or_verify_folder(&preset, &root, &client, &again, &cancellation, || {
+    download_or_verify_folder(&preset, &root, &client, &again, &stop, || {
         bail!("network must not be used")
     })
     .await
@@ -914,10 +901,9 @@ async fn folder_preset_resumes_from_verified_files_and_selects_after_the_last() 
     // A tampered file is preserved and the install is refused.
     fs::write(folder.join("config.json"), b"tampered").unwrap();
     let tampered = download_status(&preset);
-    let error =
-        download_or_verify_folder(&preset, &root, &client, &tampered, &cancellation, || Ok(()))
-            .await
-            .unwrap_err();
+    let error = download_or_verify_folder(&preset, &root, &client, &tampered, &stop, || Ok(()))
+        .await
+        .unwrap_err();
     assert!(error.to_string().contains("does not match"));
     assert_eq!(fs::read(folder.join("config.json")).unwrap(), b"tampered");
     fs::remove_dir_all(root).unwrap();

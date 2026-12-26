@@ -5,6 +5,7 @@
 //! an engine. Saving refuses an incompatible selection and returns the issues
 //! so the UI can prompt with their reasons and resolutions.
 
+use crate::pinned_download::StopSignal;
 use anyhow::{Context, Result};
 use pivon_core::config::PivonConfig;
 use pivon_core::engines::{
@@ -18,7 +19,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
-use tokio_util::sync::CancellationToken;
 
 const OMLX_TAP: &str = "jundot/omlx";
 const OMLX_TAP_URL: &str = "https://github.com/jundot/omlx";
@@ -517,7 +517,7 @@ pub struct EngineInstallStatusDto {
 
 pub(crate) struct InstallOperation {
     status: Arc<Mutex<EngineInstallStatusDto>>,
-    cancel: CancellationToken,
+    stop: StopSignal,
 }
 
 fn installs() -> &'static Mutex<HashMap<u64, InstallOperation>> {
@@ -619,7 +619,7 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
         error: None,
         installed_path: None,
     }));
-    let cancel = CancellationToken::new();
+    let stop = StopSignal::default();
     installs()
         .lock()
         .map_err(|_| anyhow::anyhow!("install registry lock poisoned"))?
@@ -636,7 +636,7 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
             operation_id,
             InstallOperation {
                 status: status.clone(),
-                cancel: cancel.clone(),
+                stop: stop.clone(),
             },
         );
 
@@ -648,7 +648,7 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
                     vec!["tap".into(), OMLX_TAP.into(), OMLX_TAP_URL.into()],
                     vec!["install".into(), OMLX_FORMULA.into()],
                 ];
-                let outcome = run_install_steps(&brew, &steps, &task_status, &cancel).await;
+                let outcome = run_install_steps(&brew, &steps, &task_status, &stop).await;
                 let installed = find_omlx_executable(None);
                 if let Ok(mut status) = task_status.lock() {
                     match outcome {
@@ -683,7 +683,7 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
                     &tar,
                     &target_dir,
                     &task_status,
-                    &cancel,
+                    &stop,
                 )
                 .await;
                 finish_install(&task_status, outcome);
@@ -694,7 +694,7 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
                 install,
             } => {
                 let outcome =
-                    crate::strata_install::install(packages, &tar, &install, &task_status, &cancel)
+                    crate::strata_install::install(packages, &tar, &install, &task_status, &stop)
                         .await;
                 finish_install(&task_status, outcome);
             }
@@ -741,15 +741,31 @@ pub fn cancel_engine_install(operation_id: u64) -> Result<EngineInstallStatusDto
     let operation = guard
         .get(&operation_id)
         .with_context(|| format!("unknown engine install operation {operation_id}"))?;
-    operation.cancel.cancel();
+    operation.stop.cancel();
     snapshot(&operation.status)
 }
 
-pub(crate) fn cancel_active_installs() {
+/// Stop running installations when the app quits and wait briefly until their
+/// child processes are gone. Their downloads continue on the next attempt.
+pub(crate) async fn pause_active_installs() {
+    let running = |operation: &InstallOperation| {
+        operation
+            .status
+            .lock()
+            .is_ok_and(|status| status.phase == EngineInstallPhase::Running)
+    };
     if let Ok(guard) = installs().lock() {
-        for operation in guard.values() {
-            operation.cancel.cancel();
+        for operation in guard.values().filter(|operation| running(operation)) {
+            operation.stop.pause();
         }
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while installs()
+        .lock()
+        .is_ok_and(|guard| guard.values().any(running))
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 
@@ -769,7 +785,7 @@ async fn run_install_steps(
     brew: &Path,
     steps: &[Vec<String>],
     status: &Arc<Mutex<EngineInstallStatusDto>>,
-    cancel: &CancellationToken,
+    stop: &StopSignal,
 ) -> std::result::Result<(), InstallError> {
     for args in steps {
         let display = format!("brew {}", args.join(" "));
@@ -800,7 +816,7 @@ async fn run_install_steps(
         }
         let exit = tokio::select! {
             exit = child.wait() => exit,
-            _ = cancel.cancelled() => {
+            _ = stop.stopped() => {
                 #[cfg(unix)]
                 if let Some(group) = child.id().and_then(libc_pid) {
                     // SAFETY: plain syscall addressing the owned installer group.

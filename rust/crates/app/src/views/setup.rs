@@ -206,6 +206,8 @@ impl SetupView {
                 view.load_presets(cx);
                 view.load_tuning(cx);
             }),
+            // The models offered in step 2 follow the engine picked in step 1.
+            cx.observe(&engine, |_, _, cx| cx.notify()),
             cx.observe(&app, |view, app, cx| {
                 if let Some(status) = app.read(cx).setup_status.clone() {
                     if !view.synced_paths {
@@ -682,6 +684,7 @@ impl SetupView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(SPACE_2)
                     .child(strong(preset.label.clone()))
@@ -689,18 +692,25 @@ impl SetupView {
                     .when_some(self.preset_fits.get(&preset.id), |el, fit| {
                         el.child(badge(fit_tone(fit.fit), fit.badge.clone(), cx))
                     })
-                    .child(div().flex_1())
-                    .child(caption(size, cx))
                     .child(
-                        Button::new(SharedString::from(format!("dl-{id}")), action)
-                            .small()
-                            .when(
-                                preset.tier == ModelTier::Recommended && !preset.selected,
-                                |b| b.accent(),
-                            )
-                            .disabled(busy || preset.selected)
-                            .on_click(
-                                cx.listener(move |v, _, _, cx| v.start_download(id.clone(), cx)),
+                        div()
+                            .ml_auto()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(SPACE_2)
+                            .child(caption(size, cx))
+                            .child(
+                                Button::new(SharedString::from(format!("dl-{id}")), action)
+                                    .small()
+                                    .when(
+                                        preset.tier == ModelTier::Recommended && !preset.selected,
+                                        |b| b.accent(),
+                                    )
+                                    .disabled(busy || preset.selected)
+                                    .on_click(cx.listener(move |v, _, _, cx| {
+                                        v.start_download(id.clone(), cx)
+                                    })),
                             ),
                     ),
             )
@@ -716,9 +726,18 @@ impl SetupView {
             })
     }
 
-    fn recommendations(&self, status: Option<&SetupStatusDto>, cx: &mut Context<Self>) -> Div {
+    /// The engine picked in step 1, also before it is saved: saving needs a
+    /// model that runs on it, and step 2 is where that model comes from.
+    fn chosen_engine(&self, status: Option<&SetupStatusDto>, cx: &Context<Self>) -> EngineKind {
+        self.engine
+            .read(cx)
+            .chosen_engine()
+            .or(status.map(|s| s.engine_kind))
+            .unwrap_or_default()
+    }
+
+    fn recommendations(&self, chat_engine: EngineKind, cx: &mut Context<Self>) -> Div {
         let theme = *cx.theme();
-        let chat_engine = status.map(|s| s.engine_kind).unwrap_or_default();
         let mut el = card(cx);
         if let Some(error) = &self.preset_error {
             return el
@@ -1166,10 +1185,10 @@ impl Render for SetupView {
         let app = self.app.read(cx);
         let status = app.setup_status.clone();
         let status_error = app.setup_error.clone();
-        let llama = status
-            .as_ref()
-            .map(|s| s.engine_kind.is_llama_server())
-            .unwrap_or(true);
+        let chosen = self.chosen_engine(status.as_ref(), cx);
+        // The server path belongs to the saved engine.
+        let llama =
+            chosen.is_llama_server() && status.as_ref().is_none_or(|s| s.engine_kind == chosen);
         let engine_done = status.as_ref().is_some_and(|s| ready(&s.inference_runtime));
         let model_done = status.as_ref().is_some_and(|s| ready(&s.inference_model));
         let all_done = status.as_ref().is_some_and(|s| s.local_chat_ready);
@@ -1239,7 +1258,7 @@ impl Render for SetupView {
                 model_done,
                 cx,
             ))
-            .child(self.recommendations(status.as_ref(), cx))
+            .child(self.recommendations(chosen, cx))
             .when_some(self.loop_head_card(status.as_ref(), cx), |el, card| {
                 el.child(card)
             })

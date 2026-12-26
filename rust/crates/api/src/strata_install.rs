@@ -4,10 +4,10 @@
 
 use crate::engine_archive::{self, EngineArchive, InstallLog, Staging};
 use crate::engine_setup::{EngineInstallStatusDto, InstallError};
+use crate::pinned_download::StopSignal;
 use pivon_core::strata::StrataInstall;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use tokio_util::sync::CancellationToken;
 
 const SERVER_BASE: &str = "https://github.com/Niko1221/Strata/releases/download/v0.2.44";
 /// Strata 0.2.44 still ships the Inkling 2 engine from this release.
@@ -113,25 +113,39 @@ pub(crate) async fn install(
     tar: &Path,
     install: &StrataInstall,
     status: &Arc<Mutex<EngineInstallStatusDto>>,
-    cancel: &CancellationToken,
+    stop: &StopSignal,
 ) -> Result<std::path::PathBuf, InstallError> {
-    let mut log = InstallLog::new(status.clone());
     let parent = install
         .root
         .parent()
         .ok_or_else(|| InstallError::Failed("invalid Strata folder".into()))?;
+    let outcome = install_packages(packages, tar, install, parent, status, stop).await;
+    let archives = [packages.server, packages.engine];
+    engine_archive::discard_if_canceled(&outcome, &archives, parent, stop);
+    outcome
+}
+
+async fn install_packages(
+    packages: StrataPackages,
+    tar: &Path,
+    install: &StrataInstall,
+    parent: &Path,
+    status: &Arc<Mutex<EngineInstallStatusDto>>,
+    stop: &StopSignal,
+) -> Result<std::path::PathBuf, InstallError> {
+    let mut log = InstallLog::new(status.clone());
     // Both archives first: an interrupted install then resumes downloads
     // without unpacking anything twice.
-    let server = engine_archive::download(packages.server, parent, &mut log, cancel).await?;
-    let engine = engine_archive::download(packages.engine, parent, &mut log, cancel).await?;
+    let server = engine_archive::download(packages.server, parent, &mut log, stop).await?;
+    let engine = engine_archive::download(packages.engine, parent, &mut log, stop).await?;
 
     let staging = Staging::create(parent)?;
     let staged = StrataInstall {
         root: staging.path().join("strata"),
     };
     log.step("Extracting Strata");
-    engine_archive::extract(tar, &server, &staged.root.join("control"), cancel).await?;
-    engine_archive::extract(tar, &engine, &staged.engine_dir(), cancel).await?;
+    engine_archive::extract(tar, &server, &staged.root.join("control"), stop).await?;
+    engine_archive::extract(tar, &engine, &staged.engine_dir(), stop).await?;
     if !staged.is_complete() {
         return Err(InstallError::Failed(
             "the Strata packages do not hold the expected files".into(),
@@ -220,7 +234,7 @@ mod tests {
                 &tar,
                 &archive,
                 &staged.root.join(part),
-                &CancellationToken::new(),
+                &StopSignal::default(),
             )
             .await
             .unwrap_or_else(|_| panic!("{part} unpacks"));

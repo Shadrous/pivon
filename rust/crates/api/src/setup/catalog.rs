@@ -520,13 +520,16 @@ pub async fn probe_preset_fit(preset_id: &str) -> Result<pivon_core::model_info:
     }
 
     let client = super::download::secure_model_download_client()?;
-    pivon_core::model_info::probe_remote_gguf_fit(
-        &client,
-        preset.source_url,
-        preset.expected_bytes,
-        preset.filename,
-        &machine,
-        config.engine.kv_cache,
+    pivon_tools::run_with_public_policy(
+        pivon_core::model_info::probe_remote_gguf_fit(
+            &client,
+            preset.source_url,
+            preset.expected_bytes,
+            preset.filename,
+            &machine,
+            config.engine.kv_cache,
+        ),
+        "model fit check",
     )
     .await
 }

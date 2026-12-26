@@ -34,7 +34,7 @@ pub(super) fn tier_for(preset: &ModelPreset, machine: &MachineFacts) -> ModelTie
 
 /// The largest curated model that runs well on this machine, falling back to
 /// smaller ones. Without hardware telemetry it is the engine's default.
-/// `None` only for Strata, whose smallest model needs a fairly large machine.
+/// `None` when the engine's smallest model needs a larger machine.
 pub(super) fn recommended(
     engine: EngineKind,
     machine: &MachineFacts,
@@ -44,6 +44,13 @@ pub(super) fn recommended(
         .filter(|preset| preset.engine == engine && !NEVER_RECOMMENDED.contains(&preset.id))
         .collect();
     presets.sort_by_key(|preset| std::cmp::Reverse(preset.expected_bytes));
+    let default = presets
+        .iter()
+        .copied()
+        .find(|preset| preset.tier == ModelTier::Recommended)?;
+    let Some(budget_mb) = automatic_budget_mb(machine) else {
+        return Some(default);
+    };
     if engine == EngineKind::Strata {
         let comfortable = presets.iter().copied().find(|preset| {
             strata_fit(preset, machine).is_some_and(|fit| {
@@ -56,13 +63,11 @@ pub(super) fn recommended(
             (strata_fit(smallest, machine)?.fit != FitClass::TooBig).then_some(smallest)
         });
     }
-    let default = presets
-        .iter()
-        .copied()
-        .find(|preset| preset.tier == ModelTier::Recommended)?;
-    let Some(budget_mb) = automatic_budget_mb(machine) else {
-        return Some(default);
-    };
+    presets.retain(|preset| {
+        preset
+            .min_budget_mb
+            .is_none_or(|needed| needed <= budget_mb)
+    });
     presets
         .iter()
         .copied()
@@ -200,6 +205,14 @@ mod tests {
     }
 
     #[test]
+    fn bonsai_is_recommended_only_where_its_smallest_model_runs() {
+        use EngineKind::BonsaiLlama;
+        assert_eq!(pick(BonsaiLlama, &card(6)), None);
+        assert_eq!(pick(BonsaiLlama, &mac(8)), None);
+        assert_eq!(pick(BonsaiLlama, &mac(16)), Some("bonsai_25_27b_ptq1_0"));
+    }
+
+    #[test]
     fn missing_telemetry_keeps_the_default() {
         let unknown = MachineFacts {
             gpu: None,
@@ -211,6 +224,10 @@ mod tests {
         assert_eq!(
             pick(EngineKind::LlamaCpp, &unknown),
             Some("qwen35_4b_q4_k_xl")
+        );
+        assert_eq!(
+            pick(EngineKind::Strata, &unknown),
+            Some("inkling2_mini_strata_sq10")
         );
     }
 }

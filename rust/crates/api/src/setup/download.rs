@@ -1,5 +1,5 @@
 use super::catalog::{preset_by_id, ModelPreset, ModelPurpose};
-use crate::pinned_download::{self, PinnedFile};
+use crate::pinned_download::{self, PinnedFile, StopSignal};
 use anyhow::{anyhow, bail, Context, Result};
 use pivon_core::config::PivonConfig;
 use reqwest::Client;
@@ -7,14 +7,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio_util::sync::CancellationToken;
-
-/// Quitting keeps partial files, so the next start continues them; only the
-/// user's own Cancel deletes them.
-static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -44,7 +39,7 @@ pub struct ModelDownloadStatusDto {
 
 pub(crate) struct ModelDownloadOperation {
     status: Arc<Mutex<ModelDownloadStatusDto>>,
-    cancellation: CancellationToken,
+    stop: StopSignal,
 }
 
 fn model_downloads() -> &'static Mutex<HashMap<u64, ModelDownloadOperation>> {
@@ -60,7 +55,7 @@ pub fn start_model_download(preset_id: &str) -> Result<ModelDownloadStatusDto> {
 
     let model_dir = configured_model_storage_dir(&config);
     let destination = model_dir.join(preset.filename);
-    let (status, cancellation) = register_download(preset)?;
+    let (status, stop) = register_download(preset)?;
     let status_for_task = Arc::clone(&status);
     let selection_baseline = config.clone();
     tokio::spawn(async move {
@@ -69,7 +64,7 @@ pub fn start_model_download(preset_id: &str) -> Result<ModelDownloadStatusDto> {
             destination,
             selection_baseline,
             status_for_task,
-            cancellation,
+            stop,
         )
         .await;
     });
@@ -77,10 +72,10 @@ pub fn start_model_download(preset_id: &str) -> Result<ModelDownloadStatusDto> {
 }
 
 /// Add a download to the operation registry (at most two at once, one per
-/// preset) and return its status and cancellation token.
+/// preset) and return its status and stop signal.
 pub(super) fn register_download(
     preset: &ModelPreset,
-) -> Result<(Arc<Mutex<ModelDownloadStatusDto>>, CancellationToken)> {
+) -> Result<(Arc<Mutex<ModelDownloadStatusDto>>, StopSignal)> {
     let operation_id = crate::state::api_state()
         .next_model_download_id
         .fetch_add(1, Ordering::Relaxed);
@@ -94,10 +89,10 @@ pub(super) fn register_download(
         selected_path: None,
         detail: None,
     }));
-    let cancellation = CancellationToken::new();
+    let stop = StopSignal::default();
     let operation = ModelDownloadOperation {
         status: Arc::clone(&status),
-        cancellation: cancellation.clone(),
+        stop: stop.clone(),
     };
     {
         let mut operations = model_downloads()
@@ -170,7 +165,7 @@ pub(super) fn register_download(
         operations.insert(operation_id, operation);
     }
 
-    Ok((status, cancellation))
+    Ok((status, stop))
 }
 
 /// Return the latest progress and terminal result for a model operation.
@@ -204,16 +199,16 @@ pub fn cancel_model_download(operation_id: u64) -> Result<ModelDownloadStatusDto
             | ModelDownloadPhase::Canceled
             | ModelDownloadPhase::Failed
     ) {
-        operation.cancellation.cancel();
+        operation.stop.cancel();
         status.detail = Some("Cancellation requested; cleaning up the partial download.".into());
     }
     Ok(status.clone())
 }
 
 /// Stop active model transfers during application shutdown and wait for their
-/// partial files to be closed before runtime teardown.
-pub async fn cancel_active_model_downloads() {
-    SHUTTING_DOWN.store(true, Ordering::Release);
+/// partial files to be closed before runtime teardown. The next start
+/// continues them.
+pub async fn pause_active_model_downloads() {
     let active = model_downloads()
         .lock()
         .map(|operations| {
@@ -228,14 +223,14 @@ pub async fn cancel_active_model_downloads() {
                                 | ModelDownloadPhase::Canceled
                                 | ModelDownloadPhase::Failed
                         ))
-                        .then(|| operation.cancellation.clone())
+                        .then(|| operation.stop.clone())
                     })
                 })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    for cancellation in &active {
-        cancellation.cancel();
+    for stop in &active {
+        stop.pause();
     }
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -306,7 +301,8 @@ pub(crate) fn secure_model_download_client() -> Result<Client> {
             let trusted_host = host == "huggingface.co"
                 || host.ends_with(".huggingface.co")
                 || host.ends_with(".hf.co");
-            if url.scheme() == "https" && trusted_host {
+            let few = attempt.previous().len() <= crate::engine_archive::MAX_REDIRECTS;
+            if url.scheme() == "https" && trusted_host && few {
                 attempt.follow()
             } else {
                 attempt.stop()
@@ -322,7 +318,7 @@ async fn run_model_download(
     destination: PathBuf,
     selection_baseline: PivonConfig,
     status: Arc<Mutex<ModelDownloadStatusDto>>,
-    cancellation: CancellationToken,
+    stop: StopSignal,
 ) {
     let result = async {
         let client = secure_model_download_client()?;
@@ -337,22 +333,23 @@ async fn run_model_download(
                 model_dir,
                 &client,
                 &status,
-                &cancellation,
+                &stop,
                 network,
             )
             .await?
         } else {
-            download_or_verify_folder(preset, model_dir, &client, &status, &cancellation, network)
-                .await?
+            download_or_verify_folder(preset, model_dir, &client, &status, &stop, network).await?
         };
+        let previous = crate::settings::get_config();
         persist_selected_preset(preset, &verified_path, &selection_baseline)?;
         set_download_completed(&status, &verified_path)?;
+        crate::desktop::replace_running_engine(&previous).await;
         Ok::<(), anyhow::Error>(())
     }
     .await;
 
     if let Err(error) = result {
-        if cancellation.is_cancelled() {
+        if stop.is_stopped() {
             let already_failed = status
                 .lock()
                 .map(|status| status.phase == ModelDownloadPhase::Failed)
@@ -379,7 +376,7 @@ pub(super) async fn download_or_verify_folder(
     model_dir: &Path,
     client: &Client,
     status: &Arc<Mutex<ModelDownloadStatusDto>>,
-    cancellation: &CancellationToken,
+    stop: &StopSignal,
     network_allowed: impl Fn() -> Result<()>,
 ) -> Result<PathBuf> {
     let folder = model_dir.join(preset.filename);
@@ -396,7 +393,7 @@ pub(super) async fn download_or_verify_folder(
     }
     let count = preset.folder.len();
     for (index, file) in preset.folder.iter().enumerate() {
-        if cancellation.is_cancelled() {
+        if stop.is_stopped() {
             bail!("model download canceled");
         }
         {
@@ -422,7 +419,7 @@ pub(super) async fn download_or_verify_folder(
             &folder,
             client,
             status,
-            cancellation,
+            stop,
             &network_allowed,
             index + 1 == count,
         )
@@ -440,7 +437,7 @@ pub(super) async fn download_or_verify_with_client(
     model_dir: &Path,
     client: &Client,
     status: &Arc<Mutex<ModelDownloadStatusDto>>,
-    cancellation: &CancellationToken,
+    stop: &StopSignal,
     network_allowed: impl Fn() -> Result<()>,
 ) -> Result<PathBuf> {
     download_or_verify_file(
@@ -449,7 +446,7 @@ pub(super) async fn download_or_verify_with_client(
         model_dir,
         client,
         status,
-        cancellation,
+        stop,
         &network_allowed,
         true,
     )
@@ -465,7 +462,7 @@ pub(super) async fn download_or_verify_file(
     model_dir: &Path,
     client: &Client,
     status: &Arc<Mutex<ModelDownloadStatusDto>>,
-    cancellation: &CancellationToken,
+    stop: &StopSignal,
     network_allowed: &impl Fn() -> Result<()>,
     finish: bool,
 ) -> Result<PathBuf> {
@@ -473,13 +470,13 @@ pub(super) async fn download_or_verify_file(
     match tokio::fs::symlink_metadata(&destination).await {
         Ok(metadata) if metadata.file_type().is_file() => {
             set_download_phase(status, ModelDownloadPhase::Verifying, None)?;
-            let (sha256, bytes) = hash_file(&destination, status, cancellation).await?;
+            let (sha256, bytes) = hash_file(&destination, status, stop).await?;
             if !sha256.eq_ignore_ascii_case(preset.sha256) {
                 bail!("A file with this preset filename already exists, but its SHA-256 does not match. It was preserved and not overwritten.");
             }
             set_received_bytes(status, bytes, Some(bytes))?;
             if finish {
-                begin_model_selection(status, cancellation)?;
+                begin_model_selection(status, stop)?;
             }
             return Ok(destination);
         }
@@ -515,21 +512,25 @@ pub(super) async fn download_or_verify_file(
             sha256: preset.sha256,
         },
         &partial,
-        cancellation,
+        stop,
         network_allowed,
         |received| {
             let _ = set_received_bytes(status, received, Some(preset.expected_bytes));
         },
     );
-    if let Err(error) = pivon_tools::run_with_public_policy(transfer, "model download").await {
-        if cancellation.is_cancelled() && !SHUTTING_DOWN.load(Ordering::Acquire) {
+    let received = async {
+        pivon_tools::run_with_public_policy(transfer, "model download").await?;
+        set_download_phase(status, ModelDownloadPhase::Verifying, None)?;
+        if finish {
+            begin_model_selection(status, stop)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = received.await {
+        if stop.discards_partial_files() {
             return Err(discard_partial(&partial, status, error).await);
         }
         return Err(error);
-    }
-    set_download_phase(status, ModelDownloadPhase::Verifying, None)?;
-    if finish {
-        begin_model_selection(status, cancellation)?;
     }
 
     // Hard-linking the verified sibling file publishes it atomically and
@@ -578,7 +579,7 @@ pub(super) async fn discard_partial(
 pub(super) async fn hash_file(
     path: &Path,
     status: &Arc<Mutex<ModelDownloadStatusDto>>,
-    cancellation: &CancellationToken,
+    stop: &StopSignal,
 ) -> Result<(String, u64)> {
     let mut file = tokio::fs::File::open(path)
         .await
@@ -588,7 +589,7 @@ pub(super) async fn hash_file(
     let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
         let count = tokio::select! {
-            _ = cancellation.cancelled() => bail!("model verification canceled"),
+            _ = stop.stopped() => bail!("model verification canceled"),
             count = tokio::io::AsyncReadExt::read(&mut file, &mut buffer) => count.context("could not read existing model for verification")?,
         };
         if count == 0 {
@@ -689,12 +690,12 @@ pub(super) fn set_download_completed(
 
 pub(super) fn begin_model_selection(
     status: &Arc<Mutex<ModelDownloadStatusDto>>,
-    cancellation: &CancellationToken,
+    stop: &StopSignal,
 ) -> Result<()> {
     let mut status = status
         .lock()
         .map_err(|_| anyhow!("model download status is unavailable"))?;
-    if cancellation.is_cancelled() {
+    if stop.is_stopped() {
         bail!("model download canceled");
     }
     status.phase = ModelDownloadPhase::Selecting;

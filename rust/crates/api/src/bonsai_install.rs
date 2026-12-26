@@ -7,10 +7,10 @@
 
 use crate::engine_archive::{self, EngineArchive, InstallLog, Staging};
 use crate::engine_setup::{EngineInstallStatusDto, InstallError};
+use crate::pinned_download::StopSignal;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio_util::sync::CancellationToken;
 
 pub(crate) const BONSAI_RELEASE_TAG: &str = "prism-b12335-2a9effa";
 const RELEASE_BASE_URL: &str =
@@ -100,23 +100,36 @@ pub(crate) async fn install_bonsai_engine(
     tar: &Path,
     target_dir: &Path,
     status: &Arc<Mutex<EngineInstallStatusDto>>,
-    cancel: &CancellationToken,
+    stop: &StopSignal,
 ) -> std::result::Result<PathBuf, InstallError> {
-    let failed = |error: anyhow::Error| InstallError::Failed(format!("{error:#}"));
-    let mut log = InstallLog::new(status.clone());
     let parent = target_dir.parent().ok_or_else(|| {
         InstallError::Failed(format!(
             "invalid Bonsai target directory {}",
             target_dir.display()
         ))
     })?;
-    let archive = engine_archive::download(asset.archive, parent, &mut log, cancel).await?;
+    let outcome = install_asset(asset, tar, target_dir, parent, status, stop).await;
+    engine_archive::discard_if_canceled(&outcome, &[asset.archive], parent, stop);
+    outcome
+}
+
+async fn install_asset(
+    asset: BonsaiAsset,
+    tar: &Path,
+    target_dir: &Path,
+    parent: &Path,
+    status: &Arc<Mutex<EngineInstallStatusDto>>,
+    stop: &StopSignal,
+) -> std::result::Result<PathBuf, InstallError> {
+    let failed = |error: anyhow::Error| InstallError::Failed(format!("{error:#}"));
+    let mut log = InstallLog::new(status.clone());
+    let archive = engine_archive::download(asset.archive, parent, &mut log, stop).await?;
 
     let staging = Staging::create(parent)?;
     let extracted = staging.path().join("extracted");
     let runtime = staging.path().join("runtime");
     log.step("Extracting minimal llama-server runtime");
-    engine_archive::extract(tar, &archive, &extracted, cancel).await?;
+    engine_archive::extract(tar, &archive, &extracted, stop).await?;
     // Keep only llama-server and its shared libraries (skipping ~45 CLI tools).
     let (kept_count, skipped_count) =
         collect_minimal_server_runtime(&extracted, &runtime).map_err(failed)?;
