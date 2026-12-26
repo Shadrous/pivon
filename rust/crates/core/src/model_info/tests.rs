@@ -175,6 +175,23 @@ fn reads_gemma_layout_with_sliding_window_and_shared_kv_layers() {
 }
 
 #[test]
+fn looped_layers_keep_memory_for_every_pass() {
+    let arch = "gemma4";
+    let plain = parse(gemma_e2b_like(), "plain.gguf");
+    let looped = parse(
+        gemma_e2b_like()
+            .u32(&format!("{arch}.loop.start"), 4)
+            .u32(&format!("{arch}.loop.end"), 6)
+            .u32(&format!("{arch}.loop.count"), 3),
+        "looped.gguf",
+    );
+    for (one, many) in plain.kv_layers.iter().zip(&looped.kv_layers) {
+        let passes = if (4..6).contains(&one.layer) { 3 } else { 1 };
+        assert_eq!(many.elements_per_token, one.elements_per_token * passes);
+    }
+}
+
+#[test]
 fn reads_the_makers_recommended_sampling() {
     let info = parse(
         gemma_e2b_like()

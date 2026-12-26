@@ -73,11 +73,16 @@ pub(crate) async fn run(args: &[String]) -> Result<()> {
         ["models"] => {
             for model in setup::list_model_presets()? {
                 println!(
-                    "{} — {} [{}; {:.2} GB]{}",
+                    "{} — {} [{}; {:.2} GB]{}{}",
                     model.id,
                     model.label,
                     engine_id(model.engine),
                     model.expected_bytes as f64 / 1_000_000_000.0,
+                    if model.tier == setup::ModelTier::Recommended {
+                        " (recommended for this computer)"
+                    } else {
+                        ""
+                    },
                     if model.selected { " (selected)" } else { "" },
                 );
             }

@@ -157,3 +157,29 @@ fn missing_telemetry_gives_no_answer() {
     machine.gpu = None;
     assert_eq!(assess(SQ10, 0, &machine), None);
 }
+
+#[test]
+fn requests_carry_the_effort_and_the_thinking_budget() {
+    let dir = folder("effort");
+    write_model(&dir, "inkling2_loop");
+    let mut config = crate::config::PivonConfig {
+        model_path: dir.parent().unwrap().to_path_buf(),
+        model_file: dir.file_name().unwrap().to_string_lossy().into_owned(),
+        thinking_level: 1,
+        context_length: 32_768,
+        thinking_budgets: Some([512, 1536, 4096]),
+        ..Default::default()
+    };
+    config.engine.kind = crate::engines::EngineKind::Strata;
+    assert_eq!(config.chat_template_kwargs()["reasoning_effort"], "low");
+    let fields = config.generation_request_fields();
+    assert_eq!(fields["thinking_budget_tokens"], 512);
+    assert!(!fields.contains_key("reasoning_budget_message"));
+    config.disable_thinking = true;
+    assert_eq!(config.chat_template_kwargs()["reasoning_effort"], "none");
+    assert_eq!(
+        config.internal_task_template_kwargs()["reasoning_effort"],
+        "none"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

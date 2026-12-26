@@ -631,6 +631,14 @@ impl GgufHeader {
             }
             _ => 0,
         };
+        let looped = match (
+            self.arch_u64(arch, "loop.start"),
+            self.arch_u64(arch, "loop.end"),
+        ) {
+            (Some(start), Some(end)) => start..end,
+            _ => 0..0,
+        };
+        let passes = self.arch_u64(arch, "loop.count").unwrap_or(1).max(1);
         let mut kv_layers = Vec::new();
         if let (Some(kv_heads), Some(key_len), Some(value_len)) = (kv_heads, key_len, value_len) {
             for (layer, &heads) in kv_heads.iter().enumerate().take(n - shared) {
@@ -654,7 +662,14 @@ impl GgufHeader {
                 };
                 kv_layers.push(KvLayer {
                     layer: layer as u32,
-                    elements_per_token: heads * (k + v),
+                    // A looped layer keeps separate memory for every pass.
+                    elements_per_token: heads
+                        * (k + v)
+                        * if looped.contains(&(layer as u64)) {
+                            passes
+                        } else {
+                            1
+                        },
                     window: if sliding { window } else { None },
                 });
             }
