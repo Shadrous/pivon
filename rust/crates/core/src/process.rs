@@ -17,7 +17,12 @@ use tokio::sync::{Mutex, Notify};
 use tracing::info;
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+use pivon_tools::shell::ProcessContainment;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// Managed llama-server child process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,6 +314,7 @@ impl EngineLaunch {
             env: vec![
                 ("STRATA_API_KEY".to_string(), api_key.to_string()),
                 ("STRATA_OFFLINE".to_string(), "1".to_string()),
+                ("PYTHONNOUSERSITE".to_string(), "1".to_string()),
                 (
                     "XDG_STATE_HOME".to_string(),
                     install.state_dir().display().to_string(),
@@ -692,6 +698,9 @@ impl LlamaServerProcess {
 
         let mut cmd = Command::new(&server_exe);
         cmd.args(&launch.args)
+            // Engines written in Python bring their own packages.
+            .env_remove("PYTHONPATH")
+            .env_remove("PYTHONHOME")
             .envs(launch.env.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .stdout(if diagnostic.is_some() {
@@ -711,10 +720,13 @@ impl LlamaServerProcess {
         #[cfg(unix)]
         cmd.process_group(0);
 
-        // llama-server is a console executable. Prevent Windows from opening
-        // a console window when the GUI or daemon starts it in the background.
+        // On Windows a job owns the tree instead, and ends it when Pivon goes
+        // away: Strata's server starts the engine as a child of its own. The
+        // engines are console programs, which must not open a window.
         #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut containment = ProcessContainment::prepare()?;
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
 
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -727,6 +739,17 @@ impl LlamaServerProcess {
                 });
             }
         };
+
+        #[cfg(windows)]
+        let containment = match containment.assign_and_resume(&child) {
+            Ok(()) => Some(containment),
+            Err(error) => {
+                let _ = child.kill().await;
+                return Err(error).with_context(|| format!("could not contain {engine}"));
+            }
+        };
+        #[cfg(not(windows))]
+        let containment = None;
 
         let pid = child.id();
         let pidfile_path = if engine.is_llama_server() {
@@ -758,7 +781,7 @@ impl LlamaServerProcess {
         let mut process = Self {
             child: Some(LoopbackChild::new(
                 child,
-                None,
+                containment,
                 Arc::new(Mutex::new(String::new())),
                 diagnostic_drains,
             )),
@@ -1372,7 +1395,11 @@ async fn is_healthy(client: &reqwest::Client, config: &PivonConfig) -> bool {
         let healthy = response.status().is_success();
         if healthy && config.engine.kind == EngineKind::Strata {
             if let Ok(health) = response.json::<serde_json::Value>().await {
-                crate::strata::record_served_context(&config.resolve_model_path(), &health);
+                crate::strata::record_served_context(
+                    &config.resolve_model_path(),
+                    config.context_length,
+                    &health,
+                );
             }
         }
         healthy

@@ -116,9 +116,14 @@ fn parse_build(text: &str) -> Option<u32> {
 }
 
 type CacheKey = (PathBuf, u64, Option<SystemTime>);
+type Probed = (Instant, Option<LlamaCapabilities>);
 
-fn cache() -> &'static Mutex<HashMap<CacheKey, Option<LlamaCapabilities>>> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<CacheKey, Option<LlamaCapabilities>>>> =
+/// A first start can be slow (macOS checks new programs), so a build that did
+/// not answer is asked again, but not on every call.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+fn cache() -> &'static Mutex<HashMap<CacheKey, Probed>> {
+    static CACHE: std::sync::OnceLock<Mutex<HashMap<CacheKey, Probed>>> =
         std::sync::OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
@@ -126,7 +131,7 @@ fn cache() -> &'static Mutex<HashMap<CacheKey, Option<LlamaCapabilities>>> {
 /// Capabilities of `program`, probed once per binary (keyed by path, size
 /// and modification time) and cached for the life of the process. `None`
 /// when the binary cannot be run or prints no help; callers then use only
-/// the historical arguments.
+/// the arguments every build knows.
 pub fn probe(program: &Path) -> Option<LlamaCapabilities> {
     let metadata = std::fs::metadata(program).ok()?;
     let key = (
@@ -134,16 +139,19 @@ pub fn probe(program: &Path) -> Option<LlamaCapabilities> {
         metadata.len(),
         metadata.modified().ok(),
     );
-    if let Some(cached) = cache().lock().ok()?.get(&key) {
-        return cached.clone();
+    if let Some((at, caps)) = cache().lock().ok()?.get(&key) {
+        if caps.is_some() || at.elapsed() < RETRY_AFTER {
+            return caps.clone();
+        }
     }
-    let help = run_for_output(program, "--help");
-    let version = run_for_output(program, "--version").unwrap_or_default();
-    let caps = help
-        .map(|help| parse_help(&help, &version))
+    let caps = run_for_output(program, "--help")
+        .map(|help| {
+            let version = run_for_output(program, "--version").unwrap_or_default();
+            parse_help(&help, &version)
+        })
         .filter(|caps| caps.has("-m") || caps.has("--model"));
     if let Ok(mut cache) = cache().lock() {
-        cache.insert(key, caps.clone());
+        cache.insert(key, (Instant::now(), caps.clone()));
     }
     caps
 }

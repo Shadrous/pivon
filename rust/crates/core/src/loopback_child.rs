@@ -179,7 +179,8 @@ pub(crate) async fn finish_task(handle: JoinHandle<()>, timeout: Duration) {
 pub(crate) struct LoopbackChild {
     child: Option<Child>,
     pid: Option<u32>,
-    _containment: Option<ProcessContainment>,
+    /// Dropping it ends every process of the tree that is still there.
+    containment: Option<ProcessContainment>,
     stderr_text: Arc<Mutex<String>>,
     readers: Vec<JoinHandle<()>>,
 }
@@ -195,7 +196,7 @@ impl LoopbackChild {
         Self {
             child: Some(child),
             pid,
-            _containment: containment,
+            containment,
             stderr_text,
             readers,
         }
@@ -233,6 +234,7 @@ impl LoopbackChild {
 
     pub(crate) async fn reap_exited(&mut self, reader_timeout: Duration) {
         self.child.take();
+        self.containment.take();
         self.pid = None;
         self.finish_readers(reader_timeout).await;
     }
@@ -273,6 +275,7 @@ impl LoopbackChild {
             }
         };
         self.child.take();
+        self.containment.take();
         self.pid = None;
         self.finish_readers(reader_timeout).await;
         Ok(Some(status))

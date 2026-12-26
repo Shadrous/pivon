@@ -55,8 +55,8 @@ pub(super) fn problem(values: &OptionValues) -> Option<&'static str> {
 }
 
 /// Put the options of the selected model into `<base_path>/model_settings.json`,
-/// keeping other models and every setting Pivon does not manage. A `null`
-/// clears an earlier choice.
+/// keeping other models and every setting Pivon does not manage. An option on
+/// Default is taken out, so oMLX uses its own value.
 pub(crate) fn save_omlx_settings(
     config: &PivonConfig,
     base_path: &Path,
@@ -67,11 +67,8 @@ pub(crate) fn save_omlx_settings(
         anyhow::bail!("{problem} Change it in Settings > Advanced.");
     }
     let get = |id| chosen(values, id);
-    let number = |id, default: f64| {
-        get(id)
-            .and_then(|value| value.parse::<f64>().ok())
-            .unwrap_or(default)
-    };
+    let number = |id| get(id).and_then(|value| value.parse::<f64>().ok());
+    let on = |chosen: bool| chosen.then_some(true);
     let speculation = get(SPECULATION);
     let draft_for = |kind| get(DRAFT_MODEL).filter(|_| speculation == Some(kind));
     let grammar = get(GRAMMAR)
@@ -81,22 +78,22 @@ pub(crate) fn save_omlx_settings(
         })
         .transpose()?;
     let settings = json!({
-        "mtp_enabled": speculation == Some(MTP),
-        "dflash_enabled": speculation == Some(DFLASH),
+        "mtp_enabled": on(speculation == Some(MTP)),
+        "dflash_enabled": on(speculation == Some(DFLASH)),
         "dflash_draft_model": draft_for(DFLASH),
-        "vlm_mtp_enabled": speculation == Some(VLM_MTP),
+        "vlm_mtp_enabled": on(speculation == Some(VLM_MTP)),
         "vlm_mtp_draft_model": draft_for(VLM_MTP),
-        "turboquant_kv_enabled": get(KV_BITS).is_some(),
-        "turboquant_kv_bits": number(KV_BITS, 4.0),
-        "turboquant_skip_last": get(KV_LAST_LAYER).is_none(),
-        "qwen35_ane_prefill_enabled": get(PREFILL) == Some(NEURAL_ENGINE),
-        "a8_prefill_enabled": get(PREFILL) == Some(INT8),
-        "specprefill_enabled": get(SPARSE_KEEP).is_some(),
+        "turboquant_kv_enabled": on(get(KV_BITS).is_some()),
+        "turboquant_kv_bits": number(KV_BITS),
+        "turboquant_skip_last": get(KV_LAST_LAYER).map(|_| false),
+        "qwen35_ane_prefill_enabled": on(get(PREFILL) == Some(NEURAL_ENGINE)),
+        "a8_prefill_enabled": on(get(PREFILL) == Some(INT8)),
+        "specprefill_enabled": on(get(SPARSE_KEEP).is_some()),
         "specprefill_draft_model": get(SPARSE_MODEL),
-        "specprefill_keep_pct": number(SPARSE_KEEP, 0.2),
-        "moe_expert_offload_enabled": get(MOE_RESIDENT).is_some(),
-        "moe_expert_offload_resident_fraction": number(MOE_RESIDENT, 0.25),
-        "guided_grammar_enabled": grammar.is_some(),
+        "specprefill_keep_pct": number(SPARSE_KEEP),
+        "moe_expert_offload_enabled": on(get(MOE_RESIDENT).is_some()),
+        "moe_expert_offload_resident_fraction": number(MOE_RESIDENT),
+        "guided_grammar_enabled": on(grammar.is_some()),
         "guided_grammar": grammar,
     });
 
@@ -106,13 +103,18 @@ pub(crate) fn save_omlx_settings(
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .filter(|root| root["models"].is_object())
         .unwrap_or_else(|| json!({ "version": SETTINGS_VERSION, "models": {} }));
-    let model = &mut root["models"][model_id];
-    if !model.is_object() {
-        *model = json!({});
-    }
+    let mut model = match root["models"][model_id].take() {
+        Value::Object(model) => model,
+        _ => serde_json::Map::new(),
+    };
     for (name, value) in settings.as_object().into_iter().flatten() {
-        model[name] = value.clone();
+        if value.is_null() {
+            model.remove(name);
+        } else {
+            model.insert(name.clone(), value.clone());
+        }
     }
+    root["models"][model_id] = Value::Object(model);
     std::fs::write(&path, serde_json::to_string_pretty(&root)?)
         .with_context(|| format!("failed to write oMLX model settings at {}", path.display()))
 }

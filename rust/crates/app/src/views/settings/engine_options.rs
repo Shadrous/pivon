@@ -7,10 +7,23 @@ impl SettingsView {
         self.engine_options = None;
         let config = self.draft.clone();
         cx.spawn(async move |this, cx| {
+            let asked = (
+                config.engine.kind,
+                config.resolve_active_llama_server_path(),
+            );
             let options = runtime::blocking(move || desktop::engine_options(&config)).await;
             let _ = this.update(cx, |view, cx| {
-                view.engine_options = Some(options);
-                cx.notify();
+                // The engine changed in between; that change asked again.
+                let engine = &view.draft;
+                if asked
+                    == (
+                        engine.engine.kind,
+                        engine.resolve_active_llama_server_path(),
+                    )
+                {
+                    view.engine_options = Some(options);
+                    cx.notify();
+                }
             });
         })
         .detach();

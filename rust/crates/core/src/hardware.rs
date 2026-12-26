@@ -30,7 +30,14 @@ pub fn poll_gpu_vram_snapshot(server_pid: Option<u32>) -> Result<VramSnapshot> {
     let free_mb = memory.free / mib;
     let gpu_utilization_pct = device.utilization_rates().ok().map(|usage| usage.gpu);
     let llama_server_used_mb = server_pid.and_then(|pid| {
-        process_memory_mb(&device, pid, true).or_else(|| process_memory_mb(&device, pid, false))
+        process_tree(&mut sysinfo::System::new(), pid)
+            .iter()
+            .filter_map(|pid| {
+                let pid = pid.as_u32();
+                process_memory_mb(&device, pid, true)
+                    .or_else(|| process_memory_mb(&device, pid, false))
+            })
+            .reduce(|sum, mb| sum + mb)
     });
     let external_used_mb = llama_server_used_mb.map(|own| used_mb.saturating_sub(own));
     let sampled_at_unix_ms = SystemTime::now()
@@ -216,14 +223,47 @@ pub fn unified_memory_snapshot(server_pid: Option<u32>) -> Option<VramSnapshot> 
     })
 }
 
-/// Memory a process holds. For an engine on shared memory this includes the
-/// model weights, which macOS keeps in place while they are in use.
+/// Memory an engine holds. On shared memory this includes the model weights,
+/// which macOS keeps in place while they are in use.
 fn resident_mb(system: &mut sysinfo::System, pid: u32) -> Option<u64> {
-    let pid = sysinfo::Pid::from_u32(pid);
-    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]));
-    system
-        .process(pid)
-        .map(|process| process.memory() / (1024 * 1024))
+    let tree = process_tree(system, pid);
+    (!tree.is_empty()).then(|| {
+        let bytes: u64 = tree
+            .iter()
+            .filter_map(|pid| system.process(*pid))
+            .map(sysinfo::Process::memory)
+            .sum();
+        bytes / (1024 * 1024)
+    })
+}
+
+/// `root` and everything it started: Strata's server runs the engine that
+/// holds the model as a child of its own. Empty when `root` is gone.
+fn process_tree(system: &mut sysinfo::System, root: u32) -> Vec<sysinfo::Pid> {
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        sysinfo::ProcessRefreshKind::new().with_memory(),
+    );
+    let mut tree: Vec<sysinfo::Pid> = system
+        .process(sysinfo::Pid::from_u32(root))
+        .map(sysinfo::Process::pid)
+        .into_iter()
+        .collect();
+    let mut next = 0;
+    while next < tree.len() {
+        let parent = tree[next];
+        let children: Vec<_> = system
+            .processes()
+            .values()
+            // Linux lists threads here too, each with the memory of the whole.
+            .filter(|process| process.thread_kind().is_none())
+            .filter(|process| process.parent() == Some(parent) && !tree.contains(&process.pid()))
+            .map(sysinfo::Process::pid)
+            .collect();
+        tree.extend(children);
+        next += 1;
+    }
+    tree
 }
 
 /// Available memory once our own engine gives back what it holds.
@@ -315,6 +355,28 @@ mod tests {
         );
         let mut system = sysinfo::System::new();
         assert!(super::resident_mb(&mut system, std::process::id()).is_some_and(|mb| mb > 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_an_engine_starts_counts_as_the_engine() {
+        use std::os::unix::process::CommandExt;
+        let mut server = std::process::Command::new("sh")
+            .args(["-c", "sleep 30 & wait"])
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut system = sysinfo::System::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut tree = Vec::new();
+        while tree.len() < 2 && std::time::Instant::now() < deadline {
+            tree = super::process_tree(&mut system, server.id());
+        }
+        // SAFETY: plain syscall addressing the group this test started.
+        unsafe { libc::kill(-(server.id() as libc::pid_t), libc::SIGKILL) };
+        server.wait().unwrap();
+        assert_eq!(tree.len(), 2, "the shell and its sleep");
+        assert!(super::process_tree(&mut system, u32::MAX - 1).is_empty());
     }
 
     #[test]

@@ -223,7 +223,8 @@ impl StrataInstall {
     }
 }
 
-/// Write the run config `serve/server.py` starts from and return its path.
+/// Write the run config `serve/server.py` starts from and return its path. The
+/// last run's log goes, so its errors never explain a failure of this one.
 pub fn write_run_config(
     install: &StrataInstall,
     pack: &StrataPack,
@@ -241,6 +242,7 @@ pub fn write_run_config(
     };
     std::fs::create_dir_all(&state)
         .with_context(|| format!("cannot create {}", state.display()))?;
+    let _ = std::fs::remove_file(install.log_path());
     let mut config = json!({
         "exe": install.engine_program(),
         "args": ["--native", pack.path, "--max-context", context.to_string()],
@@ -381,28 +383,42 @@ pub fn assess_installed(folder: &Path, draft: bool, machine: &MachineFacts) -> O
     )
 }
 
-/// Contexts running engines reported, by model folder.
-static SERVED: std::sync::Mutex<Vec<(PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
+/// What a started engine said about its context.
+struct Served {
+    folder: PathBuf,
+    asked: usize,
+    given: usize,
+}
 
-/// Remember the context a started engine reports in `/health`.
-pub(crate) fn record_served_context(folder: &Path, health: &Value) {
+static SERVED: std::sync::Mutex<Vec<Served>> = std::sync::Mutex::new(Vec::new());
+
+/// Remember the context an engine started with `asked` reports in `/health`.
+pub(crate) fn record_served_context(folder: &Path, asked: usize, health: &Value) {
     let Some(context) = health.get("max_context").and_then(Value::as_u64) else {
         return;
     };
     if let (Ok(mut served), true) = (SERVED.lock(), context > 0) {
-        served.retain(|(known, _)| known != folder);
-        served.push((folder.to_path_buf(), context as usize));
+        served.retain(|known| known.folder != folder);
+        served.push(Served {
+            folder: folder.to_path_buf(),
+            asked,
+            given: context as usize,
+        });
     }
 }
 
 /// The context the engine gives when asked for `wanted`. On Macs it silently
 /// shrinks what does not fit, so a started engine's own report counts, and
-/// until then the same rule. Cards move weights out instead.
+/// until then the same rule. A report that gave all it was asked for says
+/// nothing about a larger context. Cards move weights out instead.
 pub fn served_context(folder: &Path, wanted: usize) -> usize {
-    let reported = SERVED
-        .lock()
-        .ok()
-        .and_then(|served| Some(served.iter().find(|(known, _)| known == folder)?.1));
+    let reported = SERVED.lock().ok().and_then(|served| {
+        served
+            .iter()
+            .find(|known| known.folder == folder)
+            .filter(|known| known.given < known.asked || wanted <= known.given)
+            .map(|known| known.given)
+    });
     let limit = reported.or_else(|| {
         let machine = crate::hardware::machine_facts_recent();
         machine

@@ -93,7 +93,10 @@ fn the_run_config_names_the_pack_and_the_drafter_choice() {
         let path = write_run_config(&install, &pack, "Inkling", 16_384, draft, &options).unwrap();
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     };
+    std::fs::create_dir_all(install.state_dir()).unwrap();
+    std::fs::write(install.log_path(), "last run: out of memory").unwrap();
     let config = read(true);
+    assert_eq!(last_log_line(&install), None);
     assert_eq!(config["args"][4], "--kv");
     assert_eq!(config["args"][1], json!(pack.path));
     assert_eq!(config["args"][3], "16384");
@@ -201,11 +204,15 @@ fn a_mac_recommendation_matches_the_context_the_engine_allocates() {
 #[test]
 fn requests_use_the_context_the_engine_reports() {
     let model = folder("served");
-    record_served_context(&model, &serde_json::json!({"max_context": 11_264}));
+    record_served_context(&model, 32_768, &serde_json::json!({"max_context": 11_264}));
     assert_eq!(served_context(&model, 32_768), 11_264);
     assert_eq!(served_context(&model, 8_192), 8_192);
     // Zero means the engine is restarting; the last real number stays.
-    record_served_context(&model, &serde_json::json!({"max_context": 0}));
+    record_served_context(&model, 32_768, &serde_json::json!({"max_context": 0}));
     assert_eq!(served_context(&model, 32_768), 11_264);
+    // It gave all it was asked for, so a larger setting is not held back.
+    record_served_context(&model, 8_192, &serde_json::json!({"max_context": 8_192}));
+    assert_eq!(served_context(&model, 8_192), 8_192);
+    assert_eq!(served_context(&model, 32_768), 32_768);
     let _ = std::fs::remove_dir_all(model);
 }

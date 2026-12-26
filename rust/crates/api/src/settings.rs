@@ -221,10 +221,18 @@ pub(crate) fn update_config(
     Ok(config)
 }
 
-fn save_config_under_transition(config: PivonConfig) -> Result<()> {
+fn validate(config: &PivonConfig) -> Result<()> {
     config.validate_gpu_layers()?;
     config.validate_explicit_memory_token_cap()?;
     config.validate_offline_endpoints()?;
+    if let Some(problem) = pivon_core::engine_options::problem(config) {
+        anyhow::bail!("{problem} Change it in Settings > Advanced.");
+    }
+    Ok(())
+}
+
+fn save_config_under_transition(config: PivonConfig) -> Result<()> {
+    validate(&config)?;
     let config_path = get_default_config_path();
     let toml_str =
         toml::to_string_pretty(&config).context("Failed to serialize configuration to TOML")?;
@@ -275,6 +283,17 @@ fn save_config_under_transition(config: PivonConfig) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_options_that_clash_are_not_saved() {
+        let mut config = PivonConfig::default();
+        config.engine.kind = pivon_core::engines::EngineKind::Omlx;
+        config.set_engine_option("omlx-moe-resident", Some("0.5".into()));
+        validate(&config).unwrap();
+        config.set_engine_option("omlx-speculation", Some("mtp".into()));
+        let error = validate(&config).unwrap_err().to_string();
+        assert!(error.contains("Settings > Advanced"), "{error}");
+    }
 
     #[test]
     fn test_hardware_profile_safe_bounds() {

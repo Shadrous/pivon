@@ -174,6 +174,7 @@ impl SettingsView {
                 view.refresh_learned_fixes(cx);
                 view.refresh_loop_heads(cx);
                 view.refresh_estimated_vram(cx);
+                view.load_engine_options(cx);
             }),
             cx.subscribe(&trust_filter, |view, _, _, cx| view.load_trust(cx)),
             cx.observe(&confirm_input, |_, _, cx| cx.notify()),

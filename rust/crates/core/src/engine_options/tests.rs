@@ -65,12 +65,10 @@ fn untouched_options_change_nothing() {
         assert_eq!(args(&config, &["-ub", "256"], &build), ["-ub", "256"]);
         assert!(environment(&config).is_empty());
     }
-    let saved = saved_omlx_settings(&config(EngineKind::Omlx, &[]), None).unwrap();
-    for (name, value) in saved["models"]["chat"].as_object().unwrap() {
-        if name.ends_with("_enabled") {
-            assert_eq!(*value, false, "{name}");
-        }
-    }
+    // An earlier choice goes; what oMLX does then is its own business.
+    let before = r#"{"version":4,"models":{"chat":{"top_k":1,"turboquant_kv_enabled":true,"turboquant_kv_bits":6}}}"#;
+    let saved = saved_omlx_settings(&config(EngineKind::Omlx, &[]), Some(before)).unwrap();
+    assert_eq!(saved["models"]["chat"], serde_json::json!({"top_k": 1}));
 }
 
 #[test]
@@ -118,7 +116,7 @@ fn omlx_options_go_where_omlx_reads_them_and_other_settings_stay() {
     assert_eq!(saved["models"]["other"]["temperature"], 0.5);
     let chat = &saved["models"]["chat"];
     assert_eq!(chat["top_k"], 1);
-    assert_eq!(chat["mtp_enabled"], false);
+    assert!(chat.get("mtp_enabled").is_none());
     assert_eq!(chat["dflash_enabled"], true);
     assert_eq!(chat["dflash_draft_model"], "/drafts/small");
     assert_eq!(chat["turboquant_kv_bits"], 6.0);
