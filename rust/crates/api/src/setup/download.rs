@@ -1,4 +1,5 @@
 use super::catalog::{preset_by_id, ModelPreset, ModelPurpose};
+use crate::pinned_download::{self, PinnedFile};
 use anyhow::{anyhow, bail, Context, Result};
 use pivon_core::config::PivonConfig;
 use reqwest::Client;
@@ -6,13 +7,14 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
-pub(super) const MAX_MODEL_DOWNLOAD_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+/// Quitting keeps partial files, so the next start continues them; only the
+/// user's own Cancel deletes them.
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -208,9 +210,10 @@ pub fn cancel_model_download(operation_id: u64) -> Result<ModelDownloadStatusDto
     Ok(status.clone())
 }
 
-/// Cancel active model transfers during application shutdown and wait for their
-/// owned partial files to be closed and removed before runtime teardown.
+/// Stop active model transfers during application shutdown and wait for their
+/// partial files to be closed before runtime teardown.
 pub async fn cancel_active_model_downloads() {
+    SHUTTING_DOWN.store(true, Ordering::Release);
     let active = model_downloads()
         .lock()
         .map(|operations| {
@@ -369,8 +372,8 @@ async fn run_model_download(
 }
 
 /// Install a folder preset one pinned file at a time. Each file is verified
-/// and atomically published on its own, so an interrupted download resumes by
-/// re-verifying finished files. Selection begins only after the last file.
+/// and atomically published on its own; an interrupted download re-verifies
+/// the finished files and continues the last one. Selection begins only after the last file.
 pub(super) async fn download_or_verify_folder(
     preset: &ModelPreset,
     model_dir: &Path,
@@ -409,7 +412,10 @@ pub(super) async fn download_or_verify_folder(
             folder: &[],
             ..*preset
         };
-        let url = format!("{}/{}", preset.source_url, file.path);
+        let url = file.url.map_or_else(
+            || format!("{}/{}", preset.source_url, file.path),
+            str::to_string,
+        );
         download_or_verify_file(
             &part,
             &url,
@@ -492,137 +498,43 @@ pub(super) async fn download_or_verify_file(
     tokio::fs::create_dir_all(model_dir)
         .await
         .with_context(|| format!("cannot create model directory {}", model_dir.display()))?;
+    set_total_bytes(status, Some(preset.expected_bytes))?;
     set_download_phase(status, ModelDownloadPhase::Downloading, None)?;
-    let response = tokio::select! {
-        _ = cancellation.cancelled() => bail!("model download canceled"),
-        response = pivon_tools::run_with_public_policy(
-            async {
-                client
-                    .get(source_url)
-                    .send()
-                    .await
-                    .map_err(|_| anyhow!("could not connect to the curated model source"))
-            },
-            "model download",
-        ) => response?,
-    };
-    if response.status().is_redirection() {
-        bail!("The curated model source redirected outside the trusted HTTPS hosts.");
-    }
-    if !response.status().is_success() {
-        bail!(
-            "The curated model source returned HTTP status {}.",
-            response.status().as_u16()
-        );
-    }
-    let total_bytes = response.content_length();
-    if total_bytes.is_some_and(|bytes| bytes > MAX_MODEL_DOWNLOAD_BYTES) {
-        bail!("The source advertised a model larger than the 12 GiB safety limit.");
-    }
-    if total_bytes.is_some_and(|bytes| bytes != preset.expected_bytes) {
-        bail!("The curated model source advertised an unexpected file size.");
-    }
-    set_total_bytes(status, total_bytes)?;
-
-    let temporary = model_dir.join(format!(
+    // Named after the pinned content, so a later attempt continues this file
+    // and never one from another version.
+    let partial = model_dir.join(format!(
         ".{}.{}.part",
         preset.filename,
-        uuid::Uuid::new_v4()
+        &preset.sha256[..12]
     ));
-    let mut partial = PartialModelFile::create(temporary).await?;
-    let mut response = response;
-    let mut hasher = Sha256::new();
-    let mut received = 0_u64;
-    let mut network_policy_poll = tokio::time::interval(Duration::from_millis(250));
-    network_policy_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    network_policy_poll.tick().await;
-    let transfer = async {
-        loop {
-            let chunk = tokio::select! {
-                _ = cancellation.cancelled() => bail!("model download canceled"),
-                _ = network_policy_poll.tick() => {
-                    network_allowed()?;
-                    continue;
-                },
-                chunk = pivon_tools::run_with_public_policy(
-                    async {
-                        response
-                            .chunk()
-                            .await
-                            .map_err(|_| anyhow!("network transfer failed while downloading the model"))
-                    },
-                    "model download",
-                ) => chunk?,
-            };
-            let Some(chunk) = chunk else { break };
-            let chunk_len = u64::try_from(chunk.len()).context("model chunk length overflow")?;
-            received = received
-                .checked_add(chunk_len)
-                .context("model download byte count overflow")?;
-            if received > MAX_MODEL_DOWNLOAD_BYTES {
-                bail!("The model download exceeded the 12 GiB safety limit.");
-            }
-            if cancellation.is_cancelled() {
-                bail!("model download canceled");
-            }
-            hasher.update(&chunk);
-            partial
-                .file
-                .as_mut()
-                .context("partial model file is already closed")?
-                .write_all(&chunk)
-                .await
-                .context("could not write the partial model file")?;
-            set_received_bytes(status, received, total_bytes)?;
+    let transfer = pinned_download::fetch(
+        client,
+        PinnedFile {
+            url: source_url,
+            bytes: preset.expected_bytes,
+            sha256: preset.sha256,
+        },
+        &partial,
+        cancellation,
+        network_allowed,
+        |received| {
+            let _ = set_received_bytes(status, received, Some(preset.expected_bytes));
+        },
+    );
+    if let Err(error) = pivon_tools::run_with_public_policy(transfer, "model download").await {
+        if cancellation.is_cancelled() && !SHUTTING_DOWN.load(Ordering::Acquire) {
+            return Err(discard_partial(&partial, status, error).await);
         }
-        let file = partial
-            .file
-            .as_mut()
-            .context("partial model file is already closed")?;
-        file.flush()
-            .await
-            .context("could not flush the partial model file")?;
-        file.sync_all()
-            .await
-            .context("could not persist the partial model file")?;
-        Ok::<(), anyhow::Error>(())
+        return Err(error);
     }
-    .await;
-    if let Err(error) = transfer {
-        return Err(cleanup_failed_partial(&mut partial, status, error).await);
-    }
-    partial.close();
-
-    let validation = async {
-        network_allowed()?;
-        if total_bytes.is_some_and(|total| total != received) {
-            bail!("The model transfer ended before the advertised content length.");
-        }
-        set_download_phase(status, ModelDownloadPhase::Verifying, None)?;
-        let actual_sha256 = format!("{:x}", hasher.finalize());
-        if !actual_sha256.eq_ignore_ascii_case(preset.sha256) {
-            bail!(
-                "The downloaded model failed its curated SHA-256 check; it will not be installed."
-            );
-        }
-        network_allowed()?;
-        if cancellation.is_cancelled() {
-            bail!("model download canceled");
-        }
-        set_total_bytes(status, Some(received))?;
-        if finish {
-            begin_model_selection(status, cancellation)?;
-        }
-        Ok::<(), anyhow::Error>(())
-    }
-    .await;
-    if let Err(error) = validation {
-        return Err(cleanup_failed_partial(&mut partial, status, error).await);
+    set_download_phase(status, ModelDownloadPhase::Verifying, None)?;
+    if finish {
+        begin_model_selection(status, cancellation)?;
     }
 
-    // Hard-linking a fully flushed sibling temp file publishes it atomically
-    // and fails if another writer created the destination in the meantime.
-    let publish = std::fs::hard_link(&partial.path, &destination).map_err(|error| {
+    // Hard-linking the verified sibling file publishes it atomically and
+    // fails if another writer created the destination in the meantime.
+    std::fs::hard_link(&partial, &destination).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
             anyhow!("A model file appeared at the destination during download; it was preserved and not overwritten.")
         } else {
@@ -631,11 +543,8 @@ pub(super) async fn download_or_verify_file(
                 destination.display()
             ))
         }
-    });
-    if let Err(error) = publish {
-        return Err(cleanup_failed_partial(&mut partial, status, error).await);
-    }
-    if let Err(error) = partial.discard().await {
+    })?;
+    if let Err(error) = tokio::fs::remove_file(&partial).await {
         let detail = format!(
             "The verified model was installed at {}, but staging-file cleanup could not be confirmed: {error:#}",
             destination.display()
@@ -646,68 +555,23 @@ pub(super) async fn download_or_verify_file(
     Ok(destination)
 }
 
-pub(super) struct PartialModelFile {
-    path: PathBuf,
-    file: Option<tokio::fs::File>,
-}
-
-impl PartialModelFile {
-    pub(super) async fn create(path: PathBuf) -> Result<Self> {
-        let file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .await
-            .with_context(|| format!("cannot create partial model file {}", path.display()))?;
-        Ok(Self {
-            path,
-            file: Some(file),
-        })
-    }
-
-    pub(super) fn close(&mut self) {
-        drop(self.file.take());
-    }
-
-    async fn discard(&mut self) -> Result<()> {
-        self.close();
-        match tokio::fs::remove_file(&self.path).await {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).with_context(|| {
-                format!(
-                    "could not remove partial model file {}",
-                    self.path.display()
-                )
-            }),
-        }
-    }
-}
-
-pub(super) async fn cleanup_failed_partial(
-    partial: &mut PartialModelFile,
+/// Delete the partial file of a download the user canceled.
+pub(super) async fn discard_partial(
+    partial: &Path,
     status: &Arc<Mutex<ModelDownloadStatusDto>>,
     operation_error: anyhow::Error,
 ) -> anyhow::Error {
-    match partial.discard().await {
+    match tokio::fs::remove_file(partial).await {
         Ok(()) => operation_error,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => operation_error,
         Err(cleanup_error) => {
             let detail = format!(
                 "{operation_error:#}; could not confirm removal of partial model file {}: {cleanup_error:#}",
-                partial.path.display()
+                partial.display()
             );
             let _ = set_download_phase(status, ModelDownloadPhase::Failed, Some(&detail));
             anyhow!(detail)
         }
-    }
-}
-
-impl Drop for PartialModelFile {
-    fn drop(&mut self) {
-        // Take first so Windows closes the handle before removing the exact
-        // per-operation staging path.
-        self.file.take();
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 

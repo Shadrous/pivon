@@ -57,7 +57,7 @@ fn dense(layers: u32, layer_mb: u64, host_mb: u64) -> ModelInfo {
             output: 400 * MB,
             host_input: host_mb * MB,
         },
-        mtp_companion: None,
+        draft_companion: None,
         recommended_sampling: Default::default(),
         input: Default::default(),
     }
@@ -398,7 +398,10 @@ fn prediction_head_is_used_only_when_enabled_and_supported() {
     let draft = dir.join("mtp-model.gguf");
     std::fs::write(&draft, vec![0u8; 1024]).unwrap();
     let mut model = dense(26, 45, 1300);
-    model.mtp_companion = Some(draft.clone());
+    model.draft_companion = Some(crate::model_info::DraftCompanion {
+        path: draft.clone(),
+        spec_type: "draft-mtp".into(),
+    });
     let mut on = prefs();
     on.speculative = true;
     let plan_on = plan(&model, &rtx3060(), Some(&caps(true)), &on);
@@ -566,7 +569,7 @@ fn bonsai_27b_ptq1_clamps_context_and_enables_flash_attn_on_16gb_mac() {
             output: 360 * MB,
             host_input: 360 * MB,
         },
-        mtp_companion: None,
+        draft_companion: None,
         recommended_sampling: Default::default(),
         input: Default::default(),
     };

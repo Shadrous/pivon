@@ -336,7 +336,7 @@ fn engine_option(config: &PivonConfig, kind: EngineKind) -> EngineOptionDto {
             let path = config.resolve_bonsai_server_path();
             let installed = path.is_file();
             let asset = crate::bonsai_install::current_platform_asset();
-            let tar = crate::bonsai_install::find_tar_executable();
+            let tar = crate::engine_archive::find_tar_executable();
             let target_dir = config.bonsai_engine_dir();
             EngineOptionDto {
                 kind,
@@ -372,7 +372,7 @@ fn engine_option(config: &PivonConfig, kind: EngineKind) -> EngineOptionDto {
                     format!(
                         "Not installed. Pivon can download a minimal {} llama-server ({:.1} MB, {}) after you confirm.",
                         crate::bonsai_install::BONSAI_RELEASE_TAG,
-                        asset.expected_bytes as f64 / 1_000_000.0,
+                        asset.archive.megabytes(),
                         asset.acceleration
                     )
                 } else {
@@ -409,6 +409,43 @@ fn engine_option(config: &PivonConfig, kind: EngineKind) -> EngineOptionDto {
                 } else {
                     "Not installed. Pivon can install it with Homebrew after you confirm."
                         .to_string()
+                },
+            }
+        }
+        EngineKind::Strata => {
+            let install = config.strata_install();
+            let installed = install.is_complete();
+            let packages = crate::strata_install::current_packages();
+            let tar = crate::engine_archive::find_tar_executable();
+            EngineOptionDto {
+                kind,
+                display_name: kind.display_name().to_string(),
+                managed: true,
+                available,
+                installed: Some(installed),
+                installed_path: installed.then(|| install.engine_program().display().to_string()),
+                formats: vec!["strata".to_string()],
+                model_selection: "folder".to_string(),
+                install: packages
+                    .filter(|_| !installed)
+                    .map(|packages| EngineInstallInfoDto {
+                        commands: crate::strata_install::install_summary(packages, &install.root),
+                        prerequisites_met: tar.is_some(),
+                        prerequisite_detail: tar.is_none().then(|| {
+                            "System `tar` is required to extract the Strata packages.".to_string()
+                        }),
+                    }),
+                detail: match packages {
+                    None => "Strata has no Inkling 2 engine for this computer.".to_string(),
+                    Some(_) if installed => {
+                        "Runs only Inkling 2 Mini, in Strata's own model format.".to_string()
+                    }
+                    Some(packages) => format!(
+                        "Runs only Inkling 2 Mini, in Strata's own model format. Pivon can download Strata {} ({:.0} MB, {}) after you confirm.",
+                        crate::strata_install::STRATA_VERSION,
+                        packages.megabytes(),
+                        packages.hardware
+                    ),
                 },
             }
         }
@@ -453,7 +490,7 @@ fn find_brew() -> Option<PathBuf> {
 }
 
 // ---------------------------------------------------------------------------
-// Consented engine installation (oMLX through Homebrew)
+// Consented engine installation
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -490,7 +527,10 @@ fn installs() -> &'static Mutex<HashMap<u64, InstallOperation>> {
 /// Start installing an engine. The UI calls this only after the user
 /// confirmed the exact commands from `EngineOptionDto::install`.
 pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> {
-    if !matches!(kind, EngineKind::Omlx | EngineKind::BonsaiLlama) {
+    if !matches!(
+        kind,
+        EngineKind::Omlx | EngineKind::BonsaiLlama | EngineKind::Strata
+    ) {
         anyhow::bail!("{kind} cannot be installed by Pivon");
     }
     if !kind.available_on_this_platform() {
@@ -509,6 +549,11 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
             tar: PathBuf,
             target_dir: PathBuf,
         },
+        Strata {
+            packages: crate::strata_install::StrataPackages,
+            tar: PathBuf,
+            install: pivon_core::strata::StrataInstall,
+        },
     }
     let plan = match kind {
         EngineKind::Omlx => {
@@ -525,12 +570,25 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
             }
             let asset = crate::bonsai_install::current_platform_asset()
                 .context("No prebuilt PrismML Bonsai binary is pinned for this OS/architecture")?;
-            let tar = crate::bonsai_install::find_tar_executable()
+            let tar = crate::engine_archive::find_tar_executable()
                 .context("System `tar` is required to extract the Bonsai archive")?;
             InstallPlan::Bonsai {
                 asset,
                 tar,
                 target_dir: config.bonsai_engine_dir(),
+            }
+        }
+        EngineKind::Strata => {
+            let install = config.strata_install();
+            if install.is_complete() {
+                anyhow::bail!("{kind} is already installed");
+            }
+            InstallPlan::Strata {
+                packages: crate::strata_install::current_packages()
+                    .context("Strata has no Inkling 2 engine for this computer")?,
+                tar: crate::engine_archive::find_tar_executable()
+                    .context("System `tar` is required to extract the Strata packages")?,
+                install,
             }
         }
         _ => unreachable!(),
@@ -628,26 +686,42 @@ pub fn start_engine_install(kind: EngineKind) -> Result<EngineInstallStatusDto> 
                     &cancel,
                 )
                 .await;
-                if let Ok(mut status) = task_status.lock() {
-                    match outcome {
-                        Ok(installed) => {
-                            status.phase = EngineInstallPhase::Completed;
-                            status.installed_path = Some(installed.display().to_string());
-                        }
-                        Err(crate::bonsai_install::BonsaiInstallError::Cancelled) => {
-                            status.phase = EngineInstallPhase::Cancelled;
-                        }
-                        Err(crate::bonsai_install::BonsaiInstallError::Failed(error)) => {
-                            status.phase = EngineInstallPhase::Failed;
-                            status.error = Some(error);
-                        }
-                    }
-                }
+                finish_install(&task_status, outcome);
+            }
+            InstallPlan::Strata {
+                packages,
+                tar,
+                install,
+            } => {
+                let outcome =
+                    crate::strata_install::install(packages, &tar, &install, &task_status, &cancel)
+                        .await;
+                finish_install(&task_status, outcome);
             }
         }
     });
 
     snapshot(&status)
+}
+
+fn finish_install(
+    status: &Arc<Mutex<EngineInstallStatusDto>>,
+    outcome: std::result::Result<PathBuf, InstallError>,
+) {
+    let Ok(mut status) = status.lock() else {
+        return;
+    };
+    match outcome {
+        Ok(installed) => {
+            status.phase = EngineInstallPhase::Completed;
+            status.installed_path = Some(installed.display().to_string());
+        }
+        Err(InstallError::Cancelled) => status.phase = EngineInstallPhase::Cancelled,
+        Err(InstallError::Failed(error)) => {
+            status.phase = EngineInstallPhase::Failed;
+            status.error = Some(error);
+        }
+    }
 }
 
 pub fn get_engine_install_status(operation_id: u64) -> Result<EngineInstallStatusDto> {
@@ -686,7 +760,7 @@ fn snapshot(status: &Arc<Mutex<EngineInstallStatusDto>>) -> Result<EngineInstall
         .map_err(|_| anyhow::anyhow!("install status lock poisoned"))
 }
 
-enum InstallError {
+pub(crate) enum InstallError {
     Cancelled,
     Failed(String),
 }
@@ -934,7 +1008,7 @@ mod tests {
     fn engine_options_describe_platform_availability_and_install_commands() {
         let config = PivonConfig::default();
         let options = engine_options(&config);
-        assert_eq!(options.len(), 4);
+        assert_eq!(options.len(), EngineKind::ALL.len());
         let bonsai = options
             .iter()
             .find(|option| option.kind == EngineKind::BonsaiLlama)

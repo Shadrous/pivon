@@ -510,6 +510,7 @@ pub fn estimated_vram_mb(config: &PivonConfig, context_length: usize) -> Option<
 }
 
 pub use pivon_core::hardware::MachineFacts;
+pub use pivon_core::strata::StrataFit;
 pub use pivon_core::tuning::{FitClass, KvCacheType, LaunchPlan, Strategy};
 
 /// How the configured chat model would run right now. `None` for engines
@@ -787,6 +788,7 @@ const OFFICIAL_SETUP_LINKS: &[(&str, &str, &str)] = &[
         "github.com",
         "/PrismML-Eng/llama.cpp/releases",
     ),
+    ("Strata releases", "github.com", "/Niko1221/Strata/releases"),
     (
         "SearXNG installation",
         "docs.searxng.org",
@@ -1080,6 +1082,8 @@ pub struct TuningOverview {
     pub model_summary: Option<String>,
     pub kv_cache: KvCacheType,
     pub speculative: bool,
+    /// How the selected Strata model fits; `None` on other engines.
+    pub strata: Option<StrataFit>,
 }
 
 /// Sample the machine and plan the saved chat model. Reads the model header
@@ -1095,6 +1099,15 @@ pub fn tuning_overview() -> TuningOverview {
         engine: config.engine.kind,
         kv_cache: config.engine.kv_cache,
         speculative: config.engine.speculative,
+        strata: (config.engine.kind == pivon_core::engines::EngineKind::Strata)
+            .then(|| {
+                pivon_core::strata::assess_installed(
+                    &config.resolve_model_path(),
+                    config.engine.strata_drafting,
+                    &machine,
+                )
+            })
+            .flatten(),
         machine,
     }
 }

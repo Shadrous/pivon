@@ -357,15 +357,15 @@ pub fn plan(
     }
 
     let speculative_model = model
-        .mtp_companion
+        .draft_companion
         .clone()
         .filter(|_| prefs.speculative)
-        .filter(|_| {
-            caps.is_some_and(|caps| caps.spec_type("draft-mtp") && caps.has("--spec-type"))
+        .filter(|draft| {
+            caps.is_some_and(|caps| caps.spec_type(&draft.spec_type) && caps.has("--spec-type"))
         });
     let draft_bytes = speculative_model
         .as_ref()
-        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|draft| std::fs::metadata(&draft.path).ok())
         .map(|metadata| metadata.len())
         .unwrap_or(0);
 
@@ -697,9 +697,9 @@ pub fn plan(
     if let Some(draft) = &speculative_model {
         args.extend([
             "--spec-type".into(),
-            "draft-mtp".into(),
+            draft.spec_type.clone(),
             "-md".into(),
-            draft.to_string_lossy().into_owned(),
+            draft.path.to_string_lossy().into_owned(),
         ]);
     } else if prefs.speculative
         && caps.is_some_and(|caps| caps.has("--spec-type") && caps.spec_type("ngram-simple"))
@@ -729,7 +729,7 @@ pub fn plan(
         context,
         kv_cache: kv,
         llama_fits,
-        speculative_model,
+        speculative_model: speculative_model.map(|draft| draft.path),
         device_mb: footprint.device.div_ceil(MIB),
         host_mb: footprint.host.div_ceil(MIB),
         device_limit_mb: device_limit.unwrap_or(0) / MIB,

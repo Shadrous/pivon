@@ -148,7 +148,7 @@ function Assert-ReleaseBundleAllowlist {
     param([string]$DirectoryPath)
     $searxngInventory = Get-ValidatedSearxngRuntimeInventory -BundleRoot $DirectoryPath
     $expectedFiles = @(
-        'pivon.exe', 'LICENSE-APACHE',
+        'pivon.exe', 'LICENSE-APACHE', 'THIRD_PARTY_NOTICES.md',
         'PIVON_RELEASE_BUNDLE.txt', 'FIRST_RUN.txt', 'SHA256SUMS.txt', 'bin\searxng\RUNTIME_MANIFEST.json',
         'config\default.toml', 'Assets\Pivon.png', 'scripts\install_service.ps1',
         'scripts\uninstall_service.ps1', 'scripts\startup_contract.ps1',

@@ -816,7 +816,7 @@ impl PivonConfig {
     /// Extra request fields: the sampling overrides plus the enforced
     /// thinking budget. llama.cpp also takes a line to add when the budget
     /// runs out, so the model moves to its answer instead of stopping
-    /// mid-thought; oMLX closes the thinking block itself. External servers
+    /// mid-thought; oMLX and Strata close the thinking block themselves. External servers
     /// get no budget field: an unknown field could be rejected.
     pub fn generation_request_fields(&self) -> serde_json::Map<String, Value> {
         let mut fields = self.sampling_request_fields();
@@ -831,6 +831,9 @@ impl PivonConfig {
                     Value::from(THINKING_BUDGET_MESSAGE),
                 );
             }
+            crate::engines::EngineKind::Strata => {
+                fields.insert("thinking_budget_tokens".into(), Value::from(budget));
+            }
             crate::engines::EngineKind::Omlx => {
                 fields.insert("thinking_budget".into(), Value::from(budget));
             }
@@ -843,17 +846,38 @@ impl PivonConfig {
     /// keys are ignored by templates that do not implement them, while
     /// `enable_thinking` is supported by the bundled Gemma 4 template.
     pub fn chat_template_kwargs(&self) -> Value {
-        json!({
+        let mut kwargs = json!({
             "enable_thinking": !self.disable_thinking,
             "thinking_level": self.normalized_thinking_level(),
-        })
+        });
+        if self.model_takes_reasoning_effort() {
+            kwargs["reasoning_effort"] = if self.disable_thinking {
+                "none"
+            } else {
+                ["low", "medium", "high"][usize::from(self.normalized_thinking_level()) - 1]
+            }
+            .into();
+        }
+        kwargs
+    }
+
+    /// Whether the chat model's template sets its thinking depth through
+    /// `reasoning_effort` and ignores `enable_thinking`.
+    fn model_takes_reasoning_effort(&self) -> bool {
+        self.engine.kind.is_managed()
+            && crate::model_info::inspect_model_cached(&self.resolve_model_path())
+                .is_ok_and(|info| info.takes_reasoning_effort())
     }
 
     /// Template parameters for short internal tasks (conversation summaries,
     /// memory candidates): thinking off, since their small fixed limits
     /// would otherwise go to reasoning before any output appears.
     pub fn internal_task_template_kwargs(&self) -> Value {
-        json!({ "enable_thinking": false })
+        let mut kwargs = json!({ "enable_thinking": false });
+        if self.model_takes_reasoning_effort() {
+            kwargs["reasoning_effort"] = "none".into();
+        }
+        kwargs
     }
 
     /// Loop Head selection and depth for the currently active model.
@@ -1150,6 +1174,13 @@ impl PivonConfig {
             "llama-server"
         };
         self.bonsai_engine_dir().join(exe)
+    }
+
+    /// Pivon's own copy of the Strata server and engine.
+    pub fn strata_install(&self) -> crate::strata::StrataInstall {
+        crate::strata::StrataInstall {
+            root: self.resolve_data_dir().join("engines").join("strata"),
+        }
     }
 
     /// Resolve the `llama-server` binary for the currently selected engine

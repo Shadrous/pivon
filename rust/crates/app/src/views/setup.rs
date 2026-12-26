@@ -147,7 +147,7 @@ const GLOSSARY: &[(&str, &str)] = &[
     ("Engine", "The program that loads a model and generates text. Pivon starts and stops it for you."),
     ("Parameters (2B, 4B…)", "A rough measure of model size: 2B means about two billion learned numbers. More parameters usually means better answers."),
     ("Quantization (Q4, PTQ1_0, 4-bit)", "Compression of those numbers. Q4 or 4-bit keeps nearly all the quality at a quarter of the size; PrismML's PTQ1_0 ternary format packs 27B models into ~6 GB for Bonsai llama.cpp."),
-    ("GGUF and MLX", "Two model formats. GGUF is used by llama.cpp and Bonsai llama.cpp on any computer; MLX folders are for oMLX on Apple Silicon Macs."),
+    ("GGUF, MLX and Strata", "Three model formats. GGUF is used by llama.cpp and Bonsai llama.cpp on any computer; MLX folders are for oMLX on Apple Silicon Macs; Strata folders hold Inkling 2 Mini for the Strata engine."),
     ("Graphics memory (VRAM)", "Memory on the graphics card. A model runs fastest when it fits there completely. Macs share one pool of memory between both."),
     ("Context", "How much of the conversation the model can see at once, measured in tokens (roughly three quarters of a word each). Longer context needs more memory."),
     ("Document search model", "A small second model that makes your own files searchable. Optional; chat works without it."),
@@ -179,6 +179,20 @@ fn fit_tone(fit: FitClass) -> Tone {
         FitClass::Fits => Tone::Success,
         FitClass::FitsWithTricks => Tone::Caution,
         FitClass::TooBig => Tone::Critical,
+    }
+}
+
+/// Only GGUF headers and Strata's pinned sizes tell the fit before a download.
+fn has_fit(preset: &ModelPresetDto) -> bool {
+    preset.purpose == ModelPurpose::Inference
+        && (!preset.is_folder || preset.engine == EngineKind::Strata)
+}
+
+fn fit_label(fit: FitClass) -> &'static str {
+    match fit {
+        FitClass::Fits => "Fits",
+        FitClass::FitsWithTricks => "Fits with tricks",
+        FitClass::TooBig => "Too big",
     }
 }
 
@@ -258,7 +272,7 @@ impl SetupView {
                 let to_probe: Vec<String> = view
                     .presets
                     .iter()
-                    .filter(|p| p.purpose == ModelPurpose::Inference && !p.is_folder)
+                    .filter(|p| has_fit(p))
                     .map(|p| p.id.clone())
                     .collect();
                 view.probe_preset_fits(to_probe, cx);
@@ -302,6 +316,40 @@ impl SetupView {
             .child(strong("Your computer"))
             .child(body_muted(facts.join(" · "), cx));
 
+        if tuning.engine == EngineKind::Strata {
+            let Some(fit) = tuning.strata else {
+                return el.child(caption(
+                    "Choose a Strata model in step 2 to see how it will run.",
+                    cx,
+                ));
+            };
+            let verdict = match fit.fit {
+                FitClass::Fits => format!(
+                    "Runs fully in fast memory with up to {} tokens of context.",
+                    fit.recommended_context
+                ),
+                FitClass::FitsWithTricks => {
+                    "Part of the model stays in slower memory, so answers take longer.".to_string()
+                }
+                FitClass::TooBig => {
+                    "This model needs more memory than this computer has.".to_string()
+                }
+            };
+            return el
+                .child(divider(cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(SPACE_2)
+                        .child(badge(fit_tone(fit.fit), fit_label(fit.fit), cx))
+                        .child(body_muted(
+                            format!("Needs {} of {}.", gb(fit.needed_mb), gb(fit.limit_mb)),
+                            cx,
+                        )),
+                )
+                .child(body_muted(verdict, cx));
+        }
         if !tuning.engine.is_llama_server() {
             return el.child(caption(
                 match tuning.engine {
@@ -315,11 +363,7 @@ impl SetupView {
         match &tuning.plan {
             Some(Ok(plan)) => {
                 let tone = fit_tone(plan.fit);
-                let label = match plan.fit {
-                    FitClass::Fits => "Fits",
-                    FitClass::FitsWithTricks => "Fits with tricks",
-                    FitClass::TooBig => "Too big",
-                };
+                let label = fit_label(plan.fit);
                 el = el
                     .child(
                         div()
@@ -474,7 +518,7 @@ impl SetupView {
                     Ok(presets) => {
                         let to_probe: Vec<String> = presets
                             .iter()
-                            .filter(|p| p.purpose == ModelPurpose::Inference && !p.is_folder)
+                            .filter(|p| has_fit(p))
                             .map(|p| p.id.clone())
                             .collect();
                         view.presets = presets;
@@ -730,6 +774,15 @@ impl SetupView {
             {
                 el = el.child(callout(Tone::Caution, cx).child(body_muted(
                     "Bonsai 2.5 27B needs at least ~7.5 GB of model memory budget (16 GB unified memory or an 8–12 GB GPU). On smaller hardware, switch to llama.cpp with Qwen3.5 4B or LFM3 1.7B.",
+                    cx,
+                )));
+            }
+            if chat_engine == EngineKind::Strata
+                && !matching.is_empty()
+                && matching.iter().all(|p| p.tier != ModelTier::Recommended)
+            {
+                el = el.child(callout(Tone::Caution, cx).child(body_muted(
+                    "Strata only runs Inkling 2 Mini, which is too large for this computer. Choose llama.cpp in step 1 for a model that fits.",
                     cx,
                 )));
             }
@@ -1170,7 +1223,7 @@ impl Render for SetupView {
             .child(step(
                 1,
                 "Choose an engine",
-                "llama.cpp works on every computer and uses your graphics hardware. Bonsai llama.cpp adds support for PrismML's compact 1.75-bit ternary 27B models. oMLX is made for Apple Silicon Macs and is fastest at long conversations. Choose your own server if you already run one, such as LM Studio or Ollama. If unsure, keep the default.",
+                "llama.cpp works on every computer and uses your graphics hardware. Bonsai llama.cpp adds support for PrismML's compact 1.75-bit ternary 27B models. oMLX is made for Apple Silicon Macs and is fastest at long conversations. Strata runs one model family only, Inkling 2 Mini, and suits Macs with 16 GB or more and NVIDIA cards with 8 GB or more. Choose your own server if you already run one, such as LM Studio or Ollama. If unsure, keep the default.",
                 engine_done,
                 cx,
             ))

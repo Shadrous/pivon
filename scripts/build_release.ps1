@@ -69,6 +69,7 @@ foreach ($name in @('prepare_searxng_runtime.ps1', 'searxng_runtime.lock.json', 
 
 $appIconSource = Join-Path $physicalProjectRoot 'rust\crates\app\assets\app_icon.png'
 $appLicenseSource = Join-Path $physicalProjectRoot 'LICENSE-APACHE'
+$appNoticesSource = Join-Path $physicalProjectRoot 'THIRD_PARTY_NOTICES.md'
 $rustReleaseDirectory = Join-Path $physicalProjectRoot 'rust\target\release'
 $llamaSourceDirectory = Join-Path $physicalProjectRoot 'bin\llama'
 $openMpLicenseSource = Join-Path $llamaSourceDirectory 'LICENSE-LLVM-OpenMP'
@@ -164,6 +165,7 @@ Set-Content -LiteralPath (Join-Path $bundlePath 'PIVON_RELEASE_BUNDLE.txt') -Val
 Write-Host ' [Pivon Pipeline] Assembling allowlisted release files...' -ForegroundColor Cyan
 Copy-RequiredReleaseFile -Source $rustAppPath -DestinationDirectory $bundlePath -Label 'pivon.exe'
 Copy-RequiredReleaseFile -Source $appLicenseSource -DestinationDirectory $bundlePath -Label 'LICENSE-APACHE'
+Copy-RequiredReleaseFile -Source $appNoticesSource -DestinationDirectory $bundlePath -Label 'THIRD_PARTY_NOTICES.md'
 
 $destinationConfigDirectory = Join-Path $bundlePath 'config'
 New-Item -ItemType Directory -Path $destinationConfigDirectory -Force | Out-Null

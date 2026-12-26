@@ -29,6 +29,7 @@ struct ServerConfigIdentity {
     omlx_paged_ssd_cache: bool,
     omlx_paged_ssd_cache_max_gb: u32,
     omlx_speculative_mode: crate::engines::OmlxSpeculativeMode,
+    strata_drafting: bool,
     server_host: String,
     server_port: u16,
     gpu_layers: i32,
@@ -52,6 +53,7 @@ impl ServerConfigIdentity {
             omlx_paged_ssd_cache: config.engine.omlx_paged_ssd_cache,
             omlx_paged_ssd_cache_max_gb: config.engine.omlx_paged_ssd_cache_max_gb,
             omlx_speculative_mode: config.engine.omlx_speculative_mode,
+            strata_drafting: config.engine.strata_drafting,
             server_host: config.server_host.clone(),
             server_port: config.server_port,
             gpu_layers: config.gpu_layers,
@@ -166,6 +168,29 @@ impl EngineLaunch {
                     managed_engine_api_key(),
                 ))
             }
+            EngineKind::Strata => {
+                let install = config.strata_install();
+                if !install.is_complete() {
+                    anyhow::bail!(
+                        "Strata is not installed. Install it from Setup or Settings, or choose another engine."
+                    );
+                }
+                let pack = crate::strata::open_supported(model_path)?;
+                let run_config = crate::strata::write_run_config(
+                    &install,
+                    &pack,
+                    &config.model_file,
+                    config.context_length,
+                    config.engine.strata_drafting
+                        && crate::strata::find_drafter(model_path).is_some(),
+                )?;
+                Ok(Self::strata(
+                    config,
+                    &install,
+                    &run_config,
+                    managed_engine_api_key(),
+                ))
+            }
             EngineKind::OpenaiCompatible => {
                 anyhow::bail!("external servers are not launched by Pivon")
             }
@@ -250,6 +275,41 @@ impl EngineLaunch {
             args,
             // Model downloads happen through Pivon's own consented flow.
             env: vec![("HF_HUB_OFFLINE".to_string(), "1".to_string())],
+            secret_values: vec![api_key.to_string()],
+        }
+    }
+
+    /// Strata's server under its bundled Python. The key travels in the
+    /// environment, so it never shows in the process list, and its settings
+    /// stay apart from a Strata the user installed themselves.
+    fn strata(
+        config: &PivonConfig,
+        install: &crate::strata::StrataInstall,
+        run_config: &std::path::Path,
+        api_key: &str,
+    ) -> Self {
+        Self {
+            program: install.python(),
+            args: vec![
+                install.server_script().into_os_string(),
+                "--engine".into(),
+                "strata".into(),
+                "--config".into(),
+                run_config.as_os_str().to_owned(),
+                "--host".into(),
+                config.server_host.clone().into(),
+                "--port".into(),
+                config.server_port.to_string().into(),
+                "--offline".into(),
+            ],
+            env: vec![
+                ("STRATA_API_KEY".to_string(), api_key.to_string()),
+                ("STRATA_OFFLINE".to_string(), "1".to_string()),
+                (
+                    "XDG_STATE_HOME".to_string(),
+                    install.state_dir().display().to_string(),
+                ),
+            ],
             secret_values: vec![api_key.to_string()],
         }
     }
@@ -1388,6 +1448,14 @@ async fn ensure_managed_port_available(config: &PivonConfig) -> Result<()> {
     }
 }
 
+/// How long a model may take to load: 45 seconds, plus the time a slow disk
+/// (200 MB/s) needs to read it.
+fn startup_timeout(config: &PivonConfig) -> Duration {
+    let bytes = crate::model_info::inspect_model_cached(&config.resolve_model_path())
+        .map_or(0, |info| info.file_bytes);
+    Duration::from_secs(45 + bytes / 200_000_000)
+}
+
 /// Wait for health while watching the owned child. Returns `Ok(false)` on
 /// timeout and an error as soon as the child exits (for example, a model the
 /// engine cannot load), instead of waiting out the full timeout.
@@ -1404,6 +1472,11 @@ async fn wait_for_owned_health(
         }
         if !process.refresh_alive().await {
             let engine = config.engine.kind;
+            if engine == EngineKind::Strata {
+                if let Some(line) = crate::strata::last_log_line(&config.strata_install()) {
+                    anyhow::bail!("{engine} exited during startup: {line}");
+                }
+            }
             anyhow::bail!(
                 "{engine} exited during startup; the model may be unsupported by this {engine} build or the port may be in use"
             );
@@ -1794,7 +1867,7 @@ impl ProcessRegistry {
         ensure_managed_port_available(config).await?;
 
         let mut process = LlamaServerProcess::spawn(config).await?;
-        if !wait_for_owned_health(&mut process, client, config, Duration::from_secs(45)).await? {
+        if !wait_for_owned_health(&mut process, client, config, startup_timeout(config)).await? {
             let _ = process.kill().await;
             if engine == EngineKind::LlamaCpp {
                 anyhow::bail!("llama-server failed to become ready within timeout");

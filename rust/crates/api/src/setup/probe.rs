@@ -391,6 +391,28 @@ pub(super) async fn engine_setup_status_for(
                 })
             }
         }
+        EngineKind::Strata => {
+            let install = config.strata_install();
+            let path = install.engine_program();
+            if install.is_complete() {
+                file_status("inference_runtime", "Strata engine", &path, false, None)
+            } else {
+                owned_status(OwnedStatus {
+                    id: "inference_runtime",
+                    label: "Strata engine",
+                    state: DependencyState::Missing,
+                    configured: true,
+                    configured_path: Some(path.display().to_string()),
+                    installed: Some(false),
+                    running: None,
+                    ready: Some(false),
+                    optional: false,
+                    detail: Some(
+                        "Strata is not installed. Install it from the engine section.".into(),
+                    ),
+                })
+            }
+        }
     };
     let runtime_available = match engine {
         EngineKind::OpenaiCompatible => true,
@@ -417,7 +439,7 @@ pub(super) async fn engine_setup_status_for(
     if let Some(base_url) = &base_url {
         let expected = match engine {
             EngineKind::LlamaCpp | EngineKind::BonsaiLlama => Some(ExpectedModel::Path(&chat_path)),
-            EngineKind::Omlx => Some(ExpectedModel::Id(&config.model_file)),
+            EngineKind::Omlx | EngineKind::Strata => Some(ExpectedModel::Id(&config.model_file)),
             EngineKind::OpenaiCompatible => None,
         };
         let probe = probe_engine_server(client, base_url, engine, expected).await;
@@ -463,7 +485,7 @@ pub(super) fn model_selection_status(
     issue: Option<String>,
     engine: pivon_core::engines::EngineKind,
 ) -> DependencyStatusDto {
-    use pivon_core::engines::{detect_model_format, EngineKind, ModelFormat};
+    use pivon_core::engines::{detect_model_format, EngineKind};
     if engine == EngineKind::OpenaiCompatible {
         return owned_status(OwnedStatus {
             id,
@@ -485,7 +507,7 @@ pub(super) fn model_selection_status(
     }
     let format = detect_model_format(path);
     let installed = path.exists();
-    let ready = issue.is_none() && matches!(format, Ok(ModelFormat::Mlx | ModelFormat::Gguf));
+    let ready = issue.is_none() && format.is_ok();
     owned_status(OwnedStatus {
         id,
         label,

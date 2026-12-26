@@ -495,7 +495,7 @@ async fn canceling_a_private_http_transfer_closes_and_removes_its_partial_file()
 }
 
 #[tokio::test]
-async fn revoking_network_policy_during_a_stalled_transfer_removes_the_partial() {
+async fn revoking_network_policy_stops_a_stalled_transfer_and_keeps_the_partial() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let root = test_root("curated-policy-revocation");
@@ -568,11 +568,12 @@ async fn revoking_network_policy_during_a_stalled_transfer_removes_the_partial()
     assert!(error.to_string().contains("internet policy was revoked"));
     let _ = release.send(());
     server.await.unwrap();
-    assert!(fs::read_dir(&root).unwrap().all(|entry| !entry
+    let kept = fs::read_dir(&root)
         .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .ends_with(".part")));
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|kind| kind == "part"))
+        .expect("the next attempt continues the partial file");
+    assert_eq!(fs::read(kept).unwrap(), b"GGUF policy fixture");
     assert!(!root.join(preset.filename).exists());
     fs::remove_dir_all(root).unwrap();
 }
@@ -582,16 +583,10 @@ async fn partial_cleanup_failure_is_reported_as_failed_without_claiming_removal(
     let root = test_root("curated-cleanup-failure");
     fs::create_dir_all(&root).unwrap();
     let staging_path = root.join("fixture.gguf.operation.part");
-    let mut partial = PartialModelFile::create(staging_path.clone())
-        .await
-        .unwrap();
-    partial.close();
-    fs::remove_file(&staging_path).unwrap();
     fs::create_dir(&staging_path).unwrap();
 
     let status = download_status(&MODEL_PRESETS[0]);
-    let error =
-        cleanup_failed_partial(&mut partial, &status, anyhow!("model download canceled")).await;
+    let error = discard_partial(&staging_path, &status, anyhow!("model download canceled")).await;
     assert!(error.to_string().contains("could not confirm removal"));
     let snapshot = snapshot_status(&status).unwrap();
     assert_eq!(snapshot.phase, ModelDownloadPhase::Failed);
@@ -600,7 +595,6 @@ async fn partial_cleanup_failure_is_reported_as_failed_without_claiming_removal(
     assert!(!detail.contains("was removed"));
     assert!(staging_path.is_dir());
 
-    drop(partial);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -810,19 +804,19 @@ fn curated_catalog_is_pinned_and_covers_each_managed_engine() {
                     file.path
                 );
                 assert!(!file.path.contains('/') && !file.path.contains(".."));
-                assert!(file.bytes <= MAX_MODEL_DOWNLOAD_BYTES);
             }
             // Weights come last, so a folder is never selectable before
             // its largest files are verified.
+            let is_weights = |file: &FolderFile| {
+                file.path.ends_with(".safetensors") || file.path.ends_with(".strata")
+            };
             let first_weights = preset
                 .folder
                 .iter()
-                .position(|file| file.path.ends_with(".safetensors"))
+                .position(is_weights)
                 .expect("a folder preset has weights");
             assert!(
-                preset.folder[first_weights..]
-                    .iter()
-                    .all(|file| file.path.ends_with(".safetensors")),
+                preset.folder[first_weights..].iter().all(is_weights),
                 "{} lists weights before other files",
                 preset.id
             );
@@ -832,6 +826,7 @@ fn curated_catalog_is_pinned_and_covers_each_managed_engine() {
         EngineKind::LlamaCpp,
         EngineKind::BonsaiLlama,
         EngineKind::Omlx,
+        EngineKind::Strata,
     ] {
         assert!(
             MODEL_PRESETS.iter().any(|preset| preset.engine == engine
@@ -856,11 +851,13 @@ async fn folder_preset_resumes_from_verified_files_and_selects_after_the_last() 
                 path: "config.json",
                 bytes: first.len() as u64,
                 sha256: digest(&first),
+                url: None,
             },
             FolderFile {
                 path: "fixture.gguf",
                 bytes: weights.len() as u64,
                 sha256: digest(&weights),
+                url: None,
             },
         ]
         .into_boxed_slice(),

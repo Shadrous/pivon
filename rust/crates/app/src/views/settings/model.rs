@@ -202,9 +202,18 @@ impl SettingsView {
             tuning = tuning.child(self.switch_row(
                 "speculative",
                 "Prediction head (experimental)",
-                "When an mtp-*.gguf file sits beside the model, use it to guess several words at once. Needs a recent llama.cpp; turn off if the model stops loading.",
+                "When a matching mtp-*.gguf or dspark-*.gguf file sits beside the model, use it to guess several words at once. Needs a recent llama.cpp; turn off if the model stops loading.",
                 d.engine.speculative,
                 |c, v| c.engine.speculative = v,
+                cx,
+            ));
+        } else if d.engine.kind == pivon_core::engines::EngineKind::Strata {
+            tuning = tuning.child(divider(cx)).child(self.switch_row(
+                "strata-drafting",
+                "Prediction head",
+                "Use the DFlash 2 file beside the model to guess several words at once. It takes about 0.6 GB of memory; turn it off to make room for longer conversations.",
+                d.engine.strata_drafting,
+                |c, v| c.engine.strata_drafting = v,
                 cx,
             ));
         } else if d.engine.kind == pivon_core::engines::EngineKind::Omlx {

@@ -115,10 +115,8 @@ pub fn get_hardware_profile() -> HardwareProfile {
     let machine = pivon_core::hardware::machine_facts_recent();
     let telemetry_available = machine.gpu.is_some();
     let vram_total_mb = machine.gpu.as_ref().map_or(0, |gpu| gpu.total_mb as usize);
-    let model = config
-        .engine
-        .kind
-        .is_llama_server()
+    let engine = config.engine.kind;
+    let model = (engine.is_llama_server() || engine == pivon_core::engines::EngineKind::Strata)
         .then(|| pivon_core::model_info::inspect_model_cached(&config.resolve_model_path()).ok())
         .flatten();
     let model_weight_mb = model.as_ref().map_or(0, |model| {
@@ -172,6 +170,15 @@ fn calculate_safe_context_limit(
 ) -> usize {
     if !model_readable || machine.gpu.is_none() {
         return 0;
+    }
+    if config.engine.kind == pivon_core::engines::EngineKind::Strata {
+        return pivon_core::strata::assess_installed(
+            &config.resolve_model_path(),
+            config.engine.strata_drafting,
+            machine,
+        )
+        .filter(|fit| fit.fit == pivon_core::tuning::FitClass::Fits)
+        .map_or(0, |fit| fit.recommended_context as usize);
     }
     SAFE_CONTEXT_STEPS
         .into_iter()

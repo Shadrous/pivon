@@ -21,16 +21,19 @@ pub enum EngineKind {
     BonsaiLlama,
     /// Managed `omlx serve` child (MLX models, Apple Silicon only).
     Omlx,
+    /// Managed Strata server (`.strata` packs of the Inkling 2 family only).
+    Strata,
     /// A user-run OpenAI-compatible server. Never spawned, adopted or stopped
     /// by Pivon; models are whatever that server provides.
     OpenaiCompatible,
 }
 
 impl EngineKind {
-    pub const ALL: [EngineKind; 4] = [
+    pub const ALL: [EngineKind; 5] = [
         EngineKind::LlamaCpp,
         EngineKind::BonsaiLlama,
         EngineKind::Omlx,
+        EngineKind::Strata,
         EngineKind::OpenaiCompatible,
     ];
 
@@ -39,6 +42,7 @@ impl EngineKind {
             EngineKind::LlamaCpp => "llama.cpp",
             EngineKind::BonsaiLlama => "Bonsai llama.cpp",
             EngineKind::Omlx => "oMLX",
+            EngineKind::Strata => "Strata",
             EngineKind::OpenaiCompatible => "external OpenAI-compatible server",
         }
     }
@@ -58,6 +62,12 @@ impl EngineKind {
     pub fn available_on_this_platform(self) -> bool {
         match self {
             EngineKind::Omlx => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+            // Strata publishes an Inkling 2 engine for these three.
+            EngineKind::Strata => cfg!(any(
+                all(target_os = "macos", target_arch = "aarch64"),
+                all(target_os = "linux", target_arch = "x86_64"),
+                all(target_os = "windows", target_arch = "x86_64"),
+            )),
             EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::OpenaiCompatible => true,
         }
     }
@@ -73,6 +83,7 @@ impl EngineKind {
                 let _ = role;
                 format == ModelFormat::Mlx
             }
+            EngineKind::Strata => format == ModelFormat::Strata && role == ModelRole::Chat,
             EngineKind::OpenaiCompatible => true,
         }
     }
@@ -90,7 +101,10 @@ impl EngineKind {
     /// Health route used to decide that a server is ready.
     pub fn health_path(self) -> &'static str {
         match self {
-            EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::Omlx => "/health",
+            EngineKind::LlamaCpp
+            | EngineKind::BonsaiLlama
+            | EngineKind::Omlx
+            | EngineKind::Strata => "/health",
             EngineKind::OpenaiCompatible => "/v1/models",
         }
     }
@@ -100,12 +114,12 @@ impl EngineKind {
     /// - `Omlx`: supported transparently on Apple Silicon via `scripts/mlx_loop_server/server.py`.
     /// - `OpenaiCompatible`: supported when the external server advertises loop capability
     ///   or the user opts in (`external_loop_heads`).
-    /// - `LlamaCpp` / `BonsaiLlama`: explicitly `false` (fail closed; never silently drop `num_loops`).
+    /// - `LlamaCpp` / `BonsaiLlama` / `Strata`: explicitly `false` (fail closed; never silently drop `num_loops`).
     pub fn supports_loop_heads(self, external_opted_in: bool) -> bool {
         match self {
             EngineKind::Omlx => self.available_on_this_platform(),
             EngineKind::OpenaiCompatible => external_opted_in,
-            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => false,
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::Strata => false,
         }
     }
 }
@@ -160,10 +174,12 @@ pub struct EngineSettings {
     /// Speculative decoding mode written to `<base_path>/model_settings.json`.
     #[serde(default)]
     pub omlx_speculative_mode: OmlxSpeculativeMode,
+    /// Use the DFlash 2 drafter beside a Strata pack.
+    pub strata_drafting: bool,
     /// How llama.cpp stores conversation memory (KV cache).
     pub kv_cache: crate::tuning::KvCacheType,
-    /// Use a multi-token-prediction companion (`mtp-*.gguf`) beside the chat
-    /// model for speculative decoding, when the llama.cpp build supports it.
+    /// Use a draft model beside the chat model (`mtp-*.gguf` or
+    /// `dspark-*.gguf`) for speculative decoding, when the llama.cpp build supports it.
     pub speculative: bool,
     /// Constrain llama.cpp's lazy tool-call grammar with `additionalProperties: false`
     /// on tool parameter schemas (`1.18`). Prose and `<think>` remain unconstrained.
@@ -195,6 +211,7 @@ impl Default for EngineSettings {
             omlx_paged_ssd_cache: default_omlx_paged_ssd_cache(),
             omlx_paged_ssd_cache_max_gb: default_omlx_paged_ssd_cache_max_gb(),
             omlx_speculative_mode: OmlxSpeculativeMode::Off,
+            strata_drafting: true,
             kv_cache: crate::tuning::KvCacheType::default(),
             speculative: false,
             strict_tool_grammars: false,
@@ -213,6 +230,8 @@ pub enum ModelFormat {
     Gguf,
     /// A directory with `config.json` and safetensors weights (MLX layout).
     Mlx,
+    /// A directory with one `.strata` pack and its tokenizer files.
+    Strata,
 }
 
 impl ModelFormat {
@@ -220,13 +239,14 @@ impl ModelFormat {
         match self {
             ModelFormat::Gguf => "GGUF",
             ModelFormat::Mlx => "MLX",
+            ModelFormat::Strata => "Strata",
         }
     }
 
     /// Indefinite article as the name is spoken ("a GGUF", "an MLX").
     fn article(self) -> &'static str {
         match self {
-            ModelFormat::Gguf => "a",
+            ModelFormat::Gguf | ModelFormat::Strata => "a",
             ModelFormat::Mlx => "an",
         }
     }
@@ -265,7 +285,7 @@ impl fmt::Display for ModelFormatError {
             }
             ModelFormatError::Unrecognized { path } => write!(
                 f,
-                "{} is neither a .gguf file nor a model folder with config.json and .safetensors weights",
+                "{} is not a .gguf file, an MLX folder (config.json and .safetensors weights) or a Strata folder (one .strata pack)",
                 path.display()
             ),
         }
@@ -288,6 +308,9 @@ pub fn detect_model_format(path: &Path) -> Result<ModelFormat, ModelFormatError>
         };
     }
     if path.is_dir() {
+        if !matches!(crate::strata::find_pack(path), Ok(None)) {
+            return Ok(ModelFormat::Strata);
+        }
         let has_config = path.join("config.json").is_file();
         let has_safetensors = std::fs::read_dir(path)
             .map(|entries| {
@@ -427,6 +450,18 @@ pub fn check_model(
         }
     };
     if engine.supports(format, role) {
+        if format == ModelFormat::Strata {
+            if let Err(error) = crate::strata::open_supported(model_path) {
+                return Some(CompatibilityIssue {
+                    role,
+                    engine,
+                    model_path: model_path.to_path_buf(),
+                    format: Some(format),
+                    reason: format!("{model_name} can't be used: {error:#}."),
+                    resolutions: vec![Resolution::ChooseAnotherModel { role }],
+                });
+            }
+        }
         if format == ModelFormat::Gguf && engine == EngineKind::LlamaCpp {
             if let Some(quant) = crate::model_info::gguf_bonsai_quant(model_path) {
                 return Some(CompatibilityIssue {
@@ -528,7 +563,7 @@ pub fn check_loop_head_compatibility(
             });
         }
         let reason = match engine {
-            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => format!(
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::Strata => format!(
                 "{engine} does not support curated Loop Heads yet; switch to oMLX (Apple Silicon) or set Loop Depth to Off."
             ),
             EngineKind::Omlx => format!(

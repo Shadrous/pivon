@@ -96,6 +96,7 @@ try {
     $releaseDirectory = $rustRelease
     $appIcon = Join-Path $projectRoot 'rust\crates\app\assets\app_icon.png'
     Write-FixtureFile -Path (Join-Path $projectRoot 'LICENSE-APACHE') -Contents 'fixture application license text'
+    Write-FixtureFile -Path (Join-Path $projectRoot 'THIRD_PARTY_NOTICES.md') -Contents 'fixture third-party notices'
     Write-FixtureFile -Path (Join-Path $llamaDirectory 'LICENSE-LLVM-OpenMP') -Contents 'fixture OpenMP license text'
 
     Write-FixtureFile -Path (Join-Path $rustRelease 'pivon.exe') -Contents 'fixture desktop app'
@@ -189,6 +190,7 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\cublasLt64_13.dll')) 'The selected CUDA runtime libraries must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'Assets\Pivon.png')) 'The MSIX logo source must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'LICENSE-APACHE')) 'Application license text must be packaged.'
+    Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'THIRD_PARTY_NOTICES.md')) 'Third-party notices must be packaged.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\llama\LICENSE-LLVM-OpenMP')) 'Vendored OpenMP license text must stay beside its runtime library.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\searxng\python\python.exe')) 'Portable CPython must ship under the app-managed SearXNG runtime.'
     Assert-True (Test-Path -LiteralPath (Join-Path $bundle 'bin\searxng\app\run_server.py')) 'The managed SearXNG launcher must ship under the app runtime.'

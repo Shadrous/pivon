@@ -1,6 +1,7 @@
 mod catalog;
 pub(crate) mod download;
 mod probe;
+mod recommend;
 
 pub use catalog::{list_model_presets, probe_preset_fit, ModelPresetDto, ModelPurpose, ModelTier};
 pub use download::{

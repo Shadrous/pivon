@@ -91,7 +91,7 @@ pub fn loop_heads_overview(config: &PivonConfig) -> LoopHeadsOverview {
         None
     } else {
         Some(match config.engine.kind {
-            EngineKind::LlamaCpp | EngineKind::BonsaiLlama => format!(
+            EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::Strata => format!(
                 "{} does not support curated Loop Heads yet. Switch to oMLX (Apple Silicon) to use Loop Heads.",
                 config.engine.kind
             ),

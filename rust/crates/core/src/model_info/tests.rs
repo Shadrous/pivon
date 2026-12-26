@@ -276,17 +276,29 @@ fn rejects_files_that_are_not_gguf_or_lie_about_their_size() {
 }
 
 #[test]
-fn finds_mtp_companion_beside_the_model() {
-    let dir = std::env::temp_dir().join(format!("pivon-mtp-{}", uuid::Uuid::new_v4()));
+fn finds_the_matching_draft_model_beside_the_model() {
+    let dir = std::env::temp_dir().join(format!("pivon-draft-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
-    let model = dir.join("gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf");
-    std::fs::write(&model, b"x").unwrap();
-    std::fs::write(dir.join("mtp-gemma-4-E4B-it.gguf"), b"x").unwrap();
-    assert_eq!(find_mtp_companion(&model), None);
+    let found = |model: &str| {
+        find_draft_companion(&dir.join(model)).map(|draft| {
+            let name = draft.path.file_name().unwrap().to_string_lossy();
+            (name.into_owned(), draft.spec_type)
+        })
+    };
+    let pair = |name: &str, spec: &str| Some((name.to_string(), spec.to_string()));
+    let gemma = "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf";
+    let inkling = "Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf";
+    for name in [gemma, inkling, "mtp-gemma-4-E4B-it.gguf"] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    assert_eq!(found(gemma), None);
+    assert_eq!(found(inkling), None);
     std::fs::write(dir.join("mtp-gemma-4-E2B-it.gguf"), b"x").unwrap();
+    std::fs::write(dir.join("dspark-Inkling-2-Mini-Q8_0.gguf"), b"x").unwrap();
+    assert_eq!(found(gemma), pair("mtp-gemma-4-E2B-it.gguf", "draft-mtp"));
     assert_eq!(
-        find_mtp_companion(&model),
-        Some(dir.join("mtp-gemma-4-E2B-it.gguf"))
+        found(inkling),
+        pair("dspark-Inkling-2-Mini-Q8_0.gguf", "draft-dspark")
     );
     std::fs::remove_dir_all(dir).unwrap();
 }

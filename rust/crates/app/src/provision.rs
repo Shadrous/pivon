@@ -24,6 +24,7 @@ fn engine_id(kind: EngineKind) -> &'static str {
         EngineKind::LlamaCpp => "llama_cpp",
         EngineKind::BonsaiLlama => "bonsai_llama",
         EngineKind::Omlx => "omlx",
+        EngineKind::Strata => "strata",
         EngineKind::OpenaiCompatible => "openai_compatible",
     }
 }

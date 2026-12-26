@@ -17,7 +17,7 @@ cargo run --manifest-path rust/Cargo.toml -p pivon-app
 
 Run these from the repository root. `prepare-runtimes` downloads and verifies the pinned runtime artifacts. In **Settings → Setup and dependencies**, choose an engine and point to an existing model or use the model catalog. Start with **Qwen3.5 4B** for general use or **LFM3 1.7B Q8** for lighter use. Install the optional ONNX MiniLM folder to use semantic search and conversation recall.
 
-The managed runtime supports upstream `llama.cpp`, a separate Bonsai `llama.cpp` build for supported ternary weights, and oMLX on Apple Silicon. You can also configure an external OpenAI-compatible endpoint. On Apple Silicon with oMLX, LFM3 1.7B can run with the curated [Loop Head preview](https://huggingface.co/Shadrous/LFM3-1.7B-LoopHead-Preview), which passes each token through the middle layers up to four times. Install it under **Settings → Setup and dependencies**, then set the depth from the composer chip. The Mac build uses a floating island and a docked workspace. The Windows portable build includes a managed SearXNG runtime. [Build and packaging guide](docs/BUILD.md)
+The managed runtime supports upstream `llama.cpp`, a separate Bonsai `llama.cpp` build for supported ternary weights, oMLX on Apple Silicon, and [Strata](https://github.com/Niko1221/Strata). Strata runs only a few models; in Pivon that is Inkling 2 Mini, on Macs with 16 GB or more and NVIDIA cards with 8 GB or more. Setup marks the model that suits your hardware for each engine. You can also configure an external OpenAI-compatible endpoint. On Apple Silicon with oMLX, LFM3 1.7B can run with the curated [Loop Head preview](https://huggingface.co/Shadrous/LFM3-1.7B-LoopHead-Preview), which passes each token through the middle layers up to four times. Install it under **Settings → Setup and dependencies**, then set the depth from the composer chip. The Mac build uses a floating island and a docked workspace. The Windows portable build includes a managed SearXNG runtime. [Build and packaging guide](docs/BUILD.md)
 
 The desktop opens even if you have no engine or model yet. Sending a draft with missing local files opens Setup and keeps your draft. After setup, close Settings and send it again.
 
@@ -147,3 +147,5 @@ cargo test --manifest-path rust/Cargo.toml --workspace
 ## License
 
 Apache 2.0. [License](LICENSE-APACHE)
+
+Pivon can install [Strata](https://github.com/Niko1221/Strata) (MIT, Copyright (c) 2026 Niko1221 and the Strata contributors) as an optional engine. Its license and the credits for its models are in [Third-party notices](THIRD_PARTY_NOTICES.md).

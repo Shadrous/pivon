@@ -2,6 +2,7 @@ pub mod attachments;
 mod bonsai_install;
 pub mod chat;
 pub mod desktop;
+mod engine_archive;
 pub mod engine_setup;
 pub mod export;
 pub mod extras;
@@ -9,12 +10,14 @@ pub mod handoff;
 pub mod loop_heads;
 pub mod mcp;
 pub mod memory;
+mod pinned_download;
 pub mod projects;
 pub mod search;
 pub mod settings;
 pub mod setup;
 pub mod skills;
 pub mod state;
+mod strata_install;
 pub mod system;
 
 pub mod learned_fixes {

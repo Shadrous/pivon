@@ -200,6 +200,8 @@ pub fn model_input(config: &crate::config::PivonConfig) -> ModelInput {
             modalities: config.engine.external_modalities,
             ..ModelInput::default()
         },
+        // The Strata image reader is a separate download Pivon does not offer.
+        EngineKind::Strata => ModelInput::default(),
         EngineKind::LlamaCpp | EngineKind::BonsaiLlama | EngineKind::Omlx => {
             let path = config.resolve_model_path();
             let Ok(info) = crate::model_info::inspect_model_cached(&path) else {

@@ -55,9 +55,8 @@ pub struct ModelInfo {
     pub recurrent_state_bytes: u64,
     /// Weight bytes split by where llama.cpp places them.
     pub weights: WeightSplit,
-    /// A multi-token-prediction head shipped beside the model
-    /// (`mtp-*.gguf`), usable for speculative decoding.
-    pub mtp_companion: Option<PathBuf>,
+    /// A small draft model shipped beside the model for speculative decoding.
+    pub draft_companion: Option<DraftCompanion>,
     /// Sampling the model maker recommends, shipped with the weights
     /// (GGUF `general.sampling.*`, MLX `generation_config.json`).
     #[serde(default)]
@@ -65,6 +64,13 @@ pub struct ModelInfo {
     /// Images, audio or video the model reads, and what they cost it.
     #[serde(default)]
     pub input: crate::attachments::ModelInput,
+}
+
+/// A draft model file and the llama.cpp `--spec-type` that runs it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftCompanion {
+    pub path: PathBuf,
+    pub spec_type: String,
 }
 
 /// Conversation memory one layer keeps per token.
@@ -105,6 +111,12 @@ impl WeightSplit {
 }
 
 impl ModelInfo {
+    /// Inkling 2 templates read `reasoning_effort` (`none` to `high`) and
+    /// ignore `enable_thinking`.
+    pub fn takes_reasoning_effort(&self) -> bool {
+        self.architecture.starts_with("inkling2")
+    }
+
     pub fn is_moe(&self) -> bool {
         self.expert_count.is_some_and(|count| count > 1) && self.weights.experts_total() > 0
     }
@@ -194,7 +206,7 @@ impl From<std::io::Error> for ModelInfoError {
     }
 }
 
-/// Inspect a GGUF file or MLX folder.
+/// Inspect a GGUF file, MLX folder or Strata folder.
 pub fn inspect_model(path: &Path) -> Result<ModelInfo, ModelInfoError> {
     match crate::engines::detect_model_format(path) {
         Ok(crate::engines::ModelFormat::Gguf) => {
@@ -202,11 +214,12 @@ pub fn inspect_model(path: &Path) -> Result<ModelInfo, ModelInfoError> {
             let file_bytes = file.metadata()?.len();
             let header = read_gguf(BufReader::new(file), file_bytes)?;
             let mut info = header.into_model_info(path, file_bytes)?;
-            info.mtp_companion = find_mtp_companion(path);
+            info.draft_companion = find_draft_companion(path);
             info.input = crate::attachments::input::gguf_input(path, info.embedding_length);
             Ok(info)
         }
         Ok(crate::engines::ModelFormat::Mlx) => inspect_mlx(path),
+        Ok(crate::engines::ModelFormat::Strata) => inspect_strata(path),
         Err(error) => Err(ModelInfoError::Unsupported(error.to_string())),
     }
 }
@@ -721,7 +734,7 @@ impl GgufHeader {
             kv_layers,
             recurrent_state_bytes,
             weights,
-            mtp_companion: None,
+            draft_companion: None,
             recommended_sampling: self.recommended_sampling(),
             input: crate::attachments::ModelInput::default(),
             architecture,
@@ -885,29 +898,96 @@ fn quantization_label(
         .or_else(|| tensor_bonsai_quant(tensors).map(str::to_string))
 }
 
-/// `mtp-<family>.gguf` beside the model, such as `mtp-gemma-4-E2B-it.gguf`
-/// next to `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf`.
-fn find_mtp_companion(model: &Path) -> Option<PathBuf> {
+/// Draft file prefixes and the llama.cpp `--spec-type` each one needs.
+const DRAFT_PREFIXES: [(&str, &str); 2] = [("mtp-", "draft-mtp"), ("dspark-", "draft-dspark")];
+
+/// A draft model beside the model, such as `mtp-gemma-4-E2B-it.gguf` next to
+/// `gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf`, or `dspark-Inkling-2-Mini-Q8_0.gguf`
+/// next to `Inkling-2-Mini-GSQ-RCO-Q2_K_XL.gguf`.
+fn find_draft_companion(model: &Path) -> Option<DraftCompanion> {
     let folder = model.parent()?;
     let stem = model.file_stem()?.to_string_lossy().to_ascii_lowercase();
-    std::fs::read_dir(folder)
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
         .ok()?
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| path != model && path.is_file())
-        .find(|path| {
-            let name = path
-                .file_name()
-                .map(|name| name.to_string_lossy().to_ascii_lowercase())
-                .unwrap_or_default();
-            name.strip_prefix("mtp-")
-                .and_then(|rest| rest.strip_suffix(".gguf"))
-                .is_some_and(|family| {
-                    !family.is_empty()
-                        && (stem.starts_with(family)
-                            || stem.starts_with(family.trim_end_matches("-it")))
-                })
+        .collect();
+    files.sort();
+    files.into_iter().find_map(|path| {
+        let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+        let name = name.strip_suffix(".gguf")?;
+        DRAFT_PREFIXES.iter().find_map(|(prefix, spec_type)| {
+            let family = name.strip_prefix(prefix)?;
+            // The draft's own quantization may follow the family name.
+            let without_quant = family.rsplit_once("-q").map_or(family, |(base, _)| base);
+            let matches = [family, family.trim_end_matches("-it"), without_quant]
+                .iter()
+                .any(|family| !family.is_empty() && stem.starts_with(family));
+            matches.then(|| DraftCompanion {
+                path: path.clone(),
+                spec_type: (*spec_type).to_string(),
+            })
         })
+    })
+}
+
+/// Strata folder: the pack's manifest carries the model's own config.
+fn inspect_strata(path: &Path) -> Result<ModelInfo, ModelInfoError> {
+    let pack = crate::strata::open_supported(path)
+        .map_err(|error| ModelInfoError::Unsupported(format!("{error:#}")))?;
+    let text = pack.config.get("text_config").unwrap_or(&pack.config);
+    let number = |key: &str| text.get(key).and_then(serde_json::Value::as_u64);
+    let layers = number("num_hidden_layers").unwrap_or(0) as u32;
+    let looped = |key: &str| text.get("loop_config")?.get(key)?.as_u64();
+    let local: Vec<u64> = text
+        .get("local_layer_ids")
+        .and_then(serde_json::Value::as_array)
+        .map(|ids| ids.iter().filter_map(serde_json::Value::as_u64).collect())
+        .unwrap_or_default();
+    let window = number("sliding_window_size").map(|w| w as u32);
+    let mut kv_layers = Vec::new();
+    if let (Some(heads), Some(dim)) = (number("num_key_value_heads"), number("head_dim")) {
+        for layer in 0..u64::from(layers) {
+            // A looped layer keeps separate memory for every pass.
+            let passes = match (looped("core_start"), looped("core_end")) {
+                (Some(start), Some(end)) if (start..end).contains(&layer) => {
+                    looped("num_passes").unwrap_or(1)
+                }
+                _ => 1,
+            };
+            kv_layers.push(KvLayer {
+                layer: layer as u32,
+                elements_per_token: heads * dim * 2 * passes,
+                window: window.filter(|_| local.contains(&layer)),
+            });
+        }
+    }
+    Ok(ModelInfo {
+        path: path.to_path_buf(),
+        format: crate::engines::ModelFormat::Strata,
+        name: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+        size_label: None,
+        file_bytes: pack.file_bytes,
+        layers,
+        embedding_length: number("hidden_size").map(|v| v as u32),
+        vocab_size: number("vocab_size").map(|v| v as u32),
+        feed_forward_max: number("intermediate_size").map(|v| v as u32),
+        trained_context: number("model_max_length"),
+        quantization: pack.build.clone(),
+        expert_count: number("n_routed_experts").map(|v| v as u32),
+        experts_used: number("num_experts_per_tok").map(|v| v as u32),
+        kv_layers,
+        recurrent_state_bytes: 0,
+        weights: WeightSplit {
+            output: pack.file_bytes,
+            ..WeightSplit::default()
+        },
+        draft_companion: None,
+        recommended_sampling: crate::sampling::SamplingSettings::default(),
+        input: crate::attachments::ModelInput::default(),
+        architecture: pack.architecture,
+    })
 }
 
 /// MLX folder: read `config.json` (text config nested for multimodal
@@ -995,7 +1075,7 @@ fn inspect_mlx(path: &Path) -> Result<ModelInfo, ModelInfoError> {
             output: file_bytes,
             ..WeightSplit::default()
         },
-        mtp_companion: None,
+        draft_companion: None,
         recommended_sampling: crate::sampling::SamplingSettings::from_generation_config(path),
         input: crate::attachments::input::mlx_input(path, &config),
         architecture,

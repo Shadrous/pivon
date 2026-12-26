@@ -25,6 +25,7 @@ pub mod runtime;
 pub mod sampling;
 pub mod searxng;
 pub mod secret_taint;
+pub mod strata;
 pub mod stream_watch;
 pub mod thinking;
 pub mod tool_dispatch;
