@@ -1,5 +1,5 @@
 use super::date::execute_date_at;
-use super::decimal::eval_expression;
+use super::eval::eval_expression;
 use super::*;
 use chrono::NaiveDate;
 use pivon_memory::ToolOutcomeStatus;
@@ -48,6 +48,290 @@ fn eval_exact_decimal_avoids_float_drift_and_supports_functions() {
     );
     assert!(eval_expression("10 / 0", None).is_err());
     assert!(eval_expression("2 + * 3", None).is_err());
+}
+
+/// Calculations Qwen3.5 4B sent for the vendor cost case, word for word.
+const QWEN_CALCULATIONS: [(&str, &str); 9] = [
+    (
+        r"# Vendor A calculation
+setup_fee = 450 * (1 - 0.12)  # $450 with 12% discount
+year1 = 13.40 * 12  # $13.40/month × 12 months
+year2 = year1 * 1.085  # Year 2 escalated by 8.5%
+year3 = year2 * 1.085  # Year 3 escalated by another 8.5%
+vendor_a_total = setup_fee + year1 + year2 + year3
+vendor_a_total",
+        "920.57",
+    ),
+    (
+        r"# Vendor A calculation
+setup_fee = 450
+discount = 0.12
+net_setup_fee = setup_fee * (1 - discount)
+year1_monthly = 13.40
+year1_total = year1_monthly * 12
+year2_total = year1_total * 1.085
+year3_total = year2_total * 1.085
+vendor_a_total = net_setup_fee + year1_total + year2_total + year3_total
+round(vendor_a_total, 2)",
+        "920.57",
+    ),
+    (
+        r"# Vendor B calculation
+yearly_rate = 315.25
+years = 3
+vendor_b_total = yearly_rate * years
+round(vendor_b_total, 2)",
+        "945.75",
+    ),
+    (
+        r"# Savings calculation
+vendor_a = 920.58
+vendor_b = 945.75
+savings = vendor_b - vendor_a
+round(savings, 2)",
+        "25.17",
+    ),
+    (
+        r"# Vendor A calculation
+# Setup fee with 12% discount
+setup_fee = 450 * 0.88
+# Year 1
+year1_monthly = 13.40
+year1_total = year1_monthly * 12
+# Year 2 (8.5% escalation)
+year2_monthly = year1_monthly * 1.085
+year2_total = year2_monthly * 12
+# Year 3 (another 8.5% escalation from Year 2)
+year3_monthly = year2_monthly * 1.085
+year3_total = year3_monthly * 12
+# Total Vendor A
+vendor_a_total = setup_fee + year1_total + year2_total + year3_total
+
+# Vendor B calculation
+vendor_b_total = 315.25 * 3
+
+# Savings
+savings = vendor_b_total - vendor_a_total
+
+# Round to 2 decimal places
+round(vendor_a_total, 2), round(vendor_b_total, 2), round(savings, 2)",
+        "round(vendor_a_total, 2) = 920.57; round(vendor_b_total, 2) = 945.75; round(savings, 2) = 25.18",
+    ),
+    (
+        r"# Vendor A calculations
+setup_fee_discounted = 450 * (1 - 0.12)  # $450 with 12% discount
+year1_annual = 13.40 * 12  # Year 1 annual cost
+year2_annual = year1_annual * 1.085  # Year 2 with 8.5% escalation
+year3_annual = year2_annual * 1.085  # Year 3 with compounded 8.5% escalation
+vendor_a_total = setup_fee_discounted + year1_annual + year2_annual + year3_annual
+vendor_a_total",
+        "920.57",
+    ),
+    (
+        r"# Vendor A setup fee with 12% discount
+vendor_a_setup = 450 * (1 - 0.12)
+# Vendor A Year 1 monthly cost
+vendor_a_year1_monthly = 13.40
+# Vendor A Year 1 total
+vendor_a_year1_total = vendor_a_year1_monthly * 12
+# Vendor A Year 2 monthly cost (8.5% increase)
+vendor_a_year2_monthly = vendor_a_year1_monthly * 1.085
+# Vendor A Year 2 total
+vendor_a_year2_total = vendor_a_year2_monthly * 12
+# Vendor A Year 3 monthly cost (another 8.5% increase from Year 2)
+vendor_a_year3_monthly = vendor_a_year2_monthly * 1.085
+# Vendor A Year 3 total
+vendor_a_year3_total = vendor_a_year3_monthly * 12
+# Vendor A total TCO
+vendor_a_total = vendor_a_setup + vendor_a_year1_total + vendor_a_year2_total + vendor_a_year3_total
+
+# Vendor B flat rate for 3 years
+vendor_b_total = 315.25 * 3
+
+# Savings
+savings = vendor_b_total - vendor_a_total
+
+vendor_a_total, vendor_b_total, savings",
+        "vendor_a_total = 920.57; vendor_b_total = 945.75; savings = 25.18",
+    ),
+    (
+        r"# Vendor A calculation
+# Setup fee with 12% discount
+setup_fee_discounted = 450 * (1 - 0.12)
+# Year 1 annual cost
+year1_annual = 13.40 * 12
+# Year 2 monthly fee (8.5% escalation)
+year2_monthly = 13.40 * 1.085
+year2_annual = year2_monthly * 12
+# Year 3 monthly fee (compounded 8.5%)
+year3_monthly = year2_monthly * 1.085
+year3_annual = year3_monthly * 12
+# Total Vendor A
+vendor_a_total = setup_fee_discounted + year1_annual + year2_annual + year3_annual
+vendor_a_total",
+        "920.57",
+    ),
+    (
+        r"# Vendor B calculation
+vendor_b_total = 315.25 * 3
+vendor_b_total",
+        "945.75",
+    ),
+];
+
+#[test]
+fn eval_accepts_the_calculations_small_models_write() {
+    for (expression, expected) in QWEN_CALCULATIONS {
+        let result = eval_expression(expression, Some(2)).unwrap();
+        assert_eq!(result, expected, "{expression}");
+    }
+    // From LFM3 1.7B in the same case.
+    for (expression, expected) in [
+        (
+            "450 * 0.88 + 13.40 * 12 + (13.40 * 1.085) * 12 + (13.40 * 1.085**2) * 12",
+            "920.57",
+        ),
+        (
+            "450*0.88 + (13.40*12) + (13.40*1.085*12) + ((13.40*1.085**2)*12)",
+            "920.57",
+        ),
+        (
+            "(450*0.88) + (13.40*12) + (13.40*1.085*12) + (13.40*(1.085**2)*12)",
+            "920.57",
+        ),
+        (
+            "(450 * 0.88) + (13.40 * 12) + (13.40 * 1.085 * 12) + (13.40 * (1.085**2) * 12)",
+            "920.57",
+        ),
+        ("1.085**2", "1.18"),
+    ] {
+        assert_eq!(eval_expression(expression, Some(2)).unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn eval_result_labels_several_values() {
+    let run = |expression: &'static str| async move {
+        let output = ComputeTool::default()
+            .execute(json!({"action": "eval", "expression": expression, "precision": 1}))
+            .await
+            .unwrap();
+        serde_json::from_str::<Value>(&output).unwrap()["result"].clone()
+    };
+    assert_eq!(
+        run("a = 2\nb = a / 3\na, b, max(a, b)").await,
+        "a = 2.0; b = 0.7; max(a, b) = 2.0"
+    );
+    assert_eq!(run("a = 2\na * 2").await, "4.0");
+}
+
+#[test]
+fn eval_lines_set_and_reuse_names() {
+    for (expression, expected) in [
+        ("x = 2\nx = x * 3", "6"),
+        ("\n  # note\r\nx = 2\r\n\r\nx + 1  # done\n", "3"),
+        ("total = (1 +  # one\n  2\n)\ntotal", "3"),
+        ("1 +\n2", "3"),
+        ("a = 1\nb = 2\na,\nb", "a = 1; b = 2"),
+        // A name may match a function without breaking the call, and case counts.
+        ("max = 5\nmax(max, 3) + max", "10"),
+        ("P = 10\np = 3\nP - p", "7"),
+        ("ROUND(2.5)", "3"),
+        ("yıllık_ücret = 12\nمجموع = 3\nyıllık_ücret * مجموع", "36"),
+        ("कीमत = 4\nकीमत * 2", "8"),
+    ] {
+        let result = eval_expression(expression, None).unwrap();
+        assert_eq!(result, expected, "{expression}");
+    }
+}
+
+#[test]
+fn eval_powers_follow_ordinary_precedence_and_stay_bounded() {
+    for (expression, expected) in [
+        ("2 ** 10", "1024"),
+        ("2 ^ 10", "1024"),
+        ("2 ** 3 ** 2", "512"),
+        ("-2 ** 2", "-4"),
+        ("(-2) ** 3", "-8"),
+        ("3 * 2 ** 2", "12"),
+        ("0 ** 0", "1"),
+        ("2 ** -2", "0.25"),
+        ("0.001 ** -3", "1000000000"),
+        ("round(1000 * 0.01 / (1 - 1.01 ** -12), 2)", "88.85"),
+        ("1 ** 10000", "1"),
+    ] {
+        let result = eval_expression(expression, None).unwrap();
+        assert_eq!(result, expected, "{expression}");
+    }
+    for (expression, expected) in [
+        ("4 ** 0.5", "whole number"),
+        ("1 ** 10001", "from -10000 to 10000"),
+        ("1 ** -10001", "from -10000 to 10000"),
+        ("9 ** 9 ** 9", "from -10000 to 10000"),
+        ("10 ** 1000", "too large"),
+        ("0 ** -1", "division by zero"),
+    ] {
+        let error = eval_expression(expression, None).unwrap_err().to_string();
+        assert!(error.contains(expected), "{expression}: {error}");
+    }
+}
+
+#[test]
+fn eval_errors_say_what_to_send_instead() {
+    for (expression, problem) in [
+        ("", "empty"),
+        ("# only a note", "empty"),
+        ("$5 * 2", "unsupported character '$'"),
+        ("\"text\"", "unsupported character '\"'"),
+        ("2 x", "unexpected 'x'"),
+        ("5 == 5", "unexpected '='"),
+        ("x = 1, 2", "unexpected ','"),
+        ("450 * 12%", "ends too early"),
+        ("y = 3\nx = 12%\ny", "ends too early"),
+        ("(1 + 2", "missing closing ')'"),
+        ("1 + 2)", "unexpected ')'"),
+        // Returning only the second line would silently drop the first.
+        ("10 * 2\n30 * 4", "line '10 * 2' needs a name"),
+        ("10\n+ 5", "line '10' needs a name"),
+    ] {
+        let error = eval_expression(expression, None).unwrap_err().to_string();
+        assert!(error.contains(problem), "{expression}: {error}");
+        assert!(
+            error.contains("eval accepts numbers"),
+            "{expression}: {error}"
+        );
+        assert!(error.len() < 320, "{error}");
+    }
+    for (expression, expected) in [
+        (
+            "price * 2",
+            "unknown name 'price'; give it a value on an earlier line, as in price = 5",
+        ),
+        ("a = b\nb = 2\na", "unknown name 'b'"),
+        ("sqrt(4)", "supported: abs, round, min, max, sum, avg"),
+        ("x = 0\n5 / x", "division by zero"),
+        ("5 % 0", "modulo by zero"),
+        ("1,250.40 * 2", "write 1250.40, not 1,250.40"),
+    ] {
+        let error = eval_expression(expression, None).unwrap_err().to_string();
+        assert!(error.contains(expected), "{expression}: {error}");
+    }
+}
+
+#[test]
+fn eval_bounds_its_input() {
+    let nested = |depth: usize| format!("{}1{}", "(".repeat(depth), ")".repeat(depth));
+    assert_eq!(eval_expression(&nested(60), None).unwrap(), "1");
+    for (input, expected) in [
+        (nested(1_000), "nested too deeply"),
+        ("-".repeat(1_000) + "1", "nested too deeply"),
+        ("1**".repeat(1_000) + "1", "nested too deeply"),
+        ("x = 1\n".repeat(101), "more than 100 lines"),
+        ("1".repeat(4_001), "longer than 4000 characters"),
+    ] {
+        let error = eval_expression(&input, None).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]
