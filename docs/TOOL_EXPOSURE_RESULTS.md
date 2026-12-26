@@ -86,6 +86,26 @@ All 18 offered tools stay available with shorter descriptions. On LFM3 1.7B an e
 
 These runs are small. They show no loss, not a general gain. `native_tool_definitions_stay_small` keeps the size in check.
 
+## A note to stop looking things up, 26 December 2026
+
+**Not shipped.** After three successful lookups in a request, the newest result carried one extra line saying that it was time to answer. Two wordings were tried on 24 held-out cases in English, German, French, Turkish and Japanese, written before any result was seen (three repeats, concurrency 3, thinking on, Mac, llama.cpp).
+
+| 72 runs per cell | Without the note | First wording | Second wording |
+|---|---:|---:|---:|
+| LFM3 1.7B, calls per run | 4.79 | 4.81 | 4.36 |
+| LFM3 1.7B, strict passes | 39 | 37 | 41 |
+| LFM3 1.7B, passes ignoring the call limit | 54 | 53 | 55 |
+| Qwen3.5 4B, calls per run | 3.19 | 3.43 | 3.14 |
+| Qwen3.5 4B, strict passes | 51 | 52 | 52 |
+| Qwen3.5 4B, passes ignoring the call limit | 57 | 56 | 58 |
+
+- First wording: "If the results above answer the question, answer now. If they show it cannot be found, say so. Otherwise, make only the call that is still needed."
+- Second wording: "Stop here and write the answer, unless a fact the user asked for is still missing. Do not look up the same thing again with another tool. If it cannot be found, say so."
+
+The note reached 39 to 48 of the 72 runs in each test. The first wording changed nothing. The second saved 31 calls on LFM (p = 0.12), but 20 of them came from one German case whose question can be read two ways. Without that case 11 remain (p = 0.50). Questions whose answer cannot be found, where LFM wanders most, stayed at 6.5 calls. LFM's Turkish passes ignoring the call limit went from 10 to 8 of 15, which is within noise.
+
+With three runs per case, only a large effect would show. A small one is not ruled out. The `cases` and `hard` regression suites were not run, because nothing was left to ship. The suite, reports and comparison script are on the `test/enough-note` branch of `pivon-evals`.
+
 ## Recommended route
 
 Prefer Qwen3.5 4B for tool-heavy work when the hardware budget permits. Retain LFM3 1.7B for lower-memory setups. The current evidence supports neither a model-specific tool list nor a new discovery layer.
